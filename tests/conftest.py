@@ -453,6 +453,25 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_line(line)
 
 
+# Per-file run time, written when TO_SHARD_TIMES names a file. CI uploads one per
+# cell and scripts/refresh_shard_weights.py folds them into tests/shard_weights.json,
+# so the slices stay balanced as files are added (unweighed files skew the split).
+_FILE_SECONDS = {}
+
+
+def pytest_runtest_logreport(report):
+    if os.environ.get("TO_SHARD_TIMES"):
+        f = report.nodeid.split("::", 1)[0]
+        _FILE_SECONDS[f] = _FILE_SECONDS.get(f, 0.0) + report.duration
+
+
+def _write_shard_times():
+    out = os.environ.get("TO_SHARD_TIMES")
+    if out and _FILE_SECONDS:
+        data = {f: round(t, 2) for f, t in sorted(_FILE_SECONDS.items())}
+        Path(out).write_text(json.dumps(data, indent=0) + "\n", encoding="utf-8")
+
+
 def pytest_sessionfinish(session, exitstatus):
     """Fail the run for a tree mutation even if every test itself passed.
 
@@ -461,6 +480,7 @@ def pytest_sessionfinish(session, exitstatus):
     This hook is the backstop: any tracked-file write fails the session, whatever
     was selected and in whatever order it ran.
     """
+    _write_shard_times()
     if mutations_since_session_start() and exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     # Real-home touches outside any test (import/collection time) have no test

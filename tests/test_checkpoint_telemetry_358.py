@@ -25,6 +25,21 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
+def _clear_detect_runtime_cache() -> None:
+    runtime_env = sys.modules.get("runtime_env")
+    if runtime_env is not None:
+        runtime_env.detect_runtime.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def hermetic_runtime(monkeypatch):
+    """Default cases pin Claude-shaped paths regardless of the caller's shell."""
+    monkeypatch.delenv("TOKEN_OPTIMIZER_RUNTIME", raising=False)
+    _clear_detect_runtime_cache()
+    yield
+    _clear_detect_runtime_cache()
+
+
 @pytest.fixture
 def m(monkeypatch, tmp_path):
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "snap"))

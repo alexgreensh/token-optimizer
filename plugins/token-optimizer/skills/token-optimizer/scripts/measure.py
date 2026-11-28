@@ -3721,7 +3721,6 @@ _counted_cumulative_summary = _measure_compat.bind(_measure_providers['savings']
 _dashboard_savings_data = _measure_compat.bind(_measure_providers['savings']._dashboard_savings_data, __name__, defaults=(30, False, False,))
 
 
-
 _net_realized_savings = _measure_compat.bind(_measure_providers['savings']._net_realized_savings, __name__)
 
 
@@ -4682,7 +4681,6 @@ _unlink_if_exists = _measure_compat.bind(_measure_providers['daemon']._unlink_if
 _unlink_reporting = _measure_compat.bind(_measure_providers['daemon']._unlink_reporting, __name__)
 
 
-
 _get_or_create_daemon_token = _measure_compat.bind(_measure_providers['daemon']._get_or_create_daemon_token, __name__)
 
 
@@ -4810,7 +4808,6 @@ _clear_daemon_install_failed_marker = _measure_compat.bind(_measure_providers['d
 _uninstall_launchd_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_launchd_daemon, __name__, defaults=(False, False,))
 
 
-
 WINDOWS_TASK_NAME = (
     "TokenOptimizerCodexDashboard" if _DAEMON_RUNTIME == "codex"
     else ("TokenOptimizerHermesDashboard" if _DAEMON_RUNTIME == "hermes"
@@ -4850,7 +4847,6 @@ _install_task_scheduler_daemon = _measure_compat.bind(_measure_providers['daemon
 _uninstall_task_scheduler_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_task_scheduler_daemon, __name__, defaults=(False, False,))
 
 
-
 # Runtime-suffix-derived (not a codex-vs-else ternary) so hermes/copilot get
 # their own unit + launcher names instead of colliding on the Claude ones, the
 # same way DAEMON_LABEL / WINDOWS_TASK_NAME already distinguish every runtime.
@@ -4885,7 +4881,6 @@ _install_systemd_user_daemon = _measure_compat.bind(_measure_providers['daemon']
 
 
 _uninstall_systemd_user_daemon = _measure_compat.bind(_measure_providers['daemon']._uninstall_systemd_user_daemon, __name__, defaults=(False, False,))
-
 
 
 _normalized_platform = _measure_compat.bind(_measure_providers['daemon']._normalized_platform, __name__)
@@ -7023,11 +7018,8 @@ _NUDGE_HEEDED_SQL = _counted_sql(
 _estimate_contamination_exit_savings = _measure_compat.bind(_measure_providers['savings']._estimate_contamination_exit_savings, __name__, defaults=(30,))
 
 
-# Zero-credit checkpoint_restore rows still mark the session as restored for
-# cohort estimates: cohort membership measures behavior after an observed
-# restore, while tokens_saved only sizes the separate working-set credit. The
-# rows are excluded from credit/blocking and user-visible event counts, not
-# from this cohort.
+# Zero-credit restores remain in the restored/served cohorts because the serve
+# happened; tokens_saved sizes the separate credit, not cohort membership.
 _CHECKPOINT_RESTORED_SQL = _counted_sql(
     "savings_events",
     "SELECT DISTINCT session_id FROM {table} "
@@ -7037,9 +7029,6 @@ _CHECKPOINT_RESTORED_SQL = _counted_sql(
 _estimate_handover_rerun_savings = _measure_compat.bind(_measure_providers['savings']._estimate_handover_rerun_savings, __name__, defaults=(30,))
 
 
-# Same cohort rule as _CHECKPOINT_RESTORED_SQL: a zero-credit restore was
-# still served to the session, so it belongs in the served cohort even though
-# it contributes no checkpoint_restore credit.
 _RETRIEVAL_SERVED_SQL = _counted_sql(
     "savings_events",
     "SELECT DISTINCT session_uuid, session_id FROM {table} "
@@ -7080,7 +7069,6 @@ _ROUTING_CLASSES = ("fresh_input", "cache_create_5m", "cache_create_1h",
 
 _ROUTING_BILLABLE_CLASSES = ("fresh_input", "cache_create_5m", "cache_create_1h",
                              "output", "unsplit")
-
 
 
 _foreign_savings_card_exact = _measure_compat.bind(_measure_providers['pricing']._foreign_savings_card_exact, __name__)
@@ -7151,7 +7139,6 @@ _sum_tool_calls = _measure_compat.bind(_measure_providers['savings']._sum_tool_c
 
 
 _estimate_output_waste = _measure_compat.bind(_measure_providers['savings']._estimate_output_waste, __name__, defaults=(30,))
-
 
 
 _estimate_cache_drop_savings = _measure_compat.bind(_measure_providers['savings']._estimate_cache_drop_savings, __name__, defaults=(30,))

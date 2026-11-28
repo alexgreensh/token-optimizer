@@ -235,6 +235,9 @@ def _since_install(data):
     return _empty_split()
 
 
+_BASIS_WORDS = {"standardized_reference_card": "priced on one standard model price card"}
+
+
 def _routing_basis(*payloads):
     for data in payloads:
         basis = (((data or {}).get("model_routing") or {}).get("realized_basis"))
@@ -425,6 +428,8 @@ def render(report):
 
     split_keys = ("measured_usd", "estimated_usd", "routing_usd")
     routing_basis = report.get("routing_basis")
+    # The payload carries an internal id; the reader gets plain words.
+    routing_basis = _BASIS_WORDS.get(routing_basis, routing_basis and routing_basis.replace("_", " "))
     routing_label = " (estimated%s)" % (", " + routing_basis if routing_basis else "")
 
     split7 = report.get("split_7d") or {}

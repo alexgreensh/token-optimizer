@@ -466,3 +466,11 @@ def test_capacity_alt_puts_a_young_install_on_a_monthly_footing(monkeypatch):
     monkeypatch.setattr(pilot_report, "_window_split", lambda _d: {"saved_usd": 35.0 / 3})
     alt = pilot_report._capacity_alt({"before_after": {"actual_monthly_usd": 65.0}}, 10)
     assert alt == {"capacity_pct": 54, "basis": "same budget, 1/(1-s) the work", "window_days": 10}
+
+
+def test_routing_basis_renders_in_plain_words():
+    report = {"routing_basis": "standardized_reference_card", "saved_7d_usd": 1.0,
+              "split_7d": {"measured_usd": 1.0, "estimated_usd": 0.0, "routing_usd": 0.0}}
+    text = "\n".join(pilot_report.render(report))
+    assert "standardized_reference_card" not in text
+    assert "priced on one standard model price card" in text

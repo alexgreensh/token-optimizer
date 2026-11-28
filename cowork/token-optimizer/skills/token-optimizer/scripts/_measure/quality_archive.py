@@ -4461,31 +4461,32 @@ def checkpoint_stats(days=None, as_json=None):
         except OSError:
             events = []
 
-    recent = [e for e in events if e["_ts"] >= cutoff]
+    recent_unfiltered = [e for e in events if e["_ts"] >= cutoff]
+    placeholders_recent = sum(1 for e in recent_unfiltered if e.get("placeholder"))
+    recent = [e for e in recent_unfiltered if not e.get("placeholder")]
     by_trigger = {}
     for event in recent:
         trigger = event.get("trigger", "unknown")
         by_trigger[trigger] = by_trigger.get(trigger, 0) + 1
 
     last_event = None
-    if recent:
-        recent.sort(key=lambda e: ((_measure_facade := _compat.facade()), e["_ts"])[1], reverse=True)
+    if recent_unfiltered:
+        recent_unfiltered.sort(key=lambda e: ((_measure_facade := _compat.facade()), e["_ts"])[1], reverse=True)
         last_event = {
-            "timestamp": recent[0].get("timestamp"),
-            "session_id": recent[0].get("session_id"),
-            "trigger": recent[0].get("trigger"),
-            "fill_pct": recent[0].get("fill_pct"),
-            "quality_score": recent[0].get("quality_score"),
+            "timestamp": recent_unfiltered[0].get("timestamp"),
+            "session_id": recent_unfiltered[0].get("session_id"),
+            "trigger": recent_unfiltered[0].get("trigger"),
+            "fill_pct": recent_unfiltered[0].get("fill_pct"),
+            "quality_score": recent_unfiltered[0].get("quality_score"),
         }
 
-    placeholders_recent = sum(1 for e in recent if e.get("placeholder"))
     unmeasured_quality_recent = sum(1 for e in recent if e.get("quality_unmeasured"))
 
     summary = {
         "enabled": _measure_facade._CHECKPOINT_TELEMETRY_ENABLED,
         "event_log": str(_measure_facade.CHECKPOINT_EVENT_LOG),
         "days": days,
-        "total_events": len(events),
+        "total_events": sum(1 for e in events if not e.get("placeholder")),
         "recent_events": len(recent),
         "placeholder_events": placeholders_recent,
         "unmeasured_quality_events": unmeasured_quality_recent,
@@ -4838,7 +4839,7 @@ def _checkpoint_restore_credited_recently(session_id, window_seconds=None):
         try:
             row = conn.execute(
                 "SELECT 1 FROM savings_events WHERE event_type='checkpoint_restore' "
-                "AND session_id = ? AND timestamp >= ? LIMIT 1",
+                "AND session_id = ? AND timestamp >= ? AND tokens_saved > 0 LIMIT 1",
                 (session_id, cutoff),
             ).fetchone()
         finally:

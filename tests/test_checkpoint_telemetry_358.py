@@ -74,6 +74,27 @@ def _events(mod):
     return [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
 
 
+def _seed_savings_event(mod, session_id: str, tokens_saved: int) -> None:
+    conn = mod._init_trends_db()
+    try:
+        conn.execute(
+            "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, "
+            "session_id, session_uuid, detail, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (mod.datetime.now().isoformat(), "checkpoint_restore", tokens_saved,
+             tokens_saved * 3.0 / 1_000_000, session_id, session_id,
+             "restored from stop" if tokens_saved else "restored from stop (no working-set credit)",
+             "claude-sonnet-5"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _force_runtime(mod, monkeypatch, runtime: str) -> None:
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", runtime)
+    mod.detect_runtime.cache_clear()
+
+
 def test_stop_capture_writes_telemetry_event(m):
     mod, cp_dir, tmp_path = m
     transcript = _transcript(tmp_path)
@@ -169,7 +190,9 @@ def test_placeholder_capture_is_labeled_not_substantive(m, capsys):
     assert events[0]["placeholder"] is True
     mod.checkpoint_stats(days=1, as_json=True)
     summary = json.loads(capsys.readouterr().out)
-    assert summary["recent_events"] == 1
+    assert summary["total_events"] == 0
+    assert summary["recent_events"] == 0
+    assert summary["by_trigger"] == {}
     assert summary["placeholder_events"] == 1
 
 
@@ -246,3 +269,117 @@ def test_checkpoint_stats_counts_unmeasured_quality(m, capsys):
     assert summary["placeholder_events"] == 0
     printed = capsys.readouterr().out
     assert "Unmeasured-quality captures" in printed
+
+
+@pytest.mark.parametrize("restore_tokens,expected_credits", [(0, 1), (5000, 0)])
+def test_restore_credit_blocking_only_counts_positive_restores(m, monkeypatch, restore_tokens, expected_credits):
+    """A zero-credit restore is audit evidence, not a recovery credit: it must
+    not suppress the separate quality-nudge follow-through estimate. A positive
+    checkpoint_restore credit still blocks that double-credit."""
+    mod, cp_dir, tmp_path = m
+    sid = f"sess-followthrough-{restore_tokens}"
+    _seed_savings_event(mod, sid, restore_tokens)
+    transcript = _transcript(tmp_path, name=f"{sid}.jsonl")
+    _seed_quality_cache(tmp_path, sid, {
+        "score": 45.0,
+        "score_version": mod._QUALITY_SCORE_VERSION,
+        "measured": True,
+        "_nudge_fill_pct_at_fire": 80.0,
+        "_nudge_fire_epoch": mod.time.time(),
+    })
+
+    def _quality_data_stub(path, checkpoint=None):
+        return {
+            "messages": [], "decisions": [], "reads": [], "writes": [],
+            "tool_results": [], "tool_result_meta": [], "system_reminders": [],
+            "agent_dispatches": [], "total_entries": 0, "tool_calls": 0,
+            "compactions": 1,
+        }
+
+    monkeypatch.setattr(mod, "_parse_jsonl_for_quality", _quality_data_stub, raising=True)
+    monkeypatch.setattr(
+        mod, "compute_quality_score",
+        lambda quality_data, session_id=None: {
+            "score": 80.0,
+            "grade": "B",
+            "measured": True,
+            "score_version": mod._QUALITY_SCORE_VERSION,
+            "compactions": 1,
+            "breakdown": {
+                "context_fill_degradation": {
+                    "fill_pct": 20.0,
+                    "model_context_window": 1_000_000,
+                    "model_context_window_source": "test",
+                },
+            },
+            "signals": {},
+        },
+        raising=True,
+    )
+    monkeypatch.setattr(mod, "detect_context_window", lambda: (1_000_000, "test"), raising=True)
+    for name in (
+        "_maybe_fresh_session_nudge", "_maybe_nudge", "_maybe_loop_warning",
+        "_maybe_context_size_advisory", "_maybe_progressive_checkpoint",
+        "_maybe_checkpoint_on_quality_or_milestone",
+    ):
+        monkeypatch.setattr(mod, name, lambda *args, **kwargs: None, raising=True)
+
+    mod.quality_cache(quiet=True, session_jsonl=str(transcript), force=True,
+                      session_id=sid, post_compact=True)
+
+    conn = sqlite3.connect(str(mod.TRENDS_DB))
+    try:
+        rows = conn.execute(
+            "SELECT detail, original_tokens FROM compression_events "
+            "WHERE feature = 'quality_nudge' AND session_id = ?",
+            (sid,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == expected_credits
+    if expected_credits:
+        assert "estimated_recovery" in rows[0][0]
+        assert rows[0][1] > 0
+
+
+def test_zero_credit_restores_do_not_count_as_estimated_events(m):
+    """Zero-credit rows keep the restore auditable, but the user-visible event
+    count is a count of credited restores, not raw audit rows."""
+    mod, cp_dir, tmp_path = m
+    _seed_savings_event(mod, "sess-summary-positive", 5000)
+    _seed_savings_event(mod, "sess-summary-zero", 0)
+    conn = sqlite3.connect(str(mod.TRENDS_DB))
+    try:
+        raw_count = conn.execute(
+            "SELECT COUNT(*) FROM savings_events WHERE event_type = 'checkpoint_restore'",
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert raw_count == 2
+
+    summary = mod._get_savings_summary(days=30)
+    estimated = summary["checkpoint_restore_estimated"]
+    assert estimated["events"] == 1
+    assert estimated["tokens_saved"] == 5000
+
+
+@pytest.mark.parametrize("runtime", ["codex", "antigravity"])
+def test_runtime_platform_and_restore_credit_filter(m, monkeypatch, runtime):
+    mod, cp_dir, tmp_path = m
+    _force_runtime(mod, monkeypatch, runtime)
+    try:
+        zero_sid = f"sess-{runtime}-zero"
+        positive_sid = f"sess-{runtime}-positive"
+        _seed_savings_event(mod, zero_sid, 0)
+        _seed_savings_event(mod, positive_sid, 5000)
+        assert mod._checkpoint_restore_credited_recently(zero_sid) is False
+        assert mod._checkpoint_restore_credited_recently(positive_sid) is True
+
+        checkpoint_path = cp_dir / f"{runtime}-checkpoint.md"
+        mod._append_checkpoint_event(session_id=f"sess-runtime-{runtime}",
+                                     trigger="stop", checkpoint_path=checkpoint_path)
+        events = _events(mod)
+        assert len(events) == 1
+        assert events[0]["platform"] == runtime
+    finally:
+        mod.detect_runtime.cache_clear()

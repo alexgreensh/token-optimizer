@@ -7023,6 +7023,11 @@ _NUDGE_HEEDED_SQL = _counted_sql(
 _estimate_contamination_exit_savings = _measure_compat.bind(_measure_providers['savings']._estimate_contamination_exit_savings, __name__, defaults=(30,))
 
 
+# Zero-credit checkpoint_restore rows still mark the session as restored for
+# cohort estimates: cohort membership measures behavior after an observed
+# restore, while tokens_saved only sizes the separate working-set credit. The
+# rows are excluded from credit/blocking and user-visible event counts, not
+# from this cohort.
 _CHECKPOINT_RESTORED_SQL = _counted_sql(
     "savings_events",
     "SELECT DISTINCT session_id FROM {table} "
@@ -7032,6 +7037,9 @@ _CHECKPOINT_RESTORED_SQL = _counted_sql(
 _estimate_handover_rerun_savings = _measure_compat.bind(_measure_providers['savings']._estimate_handover_rerun_savings, __name__, defaults=(30,))
 
 
+# Same cohort rule as _CHECKPOINT_RESTORED_SQL: a zero-credit restore was
+# still served to the session, so it belongs in the served cohort even though
+# it contributes no checkpoint_restore credit.
 _RETRIEVAL_SERVED_SQL = _counted_sql(
     "savings_events",
     "SELECT DISTINCT session_uuid, session_id FROM {table} "

@@ -175,6 +175,167 @@ def test_fractional_cent_split_rounding_preserves_the_exact_sum():
     assert _split_sum(split) == split["saved_usd"]
 
 
+def test_display_measured_keys_match_dashboard_total_exactly():
+    display = {
+        "total_usd": 10.01,
+        "components_usd": {
+            "logged": 10.0,
+            "class_premium": 0.0,
+            "routing_measured": 0.0,
+            "routing_estimated": 0.0,
+            "reread": 0.0,
+        },
+        "estimates_usd": {"nudge_followed": 0.01},
+    }
+    action = {
+        "total_usd": 10.0125,
+        "estimated_usd": 0.0045,
+        "logged_usd": 10.004,
+        "class_premium_usd": 0.0,
+        "reread_usd": 0.004,
+        "estimates_usd": {"nudge_followed": 0.0045},
+        "display": display,
+    }
+
+    split = pilot_report._window_split({
+        "action_savings": action,
+        "model_routing": {"realized_cost_usd": 0.0, "evidence": "estimated"},
+    })
+
+    assert split["measured_usd"] == 10.0
+    assert split["estimated_usd"] == 0.01
+    assert round(split["measured_usd"] + split["estimated_usd"], 2) == display["total_usd"]
+    assert split["saved_usd"] == display["total_usd"]
+
+
+def test_clamped_action_never_reports_negative_saved_and_keeps_measured():
+    action = {
+        "total_usd": 0.0,
+        "net_total_usd": -4.0,
+        "total_clamped": True,
+        "estimated_usd": -5.0,
+        "logged_usd": 1.0,
+        "class_premium_usd": 0.0,
+        "reread_usd": 0.0,
+        "estimates_usd": {"expand_overhead": -5.0},
+        "display": {
+            "total_usd": 0.0,
+            "components_usd": {
+                "logged": 1.0,
+                "class_premium": 0.0,
+                "routing_measured": 0.0,
+                "routing_estimated": 0.0,
+                "reread": 0.0,
+            },
+            "estimates_usd": {"expand_overhead": -5.0},
+        },
+    }
+
+    split = pilot_report._window_split({
+        "action_savings": action,
+        "model_routing": {"realized_cost_usd": 0.0, "evidence": "estimated"},
+    })
+
+    assert split["saved_usd"] == 0.0
+    assert split["measured_usd"] == 1.0
+    assert split["estimated_usd"] == -5.0
+    assert split["routing_usd"] == 0.0
+
+
+def test_since_install_clamped_reads_measured_components_without_back_solving():
+    split = pilot_report._since_install({
+        "since_install": {
+            "all_in": {
+                "total_usd": 0.0,
+                "estimated_usd": -5.0,
+                "routing_usd": 0.0,
+                "components_usd": {
+                    "logged": 1.0,
+                    "class_premium": 0.0,
+                    "routing_measured": 0.0,
+                    "routing_estimated": 0.0,
+                    "reread": 0.0,
+                },
+            },
+        },
+    })
+
+    assert split["saved_usd"] == 0.0
+    assert split["measured_usd"] == 1.0
+    assert split["estimated_usd"] == -5.0
+    assert split["routing_usd"] == 0.0
+
+
+@pytest.mark.parametrize("evidence", ["pending", "unavailable"])
+def test_window_routing_pending_or_unavailable_is_not_credited(evidence):
+    split = pilot_report._window_split({
+        "action_savings": _action(10.0),
+        "model_routing": {
+            "realized_cost_usd": 8.0,
+            "realized_basis": "standardized_reference_card",
+            "evidence": evidence,
+        },
+    })
+
+    assert split["saved_usd"] == 10.0
+    assert split["routing_usd"] == 0.0
+
+
+def test_since_install_pending_routing_flag_is_not_credited():
+    split = pilot_report._since_install({
+        "model_routing": {"realized_cost_usd": 12.0, "evidence": "estimated"},
+        "since_install": {
+            "excluded_usd": {"routing": 12.0},
+            "all_in": {
+                "total_usd": 110.0,
+                "estimated_usd": 25.0,
+                "routing_usd": 12.0,
+                "routing_pending": True,
+                "components_usd": {
+                    "logged": 73.0,
+                    "class_premium": 0.0,
+                    "routing_measured": 0.0,
+                    "routing_estimated": 12.0,
+                    "reread": 0.0,
+                },
+            },
+        },
+    })
+
+    assert split["saved_usd"] == 98.0
+    assert split["measured_usd"] == 73.0
+    assert split["estimated_usd"] == 25.0
+    assert split["routing_usd"] == 0.0
+
+
+@pytest.mark.parametrize("evidence", ["pending", "unavailable"])
+def test_since_install_pending_or_unavailable_routing_evidence_is_not_credited(evidence):
+    split = pilot_report._since_install({
+        "model_routing": {"realized_cost_usd": 12.0, "evidence": evidence},
+        "since_install": {
+            "excluded_usd": {"routing": 12.0},
+            "all_in": {
+                "total_usd": 98.0,
+                "estimated_usd": 25.0,
+                "routing_usd": 12.0,
+                "routing_pending": False,
+                "components_usd": {
+                    "logged": 73.0,
+                    "class_premium": 0.0,
+                    "routing_measured": 0.0,
+                    "routing_estimated": 0.0,
+                    "reread": 0.0,
+                },
+            },
+        },
+    })
+
+    assert split["saved_usd"] == 98.0
+    assert split["measured_usd"] == 73.0
+    assert split["estimated_usd"] == 25.0
+    assert split["routing_usd"] == 0.0
+
+
 def test_since_install_uses_all_in_routing_field_when_exclusion_row_is_missing():
     split = pilot_report._since_install({
         "since_install": {
@@ -182,10 +343,16 @@ def test_since_install_uses_all_in_routing_field_when_exclusion_row_is_missing()
                 "total_usd": 98.0,
                 "estimated_usd": 25.0,
                 "routing_usd": 12.0,
-                "components_usd": {"routing_estimated": 0.0},
+                "components_usd": {
+                    "logged": 73.0,
+                    "class_premium": 0.0,
+                    "routing_measured": 0.0,
+                    "routing_estimated": 0.0,
+                    "reread": 0.0,
+                },
             },
         },
-    }, False)
+    })
 
     assert split["saved_usd"] == 110.0
     assert split["routing_usd"] == 12.0
@@ -248,6 +415,25 @@ def test_capacity_alt_stays_empty_when_before_after_capacity_is_available(load_m
     report = pilot_report.collect(measure)
 
     assert report["capacity_pct"] == 54
+    assert report["capacity_alt"] is None
+
+
+def test_antigravity_estimated_billing_has_no_capacity_alt(load_measure, monkeypatch):
+    measure = load_measure("antigravity")
+    assert measure.detect_runtime() == "antigravity"
+    _install_marker(measure)
+    week = _dashboard_payload(7, action_total=10.0, routing=0.0)
+    month = _dashboard_payload(
+        30, action_total=35.0, routing=0.0,
+        since=_since_install(measured=35.0, estimated=0.0, routing=0.0,
+                             routing_included=False),
+        transformation_state=None, actual=0.0, counterfactual=0.0)
+    month["before_after"]["reason"] = "estimated_billing"
+    _wire_dashboard(measure, monkeypatch, week=week, month=month)
+
+    report = pilot_report.collect(measure)
+
+    assert report["capacity_pct"] is None
     assert report["capacity_alt"] is None
 
 

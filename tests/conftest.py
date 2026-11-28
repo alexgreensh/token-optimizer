@@ -256,10 +256,16 @@ def _file_weights(items):
     """Seconds per file from tests/shard_weights.json when known, else a
     per-test estimate, so a new file still lands somewhere sensible."""
     known = {}
-    try:
-        known = json.loads((Path(__file__).parent / "shard_weights.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
+    here = Path(__file__).parent
+    # Windows runs some files several times slower (and skips others), so it has
+    # its own measured times; one blended table left its slices 2.9-5.5 min apart.
+    names = ["shard_weights_windows.json", "shard_weights.json"] if os.name == "nt" else ["shard_weights.json"]
+    for name in names:
+        try:
+            known = json.loads((here / name).read_text(encoding="utf-8"))
+            break
+        except (OSError, ValueError):
+            continue
     counts = {}
     for item in items:
         f = item.nodeid.split("::", 1)[0]

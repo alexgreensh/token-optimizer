@@ -60,3 +60,4 @@ tr-probe-out/
 
 # per-file test times written by CI (TO_SHARD_TIMES)
 shard-times.json
+.scratch-weights/

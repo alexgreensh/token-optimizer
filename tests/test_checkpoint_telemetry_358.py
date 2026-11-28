@@ -34,7 +34,7 @@ def _clear_detect_runtime_cache() -> None:
 @pytest.fixture(autouse=True)
 def hermetic_runtime(monkeypatch):
     """Default cases pin Claude-shaped paths regardless of the caller's shell."""
-    monkeypatch.delenv("TOKEN_OPTIMIZER_RUNTIME", raising=False)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
     _clear_detect_runtime_cache()
     yield
     _clear_detect_runtime_cache()

@@ -120,8 +120,8 @@ def test_weight_pool_counts_delegated_usage_once_from_combined_activity(measure)
     """The subagent window is not additive: parent rows already carry delegated work.
 
     daily_usage_json is the combined parent+delegated map; parent_daily_usage_json is
-    parent-only. This fixture makes them differ and proves the pool uses the combined
-    map while is_sidechain rows remain excluded.
+    parent-only. This fixture makes them differ and proves the parent row uses the
+    combined map (the default legacy query still leaves separate sidechain rows out).
     """
     mod, tmp = measure
     _seed_model_months(tmp, "claude-opus-4-8", "claude-opus-5-5")
@@ -143,12 +143,87 @@ def test_weight_pool_counts_delegated_usage_once_from_combined_activity(measure)
     assert priced["model_classes"]["haiku"]["fresh_input"] == pytest.approx(50_000)
 
 
-def test_subagent_delta_is_not_added_twice_and_payload_says_why(measure):
+def test_after_opus_counts_current_opus_generation_ids(measure):
+    """claude-opus-5-5 is Opus even though the raw mix key is generation-specific."""
+    res = _result(measure)
+    assert res["after_mix_label"].endswith("claude-opus-5-5")
+    assert res["after_opus"] == pytest.approx(1.0)
+
+
+def test_legacy_pretool_anchor_borrows_ledger_model_classes(measure):
+    """A pinned anchor without model_classes must not bypass reference pricing."""
+    mod, tmp = measure
+    _seed_model_months(tmp, "claude-opus-4-8", "claude-opus-5-5")
+    snap = Path(tmp)
+    baseline = json.loads((snap / "baseline_state.json").read_text())
+    conn = sqlite3.connect(snap / "trends.db")
+    day = conn.execute(
+        "SELECT MIN(date) FROM session_log WHERE date < ?",
+        (datetime.now().strftime("%Y-%m-%d"),)).fetchone()[0]
+    conn.close()
+    baseline["window"] = {"start": day, "end": day, "sessions_used": 120,
+                          "sessions_total": 120, "elapsed": True}
+    (snap / "baseline_state.json").write_text(json.dumps(baseline))
+
+    conn = sqlite3.connect(snap / "trends.db")
+    mod.ensure_activity_view(conn)
+    fresh = mod._price_parent_window(conn, "AND date BETWEEN ? AND ?", (day, day), None)
+    conn.close()
+    legacy_metrics = {key: value for key, value in fresh.items() if key != "model_classes"}
+    (snap / "workload_anchor_pretool.json").write_text(json.dumps({
+        "status": "pinned", "activity_basis": 1, "window": [day, day],
+        "rates": mod._WEIGHT_POOL_FLAT_RATES, "metrics": legacy_metrics,
+        "label": f"your pre-install baseline ({day} to {day})"}))
+
+    res = mod._estimate_before_after_savings(days=30)
+    pool = res["session_weight_pool"]
+    assert pool["price_basis"] == "current_model_reference"
+    assert pool["before_price_coverage"] == pytest.approx(1.0)
+
+
+def test_weight_pool_includes_parser_netted_sidechain_rows_once(measure):
+    """Standalone delegated rows count when claim netting makes them disjoint."""
+    mod, tmp = measure
+    _seed_model_months(tmp, "claude-opus-4-8", "claude-opus-5-5")
+    conn = sqlite3.connect(Path(tmp) / "trends.db")
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(session_log)")}
+    if "usage_parser_version" not in cols:
+        conn.execute("ALTER TABLE session_log ADD COLUMN usage_parser_version INTEGER")
+    day = datetime.now().strftime("%Y-%m-%d")
+    model = "claude-haiku-4-5-20251001"
+    conn.execute(
+        "INSERT INTO session_log (jsonl_path, date, input_tokens, output_tokens, "
+        "cache_hit_rate, cache_create_5m_tokens, cache_create_1h_tokens, "
+        "model_usage_json, all_model_usage_json, is_sidechain, duration_minutes, "
+        "api_calls, message_count, usage_parser_version) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
+        (f"/s/{tmp}/sidechain.jsonl", day, 100_000, 1_000, 0.97, 2_000, 0,
+         json.dumps({model: 100_000}), json.dumps({model: 100_000}), 8.0, 10, 30,
+         mod._USAGE_PARSER_VERSION))
+    stamp_activity(conn)
+    conn.commit()
+    conn.close()
+
+    res = mod._estimate_before_after_savings(days=30)
+    pool = res["session_weight_pool"]
+    assert pool["sidechain_sessions"] == 1
+    assert pool["sessions"] == 121
+    assert pool["now_units"] > 2400  # 120 parent rows x 20 calls + 10 delegated calls
+
+
+def test_subagent_delta_is_not_added_twice_and_payload_says_why(measure, monkeypatch):
+    mod, _tmp = measure
+    monkeypatch.setattr(mod, "_subagent_pool_savings", lambda **kw: {
+        "actual_usd": 100.0, "counterfactual_usd": 250.0, "transformation_usd": 150.0,
+        "premium_delegation_usd": 0.0, "sessions": 4, "by_model": {}})
     res = _result(measure)
     accounting = res.get("subagent_accounting")
     assert accounting is not None
     assert accounting["included_in_session_weight_pool"] is True
+    assert accounting["counted_when_to_caused"] is True
+    assert accounting["separate_delta_added"] is False
+    assert accounting["diagnostic_transformation_usd"] == pytest.approx(150.0)
     assert "double" in accounting["reason"].lower()
+    # Zero is the additive contribution, not a claim that the diagnostic delta is zero.
     assert res["subagent_transformation_usd"] == 0.0
 
 
@@ -190,6 +265,15 @@ def test_like_for_like_reference_card_covers_runtime_models(tmp_path, runtime, m
             assert res["reason"] == "estimated_billing"
         else:
             assert res["session_weight_pool"]["price_basis"] == "current_model_reference"
+
+
+def test_antigravity_transformation_reason_is_estimated_billing(tmp_path):
+    _seed_model_months(tmp_path, "gemini-3-pro", "gemini-3-pro")
+    with isolated_measure(env={
+            "TOKEN_OPTIMIZER_RUNTIME": "antigravity",
+            "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(tmp_path)}) as mod:
+        assert mod.detect_runtime() == "antigravity"
+        assert mod._estimate_before_after_savings(days=30)["reason"] == "estimated_billing"
 
 
 def test_cache_create_total_is_not_double_counted_with_ttl_split(measure):

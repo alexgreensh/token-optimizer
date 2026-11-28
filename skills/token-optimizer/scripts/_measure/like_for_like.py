@@ -274,7 +274,7 @@ def pool_price_disclosures(pool):
     }
 
 
-def method_disclosures(weight_pool):
+def method_disclosures(weight_pool, subagent_window=None):
     """Machine-readable reconciliation of the transformation's accounting choices."""
     if not weight_pool:
         return {}
@@ -288,10 +288,19 @@ def method_disclosures(weight_pool):
         # adding its delta here would double count the same billed requests.
         "subagent_accounting": {
             "included_in_session_weight_pool": True,
+            "counted_when_to_caused": True,
+            "counting_method": ("inside the work-normalized pool: nested delegated usage/calls are "
+                                "combined into parent rows, and standalone sidechain rows are "
+                                "included only when request-claim parser evidence makes them disjoint"),
             "separate_delta_added": False,
-            "reason": ("Subagent tokens are already included in the parent activity rows "
-                       "through the combined parent+delegated daily usage map. The separate "
-                       "subagent window is diagnostic only; adding its delta would double count."),
+            "diagnostic_actual_usd": round(float((subagent_window or {}).get("actual_usd") or 0.0), 2),
+            "diagnostic_counterfactual_usd": round(float((subagent_window or {}).get("counterfactual_usd") or 0.0), 2),
+            "diagnostic_transformation_usd": round(float((subagent_window or {}).get("transformation_usd") or 0.0), 2),
+            "reason": ("Nested subagent tokens/calls are already combined into parent rows; "
+                       "standalone sidechain rows are included only when request-claim parser "
+                       "evidence makes them disjoint. A TO-caused reduction is therefore counted "
+                       "in the pool itself. The raw subagent scan overlaps those rows, so its "
+                       "delta is drill-down evidence only; adding it would double count."),
         },
         "cost_per_message_comparison": {
             "same_price_basis": price_basis == "current_model_reference",

@@ -368,6 +368,11 @@ def _restore_runtime_env():
     saved = {k: os.environ.get(k) for k in _RUNTIME_ENV_KEYS + _SANITIZED_ENV_KEYS}
     for key in _SANITIZED_ENV_KEYS:
         os.environ.pop(key, None)
+    # Ambient agent shells may export another runtime (Codex, Antigravity, ...).
+    # Unless a test explicitly overrides it, the product under test is the Claude
+    # path; otherwise the whole suite silently changes meaning with the caller's
+    # shell. detect_runtime is cached, so clear it after every environment change.
+    os.environ["TOKEN_OPTIMIZER_RUNTIME"] = "claude"
     _clear_runtime_cache()
     yield
     for key, value in saved.items():

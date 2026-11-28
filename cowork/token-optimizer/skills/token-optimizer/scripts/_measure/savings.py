@@ -3966,15 +3966,17 @@ def _subagent_pool_savings(baseline_opus_share, days=None, tier=None, fresh=None
                            baseline_mix_available=None):
     """Subagent (sidechain) routing pool — the big missing lever.
 
-    Subagents run in sidechain transcripts (isSidechain:true), are NOT stored as
-    standalone session_log rows (the collector only walks top-level project JSONL),
-    and were therefore entirely excluded from the transformation. They are real spend
-    that Token Optimizer routes: a user's CLAUDE.md may route subagents to Haiku/Sonnet;
+    Subagents run in sidechain transcripts (isSidechain:true). Modern collection
+    merges nested delegated requests into the parent's combined usage map and can
+    also store standalone sidechain rows net of request claims. Consequently this
+    raw transcript scan overlaps the session-weight pool. When that pool exists the
+    scan is diagnostic only; when the older ledger shape leaves no work-normalized
+    pool, it remains the legacy additive subagent pool. They are real spend that
+    Token Optimizer may route: a user's CLAUDE.md may route subagents to Haiku/Sonnet;
     pre-TO they would have run on Opus. This pool prices that delta.
 
-    Method (separate from, and summed with, the main pool; these are different
-    transcripts, and the main pool prices only its frozen anchor, so the two
-    pools never price the same dollars):
+    Method (separate from, and summed with, the legacy main pool only when the
+    session-weight pool is unavailable):
       1. Locate sidechain JSONL for the current `days` window. We scan project dirs
          for both top-level transcripts AND the `{uuid}/subagents/*.jsonl` files,
          filtered by mtime, then keep only files _parse_session_jsonl flags
@@ -4275,9 +4277,15 @@ def _baseline_progress():
         return None
 
 
-def _price_parent_window(conn, where, params, tier):
-    """Sum USD over EVERY parent session matching `where`, at each session's own mix
+def _price_parent_window(conn, where, params, tier, include_sidechains=False):
+    """Sum USD over every session matching `where`, at each session's own mix
     AND at one constant rate card, plus the work-unit counts (api_calls, messages).
+
+    Sidechain rows are excluded by default for legacy callers. When
+    include_sidechains is true, only rows stamped by the request-claiming usage
+    parser are admitted: their stored usage is net of requests already claimed by
+    a parent (and vice versa), so parent+sidechain rows partition billed work
+    instead of double counting it.
 
     Deliberately does NOT apply _SESSION_QUALITY_FILTER. That filter
     (`input_tokens >= 1000 AND duration_minutes >= 1.0`) exists to keep a per-session
@@ -4293,22 +4301,31 @@ def _price_parent_window(conn, where, params, tier):
     """
     _measure_facade = _compat.facade()
     _measure_facade.ensure_activity_view(conn)
+    population = "AND COALESCE(is_sidechain, 0) = 0 "
+    if include_sidechains:
+        population = ("AND (COALESCE(is_sidechain, 0) = 0 "
+                      "OR COALESCE(usage_parser_version, 0) >= ?) ")
+        params = (_measure_facade._USAGE_PARSER_VERSION,) + tuple(params)
     rows = conn.execute(
         "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
         "cache_create_1h_tokens, cache_hit_rate, model_usage_json, all_model_usage_json, "
         "COALESCE(api_calls, 0), COALESCE(message_count, 0), model_usage_breakdown_json "
         "FROM session_activity WHERE input_tokens IS NOT NULL "
-        "AND COALESCE(is_sidechain, 0) = 0 " + where, params
+        + population + where, params
     ).fetchall()
     api_calls_unknown = conn.execute(
         "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-        "AND COALESCE(is_sidechain,0)=0 AND COALESCE(api_calls_known,0)=0 " + where, params
+        "AND COALESCE(api_calls_known,0)=0 " + population + where, params
     ).fetchone()[0]
     result = _measure_facade._price_parent_rows(rows, tier, api_calls_unknown=api_calls_unknown)
     if result:
         result["sessions"] = conn.execute(
             "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-            "AND COALESCE(is_sidechain,0)=0 " + where, params).fetchone()[0]
+            + population + where, params).fetchone()[0]
+        if include_sidechains:
+            result["sidechain_sessions"] = conn.execute(
+                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
+                "AND COALESCE(is_sidechain, 0) != 0 " + population + where, params).fetchone()[0]
     return result
 
 
@@ -4527,6 +4544,17 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                 ).fetchall() if r and r[0]
             ]
             pinned = _measure_facade._pinned_workload_anchor()
+            if pinned and not (pinned["metrics"].get("model_classes") or {}):
+                # Anchors pinned before per-model evidence existed otherwise bypass
+                # current-family pricing forever. When the ledger still retains the
+                # anchor window, lend the detailed classes in memory (no write here);
+                # transcript rebuild remains the fallback for aged-out windows.
+                window = _measure_facade._pretool_window()
+                if window:
+                    fresh_anchor = _measure_facade._price_parent_window(
+                        conn, "AND date BETWEEN ? AND ?", (window[0], window[1]), tier,
+                        include_sidechains=True)
+                    own_price_card.lend_classes(pinned["metrics"], fresh_anchor)
             pinned = pinned or install_baseline.workload_anchor(_measure_facade, conn, tier)
             if not pinned and (len(months) < 2 or install_baseline.has_install_anchor(_measure_facade)):
                 return None
@@ -4552,11 +4580,13 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                 if not anchor_month:
                     return None
                 before = _measure_facade._price_parent_window(
-                    conn, "AND date LIKE ?", (anchor_month + "%",), tier)
+                    conn, "AND date LIKE ?", (anchor_month + "%",), tier,
+                    include_sidechains=True)
                 before, anchor_month = _measure_facade._stable_workload_anchor(before, anchor_month)
             now = (_measure_facade._price_parent_activity_window(conn, *activity_window, tier)
                    if activity_window else
-                   _measure_facade._price_parent_window(conn, "AND date >= ?", (cutoff,), tier))
+                   _measure_facade._price_parent_window(conn, "AND date >= ?", (cutoff,), tier,
+                                                       include_sidechains=True))
         finally:
             conn.close()
         if not before or not now:
@@ -4670,6 +4700,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
             "after_tokens_per_session": (n_tok / n_n) if n_n else 0.0,
             "before_sessions": b_n,
             "sessions": n_n,
+            "sidechain_sessions": int(now.get("sidechain_sessions") or 0),
             "actual_usd": n_flat,
             "counterfactual_usd": counterfactual,
             "transformation_usd": transformation,
@@ -4792,6 +4823,7 @@ def _weight_pool_payload(pool):
         "after_tokens_per_session": int(pool["after_tokens_per_session"]),
         "before_sessions": pool["before_sessions"],
         "sessions": pool["sessions"],
+        "sidechain_sessions": int(pool.get("sidechain_sessions") or 0),
         "actual_usd": round(pool["actual_usd"], 2),
         "counterfactual_usd": round(pool["counterfactual_usd"], 2),
         "transformation_usd": round(pool["transformation_usd"], 2),
@@ -5048,7 +5080,8 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             if tracks_actual_mix:
                 baseline_opus_share = float(after_shares.get("opus", 0.0))
                 before_shares = dict(after_shares)
-        after_opus = float(after_shares.get("opus", 0.0))
+        after_opus = sum(float(share or 0.0) for model, share in after_shares.items()
+                         if _measure_facade._normalize_model_name(model) == "opus")
         tier = _measure_facade._load_pricing_tier()  # resolve once; reused across the waterfall levers
 
         # Whether a genuinely DISTINCT pre-TO mix exists for the per-bundle pools'
@@ -5259,6 +5292,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         sub_actual = sub_window_actual
         sub_cf = sub_window_cf
         sub_delta = sub_cf - sub_actual
+        sub_window_delta = sub_delta
         premium_delegation_cost = float(
             sub_pool.get("premium_delegation_usd", 0.0) or 0.0)
         # --- SESSION-WEIGHT pool: the volume lever, over the WHOLE parent population ---
@@ -5271,12 +5305,14 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # count the same removed tokens twice (once inside the per-call delta, once
         # as repriced events). The main frozen-anchor and short-session pools price
         # the same parent ledger this pool covers completely (no quality gate), so
-        # they are superseded rather than summed. Delegated (sidechain) work is NOT
-        # in this pool -- sidechain transcripts are separate session_log rows, not
-        # rolled into parents on this ledger -- and the sidechain pool's
-        # frozen-mix counterfactual is a different methodology, so it is excluded
-        # from this headline (disclosed in the caveat; premium-delegation cost still
-        # renders its own line). The directly-metered compression floor still renders
+        # they are superseded rather than summed. Delegated work is in this pool
+        # exactly once through two mechanisms: nested delegated requests are merged
+        # into the parent's combined usage/calls, while standalone sidechain rows
+        # are admitted only when the request-claiming parser version proves their
+        # stored usage is net of parent claims. The raw transcript scan behind the
+        # separate sidechain window overlaps both mechanisms, so it remains
+        # drill-down evidence only; adding its delta would double count. The
+        # directly-metered compression floor still renders
         # in its own card from _get_savings_summary, unaffected by this supersession.
         if weight_pool:
             main_transformation = float(weight_pool["transformation_usd"])
@@ -5382,7 +5418,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                     # was built from; surface them so the card explains itself.
                     "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                             if weight_pool else None)}
-        not_headlined.update(like_for_like.method_disclosures(weight_pool))
+        not_headlined.update(like_for_like.method_disclosures(
+            weight_pool, {"actual_usd": sub_window_actual,
+                          "counterfactual_usd": sub_window_cf,
+                          "transformation_usd": sub_window_delta}))
         if net < 0.01:
             return {**not_headlined,
                     "net_shortfall_usd": round(net, 2),
@@ -5626,7 +5665,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             # exists to avoid.
             "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                     if weight_pool else None),
-            **like_for_like.method_disclosures(weight_pool),
+            **like_for_like.method_disclosures(
+                weight_pool, {"actual_usd": sub_window_actual,
+                              "counterfactual_usd": sub_window_cf,
+                              "transformation_usd": sub_window_delta}),
             "capacity_neutral_monthly_usd": None,
             "baseline_opus_share": round(baseline_opus_share, 4),
             "before_opus": round(baseline_opus_share, 4),

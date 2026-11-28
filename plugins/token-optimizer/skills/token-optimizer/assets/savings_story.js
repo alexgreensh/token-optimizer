@@ -471,11 +471,13 @@ function savingsTransformationHtml(data) {
   var wp = ba.session_weight_pool || {}, fr = wp.flat_rates || null;
   var fixed = fr && has(fr.input) && has(fr.output) && has(fr.cache_read) && has(fr.cache_write);
   var own = fixed && wp.price_basis === 'own_prices';
+  var reference = wp.price_basis === 'current_model_reference';
   var rate = function(v) { return '$' + Number(num(v).toFixed(2)); };
-  var method = '<ul><li>' + (prov.versus_label ? esc(prov.versus_label) : 'Without Token Optimizer') + (own ? ', at your current prices' : fixed ? ', at the fixed price card' : '') + ': ' + savingsCents(ba.counterfactual_monthly_usd) + ' a month</li>' +
-    '<li>' + (own ? 'This period, at your current prices' : fixed ? 'This period, at the same fixed price card' : 'What you actually spent') + ': ' + savingsCents(ba.actual_monthly_usd) + ' a month</li>' +
+  var method = '<ul><li>' + (prov.versus_label ? esc(prov.versus_label) : 'Without Token Optimizer') + (reference ? ', at the same current model-family price card' : own ? ', at your current prices' : fixed ? ', at the fixed price card' : '') + ': ' + savingsCents(ba.counterfactual_monthly_usd) + ' a month</li>' +
+    '<li>' + (reference ? 'This period, at the same current model-family price card' : own ? 'This period, at your current prices' : fixed ? 'This period, at the same fixed price card' : 'What you actually spent') + ': ' + savingsCents(ba.actual_monthly_usd) + ' a month</li>' +
     '<li>Difference: ' + savingsCents(ba.monthly_savings_usd) + ' a month</li></ul>' +
-    (own ? '<p>Both sides are priced at your own current prices (per million tokens: ' + rate(fr.input) + ' input, ' + rate(fr.output) + ' output, ' + rate(fr.cache_read) + ' cache read, ' + rate(fr.cache_write) + ' cache write, averaged over the models you ran this period), so a price change between the two periods cannot count as a saving.</p>'
+    (reference ? '<p>Both sides are priced at today\'s reference card for the model family that ran each token, so a newer generation inside the same family cannot count as a saving or a loss. Routing between families still counts because it changes what the same work costs.</p>'
+    : own ? '<p>Both sides are priced at your own current prices (per million tokens: ' + rate(fr.input) + ' input, ' + rate(fr.output) + ' output, ' + rate(fr.cache_read) + ' cache read, ' + rate(fr.cache_write) + ' cache write, averaged over the models you ran this period), so a price change between the two periods cannot count as a saving.</p>'
     : fixed ? '<p>Both sides are priced at one fixed card (per million tokens: $' + num(fr.input) + ' input, $' + num(fr.output) + ' output, $' + num(fr.cache_read) + ' cache read, $' + num(fr.cache_write) + ' cache write), so a price change between the two periods cannot count as a saving. These are dollars at that card, not your bill.' +
       (num(wp.engine_priced_actual_usd) > 0 ? ' At the prices of the models you actually used, this period comes to ' + savingsCents(wp.engine_priced_actual_usd) + ' at API rates.' : '') + '</p>' : '') +
     (prov.note ? '<p>' + esc(prov.note) + '</p>' : '') +
@@ -671,7 +673,7 @@ function savingsCostTrendHtml(raw) {
   var points = trend.map(function(p, i) { return (i * 500 / (trend.length - 1)).toFixed(1) + ',' + (90 - Number(p.index) / maxIndex * 80).toFixed(1); }).join(' ');
   var ticks = trend.map(function(p, i) { if (i !== trend.length - 1 && i % Math.ceil(trend.length / 6)) return ''; var d = new Date(p.month + '-01T00:00:00'), x = 20 + i * 460 / (trend.length - 1); return '<text x="' + x.toFixed(1) + '" y="115" text-anchor="middle" fill="currentColor" font-size="11">' + esc(d.toLocaleDateString('en-US', {month:'short'})) + '</text>'; }).join('');
   return '<div class="card wide st-card"><h2 class="st-h">Cost per message down ' + down + '% since ' + esc(since) + '</h2>' +
-    '<p class="st-lead">Indexed to the first month, at constant Opus prices for every model. This trend is not attributed to Token Optimizer.</p>' +
+    '<p class="st-lead">Indexed to the first month, at the same current model-family reference prices as the transformation card. This trend is per message and is not attributed to Token Optimizer.</p>' +
     '<p>Start ' + Math.round(start) + ' &middot; Latest ' + Math.round(latest) + '</p>' +
     '<svg viewBox="0 0 500 120" role="img" aria-label="Monthly cost per message index" style="width:100%;height:140px">' +
     '<polyline fill="none" stroke="currentColor" stroke-width="3" points="' + points + '"></polyline>' + ticks + '</svg></div>';

@@ -123,9 +123,12 @@ def test_priced_rows_carry_class_sums_that_reproduce_the_fixed_card_total(measur
     assert sum(classes.values()) == pytest.approx(priced["tokens"])
     assert sum(classes[k] * FIXED[k] for k in FIXED) / 1e6 == pytest.approx(priced["flat_usd"])
     assert classes["cache_write"] == 40_000 and classes["cache_read"] == pytest.approx(900_000)
+    model_classes = priced["model_classes"]["sonnet"]
+    assert model_classes["cache_create_5m"] == pytest.approx(30_000)
+    assert model_classes["cache_create_1h"] == pytest.approx(10_000)
 
 
-def test_work_normalized_pool_uses_the_users_own_prices(measure):
+def test_work_normalized_pool_uses_the_current_model_reference_card(measure):
     mod, tmp = measure
     today = _history(tmp, first_days_ago=100, per_day=4)
     cutoff = (today.replace(hour=0, minute=0, second=0, microsecond=0)).strftime("%Y-%m-%d")
@@ -133,14 +136,12 @@ def test_work_normalized_pool_uses_the_users_own_prices(measure):
     cutoff = (today - timedelta(days=30)).strftime("%Y-%m-%d")
     pool = mod._session_weight_pool_savings(cutoff, days=30)
     assert pool is not None, "fixture should give a calendar-month anchor"
-    card = pool["price_card"]
-    assert card and card["basis"] == "own_prices"
     payload = mod._weight_pool_payload(pool)
-    assert payload["price_basis"] == "own_prices" and payload["flat_rates"] == card["rates"]
-    # The fixture runs 75% Opus 4.7 and 25% Sonnet 4.6 by tokens: the card must sit
-    # strictly between the two, and the "now" arm is the pool's reported actual.
-    assert 3.0 < card["rates"]["input"] < 5.0
-    assert pool["actual_usd"] == pytest.approx(card["now_usd"])
+    assert payload["price_basis"] == "current_model_reference"
+    assert payload["price_coverage"] == 1.0
+    assert payload["reference_models"]["opus"] == "claude-opus-5-5"
+    assert payload["reference_models"]["sonnet"] == "claude-sonnet-5-5"
+    assert pool["actual_usd"] > 0
     assert pool["counterfactual_usd"] - pool["actual_usd"] == pytest.approx(pool["transformation_usd"])
 
 
@@ -149,6 +150,8 @@ def test_pool_falls_back_to_the_fixed_card_and_says_so(measure, monkeypatch):
     from datetime import timedelta
     today = _history(tmp, first_days_ago=100, per_day=4)
     monkeypatch.setattr(mod, "_routing_usage_by_model", lambda days=30, since=None: {})
+    from _measure import like_for_like
+    monkeypatch.setattr(like_for_like, "usable_value", lambda *a, **k: None)
     pool = mod._session_weight_pool_savings((today - timedelta(days=30)).strftime("%Y-%m-%d"), days=30)
     assert pool["price_card"] is None
     payload = mod._weight_pool_payload(pool)
@@ -273,6 +276,15 @@ def test_fold_names_the_users_own_prices():
     assert "This period, at your current prices: $480.00 a month" in fold
     assert "$2 input, $10 output, $0.2 cache read, $2.75 cache write, averaged over the models you ran" in fold
     assert "fixed" not in fold and "not your bill" not in fold
+
+
+def test_fold_names_the_current_model_reference_card():
+    data = _own_card()
+    data["savings"]["before_after"]["session_weight_pool"]["price_basis"] = "current_model_reference"
+    fold = _render("savingsTransformationHtml(data)", data).split("How this is calculated")[1]
+    assert "same current model-family price card" in fold
+    assert "newer generation inside the same family cannot count" in fold
+    assert "fixed price card" not in fold
 
 
 def test_fold_still_names_the_fixed_card_when_that_is_what_was_used():

@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, install_baseline, baseline_provenance, own_price_card, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control
+from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -4504,7 +4504,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
     per-session cost counts capacity gained as money saved, which is exactly the
     inflation this pool exists to avoid. `transformation_usd` answers "what would this
     period's dispatched work have cost at the anchor month's cost per unit of work",
-    both arms at the CONSTANT flat rate card so vendor/mix price drift stays out (the
+    both arms at the same CURRENT reference card per model family so generation/vendor price drift stays out (the
     engine-priced variant, which includes that drift, is disclosed as
     `engine_priced_transformation_usd` / `price_mix_drift_usd`, never headline-claimed).
 
@@ -4564,11 +4564,11 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         b_n, b_usd, b_tok = before["sessions"], before["usd"], before["tokens"]
         n_n, n_usd, n_tok = now["sessions"], now["usd"], now["tokens"]
         b_flat, n_flat = before["flat_usd"], now["flat_usd"]
-        # One card for both periods: the user's own current prices when both arms
-        # carry class sums, else the fixed card (an older pinned baseline).
+        # Detailed per-model evidence prices both eras at today's reference card for
+        # the family that did the work; older anchors degrade to the prior fallback.
         own = own_price_card.apply(_measure_facade, before, now, days or 30)
-        if own:
-            b_flat, n_flat = own["before_usd"], own["now_usd"]
+        b_flat, n_flat, price_basis, price_detail = like_for_like.price_arms(
+            _measure_facade, before, now, own)
         if (b_n < _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
                 or n_n < _measure_facade._AFTER_MIN_SESSIONS or b_usd <= 0 or b_flat <= 0):
             return None
@@ -4590,8 +4590,8 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         # of work actually dispatched to the model:
         #     transformation = (anchor_cost_per_unit - current_cost_per_unit)
         #                      x current_units
-        # Both arms are priced at the CONSTANT _WEIGHT_POOL_FLAT_RATES card, so model
-        # mix and vendor price drift cannot leak into the claim; the engine-priced
+        # Both arms are priced at one current reference card per model family, so
+        # generation/vendor price drift cannot leak into the claim; the engine-priced
         # variant (which includes that drift) is disclosed separately below.
         b_calls, n_calls = before["api_calls"], now["api_calls"]
         b_msgs, n_msgs = before["messages"], now["messages"]
@@ -4641,15 +4641,17 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         price_mix_drift = engine_transformation - transformation
         # Capacity: real value, expressed as COUNTS, never dollars. The extra sessions
         # and calls the lighter workflow made possible are upside, not savings.
+        price_basis_label = like_for_like.price_basis_label(price_basis)
         capacity_note = (
             "Work-normalized: your {units:,} {unit_label} this period priced at the "
-            "{month} anchor's cost per {unit_singular}, at constant token prices. "
+            "{month} anchor's cost per {unit_singular}, at " + price_basis_label + ". "
             "Sessions are not a stable unit of work (you ran {now_n:,} this period vs "
             "{then_n:,} in {month}, {growth:.1f}x, at about the same total spend) -- "
             "that extra capacity is real, but it is capacity gained, not dollars saved, "
-            "so it is not in the headline. Model price/mix drift worth about "
-            "${drift:,.0f} this period is also excluded: it would have happened without Token "
-            "Optimizer."
+            "so it is not in the headline. Generation and vendor price drift worth about "
+            "${drift:,.0f} this period is excluded: it would have happened without Token "
+            "Optimizer. Movement between model families stays in the comparison because "
+            "routing work is a real behavior change."
         ).format(units=n_units,
                  unit_label="API calls" if unit == "api_call" else "messages",
                  unit_singular="API call" if unit == "api_call" else "message",
@@ -4676,6 +4678,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
             "engine_priced_transformation_usd": engine_transformation,
             "engine_priced_actual_usd": n_usd,
             "price_mix_drift_usd": price_mix_drift, "price_card": own,
+            "price_basis": price_basis, "price_detail": price_detail,
             "capacity_assumption": capacity_note,
             # Sessions in each window whose dated per-day call evidence was never
             # recorded; api_calls above is a lower bound when either is nonzero.
@@ -4802,7 +4805,8 @@ def _weight_pool_payload(pool):
             float(pool.get("engine_priced_transformation_usd", 0.0)), 2),
         "engine_priced_actual_usd": round(
             float(pool.get("engine_priced_actual_usd", 0.0)), 2),
-        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2), "flat_rates": dict((pool.get("price_card") or {}).get("rates") or _measure_facade._WEIGHT_POOL_FLAT_RATES), "price_basis": "own_prices" if pool.get("price_card") else "fixed_card",
+        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2), "flat_rates": dict((pool.get("price_card") or {}).get("rates") or _measure_facade._WEIGHT_POOL_FLAT_RATES), "price_basis": pool.get("price_basis") or ("own_prices" if pool.get("price_card") else "fixed_card"),
+        **like_for_like.pool_price_disclosures(pool),
         "capacity_assumption": pool["capacity_assumption"],
     }
 
@@ -5378,6 +5382,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                     # was built from; surface them so the card explains itself.
                     "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                             if weight_pool else None)}
+        not_headlined.update(like_for_like.method_disclosures(weight_pool))
         if net < 0.01:
             return {**not_headlined,
                     "net_shortfall_usd": round(net, 2),
@@ -5621,6 +5626,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             # exists to avoid.
             "session_weight_pool": (_measure_facade._weight_pool_payload(weight_pool)
                                     if weight_pool else None),
+            **like_for_like.method_disclosures(weight_pool),
             "capacity_neutral_monthly_usd": None,
             "baseline_opus_share": round(baseline_opus_share, 4),
             "before_opus": round(baseline_opus_share, 4),
@@ -6463,12 +6469,13 @@ def savings_report(days=None, as_json=None):
                     print(f"      {line}")
         # Premium delegation disclosure is supplementary context. Under the legacy
         # path its signed effect is in the sidechain pool's net above; under the
-        # session-weight pool delegated work is excluded from the headline entirely.
+        # session-weight pool delegated work is already inside the combined
+        # parent+delegated activity rows, so nothing is added a second time.
         prem = float(ba.get("premium_delegation_cost_usd", 0.0) or 0.0)
         if prem > 0:
             print(f"    Costlier delegation: ${prem:,.0f} this period of premium-model "
                   f"subagent spend. "
-                  + ("Not in the headline above (delegated work is measured separately)."
+                  + ("Not added again above (delegated work is already in the work-normalized arms)."
                      if wp else "Included in the sidechain net above."))
     elif ba.get("reason") == "net_negative":
         # Distinguishable empty state: the math RAN and landed at/below baseline.

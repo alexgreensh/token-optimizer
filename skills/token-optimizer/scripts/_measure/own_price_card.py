@@ -1,17 +1,19 @@
-"""Price the work-normalized transformation at the user's own current prices.
+"""Like-for-like price evidence for the work-normalized transformation.
 
 The transformation compares cost per unit of work in a baseline window with
-the same figure now, both priced on ONE card so a vendor price change or a
-model switch cannot count as a saving. That card used to be a fixed Opus 4.x
-card for every user, which put a Sonnet, Haiku or other-provider user's result
-in dollars two to five times their own. Here the card is the user's own: for
-each token class, what they actually paid per million tokens this period,
-averaged over the models they ran.
+the same figure now, both priced on one CURRENT reference card per model
+family. Generation movement inside a family (Opus 4.x -> Opus 5.x) is vendor
+or model drift and cannot count as a Token Optimizer saving or loss; movement
+between families still counts because routing work is real behavior change.
+This module preserves the detailed per-model class evidence needed to reprice
+a frozen baseline as current reference cards change.
 
 A baseline pinned before per-class token sums were kept cannot be re-priced
-until those sums are rebuilt from its transcripts; until then the fixed card
-stays in use and is named as such on the page.
+until those sums are rebuilt from its transcripts; until then the older fixed
+card stays in use and is named as such on the page.
 """
+
+from . import like_for_like
 
 CLASSES = ("input", "output", "cache_read", "cache_write")
 _ZERO = {"sessions": 0, "usd": 0.0, "tokens": 0.0, "flat_usd": 0.0, "api_calls": 0, "messages": 0}
@@ -60,6 +62,7 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
     return {"sessions": len(rows), "usd": usd, "tokens": tokens,
             "flat_usd": flat_usd, "api_calls": api_calls, "messages": messages,
             "classes": classes,
+            "model_classes": like_for_like.rows_to_model_classes(facade, rows),
             # Sessions whose dated per-day call evidence was never recorded.
             # api_calls is then a lower bound, not a measured total.
             "api_calls_unknown": int(api_calls_unknown or 0)}
@@ -81,14 +84,22 @@ def lend_classes(frozen, fresh):
     """Give a frozen month its class split from the same month re-read from the
     ledger, when the two still agree. True when `frozen` was changed."""
     try:
-        if classes_of(frozen) or not fresh:
+        has_classes = bool(classes_of(frozen))
+        has_models = bool((frozen or {}).get("model_classes"))
+        if (has_classes and has_models) or not fresh:
             return False
         split = classes_of(fresh)
         old, new = float(frozen["flat_usd"]), float(fresh["flat_usd"])
         if not split or not (old > 0 and new > 0) or abs(new - old) > _REBUILD_TOLERANCE * old:
             return False
-        frozen["classes"] = {k: split[k] * old / new for k in CLASSES}
-        return True
+        changed = False
+        if split and not has_classes:
+            frozen["classes"] = {k: split[k] * old / new for k in CLASSES}
+            changed = True
+        if fresh.get("model_classes") and not has_models:
+            frozen["model_classes"] = like_for_like.scale_model_classes(fresh["model_classes"], old / new)
+            changed = True
+        return changed
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -160,7 +171,7 @@ def apply(facade, before, now, days):
 
 
 def _blank():
-    return dict(_ZERO, classes=dict.fromkeys(CLASSES, 0.0))
+    return dict(_ZERO, classes=dict.fromkeys(CLASSES, 0.0), model_classes={})
 
 
 def _walk(facade, progress, start, end, budget_seconds, tier):
@@ -169,6 +180,7 @@ def _walk(facade, progress, start, end, budget_seconds, tier):
     seen = set(progress.get("seen") or [])
     metrics = progress["metrics"]
     metrics.setdefault("classes", dict.fromkeys(CLASSES, 0.0))
+    metrics.setdefault("model_classes", {})
     deadline = facade.time.monotonic() + budget_seconds
     cursor = int(progress.get("cursor") or 0)
     while cursor < len(files) and facade.time.monotonic() < deadline:
@@ -185,6 +197,7 @@ def _walk(facade, progress, start, end, budget_seconds, tier):
                 metrics[key] += priced[key]
             for key in CLASSES:
                 metrics["classes"][key] += priced["classes"][key]
+            like_for_like.merge_model_classes(metrics["model_classes"], priced.get("model_classes"))
     progress["cursor"], progress["seen"] = cursor, sorted(seen)
     return cursor >= len(files)
 
@@ -206,6 +219,11 @@ def _fill_classes(facade, state, budget_seconds, tier):
         state["classes_status"] = "unavailable"
         return
     fill = state.get("class_fill")
+    if (isinstance(fill, dict) and isinstance(fill.get("metrics"), dict)
+            and "model_classes" not in fill["metrics"]):
+        # A fill started before per-model evidence existed cannot be resumed:
+        # its already-seen transcripts would be missing from the new arm.
+        fill = None
     if not isinstance(fill, dict) or not isinstance(fill.get("metrics"), dict):
         fill = {"cursor": 0, "seen": [], "metrics": _blank()}
     if not _walk(facade, fill, window[0], window[1], budget_seconds, tier):
@@ -216,6 +234,7 @@ def _fill_classes(facade, state, budget_seconds, tier):
     if old > 0 and new > 0 and abs(new - old) <= _REBUILD_TOLERANCE * old:
         scale = old / new
         state["metrics"]["classes"] = {k: fill["metrics"]["classes"][k] * scale for k in CLASSES}
+        state["metrics"]["model_classes"] = like_for_like.scale_model_classes(fill["metrics"].get("model_classes"), scale)
         state["classes_filled_at"] = facade.datetime.now().isoformat()
     else:
         state["classes_status"] = "unavailable"
@@ -242,12 +261,17 @@ def anchor_step(facade, budget_seconds=None, tier=None):
         window = facade._pretool_window()
         if window and state.get("window") != list(window):
             state = {}
+        if (state.get("status") == "building" and isinstance(state.get("metrics"), dict)
+                and "model_classes" not in state["metrics"]):
+            # Same migration rule for an anchor build interrupted by the upgrade.
+            state = {}
         if state.get("status") == "unavailable":
             return "unavailable"
         if tier is None:
             tier = facade._load_pricing_tier()
         if state.get("status") == "pinned":
-            if classes_of(state.get("metrics") or {}) or state.get("classes_status") == "unavailable":
+            metrics = state.get("metrics") or {}
+            if (classes_of(metrics) and metrics.get("model_classes")) or state.get("classes_status") == "unavailable":
                 return "pinned"
             _fill_classes(facade, state, budget_seconds, tier)
             facade._write_baseline_state(path, state)

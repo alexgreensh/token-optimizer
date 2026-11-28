@@ -677,10 +677,10 @@ def test_no_routing_card_without_a_routing_number(user):
     assert 'st-card--route' not in out and 'Model routing <span' not in out and 'Send routine work' not in out
 
 
-def test_cost_trend_names_its_constant_opus_prices():
+def test_cost_trend_names_its_like_for_like_price_basis():
     s = full()
     s['cost_per_message_trend'] = [{'month': '2026-03', 'index': 100}, {'month': '2026-04', 'index': 70}]
-    assert 'at constant Opus prices for every model' in story({'savings': s})
+    assert 'same current model-family reference prices' in story({'savings': s})
 
 
 def _setup_payload():

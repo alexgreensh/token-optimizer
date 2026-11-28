@@ -243,13 +243,16 @@ def _routing_basis(*payloads):
     return None
 
 
-def _capacity_alt(data):
+def _capacity_alt(data, days=30):
     """Serge's same-budget capacity multiplier from the window's all-in saving."""
     before_after = (data or {}).get("before_after") or {}
     actual = _num(before_after.get("actual_monthly_usd"))
     saved = _window_split(data).get("saved_usd")
-    if actual <= 0 or saved is None or saved <= 0:
+    if actual <= 0 or saved is None or saved <= 0 or not days:
         return None
+    # actual is a monthly figure; a younger install's window saving must be
+    # put on the same 30-day footing or the share comes out too small.
+    saved = saved * 30.0 / days
     denominator = actual + saved
     if denominator <= 0:
         return None
@@ -257,7 +260,7 @@ def _capacity_alt(data):
     if not 0 < share < 1:
         return None
     return {"capacity_pct": int(round((1 / (1 - share) - 1) * 100)),
-            "basis": "same work, 1/(1-s) the budget"}
+            "basis": "same budget, 1/(1-s) the work", "window_days": days}
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +359,7 @@ def collect(facade=None):
     report["capacity_pct"] = pct
     report["capacity_basis"] = basis
     if pct is None:
-        report["capacity_alt"] = _capacity_alt(data)
+        report["capacity_alt"] = _capacity_alt(data, capacity_days)
 
     try:
         routing = _routing(f)
@@ -409,8 +412,9 @@ def render(report):
         if alt_pct is None:
             lines.append("Capacity since install: not measured yet")
         else:
-            lines.append("Capacity since install: %+d%% more work for the same budget (%s)"
-                         % (alt_pct, alt.get("basis") or "same work, 1/(1-s) the budget"))
+            lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
+                         % (alt.get("window_days") or 30, alt_pct,
+                            alt.get("basis") or "same budget, 1/(1-s) the work"))
 
     saved = _money(report.get("saved_since_install_usd"))
     lines.append("Saved since install: %s (all-in, API-price equivalent)"

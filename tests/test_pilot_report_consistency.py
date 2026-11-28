@@ -394,11 +394,13 @@ def test_capacity_alt_uses_serge_share_and_rounds_35_percent_to_54(load_measure,
     assert report["capacity_pct"] is None
     assert report["capacity_alt"] == {
         "capacity_pct": 54,
-        "basis": "same work, 1/(1-s) the budget",
+        "basis": "same budget, 1/(1-s) the work",
+        "window_days": 30,
     }
     text = "\n".join(pilot_report.render(report))
     assert "+54%" in text
-    assert "same work, 1/(1-s) the budget" in text
+    assert "same budget, 1/(1-s) the work" in text
+    assert "Capacity, last 30 days: +54%" in text
 
 
 def test_capacity_alt_stays_empty_when_before_after_capacity_is_available(load_measure, monkeypatch):
@@ -457,3 +459,10 @@ def test_report_contract_holds_on_foreign_runtimes(load_measure, monkeypatch, ru
     assert report["saved_since_install_usd"] == 110.0
     assert report["split"]["routing_usd"] == 12.0
     assert _split_sum(report["split"]) == report["saved_since_install_usd"]
+
+
+def test_capacity_alt_puts_a_young_install_on_a_monthly_footing(monkeypatch):
+    # 10 days of a 35% saving against a monthly bill is still +54%, not +15%.
+    monkeypatch.setattr(pilot_report, "_window_split", lambda _d: {"saved_usd": 35.0 / 3})
+    alt = pilot_report._capacity_alt({"before_after": {"actual_monthly_usd": 65.0}}, 10)
+    assert alt == {"capacity_pct": 54, "basis": "same budget, 1/(1-s) the work", "window_days": 10}

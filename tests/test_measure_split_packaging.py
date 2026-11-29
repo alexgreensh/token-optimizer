@@ -282,3 +282,25 @@ def test_original_manifest_shell_launcher_recovers_root_and_runs_guidance(tmp_pa
             assert list(cache.rglob('read_cache.*.pyc')), 'the Cowork entry never loaded its real target'
         outputs.append(proc.stdout)
     assert len(outputs) == 2 and outputs[0] == outputs[1]
+
+
+def test_hermes_doctor_fails_when_delta_serve_missing(tmp_path, monkeypatch, capsys):
+    import hermes_doctor
+    hermes_home = tmp_path / "hermes-home"
+    plugin_dir = hermes_home / "plugins" / "token-optimizer"
+    plugin_dir.mkdir(parents=True)
+    monkeypatch.setattr(hermes_doctor, "_plugin_install_dir", lambda _: plugin_dir)
+
+    fake_engine_dir = tmp_path / "engine"
+    fake_engine_dir.mkdir()
+    (plugin_dir / "measure-path").write_text(str(fake_engine_dir / "measure.py"))
+    for name in hermes_doctor.REQUIRED_ENGINE_SCRIPTS + hermes_doctor._MEASURE_PACKAGE_FILES:
+        if name != "delta_serve.py":
+            target = fake_engine_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# test fixture\n")
+
+    monkeypatch.setattr(hermes_doctor, "_load_json", lambda p: ({}, None))
+    checks = dict((c["name"], c) for c in hermes_doctor._engine_checks())
+    assert checks["Engine scripts"]["status"] == "FAIL"
+    assert "delta_serve.py" in checks["Engine scripts"]["detail"]

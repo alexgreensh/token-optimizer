@@ -95,3 +95,24 @@ def test_reexpansion_can_exceed_archive_credit(m):
     assert net[1] == -200 and net[2] == -2
     assert net[0]['tool_archive']['tokens_saved'] == -200
     conn.close()
+
+
+def test_delta_reread_debit_nets_delta_credit(m):
+    # O=2000 and D=150 give +(O-D)=+1850 at the delta. The forced full read
+    # reverses exactly that prior credit: 1850 - 1850 = 0. It must not charge
+    # O again; only the diff cost remains outside this measured net.
+    saved = _saved(m, savings=[("delta_read", 1850), ("delta_read_reread", 1850)])
+    assert saved == 0
+    net = m._net_realized_savings(
+        [("delta_read", 1, 1850, 1.0), ("delta_read_reread", 1, 1850, 1.0)], {})
+    assert net[1] == 0
+    assert net[0]["delta_read"]["tokens_saved"] == 0
+    assert "delta_read_reread" not in net[0]
+
+
+def test_delta_reread_compression_mirror_nets_once(m):
+    # Compression mirror has the same cycle: delta credit 2000-150=1850, then
+    # a debit row 0-1850=-1850. Summed feature net is 1850-1850=0, counted once.
+    saved = _saved(m, compression=[("delta_read", 2000, 150, "measured"),
+                                   ("delta_read_reread", 0, 1850, "measured")])
+    assert saved == 0

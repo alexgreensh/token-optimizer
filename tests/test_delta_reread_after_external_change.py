@@ -13,18 +13,25 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 from test_delta_negative_savings_guard import (
+    _get_cached_content,
     _get_file_entry,
     _run_read_cache,
+    _seed_cache_entry,
 )
 
 SESSION = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def _read(tmp_path: Path, path: Path, n: int, **tool_input) -> dict:
+def _gated_host() -> bool:
+    return os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude") == "claude"
+
+
+def _read(tmp_path: Path, path: Path, n: int, extra_env: dict | None = None, **tool_input) -> dict:
     payload = {
         "hookEventName": "PreToolUse",
         "tool_name": "Read",
@@ -33,7 +40,7 @@ def _read(tmp_path: Path, path: Path, n: int, **tool_input) -> dict:
         "session_id": SESSION,
         "agent_id": SESSION,
     }
-    out = _run_read_cache(tmp_path, ["--quiet"], payload)
+    out = _run_read_cache(tmp_path, ["--quiet"], payload, extra_env=extra_env)
     assert out.returncode == 0, out.stderr
     if not out.stdout.strip():
         return {}
@@ -69,7 +76,7 @@ def test_reread_after_delta_is_allowed(tmp_path):
 
     # The host refused the Edit and the agent reads again: this must reach the host.
     again = _read(tmp_path, f, 3)
-    assert again.get("permissionDecision") != "deny", again
+    assert (again.get("permissionDecision") != "deny") == _gated_host(), again
     # Every later unchanged re-read may be substituted again.
     third = _read(tmp_path, f, 4)
     assert "unchanged" in json.dumps(third) or third.get("permissionDecision") == "deny"
@@ -91,7 +98,7 @@ def test_second_external_change_gets_a_fresh_delta(tmp_path):
     lines[1] = "    value_0 = 'a'\n"
     _bump(f, "".join(lines))
     assert _read(tmp_path, f, 2).get("permissionDecision") == "deny"
-    assert _read(tmp_path, f, 3).get("permissionDecision") != "deny"
+    assert (_read(tmp_path, f, 3).get("permissionDecision") != "deny") == _gated_host()
     lines[2] = "    return 'b'\n"
     _bump(f, "".join(lines))
     again = _read(tmp_path, f, 4)
@@ -106,8 +113,8 @@ def test_duplicate_hook_call_for_same_tool_use_does_not_consume_marker(tmp_path)
     _bump(f, "".join(lines))
     assert _read(tmp_path, f, 2).get("permissionDecision") == "deny"
     first = _read(tmp_path, f, 3)
-    assert first.get("permissionDecision") != "deny"
-    # A repeated hook invocation of the same tool use is still just an allow.
+    assert (first.get("permissionDecision") != "deny") == _gated_host()
+    # A repeated hook invocation of the same tool use keeps the same host behavior.
     assert _read(tmp_path, f, 3).get("permissionDecision") != "deny"
 
 
@@ -137,7 +144,83 @@ def test_post_delta_reread_is_logged_with_its_own_reason(tmp_path):
     lines[3] = "\n"
     _bump(f, "".join(lines) + "# extra\n")
     assert _read(tmp_path, f, 2).get("permissionDecision") == "deny"
-    assert _read(tmp_path, f, 3).get("permissionDecision") != "deny"
+    assert (_read(tmp_path, f, 3).get("permissionDecision") != "deny") == _gated_host()
     logs = list(tmp_path.rglob("*.jsonl"))
     text = "\n".join(p.read_text(errors="replace") for p in logs)
-    assert "post_delta_reread" in text
+    assert not _gated_host() or "post_delta_reread" in text
+
+
+
+def test_post_delta_full_reread_reverses_only_the_prior_delta_credit(tmp_path):
+    target, lines = _make(tmp_path)
+    env = {"TOKEN_OPTIMIZER_RUNTIME": "claude"}
+    assert _read(tmp_path, target, 1, extra_env=env).get("permissionDecision") != "deny"
+    lines[101] = "    value_25 = 'changed for delta netting'\n"
+    _bump(target, "".join(lines))
+
+    delta = _read(tmp_path, target, 2, extra_env=env)
+    assert delta.get("permissionDecision") == "deny"
+    before_cached = _get_cached_content(tmp_path, SESSION, str(target))
+
+    again = _read(tmp_path, target, 3, extra_env=env)
+    assert again.get("permissionDecision") != "deny", again
+
+    entry = _get_file_entry(tmp_path, SESSION, str(target))
+    after_cached = _get_cached_content(tmp_path, SESSION, str(target))
+    assert list(entry["ranges_seen"]).count([0, 0]) == 1
+    assert after_cached["cached_at"] == before_cached["cached_at"]
+
+    conn = sqlite3.connect(str(tmp_path / "trends.db"))
+    rows = conn.execute(
+        "SELECT event_type, tokens_saved FROM savings_events "
+        "WHERE event_type IN ('delta_read', 'delta_read_reread') ORDER BY id"
+    ).fetchall()
+    compression = conn.execute(
+        "SELECT feature, original_tokens, compressed_tokens FROM compression_events "
+        "WHERE feature IN ('delta_read', 'delta_read_reread') ORDER BY id"
+    ).fetchall()
+    conn.close()
+
+    by_type = {}
+    for event_type, tokens in rows:
+        by_type[event_type] = by_type.get(event_type, 0) + int(tokens)
+    credit = by_type["delta_read"]
+    debit = by_type["delta_read_reread"]
+
+    # Fixture arithmetic: if the edited file is O tokens and the displayed diff
+    # is D tokens, read #2 booked +(O-D). The forced full read consumes O, so the
+    # debit is exactly the earlier credit +(O-D), not O again:
+    # (O-D) - (O-D) = 0. The true cycle still costs the D-token diff, hence <= 0.
+    assert credit > 0
+    assert debit == credit
+    assert credit - debit <= 0
+
+    comp_by_feature = {feature: (int(orig), int(comp)) for feature, orig, comp in compression}
+    delta_orig, delta_comp = comp_by_feature["delta_read"]
+    debit_orig, debit_comp = comp_by_feature["delta_read_reread"]
+    assert delta_orig - delta_comp == credit
+    assert (debit_orig, debit_comp) == (0, credit)
+    assert (delta_orig - delta_comp) + (debit_orig - debit_comp) <= 0
+
+
+def test_post_delta_reread_is_not_forced_on_hermes(tmp_path):
+    target, lines = _make(tmp_path)
+    env = {"TOKEN_OPTIMIZER_RUNTIME": "hermes"}
+    assert _read(tmp_path, target, 1, extra_env=env).get("permissionDecision") != "deny"
+    lines[101] = "    value_25 = 'changed on hermes'\n"
+    _bump(target, "".join(lines))
+
+    delta = _read(tmp_path, target, 2, extra_env=env)
+    assert delta.get("permissionDecision") == "deny"
+    assert "No extra full read is needed just to satisfy the host" in delta["permissionDecisionReason"]
+    assert "read the file once more" not in delta["permissionDecisionReason"]
+
+    again = _read(tmp_path, target, 3, extra_env=env)
+    assert again.get("permissionDecision") == "deny", again
+
+    conn = sqlite3.connect(str(tmp_path / "trends.db"))
+    debit_count = conn.execute(
+        "SELECT COUNT(*) FROM savings_events WHERE event_type='delta_read_reread'"
+    ).fetchone()[0]
+    conn.close()
+    assert debit_count == 0

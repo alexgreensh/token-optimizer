@@ -16,6 +16,45 @@ from pathlib import Path
 LIMIT_UNITS_LABEL = "share of window, modeled at API-rate weights"
 
 
+def net_positive_debit(by_category, debit_key, credit_key):
+    debit = by_category.pop(debit_key, None)
+    if not debit:
+        return 0, 0.0, 0
+    d_tok = int(debit.get("tokens_saved", 0) or 0)
+    d_cost = float(debit.get("cost_saved_usd", 0.0) or 0.0)
+    d_events = int(debit.get("events", 0) or 0)
+    credit = by_category.setdefault(credit_key, {"events": 0, "tokens_saved": 0, "cost_saved_usd": 0.0})
+    credit["tokens_saved"] = int(credit.get("tokens_saved", 0) or 0) - d_tok
+    credit["cost_saved_usd"] = round(float(credit.get("cost_saved_usd", 0.0) or 0.0) - d_cost, 4)
+    return -2 * d_tok, -2 * d_cost, -d_events
+
+
+def net_delta_reread_compression(by_feature):
+    out = {feature: dict(data) for feature, data in (by_feature or {}).items()}
+    debit = out.pop("delta_read_reread", None)
+    if not debit:
+        return out
+    target = out.setdefault("delta_read", {
+        "events": 0, "original_tokens": 0, "compressed_tokens": 0,
+        "tokens_saved": 0, "cost_saved_usd": 0.0,
+    })
+    for key in ("original_tokens", "compressed_tokens", "tokens_saved",
+                "unpriced_credit_tokens", "unpriced_debit_tokens", "unpriced_tokens"):
+        target[key] = int(target.get(key, 0) or 0) + int(debit.get(key, 0) or 0)
+    target["cost_saved_usd"] = round(
+        float(target.get("cost_saved_usd", 0.0) or 0.0)
+        + float(debit.get("cost_saved_usd", 0.0) or 0.0), 6)
+    return out
+
+
+def net_delta_reread_tokens(rows):
+    out = dict(rows or {})
+    debit = int(out.pop("delta_read_reread", 0) or 0)
+    if debit:
+        out["delta_read"] = int(out.get("delta_read", 0) or 0) + debit
+    return out
+
+
 def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
     """Return the exact rate card dict for *model*, or None if unknown (R9/R10)."""
     if not model:

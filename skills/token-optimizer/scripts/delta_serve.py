@@ -17,11 +17,53 @@ from typing import Any, Callable
 
 
 DELTA_SERVED = "delta_served"
+DELTA_REREAD = "delta_read_reread"
+
+
+def host_requires_successful_read() -> bool:
+    """True where the host refuses Edit until a real Read succeeds."""
+    try:
+        from runtime_env import detect_runtime, is_cowork
+        return detect_runtime() == "claude" or is_cowork()
+    except Exception:
+        return True
 
 
 def delta_read_pending(entry: dict[str, Any], mtime_match: bool, size_match: bool) -> bool:
     """True when the last answer for this file was a delta deny and nothing changed since."""
     return bool(mtime_match and size_match and entry.get("last_replacement_type") == DELTA_SERVED)
+
+
+def post_delta_full_read_required(entry: dict[str, Any], mtime_match: bool, size_match: bool) -> bool:
+    """True when this host needs the post-delta pass-through for its Edit gate."""
+    return delta_read_pending(entry, mtime_match, size_match) and host_requires_successful_read()
+
+
+def emit_reread_debit(*, entry: dict[str, Any], file_path: str, session_id: str, log_savings_fn: Callable[..., Any]) -> int:
+    """Reverse the prior delta credit once the host pays the full read it was meant to avoid."""
+    debit = int(entry.get("delta_debit_tokens", 0) or 0)
+    if debit <= 0:
+        return 0
+    entry["delta_debit_tokens"] = 0
+    name = Path(file_path).name
+    detail = f"{name}: full reread after delta"
+    log_savings_fn(DELTA_REREAD, debit, session_id, detail)
+    try:
+        from compression_log import log_compression_event
+        log_compression_event(
+            feature=DELTA_REREAD,
+            session_id=session_id,
+            command_pattern=f"Read:{name}",
+            quality_preserved=True,
+            verified=True,
+            tier="measured",
+            detail="full reread after delta",
+            original_tokens=0,
+            compressed_tokens=debit,
+        )
+    except Exception:
+        pass
+    return debit
 
 
 def serve_delta(
@@ -51,9 +93,11 @@ def serve_delta(
     reset_fn: Callable[[dict[str, Any]], Any],
 ) -> None:
     """Refresh the entry, log, and emit the delta deny."""
+    net_saved = max(0, old_tokens - delta_tokens)
     entry["mtime_ns"] = current_stat.st_mtime_ns
     entry["size_bytes"] = current_stat.st_size
     entry["content_hash"] = new_hash
+    entry["delta_debit_tokens"] = net_saved
     entry["read_count"] = int(entry.get("read_count", 0) or 0) + 1
     entry["last_access"] = time.time()
     reset_fn(entry)
@@ -63,13 +107,15 @@ def serve_delta(
         cached = store.get_cached_content(file_path)
         if not cached or cached.get("content_hash") != new_hash:
             entry["content_hash"] = None
+            entry.pop("cached_content", None)
             store.delete_cached_content(file_path)
+        else:
+            entry["cached_content"] = safe_new_content
     else:
         entry["content_hash"] = None
+        entry.pop("cached_content", None)
         store.delete_cached_content(file_path)
     store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
-
-    net_saved = max(0, old_tokens - delta_tokens)
 
     log_decision_fn(
         "block",
@@ -95,18 +141,17 @@ def serve_delta(
                        f"{Path(file_path).name}:+{delta_stats['added']}/-{delta_stats['removed']}")
     # Log to compression_events for v5 telemetry
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from measure import _log_compression_event
-        _log_compression_event(
+        from compression_log import log_compression_event
+        log_compression_event(
             feature="delta_read",
-            original_text=" " * (old_tokens * 4),  # proxy
-            compressed_text=delta_text,
             session_id=session_id,
             command_pattern=f"Read:{Path(file_path).name}",
             quality_preserved=True,
             verified=True,
             tier="measured",  # realized: reaches headline explicitly
             detail=f"+{delta_stats['added']}/-{delta_stats['removed']}",
+            original_tokens=old_tokens,
+            compressed_tokens=delta_tokens,
         )
     except Exception:
         pass
@@ -116,11 +161,14 @@ def serve_delta(
             f"(+{delta_stats['added']}/-{delta_stats['removed']}, saved~{net_saved:,})",
             file=sys.stderr,
         )
+    if host_requires_successful_read():
+        suffix = "If the host refuses Edit because no full Read succeeded, read the file once more."
+    else:
+        suffix = "No extra full read is needed just to satisfy the host."
     reason = (
         f"{Path(file_path).name} was edited; showing diff "
         f"(+{delta_stats['added']}/-{delta_stats['removed']} lines) "
-        f"instead of full re-read. Read the file again if you "
-        f"need it in full or the host asks for a fresh read."
+        f"instead of full re-read. {suffix}"
     )
 
     emit_fn("deny", reason, delta_text)

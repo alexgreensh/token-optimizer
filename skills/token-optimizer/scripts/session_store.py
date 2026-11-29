@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS file_reads (
     repeat_replacement_count INTEGER DEFAULT 0,
     last_structure_reason TEXT DEFAULT '',
     last_structure_confidence REAL DEFAULT 0.0,
-    last_tool_use_id TEXT DEFAULT ''
+    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -327,11 +327,10 @@ class SessionStore(ResetEpochMixin):
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
             return
-        if "last_tool_use_id" not in cols:
-            try:
-                conn.execute("ALTER TABLE file_reads ADD COLUMN last_tool_use_id TEXT DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass
+        for col, decl in (("last_tool_use_id", "TEXT DEFAULT ''"), ("delta_debit_tokens", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in cols:
+                try: conn.execute(f"ALTER TABLE file_reads ADD COLUMN {col} {decl}")
+                except sqlite3.OperationalError: pass
 
     def _ensure_command_outputs_columns(self, conn: sqlite3.Connection) -> None:
         """Add last_tool_use_id to command_outputs if absent, so cross-turn

@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control
+from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -398,7 +398,7 @@ def _counted_candidate_events(conn):
     ce_excl = ",".join("?" for _ in _measure_facade._COUNTED_CE_EXCLUDED_FEATURES)
     rows = conn.execute(
         "SELECT 'se:'||id, session_uuid, timestamp, "
-        "  CASE WHEN event_type='tool_archive_reexpand' THEN -tokens_saved "
+        "  CASE WHEN event_type IN ('tool_archive_reexpand','delta_read_reread') THEN -tokens_saved "
         "       ELSE tokens_saved END, cost_saved_usd, model "
         "FROM " + _measure_facade._counted_table(conn, "savings_events") + " "
         "WHERE event_type IN (" + se_types + ") AND timestamp >= ? "
@@ -1310,29 +1310,18 @@ def _net_realized_savings(rows, reprice_deltas):
         bash["tokens_saved"] = -int(bash.get("tokens_saved") or 0)
         bash["cost_saved_usd"] = -float(bash.get("cost_saved_usd") or 0)
 
-    # B6: net tool-archive re-expansions out of the tool_archive credit. A
-    # re-popped result didn't stay collapsed, so its eager credit is reversed
-    # even if the result is negative. tool_archive_reexpand is a DEBIT, never its own savings
-    # line, so it is removed from by_category and its spurious positive
-    # contribution backed out of the totals. The remaining tool_archive figure
-    # IS the measured progressive-disclosure win (collapsed and stayed so).
-    reexpand = by_category.pop("tool_archive_reexpand", None)
-    if reexpand:
-        r_tok = int(reexpand.get("tokens_saved", 0) or 0)
-        r_cost = float(reexpand.get("cost_saved_usd", 0.0) or 0.0)
-        r_events = int(reexpand.get("events", 0) or 0)
-        ta = by_category.setdefault("tool_archive", {"events": 0, "tokens_saved": 0, "cost_saved_usd": 0.0})
-        c_tok = int(ta["tokens_saved"]) if ta else 0
-        c_cost = float(ta["cost_saved_usd"]) if ta else 0.0
-        net_tok = c_tok - r_tok
-        net_cost = c_cost - r_cost
-        if ta:
-            ta["tokens_saved"] = net_tok
-            ta["cost_saved_usd"] = round(net_cost, 4)
-        # Back out the debit's own positive AND the reversed over-credit.
-        total_tokens += (net_tok - c_tok) - r_tok
-        total_cost += (net_cost - c_cost) - r_cost
-        total_events -= r_events  # re-expand rows are not savings events
+    # B6: net positive-magnitude debits out of their credit lines. A re-popped
+    # archive result or post-delta full re-read didn't stay avoided, so its eager
+    # credit is reversed even if the result is negative. Debit rows are never
+    # savings lines or savings events of their own.
+    for debit_key, credit_key in (
+        ("tool_archive_reexpand", "tool_archive"),
+        ("delta_read_reread", "delta_read"),
+    ):
+        adj_tok, adj_cost, adj_events = limit_units.net_positive_debit(by_category, debit_key, credit_key)
+        total_tokens += adj_tok
+        total_cost += adj_cost
+        total_events += adj_events
 
     return (by_category, total_tokens, total_cost, total_events, popped,
             repriced_to_session_mix)
@@ -2204,16 +2193,20 @@ def _runway_saved_tokens(conn, cutoff, include_estimated=None):
             sql, (cutoff,))
         if include_estimated or event_type not in _measure_facade._RUNWAY_ESTIMATED_EVENT_TYPES}
     reexpanded = by_event.pop("tool_archive_reexpand", 0)
+    delta_reread = by_event.pop("delta_read_reread", 0)
     if "bash_archive_reexpand" in by_event: by_event["bash_archive_reexpand"] *= -1
     if reexpanded:
         by_event["tool_archive"] = by_event.get("tool_archive", 0) - reexpanded
+    if delta_reread:
+        by_event["delta_read"] = by_event.get("delta_read", 0) - delta_reread
     saved = sum(by_event.values())
     table = _measure_facade._counted_table(conn, "compression_events")
     if "feature" not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
         # An install old enough to log no feature name cannot be split by owner.
         return saved + int(conn.execute(
             _measure_facade._RUNWAY_COMPRESSED_TOTAL_SQL[table], (cutoff,)).fetchone()[0] or 0)
-    for feature, tokens in conn.execute(_measure_facade._RUNWAY_COMPRESSED_SQL[table], (cutoff,)):
+    compressed = limit_units.net_delta_reread_tokens(conn.execute(_measure_facade._RUNWAY_COMPRESSED_SQL[table], (cutoff,)))
+    for feature, tokens in compressed.items():
         if feature in _measure_facade._V5_COMPRESSION_CATEGORIES and feature not in by_event:
             saved += int(tokens or 0)
     return saved
@@ -5843,6 +5836,7 @@ def _merge_v5_compression(by_category, by_feature, fallback_cost_per_mtok):
     """
     _measure_facade = _compat.facade()
     add_tok, add_cost, add_events = 0, 0.0, 0
+    by_feature = limit_units.net_delta_reread_compression(by_feature)
     for feature, fdata in by_feature.items():
         if feature not in _measure_facade._V5_COMPRESSION_CATEGORIES:
             continue  # only merge known v5 features; experimental keys stay out

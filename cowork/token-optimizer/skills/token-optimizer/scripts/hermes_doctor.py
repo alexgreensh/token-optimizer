@@ -80,6 +80,7 @@ REQUIRED_ENGINE_SCRIPTS = (
     "archive_verify.py",
     "context_intel.py",
     "read_cache.py",
+    "delta_serve.py",
     "compact_markers.py",
     "process_identity.py",
     "session_store.py",

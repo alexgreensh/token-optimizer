@@ -20,6 +20,7 @@ from helpers.measure_split import isolated_measure
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / 'skills/token-optimizer/scripts'
 LANE_MODULES = ('runtime', 'pricing', 'trends')
+TRENDS = 'skills/token-optimizer/scripts/_measure/trends.py'
 
 
 def _load(name, path):
@@ -198,17 +199,19 @@ def _quiet(*_):
 def test_rerun_is_a_no_op_because_tree_matches_the_replay_byte_for_byte(mover, frozen, base):
     inputs, outputs, root = mover.replay(base, frozen, _quiet)
     assert set(outputs) == set(mover.WRITTEN) and root.is_relative_to(mover.REPLAY_ROOT)
-    # The aggregate facade and current pricing intentionally differ from the
-    # historical replay; every other lane-owned file remains byte-identical.
+    # The aggregate facade, current pricing and trends (unmeasured quality is
+    # stored as NULL, #360) intentionally differ from the historical replay;
+    # every other lane-owned file remains byte-identical.
     pricing = 'skills/token-optimizer/scripts/_measure/pricing.py'
+    drifted = {pricing, TRENDS}
     for relative in mover.WRITTEN[1:]:
         matches = (REPO / relative).read_bytes() == outputs[relative]
-        assert matches is (relative != pricing), relative
+        assert matches is (relative not in drifted), relative
     with pytest.raises(mover.Refused) as refused:
         mover.run(dry_run=True, log=_quiet, frozen=frozen, base=base)
     listed = [line.split(' (replay: ')[0].strip() for line in str(refused.value).splitlines()
               if '(replay: ' in line]
-    assert listed == [mover.WRITTEN[0], pricing]
+    assert listed == [p for p in mover.WRITTEN if p == mover.WRITTEN[0] or p in drifted]
 
 
 def test_untouched_inputs_receive_exactly_the_replay(mover, frozen, base, tmp_path):
@@ -301,11 +304,11 @@ def test_completed_state_hole_refuses_without_writes(mover, frozen, base, tmp_pa
     with pytest.raises(mover.Refused, match='differs from the replayed move') as refused:
         mover.run(scripts, fragments, log=_quiet, frozen=frozen, base=base)
     assert relative in str(refused.value)
-    # Current routing intentionally changes pricing; the planted hole must
-    # still be reported alongside the known facade and pricing differences.
+    # Current routing intentionally changes pricing, and #360 changes trends;
+    # the planted hole must still be reported alongside those known differences.
     replay_root = mover.replay(base, frozen, _quiet)[2]
     pricing = 'skills/token-optimizer/scripts/_measure/pricing.py'
-    changed = {mover.WRITTEN[0], pricing, relative}
+    changed = {mover.WRITTEN[0], pricing, TRENDS, relative}
     expected = [f'  {path} (replay: {replay_root / path})'
                 for path in mover.WRITTEN if path in changed]
     assert [line for line in str(refused.value).splitlines() if '(replay: ' in line] == expected

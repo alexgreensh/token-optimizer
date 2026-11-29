@@ -1,8 +1,9 @@
 # Changelog
 
-## [5.13.86] - 2026-11-29
+## [5.13.86] - 2026-11-30
 
 - **Your limits card is back.** Savings are now measured per message, so heavy agent use no longer hides how much further your limits go.
+- **Capacity says what it counts.** The +N% now shows what it compares against and how much Token Optimizer itemizes on its own.
 
 ## [5.13.85] - 2026-11-29
 

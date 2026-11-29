@@ -6860,7 +6860,7 @@ _V5_COMPRESSION_LABELS = {
 # continuation value lives only in _estimate_behavioral_savings (estimated).
 _NON_SAVINGS_COMPRESSION_FEATURES = frozenset({
     "fresh_session_nudge", "cohort_demoted", "first_read_edit_followup",
-    "cache_drop_warning", "agent_result_skeleton", "unknown", "loop_detection", "cold_guard",
+    "cache_drop_warning", "agent_result_skeleton", "unknown", "loop_detection", "cold_guard", "delta_read_reread",
     "context_advisory_shadow", "context_size_advisory", "post_run_classify_shadow",
 })
 

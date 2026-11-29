@@ -65,6 +65,8 @@ _HOST_AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "COPILOT_", "CURSOR_", "AI_AGENT
 if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
     for _key in [k for k in os.environ if k.upper().startswith(_HOST_AGENT_ENV_PREFIXES)]:
         os.environ.pop(_key, None)
+    for _key in ("TOKEN_OPTIMIZER_RUNTIME", "TOKEN_OPTIMIZER_ANTIGRAVITY_HOME"):
+        os.environ.pop(_key, None)
 
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches
@@ -326,6 +328,7 @@ _RUNTIME_ENV_KEYS = (
     "COPILOT_HOME",
     "CODEX_HOME",
     "HERMES_HOME",
+    "TOKEN_OPTIMIZER_ANTIGRAVITY_HOME",
     # Data-dir override: a leaked temp dir silently redirects later tests'
     # settings and snapshot reads (test_parity_5138_behavioral leaked it).
     "TOKEN_OPTIMIZER_SNAPSHOT_DIR",
@@ -368,11 +371,10 @@ def _restore_runtime_env():
     saved = {k: os.environ.get(k) for k in _RUNTIME_ENV_KEYS + _SANITIZED_ENV_KEYS}
     for key in _SANITIZED_ENV_KEYS:
         os.environ.pop(key, None)
-    # Ambient agent shells may export another runtime (Codex, Antigravity, ...).
-    # Unless a test explicitly overrides it, the product under test is the Claude
-    # path; otherwise the whole suite silently changes meaning with the caller's
-    # shell. detect_runtime is cached, so clear it after every environment change.
-    os.environ["TOKEN_OPTIMIZER_RUNTIME"] = "claude"
+    # Host runtime variables are stripped once at conftest import, so leaving the
+    # override unset here exercises the same auto-detection production uses; its
+    # documented default is the Claude path. detect_runtime is cached, so clear it
+    # after every environment change.
     _clear_runtime_cache()
     yield
     for key, value in saved.items():

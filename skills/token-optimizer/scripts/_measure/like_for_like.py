@@ -1,12 +1,15 @@
 """Like-for-like transformation pricing.
 
 Both transformation arms are priced at the CURRENT reference card for the model
-family that did the work. Claude generation movement inside one family (Opus
-4.x -> Opus 5.x, Sonnet 4.6 -> Sonnet 5.x) therefore cannot appear as a Token
-Optimizer saving or loss. Movement between families/providers still changes the
-priced cost, because routing routine work to a cheaper family is a real behavior
+family that did the work. Generation movement inside one priced family (Opus
+4.x -> Opus 5.x, Sonnet 4.6 -> Sonnet 5.x, gpt-5-codex -> gpt-5.4,
+gemini-2.5-pro -> gemini-3-pro) therefore cannot appear as a Token Optimizer
+saving or loss. Movement between families/providers still changes the priced
+cost, because routing routine work to a cheaper family is a real behavior
 change. Unknown models stay unpriced (R10); they are never silently borrowed.
 """
+
+from . import model_families
 
 _CLASSES = ("fresh_input", "cache_read", "cache_create_5m", "cache_create_1h",
             "output", "unsplit")
@@ -37,7 +40,9 @@ def model_key(facade, model):
     # bucket as newer Sonnets.
     if key == "sonnet_legacy":
         key = "sonnet"
-    return key or model.strip().lower()
+    if key in ("opus", "sonnet", "haiku", "fable"):
+        return key
+    return model_families.foreign_group_key(facade, model) or key or model.strip().lower()
 
 
 def empty_classes():
@@ -248,6 +253,8 @@ def price_arms(facade, before, now, own=None, minimum_coverage=0.80):
     if like_before and like_now:
         return like_before["usd"], like_now["usd"], "current_model_reference", {
             "before": like_before, "now": like_now}
+    if callable(own):
+        own = own()
     if own:
         return own["before_usd"], own["now_usd"], "own_prices", None
     return before_usd, now_usd, "fixed_card", None

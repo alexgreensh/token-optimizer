@@ -7,6 +7,32 @@ import os
 _SETTLED_SLACK_SECONDS = 86400
 
 
+def _merge_model_usage(into, extra):
+    for model, tokens in (extra or {}).items():
+        try:
+            value = float(tokens or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            into[model] = into.get(model, 0) + value
+    return into
+
+
+def _merge_breakdown(into, extra):
+    for model, parts in (extra or {}).items():
+        if not isinstance(parts, dict):
+            continue
+        target = into.setdefault(model, {})
+        for key, value in parts.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                target[key] = target.get(key, 0) + value
+            elif key == "requests" and isinstance(value, list):
+                target[key] = list(target.get(key) or []) + list(value)
+            elif key not in target:
+                target[key] = value
+    return into
+
+
 def _settled_before(paths, start):
     """True when every file was last written well before ``start``.
 
@@ -62,6 +88,8 @@ def price(facade, conn, start, end, tier):
         inp, out = parsed['total_input_tokens'], parsed['total_output_tokens']
         cw1, cw5 = parsed['total_cache_create_1h'], parsed['total_cache_create_5m']
         child_cache_read = 0
+        combined_usage = _merge_model_usage({}, parsed.get('model_usage'))
+        combined_breakdown = _merge_breakdown({}, parsed.get('model_usage_breakdown'))
         for child in children:
             cp = facade._parse_session_jsonl(child, window_start=start, window_end=end)
             if cp:
@@ -71,16 +99,21 @@ def price(facade, conn, start, end, tier):
                 cw1 += cp['total_cache_create_1h']
                 cw5 += cp['total_cache_create_5m']
                 child_cache_read += cp['total_cache_read']
+                _merge_model_usage(combined_usage, cp.get('model_usage'))
+                _merge_breakdown(combined_breakdown, cp.get('model_usage_breakdown'))
         if not parsed['api_calls'] and inp + out == 0:
             continue
         if recorded_cost is None:
             cost_complete = False
         else:
             costs += max(0.0, float(recorded_cost))
-        usage = facade.json.dumps(parsed['model_usage'])
-        hit = parsed['cache_hit_rate'] if parsed['api_calls'] else child_cache_read / inp if inp else 0
-        rows.append((inp, out, cw5, cw1, hit, usage, usage,
-                     parsed['api_calls'], parsed['message_count']))
+        parent_usage = facade.json.dumps(parsed['model_usage'])
+        usage = facade.json.dumps(combined_usage)
+        cache_read = float(parsed.get('total_cache_read') or 0) + child_cache_read
+        hit = cache_read / inp if inp else 0
+        rows.append((inp, out, cw5, cw1, hit, parent_usage, usage,
+                     parsed['api_calls'], parsed['message_count'],
+                     facade.json.dumps(combined_breakdown)))
     total = len(rows) + missing
     cost_share = missing_cost / (costs + missing_cost) if cost_complete and costs + missing_cost > 0 else None
     # Beyond 5% missing, a partial workload is too incomplete to headline.

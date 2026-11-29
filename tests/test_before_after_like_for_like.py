@@ -238,33 +238,43 @@ def test_cost_per_message_comparison_discloses_same_prices_different_unit(measur
     assert "api call" in comparison["difference_reason"].lower()
 
 
-@pytest.mark.parametrize("runtime,model", [
-    ("codex", "gpt-5-codex"),
-    ("antigravity", "gemini-3-pro"),
+@pytest.mark.parametrize("runtime,before_model,after_model", [
+    ("codex", "gpt-5-codex", "gpt-5.4"),
+    ("antigravity", "gemini-2.5-pro", "gemini-3-pro"),
 ])
-def test_like_for_like_reference_card_covers_runtime_models(tmp_path, runtime, model):
-    """TOKEN_OPTIMIZER_RUNTIME=codex/antigravity both price their own exact cards."""
-    _seed_model_months(tmp_path, model, model)
+def test_non_claude_generation_upgrade_is_neutral(tmp_path, runtime, before_model, after_model):
+    """Foreign generation movement is neutral at identical volume, never net_negative."""
+    _seed_model_months(tmp_path, before_model, after_model)
     with isolated_measure(env={
             "TOKEN_OPTIMIZER_RUNTIME": runtime,
             "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(tmp_path)}) as mod:
         assert mod.detect_runtime() == runtime
         from _measure import like_for_like
-        key = like_for_like.model_key(mod, model)
-        valued = like_for_like.value_model_classes(mod, {key: {
+        before_key = like_for_like.model_key(mod, before_model)
+        after_key = like_for_like.model_key(mod, after_model)
+        assert before_key == after_key
+        valued = like_for_like.value_model_classes(mod, {before_key: {
             "fresh_input": 1_000_000.0, "cache_read": 0.0, "cache_create_5m": 0.0,
             "cache_create_1h": 0.0, "output": 0.0, "unsplit": 0.0,
         }})
         assert valued is not None
         assert valued["usd"] > 0
         assert valued["coverage"] == 1.0
+
+        cutoff = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+        pool = mod._session_weight_pool_savings(cutoff, days=30)
+        assert pool is not None
+        assert pool["price_basis"] == "current_model_reference"
+        assert abs(pool["transformation_usd"]) < 0.01
+
         res = mod._estimate_before_after_savings(days=30)
         if runtime == "antigravity":
             # Credit-metered runtime: the honest behavior is still no token-priced
             # transformation, now with an explicit billing reason.
             assert res["reason"] == "estimated_billing"
         else:
-            assert res["session_weight_pool"]["price_basis"] == "current_model_reference"
+            assert res["transformation_state"] == "flat"
+            assert res["reason"] != "net_negative"
 
 
 def test_antigravity_transformation_reason_is_estimated_billing(tmp_path):

@@ -84,9 +84,15 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     monkeypatch.setattr(measure,'_SESSION_WEIGHT_MIN_ANCHOR_SESSIONS',2)
     monkeypatch.setattr(measure,'_AFTER_MIN_SESSIONS',1)
     p=tmp_path/'weekly.jsonl'
-    p.write_text(json.dumps(_turn('one','2026-09-04T00:00:00Z')))
+    p.write_text(json.dumps(_turn('one','2026-09-04T00:00:00Z',input_tokens=3000)))
     monkeypatch.setattr(measure,'_find_subagent_jsonl_files',lambda p:[])
     c=measure._init_trends_db()
+    # Like-for-like: both arms on the current Opus card ($4 in / $20 out per MTok),
+    # so the Opus 4.x -> 4.6 generation move is neutral.
+    #   baseline per call = (10000*4 + 10*20) / 1e6 = $0.0402
+    #   this week (1 call) = (3000*4 + 10*20) / 1e6 = $0.0122
+    #   transformation     = 0.0402 - 0.0122        = $0.028 -> $0.03
+    #   shown saving is capped at actual spend       = $0.0122 -> $0.01
     for i in range(2):
         c.execute('INSERT INTO session_log (jsonl_path,date,input_tokens,output_tokens,api_calls,cache_hit_rate,model_usage_json) VALUES (?,?,?,?,?,?,?)',
             (str(tmp_path/f'anchor{i}'),'2026-06-01',10000,10,1,0,'{"opus":10010}'))
@@ -99,7 +105,8 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     start=datetime(2026,9,3,17,tzinfo=timezone.utc)
     end=datetime(2026,9,5,tzinfo=timezone.utc)
     value=measure._weekly_full_savings(resets_at=(start+timedelta(days=7)).timestamp(),now=end.timestamp())
-    assert value['uncapped_usd']==pytest.approx(0.05,abs=0.005)
+    assert value['uncapped_usd']==pytest.approx(0.03)  # 0.028 rounded to cents
+    assert value['saved_usd']==pytest.approx(0.01)
     assert value['api_calls']==1
     assert datetime.fromisoformat(value['start'])==start
 

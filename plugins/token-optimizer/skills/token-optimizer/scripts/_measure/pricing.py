@@ -1,6 +1,7 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
 from . import _compat
+from . import model_families
 
 
 def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_create=None, tier=None,
@@ -1506,11 +1507,15 @@ def _routing_target_model():
 def _routing_reference_model(family):
     """The model id whose card values a family in the standardized routing
     comparison, in both arms: the newest generation card of its tier (legacy
-    Sonnet is valued as Sonnet). Other labels (provider models) stand for
-    themselves."""
+    Sonnet is valued as Sonnet). Other labels (unpriced provider models) stand
+    for themselves."""
     _measure_facade = _compat.facade()
     if family == "sonnet_legacy":
         family = "sonnet"
+    foreign = model_families.newest_reference(
+        family, _measure_facade.OPENAI_MODEL_PRICING, _measure_facade.GEMINI_MODEL_PRICING)
+    if foreign:
+        return foreign
     return _measure_facade._newest_generation_model(family) or family
 
 

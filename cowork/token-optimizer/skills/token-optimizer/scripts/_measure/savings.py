@@ -4596,9 +4596,14 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         b_flat, n_flat = before["flat_usd"], now["flat_usd"]
         # Detailed per-model evidence prices both eras at today's reference card for
         # the family that did the work; older anchors degrade to the prior fallback.
-        own = own_price_card.apply(_measure_facade, before, now, days or 30)
+        own_box = {}
+        def lazy_own_price_card():
+            if "value" not in own_box:
+                own_box["value"] = own_price_card.apply(_measure_facade, before, now, days or 30)
+            return own_box["value"]
         b_flat, n_flat, price_basis, price_detail = like_for_like.price_arms(
-            _measure_facade, before, now, own)
+            _measure_facade, before, now, lazy_own_price_card)
+        own = own_box.get("value")
         if (b_n < _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
                 or n_n < _measure_facade._AFTER_MIN_SESSIONS or b_usd <= 0 or b_flat <= 0):
             return None
@@ -4768,7 +4773,6 @@ def _weekly_full_savings(resets_at=None, now=None):
             # whole-workload figure is not trustworthy enough to stand in for
             # the metered one; the caller falls back to measured savings.
             return None
-        # Same conservative display cap as the Savings tab.
         saving = max(0.0, min(pool["transformation_usd"], pool["actual_usd"]))
         value = {"saved_usd": round(saving, 2), "start": start.isoformat(),
                 "end": end.isoformat(), "method": "full workload",
@@ -4810,7 +4814,7 @@ def _weight_pool_payload(pool):
     cross = pool.get("crosscheck") or {}
     cross_agrees, cross_gap = _measure_facade._crosscheck_agrees(
         pool.get("transformation_usd"), cross.get("transformation_usd")) if cross else (True, None)
-    return {
+    payload = {
         "anchor_month": pool["anchor_month"],
         "work_unit": pool.get("work_unit"),
         "before_units": pool.get("before_units", 0),
@@ -4837,10 +4841,15 @@ def _weight_pool_payload(pool):
             float(pool.get("engine_priced_transformation_usd", 0.0)), 2),
         "engine_priced_actual_usd": round(
             float(pool.get("engine_priced_actual_usd", 0.0)), 2),
-        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2), "flat_rates": dict((pool.get("price_card") or {}).get("rates") or _measure_facade._WEIGHT_POOL_FLAT_RATES), "price_basis": pool.get("price_basis") or ("own_prices" if pool.get("price_card") else "fixed_card"),
+        "price_mix_drift_usd": round(float(pool.get("price_mix_drift_usd", 0.0)), 2),
+        "price_basis": pool.get("price_basis") or ("own_prices" if pool.get("price_card") else "fixed_card"),
         **like_for_like.pool_price_disclosures(pool),
         "capacity_assumption": pool["capacity_assumption"],
     }
+    if payload["price_basis"] != "current_model_reference":
+        payload["flat_rates"] = dict((pool.get("price_card") or {}).get("rates")
+                                     or _measure_facade._WEIGHT_POOL_FLAT_RATES)
+    return payload
 
 
 def _estimate_before_after_savings(days=None, estimated_pools=None, model_routing=None, since=None):
@@ -4979,7 +4988,12 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                          if frozen_opus > 0 else None)
         before_shares = dict((baseline.get("model_shares") or legacy_shares if anthropic else None)
                              or after_shares)
-        baseline_opus_share = float(before_shares.get("opus", 0.0))
+
+        def _family_share(shares, family):
+            return sum(float(share or 0.0) for model, share in (shares or {}).items()
+                       if _measure_facade._normalize_model_name(model) == family)
+
+        baseline_opus_share = _family_share(before_shares, "opus")
         # Baseline cache-hit pattern, defined over the FRESH+CACHE_READ POOL only (cache
         # write excluded). C1/C2: the counterfactual redistributes caching over the pool,
         # not over total_in (which includes CW); a total_in-based hit prices MORE volume on
@@ -5078,10 +5092,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             tracks_actual_mix = not (anthropic and frozen_opus and frozen_opus > 0) and (
                 not anthropic or not _measure_facade._opus_floor_consented())
             if tracks_actual_mix:
-                baseline_opus_share = float(after_shares.get("opus", 0.0))
                 before_shares = dict(after_shares)
-        after_opus = sum(float(share or 0.0) for model, share in after_shares.items()
-                         if _measure_facade._normalize_model_name(model) == "opus")
+        after_opus = _family_share(after_shares, "opus")
+        baseline_opus_share = (after_opus if before_shares == after_shares
+                               else _family_share(before_shares, "opus"))
         tier = _measure_facade._load_pricing_tier()  # resolve once; reused across the waterfall levers
 
         # Whether a genuinely DISTINCT pre-TO mix exists for the per-bundle pools'
@@ -5422,6 +5436,14 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             weight_pool, {"actual_usd": sub_window_actual,
                           "counterfactual_usd": sub_window_cf,
                           "transformation_usd": sub_window_delta}))
+        # Both work-unit methods inside a small band of spend means cost per
+        # unit of work did not measurably change: say "flat" rather than call a
+        # neutral generation upgrade a regression. This check must precede the
+        # net-negative gate, which otherwise claims every exactly neutral period.
+        if weight_pool and _measure_facade._crosscheck_flat(weight_pool, combined_cf):
+            return {**not_headlined,
+                    "transformation_state": "flat",
+                    "reason": "flat"}
         if net < 0.01:
             return {**not_headlined,
                     "net_shortfall_usd": round(net, 2),
@@ -5433,13 +5455,6 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # zero), neither figure is trustworthy enough to headline: the card
         # reports both instead of picking one. Same non-headlined shape as
         # net_negative; both disputed figures ride on session_weight_pool.
-        # Both work-unit methods inside a small band of spend means cost per
-        # unit of work did not measurably change: say "flat" rather than show
-        # two near-zero figures as a disagreement.
-        if weight_pool and _measure_facade._crosscheck_flat(weight_pool, combined_cf):
-            return {**not_headlined,
-                    "transformation_state": "flat",
-                    "reason": "flat"}
         if weight_pool and not _measure_facade._crosscheck_verdict(weight_pool):
             return {**not_headlined,
                     "transformation_state": "methods_disagree",

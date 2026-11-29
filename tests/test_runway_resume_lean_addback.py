@@ -36,6 +36,9 @@ def measure(tmp_path, monkeypatch):
         "TOKEN_OPTIMIZER_SNAPSHOT_DIR",
         str(tmp_path / "base" / "token-optimizer-a" / "data"),
     )
+    # Claude-transcript fixtures: pin the runtime so a TO_TEST_RUNTIME matrix run
+    # does not point the collector at Codex/Antigravity homes.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
     monkeypatch.syspath_prepend(str(SCRIPTS))
     sys.modules.pop("measure", None)
     spec = importlib.util.spec_from_file_location("measure", SCRIPTS / "measure.py")

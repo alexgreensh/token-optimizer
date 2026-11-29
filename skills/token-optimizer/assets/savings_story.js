@@ -294,6 +294,7 @@ function savingsStoryHtml(data, extras) {
           tipCard('st-tip-tokens', tok(totalTok) + ' tokens kept out of context', tipTokLines) +
           '<span class="st-mega__unit">tokens kept out of context in ' + days + ' days' + soFar(cp.remeasuring === true) + '</span></div>' : '') +
       '</div>' +
+      (s.capacity_gain ? '<div class="st-mega__row">' + savingsCapacityMega(s.capacity_gain) + '</div>' : '') +
       (soFar30 || soFarAll ? '<p class="st-lead st-progress">Updating your history after an upgrade' + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. These totals are in progress and will change when it finishes.</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
@@ -322,6 +323,15 @@ function savingsStoryHtml(data, extras) {
   out += savingsCostTrendHtml(s.cost_per_message_trend);
 
   return out ? '<section class="st" aria-label="What Token Optimizer saved">' + out + '</section>' : '';
+}
+
+// Capacity gain: how much more work the same budget now covers (pilot-report's lead number).
+function savingsCapacityMega(cg) {
+  var pct = cg && Math.round(Number(cg.pct));
+  if (!(pct > 0)) return '';
+  var days = Number(cg.window_days) || 30;
+  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">+' + pct + '%</span>' +
+    '<span class="st-mega__unit">more work from the same budget, last ' + days + ' days</span></div>';
 }
 
 function savingsOverallAmount(overall) {

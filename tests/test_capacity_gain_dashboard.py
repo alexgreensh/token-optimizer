@@ -69,3 +69,28 @@ def test_dashboard_renders_the_line():
     html = (ROOT / "skills/token-optimizer/assets/dashboard.html").read_text(encoding="utf-8")
     assert "capacityLine(s.capacity_gain)" in html
     assert "more work from the same budget" in html
+
+
+def test_visible_savings_hero_renders_capacity_gain():
+    # The hero card users see is drawn by savings_story.js, not the legacy
+    # card in dashboard.html; the capacity number must be in that hero.
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "skills/token-optimizer/assets/savings_story.js").read_text(encoding="utf-8")
+    probe = js + """
+;var out = [savingsCapacityMega({pct: 53, window_days: 30}),
+            savingsCapacityMega({pct: 0}), savingsCapacityMega(null)];
+process.stdout.write(JSON.stringify(out));
+"""
+    import json, shutil
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    res = subprocess.run([node, "-e", probe], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    shown, zero, missing = json.loads(res.stdout)
+    assert "+53%" in shown and "more work from the same budget, last 30 days" in shown
+    assert zero == "" and missing == ""
+    assert "savingsCapacityMega(s.capacity_gain)" in js

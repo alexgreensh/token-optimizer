@@ -310,8 +310,9 @@ def test_session_weight_pool_measures_work_not_sessions(measure):
     res = mod._estimate_before_after_savings(days=30)
     pool = res.get("session_weight_pool")
     assert pool is not None, "session-weight pool did not engage on a two-month ledger"
-    assert pool["work_unit"] in ("api_call", "message")
-    assert pool["before_units"] == pool["now_units"] == 8000, \
+    # Messages are the work unit (3 per call in this fixture: 8,000 calls).
+    assert pool["work_unit"] == "message"
+    assert pool["before_units"] == pool["now_units"] == 24000, \
         f"work units not held constant: {pool['before_units']} vs {pool['now_units']}"
     # Per-session cost halved; cost per unit of work did NOT move.
     assert pool["before_cost_per_session"] > 1.8 * pool["after_cost_per_session"], \
@@ -331,7 +332,7 @@ def test_session_weight_pool_credits_a_real_per_unit_saving(measure):
                      light_n=200, light_inp=10_000_000, light_calls=40)
     res = mod._estimate_before_after_savings(days=30)
     pool = res["session_weight_pool"]
-    assert pool["before_units"] == pool["now_units"] == 8000
+    assert pool["before_units"] == pool["now_units"] == 24000
     assert pool["before_cost_per_unit"] > pool["after_cost_per_unit"], \
         "a real fall in cost per unit of work was not detected"
     assert pool["transformation_usd"] > 0
@@ -352,7 +353,7 @@ def test_session_weight_pool_counts_below_gate_sessions(measure):
     res = mod._estimate_before_after_savings(days=30)
     assert res["session_weight_pool"]["sessions"] == 400, \
         "below-gate sessions were dropped from the current-window count"
-    assert res["session_weight_pool"]["now_units"] == 8000, \
+    assert res["session_weight_pool"]["now_units"] == 24000, \
         "below-gate sessions' work units were dropped"
 
 
@@ -396,7 +397,7 @@ def test_crosscheck_unit_is_reported(measure):
     res = mod._estimate_before_after_savings(days=30)
     pool = res["session_weight_pool"]
     assert pool["crosscheck"] is not None
-    assert pool["crosscheck"]["unit"] == "message"
+    assert pool["crosscheck"]["unit"] == "api_call"
     total = sum(b["monthly_usd"] for b in res["breakdown"])
     assert total == pytest.approx(res["monthly_savings_usd"], abs=0.05), \
         "cross-check leaked into the headline"

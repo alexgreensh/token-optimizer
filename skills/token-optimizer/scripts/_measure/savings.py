@@ -4625,17 +4625,16 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         # variant (which includes that drift) is disclosed separately below.
         b_calls, n_calls = before["api_calls"], now["api_calls"]
         b_msgs, n_msgs = before["messages"], now["messages"]
-        # api_calls is only a trustworthy work unit when every session in the
-        # window has dated per-day call evidence; rows collected before
-        # daily_calls_json existed contribute a lower bound, not a measured
-        # total, so the unit falls back to messages rather than pretending.
+        # api_calls (the fallback unit) needs dated per-day call evidence for every
+        # session; older rows are only a lower bound, so they never qualify.
         b_calls_ok = not before.get("api_calls_unknown")
         n_calls_ok = not now.get("api_calls_unknown")
         calls_complete = b_calls_ok and n_calls_ok
-        if b_calls > 0 and n_calls > 0 and calls_complete:
-            unit, b_units, n_units = "api_call", b_calls, n_calls
-        elif b_msgs > 0 and n_msgs > 0:
+        # Messages lead: calls per message grow with agentic use (workflow, not TO).
+        if b_msgs > 0 and n_msgs > 0:
             unit, b_units, n_units = "message", b_msgs, n_msgs
+        elif b_calls > 0 and n_calls > 0 and calls_complete:
+            unit, b_units, n_units = "api_call", b_calls, n_calls
         else:
             # No partitioning-invariant unit available for one era -> honest blindness,
             # not a session-unit fallback. Caller keeps the legacy frozen-anchor path.
@@ -5444,13 +5443,10 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                     "net_shortfall_usd": round(net, 2),
                     "transformation_state": "net_negative",
                     "reason": "net_negative"}
-        # A positive net is only headline-worthy when the two independent
-        # work-unit methods agree on it. When the per-API-call and per-message
-        # transformations are more than 10% apart (or on opposite sides of
-        # zero), neither figure is trustworthy enough to headline: the card
-        # reports both instead of picking one. Same non-headlined shape as
-        # net_negative; both disputed figures ride on session_weight_pool.
-        if weight_pool and not _measure_facade._crosscheck_verdict(weight_pool):
+        # Per message is the headline unit; the per-API-call figure rides on
+        # session_weight_pool as a disclosed cross-check. Only an api_call
+        # headline (no message counts) still needs the two units to agree.
+        if weight_pool and weight_pool.get("work_unit") != "message" and not _measure_facade._crosscheck_verdict(weight_pool):
             return {**not_headlined,
                     "transformation_state": "methods_disagree",
                     "reason": "methods_disagree"}

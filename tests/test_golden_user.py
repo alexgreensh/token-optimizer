@@ -149,9 +149,12 @@ def test_transformation_matches_the_hand_computed_answer(golden):
     measure = golden["measure"]
     measure._pretool_anchor_step(budget_seconds=30)
     pool = _pool(measure, golden["now"])
-    assert pool["before_cost_per_unit"] == pytest.approx(BEFORE_PER_CALL, rel=0.01)
-    assert pool["after_cost_per_unit"] == pytest.approx(AFTER_PER_CALL, rel=0.01)
-    assert pool["now_units"] == POST_SESSIONS * CALLS
+    # Messages are the work unit: CALLS replies plus the prompt per session.
+    msgs = CALLS + 1
+    assert pool["work_unit"] == "message"
+    assert pool["before_cost_per_unit"] == pytest.approx(BEFORE_PER_CALL * CALLS / msgs, rel=0.01)
+    assert pool["after_cost_per_unit"] == pytest.approx(AFTER_PER_CALL * CALLS / msgs, rel=0.01)
+    assert pool["now_units"] == POST_SESSIONS * msgs
     expected = (BEFORE_PER_CALL - AFTER_PER_CALL) * POST_SESSIONS * CALLS
     assert pool["transformation_usd"] == pytest.approx(expected, rel=0.02)
 

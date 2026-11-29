@@ -136,6 +136,7 @@ def test_edit_after_delta_clears_marker(tmp_path):
     assert _run_read_cache(tmp_path, ["--invalidate", "--quiet"], inv).returncode == 0
     entry = _get_file_entry(tmp_path, SESSION, str(f))
     assert entry["last_replacement_type"] != "delta_served"
+    assert int(entry.get("delta_debit_tokens", 0) or 0) == 0
 
 
 def test_post_delta_reread_is_logged_with_its_own_reason(tmp_path):

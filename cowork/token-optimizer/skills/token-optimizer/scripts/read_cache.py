@@ -53,7 +53,6 @@ except ImportError:
     _redact_creds = None
     _pop_redaction_warning = None
 
-
 def _redact_for_storage(text: str) -> Optional[str]:
     """Credential-redacted copy of ``text`` for persistence, or None.
 
@@ -80,7 +79,6 @@ def _marker_key(kind: str, file_path: str) -> Optional[str]:
     """
     safe = _redact_for_storage(file_path)
     return None if safe is None else f"{kind}:{safe}"
-
 
 from structure_map import (
     StructureMapResult,
@@ -1644,7 +1642,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
     funnel.metadata(mtime_match, size_match, range_covered)
     # #361: the read after a delta deny must reach the host, which has no successful read of the file yet.
-    if not (mtime_match and size_match and range_covered) or delta_serve.delta_read_pending(entry, mtime_match, size_match):
+    if not (mtime_match and size_match and range_covered) or delta_serve.post_delta_full_read_required(entry, mtime_match, size_match):
         funnel.row["exit_reason"] = "metadata_or_range"
         # v5.0: Delta mode -- return diff instead of allowing full re-read
         delta_enabled = _is_v5_delta_enabled()
@@ -1721,13 +1719,13 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
         file_changed = not (mtime_match and size_match)
         reason_code_allow = "file_modified" if file_changed else (
-            "post_delta_reread" if entry.get("last_replacement_type") == delta_serve.DELTA_SERVED else "new_range")
+            "post_delta_reread" if delta_serve.post_delta_full_read_required(entry, mtime_match, size_match) else "new_range")
         entry["mtime_ns"] = current_stat.st_mtime_ns
         entry["size_bytes"] = current_stat.st_size
         if file_changed:
             entry["ranges_seen"] = [[offset, limit]]
         else:
-            ranges_seen.append([offset, limit])
+            if [offset, limit] not in ranges_seen: ranges_seen.append([offset, limit])
             if len(ranges_seen) > 20:
                 ranges_seen = ranges_seen[-20:]
             entry["ranges_seen"] = ranges_seen
@@ -1753,7 +1751,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         elif delta_enabled and offset == 0 and limit == 0 and cache_needs_clear_after_read:
             entry["content_hash"] = None
             store.delete_cached_content(file_path)
-        elif delta_enabled and offset == 0 and limit == 0 and not entry.get("cached_content"):
+        elif delta_enabled and offset == 0 and limit == 0 and not entry.get("cached_content") and not (cached and cached.get("content_hash") == entry.get("content_hash")):
             try:
                 from delta_diff import is_delta_eligible, content_hash, MAX_CONTENT_CACHE_BYTES
                 if is_delta_eligible(file_path):
@@ -1767,6 +1765,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                             store.upsert_cached_content(file_path, safe_fc, safe_hash)
             except Exception:
                 pass
+        if reason_code_allow == "post_delta_reread" and offset == 0 and limit == 0:
+            delta_serve.emit_reread_debit(entry=entry, file_path=file_path, session_id=session_id, log_savings_fn=_log_savings_event)
         _reset_replacement_state(entry)
         store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
         _log_decision(

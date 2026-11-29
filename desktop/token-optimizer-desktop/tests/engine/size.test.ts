@@ -5,6 +5,8 @@ import { expect } from 'claude-code/testing'
 
 import { BAND, START, stub, type World, test } from './world.ts'
 
+const RED = '#d6453d' // clawd.ts LIGHT.bad
+
 type Finder = { findAll: (q: { type: string; text?: string }) => Promise<{ text: string; props: Record<string, unknown> }[]> }
 
 /** Text elements showing exactly `text` (the kit's string query matches a substring). */
@@ -209,24 +211,60 @@ test('hover cards stay on by default (#367)', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^Warm for / })).toBeDefined()
 })
 
-test('every hover card word carries the palette ink, or the bad tone for a loss (#367)', async ($, on) => {
-  const w = stub(on)
-  await $.session.start(START)
-  await w.clock.settle()
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const allowed = new Set(['#1f1e1d', '#d6453d']) // clawd.ts LIGHT.ink, LIGHT.bad
-  for (const id of ['quality', 'context', 'cache', 'fiveHour', 'week']) {
-    const mark = await ui.find({ key: `mark-${id}` })
-    const texts: Array<{ props?: Record<string, unknown> }> = []
-    const walk = (n: unknown, inCard: boolean): void => {
-      if (!n || typeof n === 'string') return
-      const e = n as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
-      const here = inCard || e.props?.position === 'absolute'
-      if (here && e.type === 'Text') texts.push(e)
-      for (const c of e.children ?? []) walk(c, here)
-    }
-    walk(mark, false)
-    expect(texts.length).toBeGreaterThan(0)
-    for (const t of texts) expect(allowed.has(t.props?.color as string)).toBe(true)
+type CardNode = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+
+/** What is wrong with a card tree: a fixed (hex) fill, a fill that is not the host's, or a word with a fixed ink. */
+function cardFaults(card: unknown): string[] {
+  const faults: string[] = []
+  const walk = (n: unknown): void => {
+    if (!n || typeof n === 'string') return
+    const e = n as CardNode
+    if (e.type === 'Box' && e.props?.position === 'absolute' && e.props.backgroundColor !== 'userMessageBackground') faults.push(`fill ${String(e.props.backgroundColor)}`)
+    if (e.type === 'Text' && e.props?.color !== undefined) faults.push(`ink ${String(e.props?.color)}`)
+    for (const c of e.children ?? []) walk(c)
   }
+  walk(card)
+  return faults
+}
+
+test('the card check catches the #367 pairs: a fixed light fill, a fixed dark ink (negative control)', () => {
+  const old = { type: 'Box', props: { position: 'absolute', backgroundColor: '#ffffff' }, children: [{ type: 'Text', props: { color: '#1f1e1d' }, children: ['x'] }] }
+  expect(cardFaults(old)).toEqual(['fill #ffffff', 'ink #1f1e1d'])
+  const redOld = { type: 'Box', props: { position: 'absolute', backgroundColor: 'userMessageBackground' }, children: [{ type: 'Text', props: { color: '#d6453d' }, children: ['x'] }] }
+  expect(cardFaults(redOld)).toEqual(['ink #d6453d'])
 })
+
+const CARD_STATES: Array<[string, (w: World) => void]> = [
+  ['calm', () => {}],
+  ['cold cache with a loss figure', w => { w.status = { ...w.status, requestAgoS: 2 * 3600 } }],
+  ['warm cache nearing expiry', w => { w.status = { ...w.status, requestAgoS: 55 * 60 } }],
+  ['context near full', w => { w.context = { window: 1_000_000, tokens: 950_000, percent: 95 } }],
+  ['five-hour limit nearly used', w => { w.fiveHourUsed = 95 }],
+]
+
+for (const [name, setup] of CARD_STATES) {
+  test(`a hover card pairs a host theme fill with the host text colour, never a fixed fill or ink: ${name} (#367)`, async ($, on) => {
+    const w = stub(on)
+    setup(w)
+    await $.session.start(START)
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    for (const id of ['quality', 'context', 'cache', 'fiveHour', 'week']) {
+      const mark = await ui.find({ key: `mark-${id}` })
+      const cardsOf: unknown[] = []
+      const find = (n: unknown): void => {
+        if (!n || typeof n === 'string') return
+        const e = n as CardNode
+        if (e.type === 'Box' && e.props?.position === 'absolute') cardsOf.push(e)
+        else for (const c of e.children ?? []) find(c)
+      }
+      find(mark)
+      expect(cardsOf.length, id).toBe(1)
+      expect(cardFaults(cardsOf[0]), id).toEqual([])
+    }
+    // The band outside the cards keeps its own colours: the title carries none, and a loss in the sentence stays the loss red.
+    expect((await ui.find({ type: 'Text', text: 'Token Optimizer' }))?.props.color).toBeUndefined()
+    if (name.startsWith('cold')) expect((await ui.findAll({ type: 'Text', text: '620k tokens' })).some(t => t.props.color === undefined && t.props.bold === true)).toBe(true) // the card's own loss figure: bold, host colour
+    if (name.startsWith('cold')) expect((await ui.findAll({ type: 'Text', text: '620k tokens' })).some(t => t.props.color === RED)).toBe(true)
+  })
+}

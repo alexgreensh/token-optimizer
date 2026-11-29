@@ -18,8 +18,8 @@ def _install_as_windows(tmp_path, monkeypatch):
     ai = importlib.import_module("antigravity_install")
     monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", sys.executable)
     monkeypatch.setattr(ai, "_resolve_safe_python", lambda: sys.executable)
-    # Faking os.name breaks pathlib on Python 3.14, so only the command builder
-    # is switched to Windows; install() itself has no Windows-specific branch.
+    # Faking os.name breaks pathlib on Python 3.14, so the command builder and
+    # install()'s own Windows check are switched to Windows instead.
     import adapter_hook_command
     monkeypatch.setattr(adapter_hook_command, "_is_windows", lambda _w: True)
     monkeypatch.setattr(ai, "_is_windows", lambda: True, raising=False)

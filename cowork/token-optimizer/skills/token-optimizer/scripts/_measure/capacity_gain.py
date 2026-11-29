@@ -28,9 +28,12 @@ def compute(savings):
     from . import pilot_report
     days = _window_days(savings)
     pct, basis = pilot_report._capacity(savings.get("before_after"))
-    if pct is not None and pct > 0:
-        return {"pct": pct, "basis": basis, "window_days": days, "kind": "before_after"}
     alt = pilot_report._capacity_alt(savings, days)
+    if pct is not None and pct > 0:
+        # The itemized share is a floor under the whole before/after picture.
+        floor = alt.get("capacity_pct") if alt else None
+        return {"pct": pct, "basis": basis, "window_days": days, "kind": "before_after",
+                "itemized_pct": floor if floor and 0 < floor < pct else None}
     if alt and alt.get("capacity_pct", 0) > 0:
         return {"pct": alt["capacity_pct"], "basis": alt.get("basis"),
                 "window_days": days, "kind": "same_budget"}

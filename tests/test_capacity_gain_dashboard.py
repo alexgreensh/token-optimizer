@@ -15,7 +15,7 @@ def test_before_after_ratio_wins(monkeypatch):
     monkeypatch.setattr(pilot_report, "_capacity_alt", lambda d, days=30: {"capacity_pct": 3})
     gain = capacity_gain.compute({"period_days": 30, "since_install": {"days": 200}})
     assert gain == {"pct": 21, "basis": "your 30 days before install",
-                    "window_days": 30, "kind": "before_after"}
+                    "window_days": 30, "kind": "before_after", "itemized_pct": 3}
 
 
 def test_same_budget_formula_when_no_before_after(monkeypatch):
@@ -78,9 +78,12 @@ def test_visible_savings_hero_renders_capacity_gain(tmp_path):
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     js = (root / "skills/token-optimizer/assets/savings_story.js").read_text(encoding="utf-8")
-    probe = js + """
+    # esc() is a page global in dashboard.html; stub it for the bare file.
+    probe = "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');}\n" + js + """
 ;var out = [savingsCapacityMega({pct: 53, window_days: 30}),
-            savingsCapacityMega({pct: 0}), savingsCapacityMega(null)];
+            savingsCapacityMega({pct: 0}), savingsCapacityMega(null),
+            savingsCapacityMega({pct: 19, window_days: 30, kind: 'before_after',
+              basis: 'your earliest tracked month (fallback window)', itemized_pct: 3})];
 process.stdout.write(JSON.stringify(out));
 """
     import json, shutil
@@ -93,7 +96,9 @@ process.stdout.write(JSON.stringify(out));
     script.write_text(probe, encoding="utf-8")
     res = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
-    shown, zero, missing = json.loads(res.stdout)
+    shown, zero, missing, ba = json.loads(res.stdout)
     assert "+53%" in shown and "more work from the same budget, last 30 days" in shown
     assert zero == "" and missing == ""
+    assert "Cost per message vs your earliest tracked month: +3% itemized by TO" in ba
+    assert "fallback" not in ba and "Cost per message" not in shown
     assert "savingsCapacityMega(s.capacity_gain)" in js

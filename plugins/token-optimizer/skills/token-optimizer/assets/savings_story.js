@@ -331,7 +331,11 @@ function savingsCapacityMega(cg) {
   if (!(pct > 0)) return '';
   var days = Number(cg.window_days) || 30;
   return '<div class="st-mega__item"><span class="st-mega st-mega--usd">+' + pct + '%</span>' +
-    '<span class="st-mega__unit">more work from the same budget, last ' + days + ' days</span></div>';
+    '<span class="st-mega__unit">more work from the same budget, last ' + days + ' days</span>' +
+    (cg.kind === 'before_after' ? '<span class="st-mega__unit" style="display:block;font-size:16px;margin-top:8px">Cost per message vs ' +
+      esc(String(cg.basis || 'your earliest month').replace(/ *\(.*\)$/, '')) +
+      (cg.itemized_pct > 0 ? ': +' + Math.round(cg.itemized_pct) + '% itemized by TO, the rest from cache, context, and workflow.' : '.') + '</span>' : '') +
+    '</div>';
 }
 
 function savingsOverallAmount(overall) {

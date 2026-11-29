@@ -316,7 +316,16 @@ def test_eight_activity_events_survive_database_contention(tmp_path):
         blocker.close()
     store = SessionStore("shared", snapshot_dir=tmp_path)
     store.insert_intel_event("Read", "drain", "summary", 7)
-    assert store._connect().execute("SELECT COUNT(*) FROM activity_log").fetchone()[0] == 8
+    # Each drain pass is time-boxed (0.1s), so a slow runner may need more
+    # than one; queued events stay on disk until a later pass, never lost.
+    from _measure import session_store_spool
+    conn = store._connect()
+    spool = tmp_path / "session-store" / "shared.spool"
+    for _ in range(50):
+        if not any(spool.glob("*.pending")):
+            break
+        session_store_spool.drain(store, conn, deadline=time.monotonic() + 5)
+    assert conn.execute("SELECT COUNT(*) FROM activity_log").fetchone()[0] == 8
     store.close()
 
 

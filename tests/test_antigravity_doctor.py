@@ -345,9 +345,16 @@ def test_plugin_hooks_check_warns_when_windows_install_still_has_pre_tool_use(do
     monkeypatch.setattr(doctor, "_is_windows", lambda: False, raising=False)
     _install(doctor, tmp_path)
     monkeypatch.setattr(doctor, "_is_windows", lambda: True, raising=False)
+    monkeypatch.setattr(doctor, "_bridge_selftest_check", lambda: {
+        "status": "ok", "name": "bridge self-test", "detail": "not under test",
+    })
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python3.12"))
     checks = [c for c in doctor.run_checks() if c["name"] == "plugin hooks"]
     assert checks and checks[0]["status"] == "warn", checks
-    assert "antigravity-install" in checks[0].get("hint", ""), checks
+    hint = checks[0].get("hint", "")
+    assert "antigravity-install" in hint, checks
+    command = hint.split("`", 2)[1]
+    assert command.split()[0] == "python3.12", hint
 
 
 def test_plugin_hooks_check_still_requires_pre_tool_use_on_posix(doctor, tmp_path, monkeypatch):

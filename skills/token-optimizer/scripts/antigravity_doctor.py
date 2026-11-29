@@ -51,6 +51,15 @@ def _check(status: str, name: str, detail: str, hint: str = "") -> dict:
     return out
 
 
+def _measure_cli_current_python(*args: str) -> str:
+    command = _measure_cli(*args)
+    generic, sep, rest = command.partition(" ")
+    interpreter = os.path.basename(sys.executable)
+    if sep and interpreter and generic in {"python", "python3"}:
+        return f"{interpreter} {rest}"
+    return command
+
+
 def _binary_checks() -> list:
     checks = []
     override = os.environ.get("TOKEN_OPTIMIZER_ANTIGRAVITY_BIN", "").strip()
@@ -219,13 +228,14 @@ def _plugin_checks() -> list:
                 if not any(isinstance(c, str) and any(s in c for s in spellings) for c in cmds):
                     raise ValueError(f"{name} hook does not call {bridge}")
             if stale_windows_pre_tool:
+                reinstall = _measure_cli_current_python("antigravity-install")
                 checks.append(
                     _check(
                         "warn",
                         "plugin hooks",
                         f"{hooks_path} still registers PreToolUse, which is no "
                         "longer installed on Windows.",
-                        _hint("Re-run `python3 measure.py antigravity-install` to remove it."),
+                        _hint(f"Re-run `{reinstall}` to remove it."),
                     )
                 )
             else:
@@ -533,7 +543,12 @@ def _bridge_selftest_check() -> dict:
             f"blocks every run_command (stdout: {out[:200]!r}).",
             _hint("Re-run `python3 measure.py antigravity-install` to refresh the payload."),
         )
-    return _check("ok", "bridge self-test", "exit 0, PreToolUse reply carries a decision")
+    detail = (
+        "exit 0, bridge probe carries a decision"
+        if _is_windows()
+        else "exit 0, PreToolUse reply carries a decision"
+    )
+    return _check("ok", "bridge self-test", detail)
 
 
 def run_checks() -> list:

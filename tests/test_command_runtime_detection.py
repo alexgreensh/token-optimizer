@@ -29,6 +29,7 @@ COMMAND_FILES = [
     "commands/quick.md",
     "commands/health.md",
     "commands/next.md",
+    "commands/pilot-report.md",
     "commands/apply-safe.md",
 ]
 PREAMBLE_FILES = COMMAND_FILES + [

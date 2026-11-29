@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.13.86] - 2026-11-29
+
+- **Your limits card is back.** Savings are now measured per message, so heavy agent use no longer hides how much further your limits go.
+
 ## [5.13.85] - 2026-11-29
 
 - **Capacity gain, front and center.** The top savings card now shows how much more work the same budget covers, as a big number right under your savings.

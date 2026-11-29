@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.13.84] - 2026-11-29
+
+- **Capacity gain on your dashboard.** The Saved since install card now shows how much more work the same budget covers.
+- **One command for your pilot numbers.** `/token-optimizer:pilot-report` shows capacity gain, savings since install and the last 7 days.
+- **The dashboard stays fresh on busy machines.** Automatic rebuilds now finish even when they take longer than 20 seconds.
+
 ## [5.13.83] - 2026-11-29
 
 - **Hover cards read clearly in every desktop theme.** The card now takes the app's own colours, so its words show up in light and dark mode (#367, thanks @gamerpaddy).

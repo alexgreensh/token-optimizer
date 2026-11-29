@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.13.83] - 2026-11-29
+
+- **Hover cards read clearly in every desktop theme.** The card now takes the app's own colours, so its words show up in light and dark mode (#367, thanks @gamerpaddy).
+- **No more stray popup over Clawd.** Pointing at the status bar no longer pops up a second Clawd.
+
+## [5.13.82] - 2026-11-29
+
+- **Fair before-and-after savings on every runtime.** Both sides of the comparison are priced on today's prices for the same model family, so a model upgrade or a vendor price cut never counts as a saving or a loss. Codex and Gemini generations compare like for like.
+- **Quality averages count real scores only.** Sessions a runtime couldn't score are stored as unknown instead of a perfect 100, so Codex, Antigravity and every other runtime report the quality you actually had (#360).
+- **Pilot report numbers line up.** Routing savings use matching windows, capacity reads on a 30-day footing, and checkpoint restores that earned no credit no longer count as credit.
+- **Edits go through after a smart re-read.** When Token Optimizer sends only the changed lines of a file, the next full read now reaches Claude Code, so Edit is never refused, and your savings count only what was really saved (#362).
+- **Codex and Antigravity, tidier.** Codex shows the right version and logs every Stop checkpoint (#357, #358), and Antigravity on Windows no longer registers a shell hook that never ran there (#351).
+- **The desktop status bar fits any window.** In a narrow window whole marks and the savings chip move down a line instead of splitting "5 hours" or running off the edge (#356). Hover cards read clearly in dark mode, `TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0` turns them off (#367), and the savings chip looks right in dark mode too (#355, thanks @HomardetFred).
+
 ## [5.13.81] - 2026-11-25
 
 - **Antigravity shell commands work again.** Token Optimizer's hook no longer blocks `run_command` in Antigravity, on every platform and permission mode (#350).

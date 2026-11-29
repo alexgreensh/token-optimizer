@@ -22,6 +22,8 @@ MARKETPLACE = REPO / ".claude-plugin" / "marketplace.json"
 PI_ROOT = REPO / "package.json"
 OPENCODE_DASHBOARD = REPO / "opencode" / "src" / "dashboard" / "generator.ts"
 OPENCLAW_DASHBOARD = REPO / "openclaw" / "src" / "dashboard.ts"
+# The compiled copy ships too; a release that bumps only the source leaves it a version behind.
+OPENCLAW_DASHBOARD_JS = REPO / "openclaw" / "dist" / "dashboard.js"
 # Marketplace entries that ship at the plugin's own version.
 MARKETPLACE_ENTRIES = ("token-optimizer", "token-optimizer-cowork")
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -78,6 +80,7 @@ def main() -> int:
         (MARKETPLACE, _set_version(MARKETPLACE, current, new, len(MARKETPLACE_ENTRIES))),
         (OPENCODE_DASHBOARD, _set_core_fallback(OPENCODE_DASHBOARD, "CORE_VERSION", current, new)),
         (OPENCLAW_DASHBOARD, _set_core_fallback(OPENCLAW_DASHBOARD, "CORE_VERSION_FALLBACK", current, new)),
+        (OPENCLAW_DASHBOARD_JS, _set_core_fallback(OPENCLAW_DASHBOARD_JS, "CORE_VERSION_FALLBACK", current, new)),
     ]
     if PI_ROOT.exists():
         updates.append((PI_ROOT, _set_version(PI_ROOT, current, new, 1)))

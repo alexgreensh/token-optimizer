@@ -240,6 +240,8 @@ def test_cost_per_message_comparison_discloses_same_prices_different_unit(measur
 
 @pytest.mark.parametrize("runtime,before_model,after_model", [
     ("codex", "gpt-5-codex", "gpt-5.4"),
+    ("codex", "gpt-5.1-codex-max", "gpt-5.4"),
+    ("codex", "o1", "o3"),
     ("antigravity", "gemini-2.5-pro", "gemini-3-pro"),
 ])
 def test_non_claude_generation_upgrade_is_neutral(tmp_path, runtime, before_model, after_model):
@@ -295,3 +297,18 @@ def test_cache_create_total_is_not_double_counted_with_ttl_split(measure):
     assert classes["cache_create_1h"] == 25
     assert classes["cache_create_5m"] == 75
     assert classes["cache_create_1h"] + classes["cache_create_5m"] == 100
+
+
+def test_model_families_keep_tiers_apart_and_generations_together():
+    from _measure import model_families as mf
+    same = [("gpt-5.1-codex-max", "gpt-5.4"), ("o1", "o3"), ("o1-pro", "o3-pro"),
+            ("o3-mini", "o4-mini"), ("gpt-4o", "gpt-5"), ("gpt-4-1106-preview", "gpt-4-turbo")]
+    apart = [("gpt-5.4", "gpt-5.4-mini"), ("gpt-3.5-turbo", "gpt-4-turbo"), ("o3", "o3-pro")]
+    for a, b in same:
+        assert mf.openai_family(a)[0] == mf.openai_family(b)[0], (a, b)
+    for a, b in apart:
+        assert mf.openai_family(a)[0] != mf.openai_family(b)[0], (a, b)
+    # The omni multimodal tier is priced about 2x standard flash: moving between
+    # them is routing, not a generation step.
+    assert mf.gemini_family("gemini-omni-1.1-flash")[0] != mf.gemini_family("gemini-3.8-flash")[0]
+    assert mf.gemini_family("gemini-3-pro")[0] != mf.gemini_family("gemini-3-flash")[0]

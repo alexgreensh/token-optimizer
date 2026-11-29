@@ -23,9 +23,10 @@ neutral):
   after read   = $0.20 per MTok (both reference cards agree)
   after  = (1k*5 + 2k*25 + 100k*0.20) / 1e6 = $0.075
   -> transformation over 40 calls = (0.084 - 0.075) * 40 = $0.36
-The sign is positive and small: the only like-for-like change is routing one of
-four current sessions from Opus to Fable; the pre-install Opus generation itself
-is deliberately not a saving. The pinned anchor still stores the older fixed
+The sign is positive and small: halving the cache-read context (200k -> 100k)
+saves $0.020 per call, while routing one of four sessions from Opus to the
+pricier Fable adds $0.011 per call, netting $0.009. The pre-install Opus
+generation itself is deliberately not a saving. The pinned anchor still stores the older fixed
 fallback ruler ($5/$25/$0.50), so its stored flat cost is
 (1k*5 + 2k*25 + 200k*0.50) / 1e6 = $0.155 per call; the transformation then
 reprices its detailed class evidence on the current-family cards above.

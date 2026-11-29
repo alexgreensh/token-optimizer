@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units
+from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -6321,7 +6321,7 @@ def _live_savings_payload(days=None):
             pass
     return {
         "ok": True,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "cache_health": cache_health,
         "runway": runway,
         "generated_at": _measure_facade.datetime.now().isoformat(),

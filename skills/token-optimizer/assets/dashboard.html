@@ -261,6 +261,9 @@ th, td { padding: 10px !important; }
 
 /* Savings summaries keep the result visible and the method one click away. */
 .savings-amount { font: 300 clamp(42px, 5vw, 68px)/1.1 var(--font-mono); color: var(--c-accent-cyan); margin: var(--s-3) 0; }
+.capacity-gain { display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; margin: 0 0 var(--s-3); }
+.capacity-gain__pct { font: 400 clamp(28px, 3.2vw, 40px)/1.1 var(--font-mono); color: var(--c-savings-strong); }
+.capacity-gain__text { color: var(--c-text-main); }
 .savings-unit { font-size: 16px; color: var(--c-text-dim); display: inline-block; }
 .savings-split { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); margin: var(--s-3) 0; color: var(--c-text-dim); }
 .savings-split strong { color: var(--c-text-main); font-weight: 500; }
@@ -4538,6 +4541,14 @@ var DB = (function() {
       if (v >= 1e3) return Math.round(v / 1e3) + 'K';
       return String(Math.round(v));
     }
+    // Capacity gain (same number pilot-report leads with): how much more work
+    // the same budget now covers. Computed server-side in capacity_gain.py.
+    function capacityLine(cg) {
+      if (!cg || !(Number(cg.pct) > 0)) return '';
+      var win = Number(cg.window_days) || 30;
+      return '<div class="capacity-gain"><span class="capacity-gain__pct">+' + Math.round(Number(cg.pct)) + '%</span>' +
+        '<span class="capacity-gain__text">more work from the same budget, last ' + win + ' day' + (win === 1 ? '' : 's') + '</span></div>';
+    }
     // Native <details> means click-to-unfold works with no event wiring.
     function fold(summary, bodyHtml) {
       // summary is escaped (it is always plain label text); bodyHtml is trusted
@@ -4886,6 +4897,7 @@ var DB = (function() {
           (siaPending ? ' <span class="remeasuring-tag" style="font-size:0.45em;color:var(--c-text-dim);">so far</span>' : '') + '</div>' +
         (siaPending ? '<p class="plain-line remeasuring">Updating older history (' + siaLeft.toLocaleString() +
           ' session' + (siaLeft === 1 ? '' : 's') + ' left). This total will grow when they finish.</p>' : '') +
+        capacityLine(s.capacity_gain) +
         '<p class="plain-line">Same parts as the monthly total, added up since install.</p>' +
         fold('Breakdown and history',
           '<p>Model routing: <strong>' + money(siaRouting) + '</strong> (' + esc(siaRoutingNote) + '), not in the total above.</p>' +

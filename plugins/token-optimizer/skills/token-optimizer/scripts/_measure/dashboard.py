@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health
+from . import _compat, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health, capacity_gain
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -788,7 +788,7 @@ def generate_dashboard(coord_path):
         "quality": quality,
         "manage": management,
         "hooks": hook_status,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "compression_coverage": compression_coverage,
         "cache_health": cache_health,
         "feature_health": feature_health.collect(_measure_facade.TRENDS_DB),
@@ -2537,7 +2537,7 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
         "quality": quality,
         "manage": management,
         "hooks": hook_status,
-        "savings": savings_data,
+        "savings": capacity_gain.attach(savings_data),
         "archive_replacement_check": archive_health.replacement_check(_measure_facade),
         "cache_health": cache_health,
         "feature_health": feature_health.collect(_measure_facade.TRENDS_DB),

@@ -1,0 +1,50 @@
+"""Capacity gain for the dashboard: the same number pilot-report leads with.
+
+One source of truth: this reuses pilot_report's own capacity helpers so the
+dashboard and the Slack report can never disagree. A measured before/after
+ratio wins; otherwise the same-budget formula 1/(1-s) on the window's all-in
+saving. The window is the last 30 days, or the whole install when younger.
+"""
+from __future__ import annotations
+
+
+def _window_days(savings):
+    si = savings.get("since_install") or {}
+    try:
+        tracked = int(si.get("days") or 0)
+    except (TypeError, ValueError):
+        tracked = 0
+    try:
+        period = int(savings.get("period_days") or 30)
+    except (TypeError, ValueError):
+        period = 30
+    return max(1, min(period, tracked)) if tracked > 0 else max(1, period)
+
+
+def compute(savings):
+    """{pct, basis, window_days} or None when there is nothing honest to show."""
+    if not isinstance(savings, dict) or not savings:
+        return None
+    from . import pilot_report
+    days = _window_days(savings)
+    pct, basis = pilot_report._capacity(savings.get("before_after"))
+    if pct is not None and pct > 0:
+        return {"pct": pct, "basis": basis, "window_days": days, "kind": "before_after"}
+    alt = pilot_report._capacity_alt(savings, days)
+    if alt and alt.get("capacity_pct", 0) > 0:
+        return {"pct": alt["capacity_pct"], "basis": alt.get("basis"),
+                "window_days": days, "kind": "same_budget"}
+    return None
+
+
+def attach(savings):
+    """Return the payload with `capacity_gain` set. Never raises."""
+    if not isinstance(savings, dict):
+        return savings
+    try:
+        gain = compute(savings)
+    except Exception:
+        gain = None
+    if gain is not None:
+        savings["capacity_gain"] = gain
+    return savings

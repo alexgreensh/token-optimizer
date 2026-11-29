@@ -71,7 +71,7 @@ def test_dashboard_renders_the_line():
     assert "more work from the same budget" in html
 
 
-def test_visible_savings_hero_renders_capacity_gain():
+def test_visible_savings_hero_renders_capacity_gain(tmp_path):
     # The hero card users see is drawn by savings_story.js, not the legacy
     # card in dashboard.html; the capacity number must be in that hero.
     import subprocess
@@ -88,7 +88,10 @@ process.stdout.write(JSON.stringify(out));
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    res = subprocess.run([node, "-e", probe], capture_output=True, text=True, timeout=30)
+    # A file, not ``node -e``: the script exceeds Windows' 32K command line.
+    script = tmp_path / "probe.js"
+    script.write_text(probe, encoding="utf-8")
+    res = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     shown, zero, missing = json.loads(res.stdout)
     assert "+53%" in shown and "more work from the same budget, last 30 days" in shown

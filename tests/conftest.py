@@ -67,6 +67,12 @@ if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
         os.environ.pop(_key, None)
     for _key in ("TOKEN_OPTIMIZER_RUNTIME", "TOKEN_OPTIMIZER_ANTIGRAVITY_HOME"):
         os.environ.pop(_key, None)
+# The runtime matrix (TO_TEST_RUNTIME=codex|antigravity|...) is the one explicit
+# way to run the suite as another runtime: an ambient TOKEN_OPTIMIZER_RUNTIME from
+# an agent shell is stripped above, so without this a "codex" run silently ran
+# as Claude.
+if os.environ.get("TO_TEST_RUNTIME"):
+    os.environ["TOKEN_OPTIMIZER_RUNTIME"] = os.environ["TO_TEST_RUNTIME"]
 
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches

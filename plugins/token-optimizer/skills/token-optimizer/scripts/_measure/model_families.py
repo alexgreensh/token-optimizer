@@ -23,16 +23,21 @@ def openai_family(model):
     value = model.lower()
     m = _GPT_RE.fullmatch(value)
     if not m:
-        if re.fullmatch(r"o\d+(?:-(?:mini|pro))?", value):
-            tier = value.rsplit("-", 1)[-1] if value.endswith(("-mini", "-pro")) else "standard"
-            return (f"openai:{value.split('-')[0]}-{tier}", (0, 0))
+        o_series = re.fullmatch(r"o(\d+)(?:-(mini|pro))?", value)
+        if o_series:
+            # o1 -> o3 is a generation move inside one reasoning tier.
+            return (f"openai:o-{o_series.group(2) or 'standard'}", _version(o_series.group(1), 0))
         return None
     suffix = (m.group(4) or "").lower()
     if m.group(2):
         suffix = "omni" + (("-" + suffix) if suffix else "")
     base = _MODIFIER_RE.sub("", suffix)
     base = base.removesuffix("-customtools")
-    if base in ("", "codex", "chat", "sol"):
+    if base.startswith("turbo") and m.group(1) == "3":
+        # gpt-3.5-turbo is a far cheaper tier than the gpt-4 flagships.
+        tier = "3.5-turbo"
+    elif base in ("", "codex", "codex-max", "chat", "sol", "omni", "turbo", "1106"):
+        # Flagship generations: gpt-4 / 4-turbo / 4o / 4.1 / 5.x / codex(-max).
         tier = "standard"
     elif base.endswith("mini"):
         tier = "mini"
@@ -68,7 +73,10 @@ def gemini_family(model):
         return None
     vm = _GEMINI_VERSION_RE.match(value)
     version = _version(vm.group(1), vm.group(2)) if vm else (0, 0)
-    if "flash-lite" in value:
+    if value.startswith("gemini-omni-"):
+        # The multimodal omni tier is priced about 2x standard flash.
+        tier = "omni-flash" if "flash" in value else "omni"
+    elif "flash-lite" in value:
         tier = "flash-lite"
     elif "flash" in value:
         tier = "flash"

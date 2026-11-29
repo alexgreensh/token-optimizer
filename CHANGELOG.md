@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.13.85] - 2026-11-29
+
+- **Capacity gain, front and center.** The top savings card now shows how much more work the same budget covers, as a big number right under your savings.
+
 ## [5.13.84] - 2026-11-29
 
 - **Capacity gain on your dashboard.** The Saved since install card now shows how much more work the same budget covers.

@@ -3062,7 +3062,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             # (not a shared helper) because this template generates a STANDALONE
             # daemon script with no sibling helper module on its sys.path.
             _regen_kwargs = dict(stdout=subprocess.DEVNULL, stderr=errf,
-                                 stdin=subprocess.DEVNULL, close_fds=True)
+                                 stdin=subprocess.DEVNULL, close_fds=True, env={{**os.environ, "TOKEN_OPTIMIZER_INTERACTIVE": "1"}})
             if os.name == "nt":
                 _flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 if _flags:

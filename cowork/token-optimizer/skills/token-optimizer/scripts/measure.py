@@ -7351,16 +7351,14 @@ _SESSION_WEIGHT_MIN_ANCHOR_SESSIONS = _int_env(
     "TOKEN_OPTIMIZER_WEIGHT_MIN_ANCHOR_SESSIONS", 100)
 
 
-# Constant measuring-stick rate card ($/MTok: fresh input / output / cache-read /
-# cache-write) for the session-weight pool's HEADLINE arm. Both eras are priced at
-# these SAME rates so model-mix and vendor price drift (Sonnet 4.6 -> Sonnet 5
-# $3->$2-class generational moves, Fable 5 entering the mix) cannot leak into the
-# transformation claim -- only billed-volume behaviour (tokens per unit of work and
-# the fresh/cache class split) moves it. On this ledger that drift is ~$1.2K/mo of
-# the engine-priced per-call delta (37%); claiming it as "your transformation" would
-# be crediting Token Optimizer for Anthropic's price cuts. The engine-priced variant
-# is still computed and disclosed separately. Cache-write is deliberately priced at
-# the flat 5m rate for ALL writes so TTL-mix drift between eras cannot count either.
+# Fallback measuring-stick rate card ($/MTok: fresh input / output / cache-read /
+# cache-write) for the session-weight pool's HEADLINE arm when detailed per-model
+# class evidence is unavailable. The preferred basis is like-for-like current
+# reference pricing per model family: both eras use the same newest family card,
+# so generation/vendor drift cannot leak into the transformation while real
+# routing between families still counts. The engine-priced variant is still
+# computed and disclosed separately. Cache-write is deliberately priced at the
+# flat 5m rate for ALL writes in this fallback so TTL-mix drift cannot count.
 _WEIGHT_POOL_FLAT_RATES = {"input": 5.0, "output": 25.0, "cache_read": 0.50,
                            "cache_write": 6.25}
 

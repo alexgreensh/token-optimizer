@@ -143,7 +143,8 @@ def workload_anchor(f, conn, tier):
         start, end = window.get('start'), window.get('end')
         if not start or not end:
             return None
-        metrics = f._price_parent_window(conn, 'AND date >= ? AND date <= ?', (start, end), tier)
+        metrics = f._price_parent_window(conn, 'AND date >= ? AND date <= ?', (start, end), tier,
+                                         include_sidechains=True)
         return {'metrics': metrics, 'label': 'baseline (%s to %s)' % (start, end)} if metrics else None
     except (OSError, ValueError, TypeError):
         return None

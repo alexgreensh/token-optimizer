@@ -13,15 +13,23 @@ The user:
     one of them runs on Fable 5.1 and has a 50k-token tool output archived
     after its 3rd call; one is stored twice (worktree copy).
 
-Cost per call on the user's own price card (one card for both periods, built
-from what this period's calls paid per token class: 3 Opus 4.8 sessions at
-$5/$25/$0.50 and 1 Fable 5.1 session at $10/$50/$0.25 per MTok):
-  input  = (3*1k*5 + 1k*10) / 4k        = $6.25 per MTok
-  output = (3*2k*25 + 2k*50) / 8k       = $31.25 per MTok
-  read   = (3*100k*0.5 + 100k*0.25) / 400k = $0.4375 per MTok
-  before = (1k*6.25 + 2k*31.25 + 200k*0.4375) / 1e6 = $0.15625
-  after  = (1k*6.25 + 2k*31.25 + 100k*0.4375) / 1e6 = $0.1125
-  -> transformation over 40 calls = (0.15625 - 0.1125) * 40 = $1.75
+Cost per call under the like-for-like rule (both periods priced on the CURRENT
+reference card for the family that ran each token: Opus 5.5 at $4/$20/$0.20 and
+Fable 5.2 at $8/$40/$0.20 per MTok; generation movement inside a family is
+neutral):
+  before = (1k*4 + 2k*20 + 200k*0.20) / 1e6 = $0.084
+  after input  = (3*1k*4 + 1k*8) / 4k   = $5 per MTok
+  after output = (3*2k*20 + 2k*40) / 8k = $25 per MTok
+  after read   = $0.20 per MTok (both reference cards agree)
+  after  = (1k*5 + 2k*25 + 100k*0.20) / 1e6 = $0.075
+  -> transformation over 40 calls = (0.084 - 0.075) * 40 = $0.36
+The sign is positive and small: halving the cache-read context (200k -> 100k)
+saves $0.020 per call, while routing one of four sessions from Opus to the
+pricier Fable adds $0.011 per call, netting $0.009. The pre-install Opus
+generation itself is deliberately not a saving. The pinned anchor still stores the older fixed
+fallback ruler ($5/$25/$0.50), so its stored flat cost is
+(1k*5 + 2k*25 + 200k*0.50) / 1e6 = $0.155 per call; the transformation then
+reprices its detailed class evidence on the current-family cards above.
 Re-reads: the archived 50k tokens stay out of calls 5..10 (6 calls) at the
 Fable 5.1 cache-read rate: 6 * 50k * $0.25/MTok = $0.075.
 """
@@ -39,8 +47,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 from test_cost_accuracy_200 import _assistant, _load, _write  # noqa: E402
 
 CALLS = 10
-BEFORE_PER_CALL = 0.15625
-AFTER_PER_CALL = 0.1125
+BEFORE_PER_CALL = 0.084
+AFTER_PER_CALL = 0.075
+PINNED_BEFORE_PER_CALL_FIXED_CARD = 0.155
 POST_SESSIONS = 4
 REREAD_USD = 6 * 50_000 * 0.25 / 1e6
 
@@ -130,7 +139,7 @@ def test_pre_install_baseline_pins_to_this_users_own_window(golden):
     pinned = measure._pinned_workload_anchor()
     m = pinned["metrics"]
     assert m["sessions"] == 4 and m["api_calls"] == 4 * CALLS
-    assert m["flat_usd"] / m["api_calls"] == pytest.approx(BEFORE_PER_CALL, rel=0.01)
+    assert m["flat_usd"] / m["api_calls"] == pytest.approx(PINNED_BEFORE_PER_CALL_FIXED_CARD, rel=0.01)
     # The baseline is from before install, never after it.
     win_end = golden["window"][1].strftime("%Y-%m-%d")
     assert win_end in pinned["label"] and win_end <= golden["install"].strftime("%Y-%m-%d")

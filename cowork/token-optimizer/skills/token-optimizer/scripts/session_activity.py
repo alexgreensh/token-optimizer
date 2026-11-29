@@ -93,7 +93,7 @@ def ensure_activity_view(conn):
         overrides[name] = f"COALESCE(json_extract({source('daily_metrics_json')}, '$.\"' || d.key || '\".{key}'), {overrides[name]})"
     # Optional ingestion/provenance columns are deliberately not dependencies of
     # this view. Their migrations can fail or be retried independently.
-    for name in ("id", "jsonl_path", "project", "is_sidechain", "session_uuid", "slug", "topic", "collected_at", "version"):
+    for name in ("id", "jsonl_path", "project", "is_sidechain", "session_uuid", "slug", "topic", "collected_at", "version", "usage_parser_version"):
         overrides[name] = source(name, "s.rowid" if name == "id" else "NULL")
     # Metadata-only activity days (user/tool activity with no billed usage that
     # day) still belong to the projection: they carry message/tool/skill counts

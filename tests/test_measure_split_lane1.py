@@ -446,9 +446,17 @@ def test_trends_uses_patched_sqlite_module(m, monkeypatch):
         def execute(self, sql):
             calls.append(sql)
 
-    monkeypatch.setattr(m, 'sqlite3', type('FakeSqlite', (), {'connect': staticmethod(lambda path: Conn())}))
+    seen = {}
+
+    def connect(path, **kwargs):
+        seen.update(kwargs)
+        return Conn()
+
+    monkeypatch.setattr(m, 'sqlite3', type('FakeSqlite', (), {'connect': staticmethod(connect)}))
     assert isinstance(m._connect_trends_db(), Conn)
     assert calls[0] == 'PRAGMA journal_mode=WAL'
+    # Session-log writes ride the drain-aware connection class.
+    assert 'factory' in seen
 
 
 def test_global_cache_write_lands_on_the_facade(m, monkeypatch):

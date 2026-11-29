@@ -156,7 +156,7 @@ def _collect_history(home: Path) -> dict:
         return history
     try:
         available = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
-        want = {"jsonl_path", "input_tokens", "output_tokens", "quality_score"}
+        want = {"jsonl_path", "input_tokens", "output_tokens", "quality_score", "quality_grade"}
         if not {"jsonl_path", "input_tokens", "output_tokens"} <= available:
             history["note"] = "trends.db lacks the session_log columns the coach needs"
             return history
@@ -180,7 +180,8 @@ def _collect_history(home: Path) -> dict:
             history["tokens_resolved_sessions"] += 1
         if "quality_score" in idx:
             qs = _safe_float(row[idx["quality_score"]])
-            if qs is not None:
+            grade = row[idx["quality_grade"]] if "quality_grade" in idx else None
+            if qs is not None and ("quality_grade" not in idx or (grade is not None and grade != "?")):
                 quality_scores.append(qs)
     if quality_scores:
         history["average_quality_score"] = round(sum(quality_scores) / len(quality_scores), 1)
@@ -431,7 +432,7 @@ def _generate(cursor_home: Any = None, *, days: int = 30, focus: Any = None) -> 
     for view in session_view:
         provenance[view["token_source"]] = provenance.get(view["token_source"], 0) + 1
 
-    scores = [q["score"] for q in qualities]
+    scores = [q["score"] for q in qualities if q.get("measured") and q.get("score") is not None]
     health_score = round(sum(scores) / len(scores)) if scores else None
 
     questions = [
@@ -455,7 +456,7 @@ def _generate(cursor_home: Any = None, *, days: int = 30, focus: Any = None) -> 
             "total_compactions": sum(s["compactions"] for s in session_view),
             "token_provenance": provenance,
             "quality": {
-                "scored_sessions": len(qualities),
+                "scored_sessions": len(scores),
                 "average_score": round(sum(scores) / len(scores), 1) if scores else None,
                 "signals_note": (
                     "per-signal provenance on every score; unavailable signals "

@@ -893,13 +893,14 @@ def _init_trends_db():
     # One-time data repair (#360): unmeasured sessions (grade '?') used to
     # store the scorer's fallback score (last_measured_score, default 100),
     # which then read as a perfect score in raw queries and any consumer that
-    # does not filter grade. Null those stored scores. daily_stats needs no
-    # forced rebuild here: its AVG skips grade '?' rows, so the next regular
-    # rebuild computes correct averages over both new and repaired rows.
+    # does not filter grade. Null those stored scores; when any row changed,
+    # rebuild daily_stats now so its stored quality average cannot stay stale.
     try:
         if not conn.execute("SELECT 1 FROM schema_migrations WHERE name='unmeasured_quality_null_v1'").fetchone():
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE session_log SET quality_score = NULL WHERE quality_grade = '?' AND quality_score IS NOT NULL")
+            if cur.rowcount > 0:
+                _measure_facade._rebuild_aggregate_tables(conn)
             conn.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES ('unmeasured_quality_null_v1')")
             conn.commit()
     except _measure_facade.sqlite3.Error as _e:

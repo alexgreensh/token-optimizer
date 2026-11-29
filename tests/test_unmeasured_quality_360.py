@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -23,6 +24,16 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" 
 sys.path.insert(0, str(SCRIPTS))
 
 from test_usage_counted_once import _load, _noon, _utc  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _default_runtime_claude(monkeypatch):
+    import runtime_env
+
+    runtime_env.detect_runtime.cache_clear()
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+    yield
+    runtime_env.detect_runtime.cache_clear()
 
 
 @pytest.fixture
@@ -54,6 +65,62 @@ def _session_row(m):
         conn.close()
 
 
+def _codex_transcript(codex_home, sid):
+    path = (codex_home / "sessions" / "2026" / "11" / "29" /
+            ("rollout-2026-11-29T12-00-00-" + sid + ".jsonl"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ts = _utc(_noon(1))
+    usage = {
+        "input_tokens": 1000, "cached_input_tokens": 0,
+        "output_tokens": 100, "reasoning_output_tokens": 0,
+        "total_tokens": 1100,
+    }
+    records = [
+        {"type": "session_meta", "timestamp": ts,
+         "payload": {"id": sid, "cli_version": "0.0.0"}},
+        {"timestamp": ts, "payload": {"type": "user_message", "message": "fix the flaky test"}},
+        {"timestamp": ts, "payload": {"type": "agent_message", "message": "fixed", "model": "gpt-5"}},
+        {"timestamp": ts, "payload": {"type": "token_count", "info": {
+            "total_token_usage": usage, "last_token_usage": usage,
+            "model_context_window": 272000,
+        }}},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    return path
+
+
+def _antigravity_raw_session():
+    start = time.time() - 600
+    model = "gemini-3.5-flash"
+    return {
+        "conversation_id": "ag-unmeasured",
+        "surface": "antigravity",
+        "title": "Fix the parser",
+        "workspace": "/home/u/proj",
+        "input_tokens": 1000,
+        "output_tokens": 500,
+        "cache_read_tokens": 2000,
+        "thinking_tokens": 50,
+        "user_input_count": 3,
+        "tool_call_count": 2,
+        "generations": [{
+            "input_tokens": 1000, "output_tokens": 500,
+            "cache_read_tokens": 2000, "model_display_name": model,
+        }],
+        "model_display_name": model,
+        "last_max_context": 1000000,
+        "start_time": start,
+        "end_time": start + 500,
+    }
+
+
+def test_shared_unmeasured_quality_score_is_unknown(m):
+    quality = m.score_session_quality({})
+    assert quality["measured"] is False
+    assert quality["grade"] == "?"
+    assert quality["score"] is None
+
+
 def test_unmeasured_session_stores_null_score(m):
     sid = "cccccccc-2222-4333-8444-555555555560"
     _text_only_transcript(m, sid)
@@ -62,6 +129,67 @@ def test_unmeasured_session_stores_null_score(m):
     assert len(rows) == 1
     assert rows[0][0] is None, "unmeasured session stored a fallback score"
     assert rows[0][1] == "?"
+
+
+def test_codex_collect_sessions_stores_null_score(m, monkeypatch):
+    import runtime_env
+
+    sid = "eeeeeeee-2222-4333-8444-555555555561"
+    codex_home = Path.home() / "codex-unmeasured-quality"
+    codex_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "codex")
+    runtime_env.detect_runtime.cache_clear()
+    _codex_transcript(codex_home, sid)
+    assert m.detect_runtime() == "codex"
+    assert m.codex_session.codex_home() == codex_home.resolve()
+    assert m.codex_session.find_all_jsonl_files(days=120)
+
+    m.collect_sessions(days=120, quiet=True)
+
+    conn = sqlite3.connect(str(m.TRENDS_DB))
+    try:
+        row = conn.execute(
+            "SELECT quality_score, quality_grade, platform FROM session_log").fetchone()
+    finally:
+        conn.close()
+    assert row == (None, "?", "codex")
+
+
+def test_antigravity_normalized_session_has_null_quality(m):
+    import antigravity_session
+
+    parsed = antigravity_session.normalize_session(_antigravity_raw_session())
+    assert parsed["quality"]["measured"] is False
+    assert parsed["quality_score"] is None
+    assert parsed["quality_grade"] == "?"
+
+
+def test_antigravity_collector_insert_stores_null_quality(m, monkeypatch, tmp_path):
+    import antigravity_state
+    import runtime_env
+
+    gemini_home = tmp_path / "gemini"
+    config_dir = gemini_home / "token-optimizer"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.json").write_text(
+        json.dumps({"antigravity_consent": True}), encoding="utf-8")
+    monkeypatch.setattr(runtime_env, "antigravity_home", lambda: gemini_home)
+    monkeypatch.setattr(
+        antigravity_state, "read_all_sessions",
+        lambda *args, **kwargs: [_antigravity_raw_session()])
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "antigravity")
+    runtime_env.detect_runtime.cache_clear()
+
+    assert m._collect_antigravity_sessions(days=90, quiet=True) == 1
+
+    conn = sqlite3.connect(str(m.TRENDS_DB))
+    try:
+        row = conn.execute(
+            "SELECT quality_score, quality_grade, platform FROM session_log").fetchone()
+    finally:
+        conn.close()
+    assert row == (None, "?", "antigravity")
 
 
 def test_daily_average_excludes_unmeasured(m):
@@ -92,18 +220,19 @@ def test_migration_repairs_phantom_scores(m):
     conn = m._init_trends_db()
     try:
         day = _noon(1).date().isoformat()
+        usage = json.dumps({day: {"claude-opus-4-8": {"fresh_input": 10, "output": 10}}})
         conn.execute(
             "INSERT INTO session_log (jsonl_path, date, project, duration_minutes,"
             " input_tokens, output_tokens, message_count, cache_hit_rate,"
-            " collected_at, quality_score, quality_grade)"
-            " VALUES ('/t/old.jsonl', ?, 'p', 1, 10, 10, 2, 0, ?, 100.0, '?')",
-            (day, datetime.now().isoformat()))
+            " collected_at, quality_score, quality_grade, daily_usage_json)"
+            " VALUES ('/t/old.jsonl', ?, 'p', 1, 10, 10, 2, 0, ?, 100.0, '?', ?)",
+            (day, datetime.now().isoformat(), usage))
         conn.execute(
             "INSERT INTO session_log (jsonl_path, date, project, duration_minutes,"
             " input_tokens, output_tokens, message_count, cache_hit_rate,"
-            " collected_at, quality_score, quality_grade)"
-            " VALUES ('/t/measured.jsonl', ?, 'p', 1, 10, 10, 2, 0, ?, 77.3, 'B')",
-            (day, datetime.now().isoformat()))
+            " collected_at, quality_score, quality_grade, daily_usage_json)"
+            " VALUES ('/t/measured.jsonl', ?, 'p', 1, 10, 10, 2, 0, ?, 77.3, 'B', ?)",
+            (day, datetime.now().isoformat(), usage))
         conn.commit()
         # Seed the phantoms as if they predate the upgrade: the first init
         # above already recorded the migration marker, so reset it.
@@ -119,6 +248,9 @@ def test_migration_repairs_phantom_scores(m):
             "SELECT jsonl_path, quality_score FROM session_log").fetchall())
         assert rows["/t/old.jsonl"] is None, "phantom 100 survived the migration"
         assert rows["/t/measured.jsonl"] == 77.3, "migration touched a measured row"
+        avg = conn.execute(
+            "SELECT avg_quality_score FROM daily_stats WHERE date = ?", (day,)).fetchone()
+        assert avg == (77.3,), "migration left the stale 100.0 in daily_stats"
         assert conn.execute(
             "SELECT 1 FROM schema_migrations WHERE name='unmeasured_quality_null_v1'"
         ).fetchone()

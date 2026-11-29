@@ -116,20 +116,33 @@ def test_patterns_from_real_session_evidence(cursor_home):
     assert data["snapshot"]["cost"]["status"] == "cursor_no_cost_data"
 
 
-def test_health_score_is_mean_of_real_session_scores(cursor_home):
+def test_health_score_is_mean_of_measured_session_scores(cursor_home, monkeypatch):
     tallies = [
         _tally("conv-a", turns=10, tool_calls=5),
         _tally("conv-b", turns=200, tool_calls=150, failures={"Shell": 30}),
     ]
     for t in tallies:
         _write_tally(cursor_home, t)
+    expected = {"conv-a": 91.0, "conv-b": 43.0}
+
+    def measured_quality(tally, **kwargs):
+        cid = tally["conversation_id"]
+        return {
+            "score": expected[cid], "measured": True,
+            "evidence": {}, "token_source": "cursor_state_vscdb",
+        }
+
+    monkeypatch.setattr(cursor_quality, "compute_cursor_quality", measured_quality)
     data = cursor_coach.generate_cursor_coach_data(cursor_home=cursor_home)
-    expected = [
-        cursor_quality.compute_cursor_quality(t, cursor_home=cursor_home)["score"]
-        for t in tallies
-    ]
-    assert data["health_score"] == round(sum(expected) / len(expected))
+    assert data["health_score"] == round(sum(expected.values()) / len(expected))
     assert data["snapshot"]["quality"]["scored_sessions"] == 2
+
+
+def test_health_score_excludes_unmeasured_session_scores(cursor_home):
+    _write_tally(cursor_home, _tally("conv-unmeasured", turns=10, tool_calls=5))
+    data = cursor_coach.generate_cursor_coach_data(cursor_home=cursor_home)
+    assert data["health_score"] is None
+    assert data["snapshot"]["quality"]["scored_sessions"] == 0
 
 
 def test_corrupt_tally_is_skipped_not_fatal(cursor_home):
@@ -183,11 +196,16 @@ def test_history_from_trends_rows(cursor_home):
         "INSERT INTO session_log VALUES ('conv-trended', '2026-11-08', 'cursor', "
         "12000, 3000, 71.0, 'B', 'cursor_no_cost_data')"
     )
+    conn.execute(
+        "INSERT INTO session_log VALUES ('conv-unmeasured', '2026-11-08', 'cursor', "
+        "12000, 3000, 100.0, '?', 'cursor_no_cost_data')"
+    )
     conn.commit()
     conn.close()
     data = cursor_coach.generate_cursor_coach_data(cursor_home=cursor_home)
-    assert data["history"]["trended_sessions"] == 1
-    assert data["history"]["tokens_resolved_sessions"] == 1
+    assert data["history"]["trended_sessions"] == 2
+    assert data["history"]["tokens_resolved_sessions"] == 2
+    assert data["history"]["average_quality_score"] == 71.0
 
 
 def test_questions_and_cursor_terminology(cursor_home):

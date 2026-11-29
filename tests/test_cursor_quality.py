@@ -137,7 +137,7 @@ def test_full_data_session_all_signals_active(cursor_home):
     # describes the compaction event itself.
     assert q["signal_scores"]["compaction_depth"] is not None
     assert abs(sum(q["signal_weights"].values()) - 1.0) < 1e-3  # weights rounded to 4dp
-    assert 0 <= q["score"] <= 100
+    assert q["score"] is None
     # V3 does not grade historical-only occupancy as a current measurement.
     assert q["grade"] == "?"
     assert q["measured"] is False

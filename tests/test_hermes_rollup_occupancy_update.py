@@ -70,7 +70,7 @@ def _stored_quality(db, slug="sess-live"):
 def test_rollup_refreshes_row_locked_by_earlier_collect(trends_db, monkeypatch):
     # V3 marks missing occupancy unmeasured rather than grading it S.
     assert measure._collect_hermes_sessions(quiet=True) == 1
-    assert _stored_quality(trends_db) == (100, "?")
+    assert _stored_quality(trends_db) == (None, "?")
 
     # The session's own rollup later carries the real last-prompt occupancy:
     # 180k prompt against gpt-4o's 128k window clamps fill to 1.0.

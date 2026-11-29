@@ -65,6 +65,10 @@ _HOST_AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "COPILOT_", "CURSOR_", "AI_AGENT
 if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
     for _key in [k for k in os.environ if k.upper().startswith(_HOST_AGENT_ENV_PREFIXES)]:
         os.environ.pop(_key, None)
+    # An ambient runtime override is host session state too: leaving it in
+    # place makes Claude-specific fixtures run with Codex/Antigravity defaults.
+    # Tests that exercise a runtime set it explicitly after collection starts.
+    os.environ.pop("TOKEN_OPTIMIZER_RUNTIME", None)
 
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches

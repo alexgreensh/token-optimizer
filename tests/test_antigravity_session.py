@@ -106,8 +106,8 @@ def test_quality_dict_carries_score_grade_band():
     assert "score" in s["quality"]
     assert "grade" in s["quality"]
     assert "band" in s["quality"]
-    assert s["quality_score"] is not None
-    assert s["quality_grade"] is not None
+    assert s["quality_score"] is None
+    assert s["quality_grade"] == "?"
     assert s["quality_band"] is not None
 
 

@@ -92,7 +92,8 @@ def _copy_bump_inputs(tmp_path):
     for relative in (
         ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
         ".codex-plugin/plugin.json", "opencode/src/dashboard/generator.ts",
-        "openclaw/src/dashboard.ts", "scripts/bump_patch_version.py",
+        "openclaw/src/dashboard.ts", "openclaw/dist/dashboard.js",
+        "scripts/bump_patch_version.py",
     ):
         dest = tmp_path / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +122,7 @@ def test_patch_bump_updates_dashboard_core_labels(tmp_path):
     for relative, name in (
         ("opencode/src/dashboard/generator.ts", "CORE_VERSION"),
         ("openclaw/src/dashboard.ts", "CORE_VERSION_FALLBACK"),
+        ("openclaw/dist/dashboard.js", "CORE_VERSION_FALLBACK"),
     ):
         text = (tmp_path / relative).read_text()
         assert f'const {name} = "{bumped}";' in text

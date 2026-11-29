@@ -3285,7 +3285,8 @@ def _collect_trends_from_jsonl(days=None):
                 "subagents_json": _measure_facade.json.dumps(parsed.get("subagents_used") or {}),
                 "tool_calls_json": _measure_facade.json.dumps(parsed.get("tool_calls") or {}),
                 "slug": parsed.get("slug"), "topic": parsed.get("topic"),
-                "quality_score": quality["score"], "quality_grade": quality["grade"],
+                "quality_score": quality["score"] if quality.get("measured") else None,
+                "quality_grade": quality["grade"],
                 "is_sidechain": int(bool(parsed.get("is_sidechain"))), "transcript_mtime": mtime,
             }
             conn.execute("INSERT INTO session_log (" + ",".join(values) + ") VALUES ("

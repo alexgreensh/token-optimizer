@@ -39,5 +39,7 @@ def session_quality(context_tokens=None, context_window=None, model=None, compac
         'model_context_window': context_window, 'unmeasured': not measured,
     }
     result = measure.compute_quality_score(data)
+    if not measured:
+        result['score'] = None
     result['band'] = measure.score_to_band(result['score']) if measured else 'Unmeasured'
     return result

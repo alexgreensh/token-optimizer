@@ -58,9 +58,10 @@ function toneColor(tone: MarkTone, t: Tones): string {
   return tone === 'none' ? t.track : t[tone]
 }
 
-function runsOf(D: Desktop, runs: Run[], t: Tones, ink?: string) {
+/** `inherit`: a loss keeps only its bold and takes the surrounding text colour (inside a hover card, where the fill is the host's). */
+function runsOf(D: Desktop, runs: Run[], t: Tones, inherit = false) {
   const { Text } = D
-  return runs.map(r => (r.lose ? <Text bold color={t.bad}>{r.text}</Text> : r.strong ? <Text bold color={ink}>{r.text}</Text> : r.text))
+  return runs.map(r => (r.lose ? <Text bold color={inherit ? undefined : t.bad}>{r.text}</Text> : r.strong ? <Text bold>{r.text}</Text> : r.text))
 }
 
 function icon(D: Desktop, name: IconName, color: string, alt?: string) {
@@ -137,6 +138,10 @@ function markRow(D: Desktop, markList: Mark[], cardList: Card[], t: Tones, on: H
   )
 }
 
+/** The hover card's fill: the host's own message surface, which pairs with its default text colour in every theme. */
+const CARD_FILL = 'userMessageBackground'
+
+/** A loss inside the card is bold in the host's own text colour: its words already say it ("re-reads X at full price"), and no fixed red holds 4.5:1 on the host's message surface in every theme (#d6453d is 2.7:1 on the dark one, 3.2:1 on the daltonized light one; the host's error key is 4.2:1 to 4.3:1 there). */
 function cardBox(D: Desktop, card: Card, index: number, t: Tones, on: Handlers) {
   const { Box, Text, Button } = D
   const side = index < 2 ? { left: 0 } : { right: 0 }
@@ -152,17 +157,17 @@ function cardBox(D: Desktop, card: Card, index: number, t: Tones, on: Handlers) 
       paddingX={1}
       borderStyle="round"
       borderColor={t.line}
-      backgroundColor={t.card}
+      backgroundColor={CARD_FILL}
     >
-      {/* The card is always light (it keeps LIGHT's white), so its words carry the light palette's ink: left to the app's default they turn white on dark themes, white on white. */}
-      <Text bold color={t.ink}>{card.title}</Text>
-      <Text wrap="wrap" color={t.ink}>
-        <Text bold color={t.ink}>What it means: </Text>
-        {runsOf(D, card.means, t, t.ink)}
+      {/* The card's fill is a host theme key and its words keep the host's default text colour: the two come from one theme, so they pair in light and dark. A fixed light fill with fixed ink (#367) came out dark-on-dark on the desktop in dark mode (the fill was painted #1f1f1f under #1f1e1d words); a fixed fill with default words came out white-on-white before that. */}
+      <Text bold>{card.title}</Text>
+      <Text wrap="wrap">
+        <Text bold>What it means: </Text>
+        {runsOf(D, card.means, t, true)}
       </Text>
-      <Text wrap="wrap" color={t.ink}>
-        <Text bold color={t.ink}>What to do: </Text>
-        {runsOf(D, card.todo, t, t.ink)}
+      <Text wrap="wrap">
+        <Text bold>What to do: </Text>
+        {runsOf(D, card.todo, t, true)}
       </Text>
       {card.actions.length > 0 ? (
         <Box flexDirection="row" columnGap={1} marginTop={1}>

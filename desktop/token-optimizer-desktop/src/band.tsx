@@ -1,6 +1,6 @@
 import type { Elements } from 'claude-code'
 import { dashboardStatus } from './actions.ts'
-import { LIGHT, type Gaze, type Palette } from './clawd.ts'
+import { LIGHT, type Palette } from './clawd.ts'
 import type { Snapshot } from './contracts.ts'
 import { savingsRetryNote, type FormatOptions } from './format.ts'
 import { ICON_ALT, iconSvg, type IconName } from './icons.ts'
@@ -58,9 +58,10 @@ function toneColor(tone: MarkTone, t: Tones): string {
   return tone === 'none' ? t.track : t[tone]
 }
 
-function runsOf(D: Desktop, runs: Run[], t: Tones, ink?: string) {
+/** `inCard`: a loss keeps its bold but takes the card's own text colour, since the app paints the card's fill. */
+function runsOf(D: Desktop, runs: Run[], t: Tones, inCard = false) {
   const { Text } = D
-  return runs.map(r => (r.lose ? <Text bold color={t.bad}>{r.text}</Text> : r.strong ? <Text bold color={ink}>{r.text}</Text> : r.text))
+  return runs.map(r => (r.lose ? <Text bold color={inCard ? undefined : t.bad}>{r.text}</Text> : r.strong ? <Text bold>{r.text}</Text> : r.text))
 }
 
 function icon(D: Desktop, name: IconName, color: string, alt?: string) {
@@ -84,8 +85,6 @@ export type Model = {
   canWarm: boolean
   /** Clawd's pictures, bottom first: the previous pose stays beneath a new one while it fades in. */
   clawd: ClawdLayer[]
-  /** While watching: one picture per look, each shown while the pointer is over its part of the band. */
-  gazes: (ClawdLayer & { gaze: Gaze })[]
 }
 
 export type ClawdLayer = { key: string; source: string; alt: string }
@@ -152,17 +151,16 @@ function cardBox(D: Desktop, card: Card, index: number, t: Tones, on: Handlers) 
       paddingX={1}
       borderStyle="round"
       borderColor={t.line}
-      backgroundColor={t.card}
     >
-      {/* The card is always light (it keeps LIGHT's white), so its words carry the light palette's ink: left to the app's default they turn white on dark themes, white on white. */}
-      <Text bold color={t.ink}>{card.title}</Text>
-      <Text wrap="wrap" color={t.ink}>
-        <Text bold color={t.ink}>What it means: </Text>
-        {runsOf(D, card.means, t, t.ink)}
+      {/* The desktop draws a hover card as its own floating surface in the app's theme, so the words keep the app's text colour: a fixed fill or fixed ink came out white on white, then dark on dark (#367). */}
+      <Text bold>{card.title}</Text>
+      <Text wrap="wrap">
+        <Text bold>What it means: </Text>
+        {runsOf(D, card.means, t, true)}
       </Text>
-      <Text wrap="wrap" color={t.ink}>
-        <Text bold color={t.ink}>What to do: </Text>
-        {runsOf(D, card.todo, t, t.ink)}
+      <Text wrap="wrap">
+        <Text bold>What to do: </Text>
+        {runsOf(D, card.todo, t, true)}
       </Text>
       {card.actions.length > 0 ? (
         <Box flexDirection="row" columnGap={1} marginTop={1}>
@@ -236,7 +234,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   // unfolded row under all of it, from Clawd's left edge.
   return (
     // Keyed: the whole band is one hover zone (the desktop reveals within a keyed Box,
-    // not across separate hover groups), so a pointer anywhere on it wakes Clawd to look.
+    // not across separate hover groups), so a pointer anywhere on it reveals a mark's card.
     <Box key="band" flexDirection="column" paddingX={1} rowGap={1}>
       <Box flexDirection="row" alignItems="center" columnGap={2}>
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
@@ -248,13 +246,6 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
               <Box key={c.key} {...(i === 0 ? {} : { position: 'absolute' as const, top: 0, left: 0 })}>
                 {/* Not isInteractive: the desktop reloads an interactive picture on every redraw (a blank frame); a plain one keeps its animation. */}
                 <Svg source={c.source} alt={c.alt} width={72} height={57} />
-              </Box>
-            ))}
-            {/* Hover can reveal but not move: his look toward the band is its own picture, drawn hidden over him. */}
-            {m.gazes.map(g => (
-              // No key of its own: a keyed Box drawn hidden is a hover zone nobody can point at.
-              <Box position="absolute" top={0} left={0} display="none" hover={{ display: 'flex' }}>
-                <Svg source={g.source} alt={g.alt} width={72} height={57} />
               </Box>
             ))}
           </Box>
@@ -296,19 +287,14 @@ export function drawSlim(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   const side = slimSide(say)
   const pill = side.kind === 'none' ? savingsPill(snap, say, 'slim') : null
   return (
-    // Keyed like the full band: the same one hover zone, so pointing still wakes Clawd's look.
+    // Keyed like the full band: the same one hover zone for the marks' cards.
     <Box key="band" flexDirection="column" paddingX={1} rowGap={1}>
     <Box flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={2}>
-      {/* The same layered pictures as the full band (same poses, fades, gaze layers), just small. */}
+      {/* The same layered pictures as the full band (same poses and fades), just small. */}
       <Box position="relative" flexShrink={0}>
         {m.clawd.map((c, i) => (
           <Box key={c.key} {...(i === 0 ? {} : { position: 'absolute' as const, top: 0, left: 0 })}>
             <Svg source={c.source} alt={c.alt} width={24} height={19} />
-          </Box>
-        ))}
-        {m.gazes.map(g => (
-          <Box position="absolute" top={0} left={0} display="none" hover={{ display: 'flex' }}>
-            <Svg source={g.source} alt={g.alt} width={24} height={19} />
           </Box>
         ))}
       </Box>

@@ -209,24 +209,63 @@ test('hover cards stay on by default (#367)', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^Warm for / })).toBeDefined()
 })
 
-test('every hover card word carries the palette ink, or the bad tone for a loss (#367)', async ($, on) => {
+test("every hover card takes the app's own colours: no fixed fill, no fixed text colour (#367)", async ($, on) => {
   const w = stub(on)
   await $.session.start(START)
   await w.clock.settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const allowed = new Set(['#1f1e1d', '#d6453d']) // clawd.ts LIGHT.ink, LIGHT.bad
   for (const id of ['quality', 'context', 'cache', 'fiveHour', 'week']) {
     const mark = await ui.find({ key: `mark-${id}` })
     const texts: Array<{ props?: Record<string, unknown> }> = []
+    let cards = 0
     const walk = (n: unknown, inCard: boolean): void => {
       if (!n || typeof n === 'string') return
       const e = n as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
-      const here = inCard || e.props?.position === 'absolute'
+      const card = !inCard && e.props?.position === 'absolute'
+      if (card) {
+        cards++
+        expect(e.props?.backgroundColor).toBeUndefined()
+      }
+      const here = inCard || card
       if (here && e.type === 'Text') texts.push(e)
       for (const c of e.children ?? []) walk(c, here)
     }
     walk(mark, false)
+    expect(cards).toBe(1)
     expect(texts.length).toBeGreaterThan(0)
-    for (const t of texts) expect(allowed.has(t.props?.color as string)).toBe(true)
+    for (const t of texts) expect(t.props?.color).toBeUndefined()
   }
+})
+
+const hiddenPictures = async (ui: { find: (q: object) => Promise<unknown> }) => {
+  const hidden: unknown[] = []
+  const walk = (n: unknown, inHidden: boolean): void => {
+    if (!n || typeof n === 'string') return
+    const e = n as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+    const here = inHidden || e.props?.display === 'none'
+    if (here && e.type === 'Svg') hidden.push(e)
+    for (const c of e.children ?? []) walk(c, here)
+  }
+  walk(await ui.find({ key: 'band' }), false)
+  return hidden
+}
+
+test('pointing at the full band pops up no extra Clawd picture (#367)', async ($, on) => {
+  const w = stub(on)
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await w.clock.advance(5000) // past the wake-up, when he is watching
+  await w.clock.settle()
+  expect(await hiddenPictures(ui)).toEqual([])
+})
+
+test('pointing at the slim band pops up no extra Clawd picture (#367)', async ($, on) => {
+  const w = stub(on, { store: { 'status-bar-size': 'slim' } })
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await w.clock.advance(5000) // past the wake-up, when he is watching
+  await w.clock.settle()
+  expect(await hiddenPictures(ui)).toEqual([])
 })

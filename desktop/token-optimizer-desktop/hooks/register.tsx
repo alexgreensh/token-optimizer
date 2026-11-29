@@ -1430,14 +1430,6 @@ export const register: Register = on => {
       savingsRefreshFailed: s?.savingsRefreshFailed ?? false,
       canWarm: canKeepWarm({ ...shownClock, working }, now),
       clawd,
-      gazes:
-        // Watching or napping: pointing at the band wakes him to look at it.
-        (poseNow === 'idle' || poseNow === 'sleep') && animate
-          ? (['right'] as const).map(gaze => {
-              const source = clawdSvg('idle', mood, { animate, palette, gaze, fadeIn: false })
-              return { key: `gaze-${gaze}-${mood}`, source, alt: 'Clawd: watching your pointer', gaze }
-            })
-          : [],
     }
     const handlers: Handlers = {
       act: id => void act($, id),

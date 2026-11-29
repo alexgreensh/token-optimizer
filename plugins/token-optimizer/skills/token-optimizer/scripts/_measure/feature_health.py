@@ -173,8 +173,9 @@ def _active_days(conn, tables, start, end):
     return days
 
 
-def _status(recent, expected, earlier, zero_recent):
-    if recent >= ZERO_EFFECT_MIN and zero_recent >= ZERO_EFFECT_SHARE * recent:
+def _status(recent, expected, earlier, zero_recent, zero_effect_events=None):
+    zero_effect_events = recent if zero_effect_events is None else zero_effect_events
+    if zero_effect_events >= ZERO_EFFECT_MIN and zero_recent >= ZERO_EFFECT_SHARE * zero_effect_events:
         return "no_effect"
     if expected is None:
         return "new" if recent else ("never" if not earlier else "idle")
@@ -226,8 +227,9 @@ def _collect(db_path, now, recent_days):
                 continue
             where, params = _where(column, names, prefix)
             try:
-                recent, zero_recent = conn.execute(
-                    f"SELECT COUNT(*), COALESCE(SUM({_SAVED_EXPR[table]} <= 0), 0) FROM {table} "
+                recent, zero_recent, credited_recent = conn.execute(
+                    f"SELECT COUNT(*), COALESCE(SUM({_SAVED_EXPR[table]} <= 0), 0), "
+                    f"COALESCE(SUM({_SAVED_EXPR[table]} > 0), 0) FROM {table} "
                     f"WHERE {where} AND timestamp >= ?", params + [recent_start]).fetchone()
                 earlier, first_earlier = conn.execute(
                     f"SELECT COUNT(*), MIN(timestamp) FROM {table} WHERE {where} "
@@ -247,7 +249,14 @@ def _collect(db_path, now, recent_days):
                 earlier_active = len(_active_days(conn, tables, str(first_earlier)[:10], recent_start))
                 if earlier_active:
                     expected = round(earlier / earlier_active * recent_active, 1)
-            status = _status(recent, expected, earlier, zero_recent)
+            zero_effect_events = recent
+            zero_effect_zeroes = zero_recent
+            if key == "checkpoint_restore":
+                # Zero-credit restores audit a successful serve. Only rows that
+                # claimed credit belong in the zero-effect rate at all.
+                zero_effect_events = credited_recent
+                zero_effect_zeroes = 0
+            status = _status(recent, expected, earlier, zero_effect_zeroes, zero_effect_events)
             row.update(events=recent, earlier_events=earlier, expected=expected,
                        last_event=str(last)[:10] if last else None, status=status,
                        warning=status in ("quiet", "no_effect"))

@@ -80,6 +80,15 @@ def test_fires_but_saves_nothing_warns(tmp_path):
     assert row['status'] == 'no_effect' and row['warning'] is True
 
 
+def test_zero_credit_checkpoint_restores_are_audit_not_zero_effect(tmp_path):
+    sessions = [_day(n)[:10] for n in range(60)]
+    sav = [(_day(n), 'checkpoint_restore', 0) for n in range(10)]
+    row = _rows(feature_health.collect(_db(tmp_path, savings=sav, sessions=sessions), now=NOW))['checkpoint_restore']
+    assert row['events'] == 10
+    assert row['status'] == 'new'
+    assert row['warning'] is False
+
+
 def test_bash_categories_are_grouped_so_a_rename_is_not_an_outage(tmp_path):
     sessions = [_day(n)[:10] for n in range(120)]
     comp = [(_day(n), 'bash_compress_git', 900, 100) for n in range(40, 120)]

@@ -1356,7 +1356,9 @@ def _get_savings_summary(days=None, since=None):
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
             rows = conn.execute(
-                "SELECT " + event_expr + ", COUNT(*) as cnt, SUM(tokens_saved) as tok, SUM(cost_saved_usd) as cost "
+                "SELECT " + event_expr + ", "
+                "SUM(CASE WHEN event_type = 'checkpoint_restore' AND COALESCE(tokens_saved, 0) <= 0 THEN 0 ELSE 1 END) as cnt, "
+                "SUM(tokens_saved) as tok, SUM(cost_saved_usd) as cost "
                 "FROM " + table + " WHERE timestamp >= ? GROUP BY 1 ORDER BY tok DESC",
                 (cutoff,),
             ).fetchall()

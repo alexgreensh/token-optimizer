@@ -150,7 +150,6 @@ function cardBox(D: Desktop, card: Card, index: number, t: Tones, on: Handlers) 
       width={44}
       paddingX={1}
       borderStyle="round"
-      borderColor={t.line}
     >
       {/* The desktop draws a hover card as its own floating surface in the app's theme, so the words keep the app's text colour: a fixed fill or fixed ink came out white on white, then dark on dark (#367). */}
       <Text bold>{card.title}</Text>

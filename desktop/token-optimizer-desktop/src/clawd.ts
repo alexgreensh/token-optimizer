@@ -46,20 +46,10 @@ export const DARK: Palette = {
   ground: '#f3f1ea',
 }
 
-/** Where Clawd looks while the pointer is on the band: over at it. */
-export type Gaze = 'right'
-
-/** Eye offsets per gaze, in the picture's own units (the face is 9 wide). */
-export const GAZE: Record<Gaze, [number, number]> = {
-  right: [1.5, 0],
-}
-
 export type ClawdOptions = {
   animate: boolean
   palette: Palette
-  /** A watching Clawd's steady look toward the pointer; no glance, no fade in. */
-  gaze?: Gaze
-  /** Fade in when drawn (a new pose); off for the gaze pictures stacked over him. */
+  /** Fade in when drawn (a new pose). */
   fadeIn?: boolean
 }
 
@@ -151,13 +141,12 @@ export function clawdSvg(pose: Pose, mood: Mood, opts: ClawdOptions): string {
   }
   const look = pose === 'think' ? ' transform="translate(0.5 -0.45)"' : pose === 'write' ? ' transform="translate(0.2 0.5)"' : ''
   // Watching with no pointer to follow: centred eyes that glance left, then right, about every 7 s.
-  const gazeAt = opts.gaze ? GAZE[opts.gaze] : null
-  const scan = gazeAt ? '' : pose === 'type'
+  const scan = pose === 'type'
     ? a.move('translate', '-0.5 0.55;0.5 0.55;-0.5 0.55', { dur: 2.6 })
     : pose === 'idle'
       ? a.move('translate', '0 0;0 0;-0.6 0;-0.6 0;0.6 0;0.6 0;0 0;0 0', { dur: 7, keyTimes: '0;0.7;0.74;0.8;0.85;0.91;0.95;1' })
       : ''
-  const eyes = `<g${gazeAt ? ` transform="translate(${gazeAt[0]} ${gazeAt[1]})"` : look}>${scan}${eyesFor[pose] ?? openEyes}</g>`
+  const eyes = `<g${look}>${scan}${eyesFor[pose] ?? openEyes}</g>`
 
   // Arms.
   const arm = (side: 'l' | 'r', y: number, h = 1.2, anim = '', x?: number, w = 1.3) =>

@@ -75,9 +75,10 @@ jobs:
         # 3.9 is the floor the README promises (python-3.9+ badge); hooks run under whatever
         # python3 a user has, so the floor must be tested, not assumed.
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-        # The suite runs in 4 slices on 4 machines (tests/conftest.py splits it
-        # by measured file times in tests/shard_weights.json): ~20 min -> ~5.
-        shard: [1, 2, 3, 4]
+        # The suite runs in 8 slices on 8 machines (tests/conftest.py splits it
+        # by measured file times in tests/shard_weights.json; refresh them with
+        # scripts/refresh_shard_weights.py from this job's shard-times artifacts).
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
         # setup-python has no 3.9 build for the ubuntu-latest image (26.04);
         # 24.04 still lists 3.9 x64. This include adds `runner` to every
         # existing 3.9 cell (all 4 shards) without adding new cells.
@@ -103,10 +104,20 @@ jobs:
       # skills/token-optimizer/scripts/ relative to it.
       - name: Run tests
         env:
-          TO_TEST_SHARD: ${{ matrix.shard }}/4
+          TO_TEST_SHARD: ${{ matrix.shard }}/8
+          TO_SHARD_TIMES: shard-times.json
         # The lane replay files are one-time split proofs (each replays its lane's mover), not product
         # tests: they run in split-lane-proofs below. Excluded here, not skipped, so skips stay <= BASE.
         run: python -m pytest tests/ -q -rs --ignore-glob='tests/test_measure_split_lane*.py'
+
+      - name: Upload per-file test times
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-times-${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: shard-times.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   # measure.py split (5.13.65): each extraction lane's proof files, one lane per machine. They replay the
   # lane's mover against pinned inputs, so they are minutes each and do not fit the regular shards.
@@ -308,7 +319,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - uses: actions/checkout@v7
@@ -324,10 +335,20 @@ jobs:
 
       - name: Run tests
         env:
-          TO_TEST_SHARD: ${{ matrix.shard }}/4
+          TO_TEST_SHARD: ${{ matrix.shard }}/8
+          TO_SHARD_TIMES: shard-times.json
         # The lane replay files are one-time split proofs (each replays its lane's mover), not product
         # tests: they run in split-lane-proofs below. Excluded here, not skipped, so skips stay <= BASE.
         run: python -m pytest tests/ -q -rs --ignore-glob='tests/test_measure_split_lane*.py'
+
+      - name: Upload per-file test times
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-times-${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: shard-times.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Build the docs site here, not only in Deploy Docs.
   #

@@ -258,10 +258,16 @@ def _file_weights(items):
     """Seconds per file from tests/shard_weights.json when known, else a
     per-test estimate, so a new file still lands somewhere sensible."""
     known = {}
-    try:
-        known = json.loads((Path(__file__).parent / "shard_weights.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
+    here = Path(__file__).parent
+    # Windows runs some files several times slower (and skips others), so it has
+    # its own measured times; one blended table left its slices 2.9-5.5 min apart.
+    names = ["shard_weights_windows.json", "shard_weights.json"] if os.name == "nt" else ["shard_weights.json"]
+    for name in names:
+        try:
+            known = json.loads((here / name).read_text(encoding="utf-8"))
+            break
+        except (OSError, ValueError):
+            continue
     counts = {}
     for item in items:
         f = item.nodeid.split("::", 1)[0]
@@ -460,6 +466,25 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_line(line)
 
 
+# Per-file run time, written when TO_SHARD_TIMES names a file. CI uploads one per
+# cell and scripts/refresh_shard_weights.py folds them into tests/shard_weights.json,
+# so the slices stay balanced as files are added (unweighed files skew the split).
+_FILE_SECONDS = {}
+
+
+def pytest_runtest_logreport(report):
+    if os.environ.get("TO_SHARD_TIMES"):
+        f = report.nodeid.split("::", 1)[0]
+        _FILE_SECONDS[f] = _FILE_SECONDS.get(f, 0.0) + report.duration
+
+
+def _write_shard_times():
+    out = os.environ.get("TO_SHARD_TIMES")
+    if out and _FILE_SECONDS:
+        data = {f: round(t, 2) for f, t in sorted(_FILE_SECONDS.items())}
+        Path(out).write_text(json.dumps(data, indent=0) + "\n", encoding="utf-8")
+
+
 def pytest_sessionfinish(session, exitstatus):
     """Fail the run for a tree mutation even if every test itself passed.
 
@@ -468,6 +493,7 @@ def pytest_sessionfinish(session, exitstatus):
     This hook is the backstop: any tracked-file write fails the session, whatever
     was selected and in whatever order it ran.
     """
+    _write_shard_times()
     if mutations_since_session_start() and exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     # Real-home touches outside any test (import/collection time) have no test

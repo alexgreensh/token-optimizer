@@ -10,7 +10,9 @@ test('a fork that was not sent cancels its reservation', async ($, on) => {
   await ui.press({ key: 'action' })
   await w.clock.settle()
   const actions = w.runs.filter(r => r.argv.includes('mod-action')).map(r => JSON.parse(r.stdin!).action)
-  expect(actions).toEqual(['warm-prepare', 'warm-cancel'])
+  // The unsent fork is also logged as a diagnostic (logForkFailure); the booking is what this checks.
+  expect(actions.filter(a => a !== 'diagnostic')).toEqual(['warm-prepare', 'warm-cancel'])
+  expect(actions).toContain('diagnostic')
 })
 
 test('a confirmed manual clean sends measured compaction evidence', async ($, on) => {

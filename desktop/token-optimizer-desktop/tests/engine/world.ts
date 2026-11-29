@@ -13,7 +13,7 @@ export const RUNNER = `${TO_ROOT}/hooks/module_runner.py`
 export const BAND = {
   plugin: 'token-optimizer',
   component: 'AbovePrompt',
-  props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 } as const
 
 /**

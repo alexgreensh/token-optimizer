@@ -93,22 +93,25 @@ export type Handlers = { act: (id: ActionId) => void; dashboard: () => void; det
 
 /** The green savings chip right after the sentence: the shared headline's own words, a press opens the dashboard like `Dashboard ↗` does. */
 function savingsChip(D: Desktop, pill: SavingsPill, t: Tones, on: Handlers) {
-  const { Box, Button } = D
+  const { Box, Button, Text } = D
   return (
-    <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0} paddingX={1} borderStyle="round" borderColor={t.good}>
+    <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={1} paddingX={1} borderStyle="round" borderColor={t.good}>
       {icon(D, 'saved', t.good)}
-      <Button key="savings-pill" plain label={`${pill.text} ↗`} onPress={() => on.dashboard()} />
+      {/* In a narrow window the words wrap inside the outline instead of running off the edge (#356). */}
+      <Button key="savings-pill" plain label={`${pill.text} ↗`} onPress={() => on.dashboard()}>
+        <Text wrap="wrap">{`${pill.text} ↗`}</Text>
+      </Button>
     </Box>
   )
 }
 
-/** The five marks with their hover cards: one line, never wrapped, in both sizes. `Dashboard ↗` caps the row; `status` is the slim band's dashboard progress, which has no sentence line to carry it. */
+/** The five marks with their hover cards: one line while it fits; in a narrow window whole marks move to a second line, a mark never breaks (#356). A second-line mark's card opens over the first line while pointed at. `Dashboard ↗` caps the row; `status` is the slim band's dashboard progress, which has no sentence line to carry it. */
 function markRow(D: Desktop, markList: Mark[], cardList: Card[], t: Tones, on: Handlers, status: string | null = null) {
   const { Box, Text, Svg, Button } = D
   return (
-    <Box flexDirection="row" flexWrap="nowrap" columnGap={3}>
+    <Box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={1}>
       {markList.map((mark, i) => (
-        <Box key={`mark-${mark.id}`} position="relative" flexDirection="row" alignItems="center" columnGap={1}>
+        <Box key={`mark-${mark.id}`} position="relative" flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
           <Svg source={markSvg(mark, t)} alt={mark.alt} width={20} height={20} />
           <Text bold>{mark.value}</Text>
           {/* Always labelled: without the word, nobody knows which number is which. */}
@@ -268,7 +271,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
         </Box>
         <Box flexDirection="column" flexGrow={1} flexShrink={1} rowGap={1}>
           <Box flexDirection="row" alignItems="center" justifyContent="space-between" columnGap={2}>
-            <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={1}>
+            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} rowGap={1} flexShrink={1}>
               <Text bold>Token Optimizer</Text>
               {icon(D, say.icon, toneColor(say.tone, t))}
               <Text wrap="wrap">{runsOf(D, say.runs, t)}</Text>
@@ -276,7 +279,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
             </Box>
             {say.action ? <Button key="action" variant="primary" label={say.action.label} onPress={() => on.act(say.action!.id)} /> : ''}
           </Box>
-          {/* One line, never wrapped: a wrapped mark's card would open over the marks above it. */}
+          {/* One line while it fits; narrow, whole marks wrap (see markRow). */}
           {markRow(D, markList, cardList, t, on)}
         </Box>
       </Box>

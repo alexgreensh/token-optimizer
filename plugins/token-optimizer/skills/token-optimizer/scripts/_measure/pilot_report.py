@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sys
 from datetime import datetime
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 
 from . import _compat
@@ -36,6 +37,39 @@ def _money(value):
         return "${:,.2f}".format(float(value))
     except (TypeError, ValueError):
         return None
+
+
+def _exact_cents(value):
+    try:
+        amount = Decimal(repr(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return Decimal(0)
+    if not amount.is_finite():
+        return Decimal(0)
+    return amount * 100
+
+
+def _split_amounts(measured, estimated, routing):
+    """Cent-rounded measured/estimated/routing parts and their exact-sum total."""
+    exact = [_exact_cents(value) for value in (measured, estimated, routing)]
+    target = int(sum(exact, Decimal(0)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    cents = [int(value.to_integral_value(rounding=ROUND_FLOOR)) for value in exact]
+    leftover = target - sum(cents)
+    order = sorted(range(len(exact)),
+                   key=lambda index: (exact[index] - cents[index], -index),
+                   reverse=True)
+    for index in order[:leftover]:
+        cents[index] += 1
+    measured_usd, estimated_usd, routing_usd = (part / 100 for part in cents)
+    return {"saved_usd": target / 100,
+            "measured_usd": measured_usd,
+            "estimated_usd": estimated_usd,
+            "routing_usd": routing_usd}
+
+
+def _empty_split():
+    return {"saved_usd": None, "measured_usd": None,
+            "estimated_usd": None, "routing_usd": None}
 
 
 # ---------------------------------------------------------------------------
@@ -96,53 +130,140 @@ def _capacity(before_after):
     return pct, basis
 
 
-def _routing_in_total(all_in):
-    """The routing dollars already inside all_in.total_usd.
-
-    `_savings_since_install` adds the routing figure only when a baseline
-    kind exists; components_usd.routing_estimated carries that exact amount.
-    """
-    all_in = all_in if isinstance(all_in, dict) else {}
-    parts = all_in.get("components_usd") or {}
-    amount = parts.get("routing_estimated")
-    if amount is None:
-        amount = all_in.get("routing_usd") if all_in.get("routing_baseline_source") else 0.0
-    return _num(amount)
+def _routing_excluded(si):
+    excluded = (si or {}).get("excluded_usd") or {}
+    return _num(excluded.get("routing"))
 
 
-def _since_install(data, routing_on):
-    """All-in saved-since-install with the measured/estimated/routing split."""
-    si = (data or {}).get("since_install") or {}
-    all_in = si.get("all_in") or {}
-    out = {"saved_usd": None, "measured_usd": None,
-           "estimated_usd": None, "routing_usd": None}
-    if isinstance(all_in, dict) and all_in:
-        routing_in = _routing_in_total(all_in)
-        total = _num(all_in.get("total_usd"))
-        saved = total
-        estimated = _num(all_in.get("estimated_usd"))
-        routing = routing_in
-        out.update(saved_usd=round(saved, 2),
-                   estimated_usd=round(estimated, 2),
-                   routing_usd=round(routing, 2),
-                   measured_usd=round(max(0.0, saved - estimated - routing), 2))
-    elif si:
-        # Pre-all-in shape: measured + estimated only, no routing credit.
-        out["saved_usd"] = round(_num(si.get("total_usd")), 2)
-        out["measured_usd"] = round(_num(si.get("measured_usd")), 2)
-        out["estimated_usd"] = round(_num(si.get("estimated_usd")), 2)
-    return out
+def _routing_credit_usd(si, all_in):
+    components = (all_in or {}).get("components_usd") or {}
+    for amount in (components.get("routing_estimated"),
+                   ((si or {}).get("excluded_usd") or {}).get("routing"),
+                   (all_in or {}).get("routing_usd")):
+        value = _num(amount)
+        if value:
+            return value
+    return 0.0
 
 
-def _saved_7d(data7, routing_on):
-    """All-in dollars saved in the last 7 days (the headline recipe:
-    action_savings.total_usd plus realized routing)."""
-    action = (data7 or {}).get("action_savings") or {}
-    total = action.get("total_usd")
+def _routing_evidence_blocks_credit(routing):
+    return ((routing or {}).get("evidence") in ("pending", "unavailable"))
+
+
+def _measured_components_usd(container):
+    components = (container or {}).get("components_usd")
+    keys = ("logged", "class_premium", "reread")
+    if isinstance(components, dict) and any(key in components for key in keys):
+        return sum(_num(components.get(key)) for key in keys)
+    return None
+
+
+def _floor_saved(split):
+    if split.get("saved_usd") is not None and split["saved_usd"] < 0.0:
+        split["saved_usd"] = 0.0
+    return split
+
+
+def _action_estimated_usd(action):
+    display = (action or {}).get("display") or {}
+    display_estimates = display.get("estimates_usd")
+    if isinstance(display_estimates, dict):
+        return sum(_num(value) for value in display_estimates.values())
+    if (action or {}).get("estimated_usd") is not None:
+        return _num(action.get("estimated_usd"))
+    estimates = (action or {}).get("estimates_usd") or {}
+    if isinstance(estimates, dict):
+        return sum(_num(value) for value in estimates.values())
+    return 0.0
+
+
+def _action_measured_usd(action, estimated):
+    display = (action or {}).get("display") or {}
+    measured = _measured_components_usd(display)
+    if measured is not None:
+        return measured
+    keys = ("logged_usd", "class_premium_usd", "reread_usd")
+    if any(key in (action or {}) for key in keys):
+        return sum(_num((action or {}).get(key)) for key in keys)
+    total = (action or {}).get("net_total_usd")
+    if total is None:
+        total = (action or {}).get("total_usd")
     if total is None:
         return None
-    routing = _num(((data7 or {}).get("model_routing") or {}).get("realized_cost_usd"))
-    return round(_num(total) + routing, 2)
+    return _num(total) - estimated
+
+
+def _window_split(data):
+    """One window's measured + estimated + routing split, routing included."""
+    action = (data or {}).get("action_savings") or {}
+    if not action:
+        return _empty_split()
+    estimated = _action_estimated_usd(action)
+    measured = _action_measured_usd(action, estimated)
+    if measured is None:
+        return _empty_split()
+    routing_data = (data or {}).get("model_routing") or {}
+    routing = (0.0 if _routing_evidence_blocks_credit(routing_data)
+               else _num(routing_data.get("realized_cost_usd")))
+    return _floor_saved(_split_amounts(measured, estimated, routing))
+
+
+def _since_install(data):
+    """All-in saved-since-install with the measured/estimated/routing split."""
+    si = (data or {}).get("since_install") or {}
+    routing_data = (data or {}).get("model_routing") or {}
+    blocked = _routing_evidence_blocks_credit(routing_data)
+    all_in = si.get("all_in") or {}
+    if isinstance(all_in, dict) and all_in:
+        routing = _routing_credit_usd(si, all_in)
+        if blocked or all_in.get("routing_pending"):
+            routing = 0.0
+        measured = _measured_components_usd(all_in)
+        if measured is None and all_in.get("measured_usd") is not None:
+            measured = _num(all_in.get("measured_usd"))
+        if measured is None and si.get("measured_usd") is not None:
+            measured = _num(si.get("measured_usd"))
+        if measured is None:
+            return _empty_split()
+        estimated = _num(all_in.get("estimated_usd"))
+        return _floor_saved(_split_amounts(measured, estimated, routing))
+    if si:
+        estimated = _num(si.get("estimated_usd"))
+        routing = 0.0 if blocked else _routing_excluded(si)
+        measured = _num(si.get("measured_usd"))
+        return _floor_saved(_split_amounts(measured, estimated, routing))
+    return _empty_split()
+
+
+_BASIS_WORDS = {"standardized_reference_card": "priced on one standard model price card"}
+
+
+def _routing_basis(*payloads):
+    for data in payloads:
+        basis = (((data or {}).get("model_routing") or {}).get("realized_basis"))
+        if basis:
+            return basis
+    return None
+
+
+def _capacity_alt(data, days=30):
+    """Serge's same-budget capacity multiplier from the window's all-in saving."""
+    before_after = (data or {}).get("before_after") or {}
+    actual = _num(before_after.get("actual_monthly_usd"))
+    saved = _window_split(data).get("saved_usd")
+    if actual <= 0 or saved is None or saved <= 0 or not days:
+        return None
+    # actual is a monthly figure; a younger install's window saving must be
+    # put on the same 30-day footing or the share comes out too small.
+    saved = saved * 30.0 / days
+    denominator = actual + saved
+    if denominator <= 0:
+        return None
+    share = saved / denominator
+    if not 0 < share < 1:
+        return None
+    return {"capacity_pct": int(round((1 / (1 - share) - 1) * 100)),
+            "basis": "same budget, 1/(1-s) the work", "window_days": days}
 
 
 # ---------------------------------------------------------------------------
@@ -197,11 +318,14 @@ def collect(facade=None):
     report = {
         "version": None, "install_date": None, "install_source": None,
         "days_installed": None,
-        "capacity_pct": None, "capacity_basis": None,
+        "capacity_pct": None, "capacity_basis": None, "capacity_alt": None,
         "saved_since_install_usd": None,
         "saved_7d_usd": None,
         "split": {"measured_usd": None, "estimated_usd": None,
                   "routing_usd": None},
+        "split_7d": {"measured_usd": None, "estimated_usd": None,
+                     "routing_usd": None},
+        "routing_basis": None,
         "routing": {"on": False, "since": None},
         "setup_trims_applied": None,
         "nudges": {"followed": None, "total": None},
@@ -237,15 +361,16 @@ def collect(facade=None):
     pct, basis = _capacity(data.get("before_after"))
     report["capacity_pct"] = pct
     report["capacity_basis"] = basis
+    if pct is None:
+        report["capacity_alt"] = _capacity_alt(data, capacity_days)
 
     try:
         routing = _routing(f)
     except Exception:
         routing = {"on": False, "since": None}
     report["routing"] = routing
-    routing_on = bool(routing.get("on"))
 
-    since = _since_install(data, routing_on)
+    since = _since_install(data)
     report["saved_since_install_usd"] = since["saved_usd"]
     report["split"] = {"measured_usd": since["measured_usd"],
                        "estimated_usd": since["estimated_usd"],
@@ -253,7 +378,12 @@ def collect(facade=None):
 
     try:
         data7 = data if capacity_days == 7 else _dashboard(f, 7)
-        report["saved_7d_usd"] = _saved_7d(data7, routing_on)
+        seven = _window_split(data7)
+        report["saved_7d_usd"] = seven["saved_usd"]
+        report["split_7d"] = {"measured_usd": seven["measured_usd"],
+                              "estimated_usd": seven["estimated_usd"],
+                              "routing_usd": seven["routing_usd"]}
+        report["routing_basis"] = _routing_basis(data7, data)
     except Exception:
         pass
     try:
@@ -276,11 +406,18 @@ def render(report):
     lines = ["Token Optimizer %s, installed %s" % (version, install)]
 
     pct = report.get("capacity_pct")
-    if pct is None:
-        lines.append("Capacity since install: not measured yet")
-    else:
+    if pct is not None:
         lines.append("Capacity since install: %+d%% more work per token vs %s"
                      % (pct, report.get("capacity_basis") or "your baseline period"))
+    else:
+        alt = report.get("capacity_alt") or {}
+        alt_pct = alt.get("capacity_pct")
+        if alt_pct is None:
+            lines.append("Capacity since install: not measured yet")
+        else:
+            lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
+                         % (alt.get("window_days") or 30, alt_pct,
+                            alt.get("basis") or "same budget, 1/(1-s) the work"))
 
     saved = _money(report.get("saved_since_install_usd"))
     lines.append("Saved since install: %s (all-in, API-price equivalent)"
@@ -289,11 +426,23 @@ def render(report):
     lines.append("Saved in the last 7 days: %s"
                  % (saved7 if saved7 is not None else "not available yet"))
 
+    split_keys = ("measured_usd", "estimated_usd", "routing_usd")
+    routing_basis = report.get("routing_basis")
+    # The payload carries an internal id; the reader gets plain words.
+    routing_basis = _BASIS_WORDS.get(routing_basis, routing_basis and routing_basis.replace("_", " "))
+    routing_label = " (estimated%s)" % (", " + routing_basis if routing_basis else "")
+
+    split7 = report.get("split_7d") or {}
+    parts7 = [_money(split7.get(k)) for k in split_keys]
+    if any(p is not None for p in parts7):
+        args7 = tuple(p if p is not None else "$0.00" for p in parts7) + (routing_label,)
+        lines.append("Last 7 days split - measured %s / estimated %s / routing %s%s" % args7)
+
     split = report.get("split") or {}
-    parts = [_money(split.get(k)) for k in ("measured_usd", "estimated_usd", "routing_usd")]
+    parts = [_money(split.get(k)) for k in split_keys]
     if any(p is not None for p in parts):
-        lines.append("Since install split - measured %s / estimated %s / routing %s"
-                     % tuple(p if p is not None else "$0.00" for p in parts))
+        args = tuple(p if p is not None else "$0.00" for p in parts) + (routing_label,)
+        lines.append("Since install split - measured %s / estimated %s / routing %s%s" % args)
     else:
         lines.append("Since install split: not available yet")
 

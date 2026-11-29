@@ -21,6 +21,9 @@ from test_transformation_card_fix import JUNE_BASELINE, _SCHEMA
 
 @pytest.fixture
 def measure(tmp_path, monkeypatch):
+    # Claude-transcript fixtures: pin the runtime so a TO_TEST_RUNTIME matrix run
+    # does not point the collector at Codex/Antigravity homes.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     scripts_dir = str(Path(__file__).parent.parent / "skills" / "token-optimizer" / "scripts")
     sys.path.insert(0, scripts_dir)

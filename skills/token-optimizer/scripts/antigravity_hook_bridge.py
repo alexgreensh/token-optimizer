@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 try:
     from utf8_io import enforce_utf8_io  # noqa: PLC0415
@@ -52,6 +53,7 @@ _RESTORE_MAX_BYTES = 16 * 1024  # 16 KB (R11)
 _FIELD_MAX_CHARS = 200  # R22 per-field cap
 _NUDGE_STATE_TTL_SECONDS = 7 * 86400
 _ROLLUP_LEASE_SECONDS = 30
+_SESSION_START_HOOK_CONFIG_KEY = "antigravity_session_start_hook_installed"
 
 _SURFACES = ("antigravity-cli", "antigravity", "antigravity-ide")
 
@@ -156,7 +158,7 @@ def _norm_workspace_path(raw_path: str) -> Path | None:
     if not text:
         return None
     if text.startswith("file://"):
-        text = text[len("file://") :]
+        text = unquote(text[len("file://") :])
     if os.name == "nt" and len(text) >= 3 and text[0] in ("/", "\\") and text[2] == ":":
         text = text[1:]
     try:
@@ -213,6 +215,18 @@ def handle_session_start(payload: dict) -> dict:
     if not message or not _restore_matches_workspace(message, payload):
         return {}
     return _inject_system_message(message)
+
+
+def _session_start_hook_installed(home: Path) -> bool:
+    config_path = _to_dir(home) / "config.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return False
+    return bool(
+        isinstance(config, dict)
+        and config.get(_SESSION_START_HOOK_CONFIG_KEY)
+    )
 
 
 def _surface_dir_for_transcript(home: Path, transcript_path) -> Path | None:
@@ -350,6 +364,14 @@ def handle_pre_invocation(payload: dict) -> dict:
     except Exception:
         return {}
     home = antigravity_home()
+
+    if (
+        str(payload.get("invocationNum") or "") == "1"
+        and not _session_start_hook_installed(home)
+    ):
+        message = _restore_message(home)
+        if message and _restore_matches_workspace(message, payload):
+            return _inject_system_message(message)
 
     fill = _current_fill_from_payload(home, payload)
     try:

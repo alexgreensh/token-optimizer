@@ -128,7 +128,7 @@ def test_one_session_with_summed_tokens(tmp_path):
     assert s["tool_calls_by_name"] == {"run_command": 1, "view_file": 1}
     assert s["tool_error_count"] == 0
     assert s["user_input_count"] == 1
-    assert s["call_gaps_seconds"] == [10.0]
+    assert s["step_gaps_seconds"] == [10.0]
     assert s["start_time"] == 1000
     assert s["end_time"] == 1020
 
@@ -162,7 +162,7 @@ def test_tool_errors_and_status_counted_without_reading_error_text(tmp_path):
     assert s["tool_call_count"] == 3
     assert s["tool_calls_by_name"] == {"read_file": 1, "run_command": 1, "edit_file": 1}
     assert s["tool_error_count"] == 2
-    assert s["call_gaps_seconds"] == [5.0, 15.0]
+    assert s["step_gaps_seconds"] == [5.0, 15.0]
     joined = json.dumps(s, default=str)
     assert "SECRET_ERROR_TEXT" not in joined
     assert "SECRET_PAYLOAD" not in joined

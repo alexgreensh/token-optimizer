@@ -195,6 +195,7 @@ def _write_consent(home: Path) -> None:
     except (OSError, json.JSONDecodeError, ValueError):
         cfg = {}
     cfg[CONSENT_KEY] = True
+    cfg["antigravity_session_start_hook_installed"] = True
     try:
         config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:

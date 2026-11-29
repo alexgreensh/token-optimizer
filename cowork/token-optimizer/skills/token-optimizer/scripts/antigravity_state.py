@@ -59,10 +59,10 @@ _IDLE_SECONDS = 60.0
 # name, not a fixed step_type list, because the tool step-type enum is large
 # and has shifted between releases (e.g. run_command=21, view_file=8).
 _USER_INPUT_STEP_TYPE = 14
-# Step status enum codes observed with non-null error_details across local DBs
-# (4 = rejected/aborted, 6 = canceled/timed-out, 7 = failed). Used as a
-# metadata-only fallback alongside ``error_details IS NOT NULL`` without ever
-# selecting error text (R21).
+# Step status enum codes observed in agy 1.5.18 conversation DBs (4 =
+# rejected/aborted, 6 = canceled/timed-out, 7 = failed). Used as a metadata-only
+# fallback alongside ``error_details IS NOT NULL`` without ever selecting error
+# text (R21).
 _ERROR_STEP_STATUSES = frozenset({4, 6, 7})
 
 # Summaries columns we read (R21); nothing else from that table.
@@ -368,7 +368,7 @@ def read_conversation(db_path: Path, *, surface: str = "") -> Optional[dict]:
     if model_volumes:
         model_display_name = max(model_volumes, key=model_volumes.get)  # type: ignore[arg-type]
 
-    call_gaps_seconds = [
+    step_gaps_seconds = [
         round(b - a, 3)
         for a, b in zip(step_timestamps, step_timestamps[1:])
         if b >= a
@@ -394,7 +394,7 @@ def read_conversation(db_path: Path, *, surface: str = "") -> Optional[dict]:
         "tool_calls_by_name": tool_calls_by_name,
         "tool_error_count": tool_error_count,
         "user_input_count": user_input_count,
-        "call_gaps_seconds": call_gaps_seconds,
+        "step_gaps_seconds": step_gaps_seconds,
         "start_time": start_time,
         "end_time": end_time,
     }

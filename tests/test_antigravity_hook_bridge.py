@@ -139,12 +139,12 @@ def test_session_start_fails_closed_without_working_dir(ab, tmp_path):
 
 def test_norm_workspace_path_handles_file_uri(ab):
     if os.name == "nt":
-        uri = ab._norm_workspace_path("file:///C:/Users/example/project")
-        local = ab._norm_workspace_path(r"C:\Users\example\project")
+        uri = ab._norm_workspace_path("file:///C:/Users/example/My%20Project")
+        local = ab._norm_workspace_path(r"C:\Users\example\My Project")
         assert uri == local
     else:
-        uri = ab._norm_workspace_path("file:///home/example/project")
-        local = ab._norm_workspace_path("/home/example/project")
+        uri = ab._norm_workspace_path("file:///home/example/My%20Project")
+        local = ab._norm_workspace_path("/home/example/My Project")
         assert uri == local
 
 
@@ -216,6 +216,37 @@ def test_nudge_skipped_when_fill_unknown(ab, monkeypatch, tmp_path):
     _write_consent(tmp_path, True)
     monkeypatch.setattr(ab, "_current_fill_from_payload", lambda home, p: None)
     assert ab.handle_pre_invocation({"invocationNum": "0", "conversationId": "a"}) == {}
+
+
+def test_pre_invocation_one_restores_for_installations_without_session_start_hook(ab, tmp_path):
+    _write_consent(tmp_path, True)
+    restore = tmp_path / "token-optimizer" / "restore-context.md"
+    proj = tmp_path / "proj"
+    restore.write_text(f"handoff\n- Working dir: {proj}\n")
+
+    out = ab.handle_pre_invocation({"invocationNum": 1, "cwd": str(proj)})
+    assert out == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}
+        ]
+    }
+
+
+def test_pre_invocation_restore_fallback_stops_after_installer_registers_session_start(
+    ab, tmp_path
+):
+    _write_consent(tmp_path, True)
+    config = tmp_path / "token-optimizer" / "config.json"
+    config.write_text(json.dumps({
+        "antigravity_consent": True,
+        "antigravity_session_start_hook_installed": True,
+    }))
+    restore = tmp_path / "token-optimizer" / "restore-context.md"
+    restore.write_text(f"handoff\n- Working dir: {tmp_path / 'proj'}\n")
+
+    assert ab.handle_pre_invocation({
+        "invocationNum": 1, "cwd": str(tmp_path / "proj")
+    }) == {}
 
 
 # ---------------------------------------------------------------------------

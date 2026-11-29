@@ -196,7 +196,7 @@ def _base_canonical(slug: str) -> dict:
         "model_usage_breakdown": {},
         "message_count": 0,
         "api_calls": 0,
-        "tool_calls": {"total": 0},
+        "tool_calls": {},
         "estimated": False,
         "token_source": "antigravity_gen_metadata",
         "runtime": "antigravity",
@@ -241,7 +241,7 @@ def normalize_session(raw: dict) -> Optional[dict]:
         )
     user_inputs = max(0, _safe_int(raw.get("user_input_count")))
     tool_calls = max(0, _safe_int(raw.get("tool_call_count")))
-    tool_calls_dict: dict[str, int] = {"total": tool_calls}
+    tool_calls_dict: dict[str, int] = {}
     raw_by_name = raw.get("tool_calls_by_name")
     if isinstance(raw_by_name, dict):
         for name, count in raw_by_name.items():
@@ -251,24 +251,16 @@ def normalize_session(raw: dict) -> Optional[dict]:
                 tool_calls_dict[key] = cnt
     tool_error_count = max(0, _safe_int(raw.get("tool_error_count")))
 
-    raw_gaps = raw.get("call_gaps_seconds")
-    gaps: list[float] = []
-    if isinstance(raw_gaps, list):
-        for g in raw_gaps:
+    raw_step_gaps = raw.get("step_gaps_seconds")
+    step_gaps: list[float] = []
+    if isinstance(raw_step_gaps, list):
+        for g in raw_step_gaps:
             try:
                 val = float(g)
                 if math.isfinite(val) and val >= 0.0:
-                    gaps.append(val)
+                    step_gaps.append(val)
             except (TypeError, ValueError):
                 continue
-    if gaps:
-        sorted_gaps = sorted(gaps)
-        avg_gap = round(sum(sorted_gaps) / len(sorted_gaps), 2)
-        max_gap = round(sorted_gaps[-1], 2)
-        p95_idx = min(len(sorted_gaps) - 1, max(0, math.ceil(0.95 * len(sorted_gaps)) - 1))
-        p95_gap = round(sorted_gaps[p95_idx], 2)
-    else:
-        avg_gap = max_gap = p95_gap = None
     generations = (
         raw.get("generations") if isinstance(raw.get("generations"), list) else []
     )
@@ -401,9 +393,7 @@ def normalize_session(raw: dict) -> Optional[dict]:
             "dedup_key": dedup_key,
             "thinking_tokens": thinking_tokens,
             "response_tokens": response_tokens,
-            "avg_call_gap_seconds": avg_gap,
-            "max_call_gap_seconds": max_gap,
-            "p95_call_gap_seconds": p95_gap,
+            "step_gaps_seconds": step_gaps,
             "quality": quality,
             "quality_score": quality.get("score"),
             "quality_grade": quality.get("grade"),

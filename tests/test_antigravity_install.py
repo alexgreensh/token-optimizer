@@ -95,6 +95,7 @@ def test_install_writes_payload_hooks_plugin_and_consent(ai, tmp_path):
 
     consent = json.loads((ai.data_dir(home) / "config.json").read_text())
     assert consent[ai.CONSENT_KEY] is True
+    assert consent["antigravity_session_start_hook_installed"] is True
     assert result["dry_run"] is False
 
 

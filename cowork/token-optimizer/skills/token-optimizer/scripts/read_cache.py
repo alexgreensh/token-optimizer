@@ -2232,6 +2232,7 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
         existing["ranges_seen"] = []  # content changed; old ranges are stale
         existing["last_access"] = time.time()
         _reset_replacement_state(existing)
+        existing["delta_debit_tokens"] = 0
 
         if new_fc is not None and new_hash is not None:
             existing["content_hash"] = new_hash
@@ -2256,7 +2257,6 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
             store.delete_cached_content(file_path)
         except Exception:
             pass
-
 
 def handle_stats(session_id: str) -> None:
     """Print cache stats for a session."""

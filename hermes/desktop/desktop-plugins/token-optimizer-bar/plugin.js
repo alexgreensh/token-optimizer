@@ -44,6 +44,22 @@ function cacheClock(clock, now) {
   return { value: '—', text: 'cache', title: 'No reliable expiration available' }
 }
 function mayCompress(requested, focused, busy) { return Boolean(requested && requested === focused && !busy) }
+function resetDescription(window, now) {
+  if (!window) return 'Reset unavailable; no account reading.'
+  if (window.stale) return 'Reset unavailable; account reading is stale.'
+  if (!Number.isFinite(window.reset)) return 'Reset time unavailable.'
+  if (window.reset * 1000 <= now) return 'Reset passed; awaiting a fresh account reading.'
+  return `Resets ${new Date(window.reset * 1000).toLocaleString('en-US')}.`
+}
+function windowUsed(window, now) {
+  return window && !window.stale && (!Number.isFinite(window.reset) || window.reset * 1000 > now) ? window.used : null
+}
+function quotaWarning(five, week, now) {
+  const f = windowUsed(five, now), w = windowUsed(week, now)
+  const item = f >= 100 ? ['5-hour', five, f] : w >= 100 ? ['Weekly', week, w] : f >= 90 ? ['5-hour', five, f] : w >= 90 ? ['Weekly', week, w] : null
+  if (!item) return null
+  return `${item[0]} limit ${item[2] >= 100 ? 'reached' : `${Math.round(item[2])}% used`}. ${resetDescription(item[1], now)}`
+}
 function Bar({ ctx }) {
   const usage = useValue(host.state.focusedUsage)
   const session = useValue(host.state.focusedSessionId)
@@ -57,7 +73,8 @@ function Bar({ ctx }) {
   const cacheState = cacheClock(cacheQuery.data?.prompt_cache, now)
   const model = useValue(host.state.model)
   const gateway = useValue(host.state.gateway)
-  const [small, setSmall] = useState(false)
+  const [small, setSmall] = useState(() => ctx.storage.get('small', false) === true)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const [dashboardPort, setDashboardPort] = useState(() => String(ctx.storage.get('dashboardPort', 24844)))
   const portNumber = Number(dashboardPort)
   const validPort = /^\d+$/.test(dashboardPort) && Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535
@@ -68,13 +85,14 @@ function Bar({ ctx }) {
     const active = host.state.focusedSessionId.get()
     const profile = host.state.focusedSessionProfile.get()
     const isBusy = Boolean(active && host.state.busyBySession.get()?.[active])
+    const connected = host.state.gateway.get() === 'open'
     if (!pendingCompress) {
-      if (!mayCompress(active, active, isBusy)) return
+      if (!connected || !mayCompress(active, active, isBusy)) return
       setPendingCompress({ session: active, profile, epoch: gatewayActivationEpoch() })
       return
     }
     setPendingCompress(null)
-    if (!mayCompress(pendingCompress.session, active, isBusy) || pendingCompress.profile !== profile || pendingCompress.epoch !== gatewayActivationEpoch()) {
+    if (!connected || !mayCompress(pendingCompress.session, active, isBusy) || pendingCompress.profile !== profile || pendingCompress.epoch !== gatewayActivationEpoch()) {
       host.notify({ kind: 'warning', message: 'Session changed or is busy; cleanup cancelled.' })
       return
     }
@@ -100,8 +118,8 @@ function Bar({ ctx }) {
   const provider = selected === 'auto' ? data.provider : selected
   const account = provider === 'openai-codex' ? 'Codex' : provider === 'anthropic' ? 'Claude' : 'Account unidentified'
   const limits = data.limits?.[provider] || {}
-  const five = limits.five_hour && !limits.five_hour.stale ? limits.five_hour.used : null
-  const week = limits.weekly && !limits.weekly.stale ? limits.weekly.used : null
+  const five = windowUsed(limits.five_hour, now)
+  const week = windowUsed(limits.weekly, now)
   const context = Number.isFinite(usage?.context_percent) ? usage.context_percent : null
   const cache = Number.isFinite(usage?.cache_hit_pct) ? usage.cache_hit_pct : null
   const quality = Number.isFinite(data.quality?.score) ? data.quality.score : null
@@ -112,7 +130,8 @@ function Bar({ ctx }) {
   return jsxs('section', { 'aria-label': 'Token Optimizer', style: { padding: '4px 6px', border: '1px solid var(--ui-stroke-secondary, transparent)', borderRadius: 10, color: 'var(--ui-text-primary, inherit)', fontSize: 12 }, children: [
     jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', minWidth: 0 }, children: [
       jsx(Mascot, { busy }),
-      jsx('button', { type: 'button', style: button, onClick: () => setSmall(v => !v), 'aria-expanded': !small, 'aria-label': small ? 'Show metrics' : 'Hide metrics', children: small ? '+' : '−' }),
+      jsx('button', { type: 'button', style: button, onClick: () => setDetailsOpen(v => !v), 'aria-expanded': detailsOpen, 'aria-controls': 'token-optimizer-session-details', 'aria-label': detailsOpen ? 'Hide session details' : 'Show session details', children: detailsOpen ? '▴' : '▾' }),
+      jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage.set('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Show metrics' : 'Hide metrics', children: small ? '+' : '−' }),
       !small && jsx(Metric, { grade: badge, value: quality === null ? '—' : Math.round(quality), text: 'quality', title: 'Context quality', children: jsxs('div', { children: [
         jsx('strong', { children: `Quality ${badge} ${quality === null ? '—' : Math.round(quality)}` }),
         jsx('p', { children: 'Token Optimizer context quality estimate; not equivalent to the full Claude score.' }),
@@ -130,8 +149,8 @@ function Bar({ ctx }) {
         pendingCompress && jsx('p', { role: 'alert', children: 'Cleanup summarizes history, may lose details and consumes quota. Confirm to continue.' })
       ] }) : jsx('div', { children: `${cacheState.title}. No automatic pings are sent.` }) }),
       !small && jsx(Metric, { value: pct(cache), text: 'cache hit', percent: cache, title: 'Cache hit', children: jsx('div', { children: `Percentage of input reused from cache: ${pct(cache)}. This differs from remaining cache lifetime.` }) }),
-      !small && jsx(Metric, { value: pct(five), text: '5 hours', percent: five, title: '5-hour quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(five)} of the account quota used. This is not a per-model limit.` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
-      !small && jsx(Metric, { value: pct(week), text: 'week', percent: week, title: 'Weekly quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(week)} of the weekly account quota used. This is not a per-model limit.` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
+      !small && jsx(Metric, { value: pct(five), text: '5 hours', percent: five, title: '5-hour quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(five)} of the account quota used. This is not a per-model limit. ${resetDescription(limits.five_hour, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
+      !small && jsx(Metric, { value: pct(week), text: 'week', percent: week, title: 'Weekly quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(week)} of the weekly account quota used. This is not a per-model limit. ${resetDescription(limits.weekly, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
       jsxs(Popover, { children: [ jsx(PopoverTrigger, { asChild: true, children: jsx('button', { type: 'button', style: button, 'aria-label': 'Open Token Optimizer details', children: '⋯' }) }), jsxs(PopoverContent, { side: 'top', align: 'end', sideOffset: 8, 'aria-label': 'Token Optimizer details', style: { width: 'min(320px, 80vw)', fontSize: 12, lineHeight: 1.5 }, children: [
         jsx('strong', { children: `Token Optimizer · ${backendStatus}` }),
         jsx('p', { children: `Model: ${model || '—'} · account: ${account}.` }),
@@ -140,8 +159,17 @@ function Bar({ ctx }) {
         jsx('label', { children: ['Dashboard port ', jsx('input', { type: 'number', min: 1, max: 65535, value: dashboardPort, 'aria-label': 'Dashboard port', onChange: e => { const value = e.target.value; setDashboardPort(value); if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535) ctx.storage.set('dashboardPort', Number(value)) }, style: { width: 72, color: 'inherit', background: 'transparent', border: '1px solid var(--ui-stroke-secondary)' } })] }),
         jsx('button', { type: 'button', style: button, disabled: !validPort, onClick: () => ctx.os.openExternal(`http://127.0.0.1:${portNumber}/`), children: 'Dashboard ↗' })
       ] }) ] })
+    ] }),
+    quotaWarning(limits.five_hour, limits.weekly, now) && jsx('div', { role: 'status', style: { padding: '4px', fontWeight: 600 }, children: `${account}: ${quotaWarning(limits.five_hour, limits.weekly, now)}` }),
+    detailsOpen && jsxs('div', { id: 'token-optimizer-session-details', 'aria-label': 'Session details row', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, padding: '6px 4px 2px', color: muted }, children: [
+      info.branch && jsx('span', { children: `Branch: ${info.branch}` }),
+      jsx('span', { children: `Session: ${ageMinutes === null ? '—' : `${Math.floor(ageMinutes / 60)}h ${ageMinutes % 60}m`}` }),
+      Number.isFinite(info.tool_calls) && jsx('span', { children: `Tools: ${info.tool_calls}` }),
+      Number.isFinite(usage?.compressions) && usage.compressions > 0 && jsx('span', { children: `Compacted: ${usage.compressions}` }),
+      jsx('span', { children: Number.isFinite(data.savings?.total_30d_tokens) ? `30-day savings: ${Math.round(data.savings.total_30d_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''} (measured and estimated)` : 'Savings unavailable' }),
+      jsx('span', { children: Number.isFinite(data.checkpoint_at) ? `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago` : ('checkpoint_at' in data ? 'No checkpoint for this session' : 'Checkpoint status unavailable') })
     ] })
   ] })
 }
-export { cacheClock, mayCompress, mascotFrame, Metric }
+export { cacheClock, mayCompress, mascotFrame, Metric, resetDescription, windowUsed, quotaWarning }
 export default { id: 'token-optimizer-bar', name: 'Token Optimizer Bar', register(ctx) { ctx.register({ id: 'composer-bar', area: COMPOSER_AREAS.top, render: () => jsx(Bar, { ctx }) }) } }

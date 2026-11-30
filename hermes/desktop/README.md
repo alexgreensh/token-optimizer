@@ -2,7 +2,7 @@
 
 A desktop composer extension for the Hermes integration. It shows a context-quality score, context occupancy, Hermes's prompt-cache clock, cache-hit rate and optional subscription-window data; it includes a Hermes mascot that animates while the focused session is busy and a dashboard link. This is an **experimental** port, not the Claude Desktop plugin.
 
-Each metric is an accessible, compact chip that opens a popover with its explanation; the quality chip contains **Clean up**, and the `⋯` menu contains session details and the dashboard link. The single-row strip scrolls horizontally on narrow windows.
+Each metric is an accessible, compact chip that opens a popover with its explanation; the quality chip contains **Clean up**, and the `⋯` menu contains session details and the dashboard link. The arrow expands a session-details row; the `+/−` button switches between full and compact layouts and remembers the choice. The single-row strip scrolls horizontally on narrow windows.
 
 When the focused session's reported cache window is cold, the cache chip explains the expected re-read and offers **Clean up first**. The context count is approximate, savings depend on the provider, and no keep-warm request is sent automatically.
 
@@ -26,6 +26,7 @@ Run those commands from this directory. Reload desktop plugins in the Desktop co
 ## Data and limitations
 
 - Quality uses Token Optimizer's existing `session_quality` function and the context reported by the focused session. Unavailable data displays `—`.
+- The expanded row can show the Token Optimizer engine's shared 30-day savings total, including measured and estimated tokens. The backend invokes the installed `measure.py status-bar` command with the focused session, caches its sanitized result for at most one minute, and labels stale results; the command may refresh Token Optimizer's local savings cache. If no reliable result is available, the row says so.
 - The cache clock reads Hermes's `session.context_breakdown` result. It distinguishes proven/declared, estimated and uncertain windows; it does **not** send manual or automatic keep-warm pings. Cache hit percentage is separate from the clock.
 - Optional account windows come from `$HERMES_HOME/limit-watches/account-limits.json`, a **third-party local collector not shipped by this project**. Without it, if data is over 15 minutes old, or if its reset timestamp has passed, the limits display `—` until the collector provides a fresh reading. The widget polls the local collector every 30 seconds but does not fetch provider usage or refresh credentials itself. The endpoint exposes only percentages, reset/check timestamps, freshness and a recognized provider, not credentials, emails, or raw collector records. They are account/subscription windows, **not per-model quotas**. Auto-selection requires an exact session/model/provider match in collector activity; the selector also allows manual choice.
 - The Dashboard button opens `http://127.0.0.1:<port>/` on the Desktop client; set the port in the details menu (default `24844`). It assumes the dashboard is already running on that machine; it does not start it and is not suitable for a remote backend.

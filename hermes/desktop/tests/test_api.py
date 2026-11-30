@@ -75,6 +75,42 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('private-branch', json.dumps(result))
         self.assertIsNone(api.status({'session_id': 'missing'})['session_details'])
 
+    def test_checkpoint_is_scoped_to_focused_session(self):
+        import os
+        directory = api.HOME / 'token-optimizer/checkpoints'
+        directory.mkdir(parents=True)
+        for name, stamp in [('wanted-20261130-010000-a.md', 100), ('wanted-20261130-020000-b.md', 200), ('wanted-other-20261130-030000.md', 900), ('other-20261130-040000.md', 999)]:
+            file = directory / name
+            file.write_text('private checkpoint content')
+            os.utime(file, (stamp, stamp))
+        result = api.status({'session_id': 'wanted'})
+        self.assertEqual(result['checkpoint_at'], 200)
+        self.assertNotIn('private checkpoint content', json.dumps(result))
+        self.assertIsNone(api.status({'session_id': '../other'})['checkpoint_at'])
+
+    def test_savings_reads_existing_engine_and_exposes_only_summary(self):
+        plugin = api.HOME / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        engine = api.HOME / 'engine'
+        engine.mkdir()
+        script = engine / 'measure.py'
+        script.write_text("import os,json; assert 'PYTHONPATH' not in os.environ; print(json.dumps({'savings_state':'fresh','savings':{'total_30d_tokens':1234,'total_30d_measured_tokens':1000,'computed_at':100,'private':'SECRET'},'session_id':'private'}))")
+        (plugin / 'measure-path').write_text(str(script))
+        result = api.status({'session_id': 'wanted'})
+        self.assertEqual(result['savings']['total_30d_tokens'], 1234)
+        self.assertEqual(result['savings']['total_30d_measured_tokens'], 1000)
+        self.assertNotIn('SECRET', json.dumps(result))
+        script.write_text("import json; print(json.dumps({'savings_state':'fresh','savings':{'total_30d_tokens':0,'total_30d_measured_tokens':0}}))")
+        api._savings_snapshot.cache_clear()
+        self.assertIsNone(api.status({'session_id': 'wanted'})['savings'])
+        script.write_text("print('[]')")
+        api._savings_snapshot.cache_clear()
+        self.assertIsNone(api.status({'session_id': 'wanted'})['savings'])
+        script.write_text("raise SystemExit(1)")
+        api._savings_snapshot.cache_clear()
+        self.assertIsNone(api.status({'session_id': 'wanted'})['savings'])
+        self.assertIsNone(api.status({'session_id': '../wanted'})['savings'])
+
     def test_malformed_collector(self):
         self.state.write_text('{')
         self.assertEqual(api.status({})['limits'], {})

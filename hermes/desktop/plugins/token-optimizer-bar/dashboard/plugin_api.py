@@ -1,8 +1,12 @@
 """Read-only, minimal status for the local Token Optimizer desktop widget."""
 from contextlib import closing
+from functools import lru_cache
 import json
 import sqlite3
+import math
 import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,8 +16,52 @@ router = APIRouter()
 HOME = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
 
 
+@lru_cache(maxsize=32)
+def _savings_snapshot(home, session_id, minute):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', session_id):
+        return None
+    try:
+        measure = Path((Path(home) / 'plugins/token-optimizer/measure-path').read_text(encoding='utf-8').strip())
+        if measure.name != 'measure.py' or not measure.is_file():
+            return None
+        env = {**os.environ, 'HERMES_HOME': home, 'TOKEN_OPTIMIZER_RUNTIME': 'hermes'}
+        env.pop('PYTHONPATH', None)
+        result = subprocess.run([sys.executable, str(measure), 'status-bar', '--session', session_id, '--json'],
+                                capture_output=True, text=True, timeout=3, check=True, env=env)
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict):
+            return None
+        values = data.get('savings')
+        if not isinstance(values, dict):
+            return None
+        total = values.get('total_30d_tokens')
+        measured = values.get('total_30d_measured_tokens')
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0 for x in (total, measured)):
+            return None
+        if total == 0 or measured == 0:
+            return None
+        state = data.get('savings_state')
+        if state not in ('fresh', 'stale'):
+            return None
+        return {'total_30d_tokens': total, 'total_30d_measured_tokens': measured, 'state': state}
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def status_data(context_used=None, context_max=None, model='', session_id='', stored_session_id=''):
-    out = {'quality': None, 'limits': {}, 'source': 'local-account-limits', 'session_details': None}
+    out = {'quality': None, 'limits': {}, 'source': 'local-account-limits', 'session_details': None, 'checkpoint_at': None,
+           'savings': _savings_snapshot(str(HOME), session_id, int(time.time() // 60)) if session_id else None}
+    checkpoint_session = stored_session_id or session_id
+    if checkpoint_session and re.fullmatch(r'[A-Za-z0-9_-]{1,200}', checkpoint_session):
+        try:
+            directory = HOME / 'token-optimizer' / 'checkpoints'
+            pattern = re.compile(r'^' + re.escape(checkpoint_session) + r'-\d{8}-\d{6}(?:-|\.md$)')
+            with os.scandir(directory) as entries:
+                timestamps = [entry.stat(follow_symlinks=False).st_mtime for entry in entries
+                              if pattern.match(entry.name) and entry.name.endswith('.md') and entry.is_file(follow_symlinks=False)]
+            out['checkpoint_at'] = max(timestamps, default=None)
+        except OSError:
+            pass
     if stored_session_id or session_id:
         try:
             db_uri = (HOME / 'state.db').resolve().as_uri() + '?mode=ro'

@@ -5,20 +5,33 @@ const assert = require('node:assert/strict')
 ;(async () => {
   const code = fs.readFileSync(path.join(__dirname, '../desktop-plugins/token-optimizer-bar/plugin.js'), 'utf8')
   const state = []; let cursor = 0; let root; const calls = []
-  let clock = { confidence: 'observed', estimated_until: 1 }
+  let clock = { confidence: 'observed', estimated_until: 1 }; let statusData = {}
   const atom = initial => { let value = initial; return { get: () => value, set: next => { value = next } } }
-  const session = atom('test-session'), profile = atom('default'), busy = atom({})
-  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, busyBySession: busy, model: atom('model'), gateway: atom('open') }, request: async (...args) => { calls.push(args); return { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
+  const session = atom('test-session'), profile = atom('default'), busy = atom({}), gateway = atom('open')
+  let epoch = 1
+  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, busyBySession: busy, model: atom('model'), gateway }, request: async (...args) => { calls.push(args); return { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
   const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
   const module = new vm.SourceTextModule(code, { context: sandbox })
   const mocks = {
-    '@hermes/plugin-sdk': { COMPOSER_AREAS: { top: 'top' }, host, useValue: atom => atom.get(), useQuery: options => ({ data: options.queryKey.includes('cache-clock') ? { prompt_cache: clock } : {} }), gatewayActivationEpoch: () => 1, Popover: 'Popover', PopoverTrigger: 'PopoverTrigger', PopoverContent: 'PopoverContent' },
+    '@hermes/plugin-sdk': { COMPOSER_AREAS: { top: 'top' }, host, useValue: atom => atom.get(), useQuery: options => ({ data: options.queryKey.includes('cache-clock') ? { prompt_cache: clock } : statusData }), gatewayActivationEpoch: () => epoch, Popover: 'Popover', PopoverTrigger: 'PopoverTrigger', PopoverContent: 'PopoverContent' },
     react: { useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v }] }, useEffect: () => {} },
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
   }
   await module.link(name => new vm.SyntheticModule(Object.keys(mocks[name]), function () { for (const [k,v] of Object.entries(mocks[name])) this.setExport(k,v) }, { context: sandbox }))
   await module.evaluate()
-  const { cacheClock, mayCompress, mascotFrame, Metric } = module.namespace
+  const { cacheClock, mayCompress, mascotFrame, Metric, resetDescription, windowUsed, quotaWarning } = module.namespace
+  const when = 200000
+  assert.match(quotaWarning({ used: 92, reset: 300, stale: false }, null, when), /5-hour limit 92% used.*Resets/)
+  assert.match(quotaWarning({ used: 92, reset: 300, stale: false }, { used: 100, reset: 300, stale: false }, when), /Weekly limit reached/)
+  assert.equal(quotaWarning({ used: 92, reset: 300, stale: true }, null, when), null)
+  assert.equal(quotaWarning({ used: 89, reset: 300, stale: false }, null, when), null)
+  assert.equal(windowUsed({ reset: 99, stale: false, used: 42 }, 100000), null)
+  assert.equal(windowUsed({ reset: 200, stale: false, used: 42 }, 100000), 42)
+  assert.equal(windowUsed({ reset: 200, stale: true, used: 42 }, 100000), null)
+  assert.match(resetDescription({ reset: 200, stale: false }, 100000), /reset/i)
+  assert.match(resetDescription({ reset: 200, stale: true }, 100000), /stale|outdated/i)
+  assert.match(resetDescription(null, 100000), /unavailable/i)
+  assert.match(resetDescription({ reset: 99, stale: false }, 100000), /expired|awaiting/i)
   assert.equal(typeof cacheClock, 'function', 'helpers must be imported from the whole module')
   const event = { confidence: 'declared', guaranteed_until: 100, estimated_until: 200 }
   assert.equal(cacheClock(null, 0).value, '—')
@@ -48,6 +61,22 @@ const assert = require('node:assert/strict')
   const render = () => { cursor = 0; const element = root(); return element.type(element.props) }
   const buttons = node => !node || typeof node !== 'object' ? [] : [ ...(node.type === 'button' ? [node] : []), ...[].concat(node.props?.children || []).flatMap(buttons) ]
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[].concat(node.props?.children || []).flatMap(nodes)]
+  const toggle = () => buttons(render()).find(x => x.props['aria-label'] === 'Show session details' || x.props['aria-label'] === 'Hide session details')
+  assert.ok(toggle(), 'arrow toggles inline session details')
+  assert.equal(toggle().props['aria-expanded'], false)
+  toggle().props.onClick()
+  assert.equal(toggle().props['aria-expanded'], true)
+  assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === 'Session details row'))
+  statusData = { savings: { total_30d_tokens: 1234, total_30d_measured_tokens: 1000, state: 'stale' } }
+  assert.ok(nodes(render()).some(x => typeof x.props?.children === 'string' && x.props.children.includes('1,234') && x.props.children.includes('stale')), 'savings summary and stale state are visible')
+  statusData = {}
+  toggle().props.onClick()
+  assert.ok(!nodes(render()).some(x => x.props?.['aria-label'] === 'Session details row'))
+  buttons(render()).find(x => x.props['aria-label'] === 'Hide metrics').props.onClick()
+  assert.equal(saved.small, true, 'compact size survives reload')
+  assert.ok(buttons(render()).some(x => x.props['aria-label'] === 'Show metrics'))
+  buttons(render()).find(x => x.props['aria-label'] === 'Show metrics').props.onClick()
+  assert.equal(saved.small, false)
   assert.ok(nodes(render()).some(x => x.type === 'input' && x.props['aria-label'] === 'Dashboard port'), 'dashboard port is configurable')
   nodes(render()).find(x => x.type === 'input' && x.props['aria-label'] === 'Dashboard port').props.onChange({ target: { value: '33333' } })
   assert.equal(saved.dashboardPort, 33333)
@@ -79,6 +108,23 @@ const assert = require('node:assert/strict')
   await pending.props.onClick()
   assert.equal(calls.length, 1, 'busy session must prevent compaction')
   busy.set({})
+  await buttons(render()).find(x => x.props.children === 'Clean up').props.onClick()
+  let guarded = buttons(render()).find(x => x.props.children === 'Confirm cleanup')
+  gateway.set('closed')
+  await guarded.props.onClick()
+  assert.equal(calls.length, 1, 'disconnected gateway must prevent compaction')
+  gateway.set('open')
+  await buttons(render()).find(x => x.props.children === 'Clean up').props.onClick()
+  guarded = buttons(render()).find(x => x.props.children === 'Confirm cleanup')
+  profile.set('other')
+  await guarded.props.onClick()
+  assert.equal(calls.length, 1, 'profile switch must prevent compaction')
+  profile.set('default')
+  await buttons(render()).find(x => x.props.children === 'Clean up').props.onClick()
+  guarded = buttons(render()).find(x => x.props.children === 'Confirm cleanup')
+  epoch++
+  await guarded.props.onClick()
+  assert.equal(calls.length, 1, 'gateway switch must prevent compaction')
   clock = null
   assert.ok(!buttons(render()).some(x => x.props.children === 'Clean up first'), 'unknown cache must not be presented as cold')
   clock = { confidence: 'observed', estimated_until: Date.now() / 1000 + 3600, guaranteed_until: Date.now() / 1000 + 1800 }

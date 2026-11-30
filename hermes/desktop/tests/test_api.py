@@ -12,7 +12,8 @@ spec.loader.exec_module(api)
 
 class StatusTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        scratch = Path.home() / '.hermes/cache/scratch'
+        self.tmp = tempfile.TemporaryDirectory(dir=scratch if scratch.is_dir() else Path.home())
         self.old_home = api.HOME
         api.HOME = Path(self.tmp.name)
         (api.HOME / 'limit-watches').mkdir()
@@ -104,6 +105,56 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(api.checkpoint_recovery({'session_id': 'wanted'})['text'])
         checkpoint.write_text('x' * 65537)
         self.assertIsNone(api.checkpoint_recovery({'session_id': 'wanted'})['text'])
+
+    def test_start_fresh_verifies_exact_durable_hidden_seed(self):
+        import sqlite3
+        db = sqlite3.connect(api.HOME / 'state.db')
+        db.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)')
+        db.execute('INSERT INTO sessions VALUES (?, ?)', ('new-session', '/project'))
+        db.execute('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, display_kind TEXT, active INTEGER)')
+        db.execute('INSERT INTO messages VALUES (?, ?, ?, ?, ?)', ('new-session', 'user', 'secret fixture', 'hidden', 1))
+        db.commit(); db.close()
+        self.assertTrue(api.start_fresh_verify({'session_id':'new-session', 'text':'secret fixture', 'cwd':'/project'})['verified'])
+        self.assertFalse(api.start_fresh_verify({'session_id':'new-session', 'text':'secret fixture', 'cwd':'/other'})['verified'])
+        self.assertFalse(api.start_fresh_verify({'session_id':'other', 'text':'secret fixture', 'cwd':'/project'})['verified'])
+        self.assertFalse(api.start_fresh_verify({'session_id':'new-session', 'text':'different', 'cwd':'/project'})['verified'])
+
+    def test_start_fresh_requires_new_valid_checkpoint(self):
+        import sqlite3
+        db = sqlite3.connect(api.HOME / 'state.db')
+        db.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, transcript_revision INTEGER)')
+        db.execute('INSERT INTO sessions VALUES (?, ?, ?)', ('wanted', str(api.HOME), 1))
+        db.commit(); db.close()
+        plugin = api.HOME / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        directory = api.HOME / 'token-optimizer/checkpoints'
+        directory.mkdir(parents=True)
+        (directory / 'wanted-20261130-010000.md').write_text('old checkpoint')
+        script = api.HOME / 'measure.py'
+        script.write_text("print('no checkpoint created')")
+        (plugin / 'measure-path').write_text(str(script))
+        self.assertIsNone(api.start_fresh_prepare({'session_id': 'wanted'})['text'])
+        script.write_text("from pathlib import Path; import os; p=Path(os.environ['HERMES_HOME'])/'token-optimizer/checkpoints/wanted-20261130-020000.md'; p.write_text('new checkpoint'); print('[Token Optimizer] Checkpoint saved: '+str(p))")
+        prepared = api.start_fresh_prepare({'session_id': 'wanted'})
+        self.assertEqual(prepared['text'], 'new checkpoint')
+        self.assertEqual(prepared['cwd'], str(api.HOME))
+        script.write_text("from pathlib import Path; import os,sqlite3; home=Path(os.environ['HERMES_HOME']); db=sqlite3.connect(home/'state.db'); db.execute('UPDATE sessions SET transcript_revision=2'); db.commit(); db.close(); p=home/'token-optimizer/checkpoints/wanted-20261130-030000.md'; p.write_text('changed session'); print('[Token Optimizer] Checkpoint saved: '+str(p))")
+        self.assertIsNone(api.start_fresh_prepare({'session_id': 'wanted'})['text'])
+
+    def test_start_fresh_with_real_engine_and_isolated_hermes_session(self):
+        import sqlite3
+        plugin = api.HOME / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        measure = Path(__file__).resolve().parents[3] / 'skills/token-optimizer/scripts/measure.py'
+        (plugin / 'measure-path').write_text(str(measure))
+        db = sqlite3.connect(api.HOME / 'state.db')
+        db.executescript('CREATE TABLE sessions(id TEXT PRIMARY KEY,cwd TEXT,transcript_revision INTEGER,model TEXT,started_at REAL,ended_at REAL,end_reason TEXT,message_count INTEGER,tool_call_count INTEGER,api_call_count INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_write_tokens INTEGER,reasoning_tokens INTEGER,estimated_cost_usd REAL,cost_status TEXT,title TEXT); CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id TEXT,role TEXT,content TEXT,tool_call_id TEXT,tool_calls TEXT,tool_name TEXT,timestamp REAL,active INTEGER DEFAULT 1,compacted INTEGER DEFAULT 0);')
+        db.execute('INSERT INTO sessions(id,cwd,transcript_revision) VALUES(?,?,?)', ('fixture', str(api.HOME), 1))
+        db.executemany('INSERT INTO messages(session_id,role,content,timestamp) VALUES (?,?,?,?)', [('fixture','user','Please fix the fixture parser.',time.time()),('fixture','assistant','Decision: use parser test fixture.',time.time())])
+        db.commit(); db.close()
+        result = api.start_fresh_prepare({'session_id':'fixture'})
+        self.assertIn('fixture parser', result['text'])
+        self.assertEqual(result['cwd'], str(api.HOME))
 
     def test_savings_reads_existing_engine_and_exposes_only_summary(self):
         plugin = api.HOME / 'plugins/token-optimizer'

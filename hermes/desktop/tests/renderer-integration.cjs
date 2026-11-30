@@ -9,13 +9,13 @@ const assert = require('node:assert/strict')
   const atom = initial => { let value = initial; return { get: () => value, set: next => { value = next } } }
   const session = atom('test-session'), profile = atom('default'), busy = atom({}), gateway = atom('open')
   let epoch = 1
-  const drafts = []; const recoveryCalls = []; let recoveryHandler = async () => ({ text: 'checkpoint fixture' })
-  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, profile, busyBySession: busy, model: atom('model'), gateway }, composer: { insertText: async (...args) => { drafts.push(args); return true } }, request: async (...args) => { calls.push(args); return { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
-  const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
+  const drafts = []; const recoveryCalls = []; const openedSessions = []; let verifyOk = true; let recoveryHandler = async () => ({ text: 'checkpoint fixture', cwd: '/tmp/project' })
+  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, profile, busyBySession: busy, model: atom('model'), gateway }, composer: { insertText: async (...args) => { drafts.push(args); return true } }, openSession: async (...args) => { openedSessions.push(args) }, request: async (...args) => { calls.push(args); return args[0] === 'session.create' ? { session_id: 'fresh-runtime', stored_session_id: 'fresh-stored' } : { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
+  const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { crypto: { randomUUID: () => 'fixture-uuid' }, matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
   const module = new vm.SourceTextModule(code, { context: sandbox })
   const mocks = {
     '@hermes/plugin-sdk': { COMPOSER_AREAS: { top: 'top' }, host, useValue: atom => atom.get(), useQuery: options => ({ data: options.queryKey.includes('cache-clock') ? { prompt_cache: clock } : statusData }), gatewayActivationEpoch: () => epoch, Popover: 'Popover', PopoverTrigger: 'PopoverTrigger', PopoverContent: 'PopoverContent' },
-    react: { useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v }] }, useEffect: () => {} },
+    react: { useRef: initial => { const i = cursor++; if (!(i in state)) state[i] = { current: initial }; return state[i] }, useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v }] }, useEffect: () => {} },
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
   }
   await module.link(name => new vm.SyntheticModule(Object.keys(mocks[name]), function () { for (const [k,v] of Object.entries(mocks[name])) this.setExport(k,v) }, { context: sandbox }))
@@ -58,7 +58,7 @@ const assert = require('node:assert/strict')
   assert.equal(chip.props.children[1].props.children, 'Quality explanation')
   const saved = {}; const opened = []
   const storage = { get: (key, fallback) => saved[key] ?? fallback, set: (key, value) => { saved[key] = value } }
-  module.namespace.default.register({ register: entry => { root = entry.render }, storage, rest: async (...args) => { recoveryCalls.push(args); return recoveryHandler() }, os: { openExternal: url => opened.push(url) } })
+  module.namespace.default.register({ register: entry => { root = entry.render }, storage, rest: async (...args) => { recoveryCalls.push(args); return args[0] === '/start-fresh-verify' ? { verified: verifyOk } : recoveryHandler() }, os: { openExternal: url => opened.push(url) } })
   const render = () => { cursor = 0; const element = root(); return element.type(element.props) }
   const buttons = node => !node || typeof node !== 'object' ? [] : [ ...(node.type === 'button' ? [node] : []), ...[].concat(node.props?.children || []).flatMap(buttons) ]
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[].concat(node.props?.children || []).flatMap(nodes)]
@@ -96,7 +96,37 @@ const assert = require('node:assert/strict')
     restore()
     assert.equal(drafts.length, 1, 'recovery refuses changed gateway, profile, route or busy state')
   }
-  recoveryHandler = async () => ({ text: 'checkpoint fixture' })
+  recoveryHandler = async () => ({ text: 'checkpoint fixture', cwd: '/tmp/project' })
+  const fresh = () => buttons(render()).find(x => x.props.children === 'Start fresh' || x.props.children === 'Confirm start fresh')
+  assert.ok(fresh(), 'start fresh is available')
+  await fresh().props.onClick()
+  assert.equal(calls.filter(x => x[0] === 'session.create').length, 0, 'first click never creates a session')
+  await fresh().props.onClick()
+  const creation = calls.find(x => x[0] === 'session.create')
+  assert.ok(creation, 'second click creates a session')
+  assert.equal(creation[1].cwd, '/tmp/project')
+  assert.equal(creation[1].messages[0].display_kind, 'hidden')
+  assert.match(creation[1].messages[0].content, /checkpoint fixture/)
+  assert.ok(recoveryCalls.some(x => x[0] === '/start-fresh-verify' && x[1].body.session_id === 'fresh-stored' && x[1].body.text === creation[1].messages[0].content), 'the exact durable seed must be verified')
+  assert.equal(openedSessions[0][0], 'fresh-stored')
+  verifyOk = false
+  await fresh().props.onClick(); await fresh().props.onClick()
+  assert.equal(openedSessions.length, 1, 'unverified seed must never be opened automatically')
+  verifyOk = true
+  calls.length = 0
+  recoveryHandler = async () => ({ text: null })
+  await fresh().props.onClick(); await fresh().props.onClick()
+  assert.equal(calls.filter(x => x[0] === 'session.create').length, 0, 'missing checkpoint never creates a session')
+  recoveryHandler = () => new Promise(resolve => { releaseRecovery = resolve })
+  await fresh().props.onClick()
+  const pendingFresh = fresh().props.onClick()
+  session.set('other-session')
+  releaseRecovery({ text: 'checkpoint fixture', cwd: '/tmp/project' })
+  await pendingFresh
+  assert.equal(calls.filter(x => x[0] === 'session.create').length, 0, 'session switch cancels fresh creation')
+  session.set('test-session')
+  recoveryHandler = async () => ({ text: 'checkpoint fixture', cwd: '/tmp/project' })
+  calls.length = 0
   statusData = { savings: { total_30d_tokens: 1234, total_30d_measured_tokens: 1000, session_tokens: 42, state: 'stale' } }
   assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === '30-day savings summary' && typeof x.props.children === 'string' && x.props.children.includes('1,234') && x.props.children.includes('stale')), 'savings appear in the title row with freshness')
   assert.ok(nodes(render()).some(x => typeof x.props?.children === 'string' && x.props.children.includes('Session savings: 42') && x.props.children.includes('stale')), 'session savings are visible and labelled stale')

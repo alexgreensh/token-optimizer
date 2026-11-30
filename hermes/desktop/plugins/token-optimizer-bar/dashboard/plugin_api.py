@@ -122,9 +122,7 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
     return out
 
 
-@router.post('/checkpoint-recovery')
-def checkpoint_recovery(body: dict):
-    session_id = body.get('session_id')
+def _checkpoint_recovery(session_id, expected_name=None):
     if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', session_id) or not hasattr(os, 'O_NOFOLLOW'):
         return {'text': None}
     directory = HOME / 'token-optimizer' / 'checkpoints'
@@ -132,7 +130,7 @@ def checkpoint_recovery(body: dict):
     try:
         with os.scandir(directory) as entries:
             candidates = sorted(((e.stat(follow_symlinks=False).st_mtime, e.name) for e in entries
-                                 if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)), reverse=True)
+                                 if pattern.fullmatch(e.name) and (expected_name is None or e.name == expected_name) and e.is_file(follow_symlinks=False)), reverse=True)
         if not candidates:
             return {'text': None}
         fd = os.open(directory / candidates[0][1], os.O_RDONLY | os.O_NOFOLLOW)
@@ -149,6 +147,60 @@ def checkpoint_recovery(body: dict):
         return {'text': text if text.strip() and len(text.encode('utf-8')) <= 65536 else None}
     except (OSError, UnicodeError, ValueError):
         return {'text': None}
+
+
+@router.post('/checkpoint-recovery')
+def checkpoint_recovery(body: dict):
+    return _checkpoint_recovery(body.get('session_id'))
+
+
+@router.post('/start-fresh-prepare')
+def start_fresh_prepare(body: dict):
+    session_id = body.get('session_id')
+    if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', session_id):
+        return {'text': None}
+    try:
+        db_uri = (HOME / 'state.db').resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=1)) as db:
+            before = db.execute('SELECT cwd, transcript_revision FROM sessions WHERE id = ?', (session_id,)).fetchone()
+        if not before or not isinstance(before[0], str) or not os.path.isabs(before[0]) or not os.path.isdir(before[0]) or before[1] is None:
+            return {'text': None}
+        measure = Path((HOME / 'plugins/token-optimizer/measure-path').read_text(encoding='utf-8').strip())
+        if measure.name != 'measure.py' or not measure.is_file():
+            return {'text': None}
+        env = {**os.environ, 'HERMES_HOME': str(HOME), 'TOKEN_OPTIMIZER_RUNTIME': 'hermes'}
+        env.pop('PYTHONPATH', None)
+        started = time.time()
+        result = subprocess.run([sys.executable, str(measure), 'hermes-checkpoint', '--session', session_id, '--trigger', 'start-fresh'], capture_output=True, text=True, timeout=25, check=True, env=env)
+        match = re.search(r'^\[Token Optimizer\] Checkpoint saved: (.+?)\s*$', result.stdout, re.MULTILINE)
+        if not match:
+            return {'text': None}
+        path = Path(match.group(1))
+        directory = HOME / 'token-optimizer/checkpoints'
+        if path.parent.resolve() != directory.resolve() or path.is_symlink() or path.stat().st_mtime < started - 2:
+            return {'text': None}
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=1)) as db:
+            after = db.execute('SELECT cwd, transcript_revision FROM sessions WHERE id = ?', (session_id,)).fetchone()
+        if after != before:
+            return {'text': None}
+        snapshot = _checkpoint_recovery(session_id, path.name)
+        return {**snapshot, 'cwd': before[0]} if snapshot.get('text') else {'text': None}
+    except (OSError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+        return {'text': None}
+
+
+@router.post('/start-fresh-verify')
+def start_fresh_verify(body: dict):
+    session_id, text, cwd = body.get('session_id'), body.get('text'), body.get('cwd')
+    if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', session_id) or not isinstance(text, str) or not text or not isinstance(cwd, str) or not cwd or len(text.encode('utf-8')) > 66000:
+        return {'verified': False}
+    try:
+        db_uri = (HOME / 'state.db').resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=1)) as db:
+            row = db.execute("SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.session_id = ? AND m.role = 'user' AND m.content = ? AND m.display_kind = 'hidden' AND m.active = 1 AND s.cwd = ? LIMIT 1", (session_id, text, cwd)).fetchone()
+        return {'verified': bool(row)}
+    except (OSError, sqlite3.Error, UnicodeError):
+        return {'verified': False}
 
 
 @router.post('/status')

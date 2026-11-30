@@ -77,6 +77,8 @@ export type Model = {
   sheetOpen: boolean
   /** The marks' hover cards; off, the marks are plain (the engine has no hover delay, so this is the only way to quiet them). */
   hoverCards?: boolean
+  /** The green savings chip on the title row; TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0 hides it. */
+  showSavingsChip?: boolean
   savingsReason: string | null
   keepwarmNote: string | null
   savingsComputedAt: number | null
@@ -228,7 +230,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   const say = sentence(snap, timeOpts)
   const markList = marks(snap, timeOpts)
   const cardList = m.hoverCards === false ? [] : cards(snap, timeOpts)
-  const pill = savingsPill(snap, say, 'full')
+  const pill = m.showSavingsChip === false ? null : savingsPill(snap, say, 'full')
   // The artifact's layout: Clawd and his arrow beside the sentence and the marks; the
   // unfolded row under all of it, from Clawd's left edge.
   return (
@@ -284,7 +286,7 @@ export function drawSlim(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   const { snap, tones: t } = m
   const say = sentence(snap, timeOpts)
   const side = slimSide(say)
-  const pill = side.kind === 'none' ? savingsPill(snap, say, 'slim') : null
+  const pill = side.kind === 'none' && m.showSavingsChip !== false ? savingsPill(snap, say, 'slim') : null
   return (
     // Keyed like the full band: the same one hover zone for the marks' cards.
     <Box key="band" flexDirection="column" paddingX={1} rowGap={1}>

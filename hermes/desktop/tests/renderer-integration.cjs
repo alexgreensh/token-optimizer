@@ -9,7 +9,8 @@ const assert = require('node:assert/strict')
   const atom = initial => { let value = initial; return { get: () => value, set: next => { value = next } } }
   const session = atom('test-session'), profile = atom('default'), busy = atom({}), gateway = atom('open')
   let epoch = 1
-  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, busyBySession: busy, model: atom('model'), gateway }, request: async (...args) => { calls.push(args); return { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
+  const drafts = []; const recoveryCalls = []; let recoveryHandler = async () => ({ text: 'checkpoint fixture' })
+  const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, profile, busyBySession: busy, model: atom('model'), gateway }, composer: { insertText: async (...args) => { drafts.push(args); return true } }, request: async (...args) => { calls.push(args); return { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
   const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
   const module = new vm.SourceTextModule(code, { context: sandbox })
   const mocks = {
@@ -57,7 +58,7 @@ const assert = require('node:assert/strict')
   assert.equal(chip.props.children[1].props.children, 'Quality explanation')
   const saved = {}; const opened = []
   const storage = { get: (key, fallback) => saved[key] ?? fallback, set: (key, value) => { saved[key] = value } }
-  module.namespace.default.register({ register: entry => { root = entry.render }, storage, os: { openExternal: url => opened.push(url) } })
+  module.namespace.default.register({ register: entry => { root = entry.render }, storage, rest: async (...args) => { recoveryCalls.push(args); return recoveryHandler() }, os: { openExternal: url => opened.push(url) } })
   const render = () => { cursor = 0; const element = root(); return element.type(element.props) }
   const buttons = node => !node || typeof node !== 'object' ? [] : [ ...(node.type === 'button' ? [node] : []), ...[].concat(node.props?.children || []).flatMap(buttons) ]
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[].concat(node.props?.children || []).flatMap(nodes)]
@@ -67,6 +68,35 @@ const assert = require('node:assert/strict')
   toggle().props.onClick()
   assert.equal(toggle().props['aria-expanded'], true)
   assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === 'Session details row'))
+  statusData = { checkpoint_at: 100 }
+  const recovery = buttons(render()).find(x => x.props.children === 'Insert checkpoint into draft')
+  assert.ok(recovery, 'explicit checkpoint recovery is available')
+  await recovery.props.onClick()
+  assert.equal(recoveryCalls[0][0], '/checkpoint-recovery')
+  assert.equal(drafts[0][0], 'test-session')
+  assert.equal(drafts[0][1], 'checkpoint fixture')
+  let releaseRecovery
+  recoveryHandler = () => new Promise(resolve => { releaseRecovery = resolve })
+  const pendingRecovery = recovery.props.onClick()
+  session.set('other-session')
+  releaseRecovery({ text: 'must not be inserted' })
+  await pendingRecovery
+  assert.equal(drafts.length, 1, 'recovery refuses a session switch during the request')
+  session.set('test-session')
+  for (const [change, restore] of [
+    [() => gateway.set('closed'), () => gateway.set('open')],
+    [() => profile.set('other-profile'), () => profile.set('default')],
+    [() => { epoch++ }, () => {}],
+    [() => busy.set({ 'test-session': true }), () => busy.set({})]
+  ]) {
+    const pending = recovery.props.onClick()
+    change()
+    releaseRecovery({ text: 'must not be inserted' })
+    await pending
+    restore()
+    assert.equal(drafts.length, 1, 'recovery refuses changed gateway, profile, route or busy state')
+  }
+  recoveryHandler = async () => ({ text: 'checkpoint fixture' })
   statusData = { savings: { total_30d_tokens: 1234, total_30d_measured_tokens: 1000, session_tokens: 42, state: 'stale' } }
   assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === '30-day savings summary' && typeof x.props.children === 'string' && x.props.children.includes('1,234') && x.props.children.includes('stale')), 'savings appear in the title row with freshness')
   assert.ok(nodes(render()).some(x => typeof x.props?.children === 'string' && x.props.children.includes('Session savings: 42') && x.props.children.includes('stale')), 'session savings are visible and labelled stale')

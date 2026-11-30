@@ -88,6 +88,23 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('private checkpoint content', json.dumps(result))
         self.assertIsNone(api.status({'session_id': '../other'})['checkpoint_at'])
 
+    def test_checkpoint_recovery_is_bounded_to_exact_session_and_never_follows_symlinks(self):
+        directory = api.HOME / 'token-optimizer/checkpoints'
+        directory.mkdir(parents=True)
+        (directory / 'wanted-20261130-010000-a.md').write_text('# Checkpoint\n\nResume the task safely.')
+        (directory / 'other-20261130-020000.md').write_text('OTHER PRIVATE DATA')
+        (directory / 'wanted-20261130-030000.md').symlink_to(directory / 'other-20261130-020000.md')
+        response = api.checkpoint_recovery({'session_id': 'wanted'})
+        self.assertIn('Resume the task safely.', response['text'])
+        self.assertNotIn('OTHER PRIVATE DATA', response['text'])
+        self.assertIsNone(api.checkpoint_recovery({'session_id': '../other'})['text'])
+        self.assertIsNone(api.checkpoint_recovery({'session_id': 'missing'})['text'])
+        checkpoint = directory / 'wanted-20261130-010000-a.md'
+        checkpoint.write_text('# Checkpoint\nNo transcript data available')
+        self.assertIsNone(api.checkpoint_recovery({'session_id': 'wanted'})['text'])
+        checkpoint.write_text('x' * 65537)
+        self.assertIsNone(api.checkpoint_recovery({'session_id': 'wanted'})['text'])
+
     def test_savings_reads_existing_engine_and_exposes_only_summary(self):
         plugin = api.HOME / 'plugins/token-optimizer'
         plugin.mkdir(parents=True)

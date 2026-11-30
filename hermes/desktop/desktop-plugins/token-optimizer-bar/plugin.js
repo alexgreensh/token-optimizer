@@ -105,6 +105,24 @@ function Bar({ ctx }) {
       host.notifyError(error, 'Cleanup failed')
     } finally { setCompressing(false) }
   }
+  async function recoverCheckpoint() {
+    const active = host.state.focusedSessionId.get()
+    const stored = host.state.focusedStoredSessionId.get() || active
+    const profile = host.state.focusedSessionProfile.get()
+    const epoch = gatewayActivationEpoch()
+    if (!active || !stored || !profile || host.state.profile?.get() !== profile || host.state.gateway.get() !== 'open' || host.state.busyBySession.get()?.[active]) return
+    try {
+      const result = await ctx.rest('/checkpoint-recovery', { method: 'POST', body: { session_id: stored }, timeoutMs: 5000 })
+      if (host.state.gateway.get() !== 'open' || gatewayActivationEpoch() !== epoch || host.state.focusedSessionId.get() !== active || (host.state.focusedStoredSessionId.get() || active) !== stored || host.state.focusedSessionProfile.get() !== profile || host.state.profile?.get() !== profile || host.state.busyBySession.get()?.[active]) {
+        host.notify({ kind: 'warning', message: 'Session changed or is busy; recovery cancelled.' }); return
+      }
+      if (typeof result?.text !== 'string' || !result.text.trim() || !host.composer?.insertText) {
+        host.notify({ kind: 'warning', message: 'Checkpoint unavailable.' }); return
+      }
+      const inserted = await host.composer.insertText(active, result.text, { mode: 'block' })
+      host.notify({ kind: inserted ? 'success' : 'warning', message: inserted ? 'Checkpoint inserted into draft; review before sending.' : 'Could not insert checkpoint into this session.' })
+    } catch (error) { host.notifyError(error, 'Checkpoint recovery failed') }
+  }
   const used = Number.isFinite(usage?.context_used) ? usage.context_used : null
   const max = Number.isFinite(usage?.context_max) ? usage.context_max : null
   const query = useQuery({
@@ -173,7 +191,8 @@ function Bar({ ctx }) {
       Number.isFinite(usage?.compressions) && usage.compressions > 0 && jsx('span', { children: `Compacted: ${usage.compressions}` }),
       Number.isFinite(data.savings?.session_tokens) && jsx('span', { children: `Session savings: ${Math.round(data.savings.session_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''}` }),
       jsx('span', { children: Number.isFinite(data.savings?.total_30d_tokens) ? `30-day savings: ${Math.round(data.savings.total_30d_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''} (includes estimates)` : 'Savings unavailable' }),
-      jsx('span', { children: Number.isFinite(data.checkpoint_at) ? `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago` : ('checkpoint_at' in data ? 'No checkpoint for this session' : 'Checkpoint status unavailable') })
+      jsx('span', { children: Number.isFinite(data.checkpoint_at) ? `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago` : ('checkpoint_at' in data ? 'No checkpoint for this session' : 'Checkpoint status unavailable') }),
+      Number.isFinite(data.checkpoint_at) && jsx('button', { type: 'button', style: button, disabled: busy || gateway !== 'open', onClick: recoverCheckpoint, children: 'Insert checkpoint into draft' })
     ] })
   ] })
 }

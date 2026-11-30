@@ -7,6 +7,7 @@ import math
 import os
 import re
 import subprocess
+import stat
 import sys
 import time
 from pathlib import Path
@@ -119,6 +120,35 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
     except (OSError, ValueError, TypeError):
         pass
     return out
+
+
+@router.post('/checkpoint-recovery')
+def checkpoint_recovery(body: dict):
+    session_id = body.get('session_id')
+    if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', session_id) or not hasattr(os, 'O_NOFOLLOW'):
+        return {'text': None}
+    directory = HOME / 'token-optimizer' / 'checkpoints'
+    pattern = re.compile(r'^' + re.escape(session_id) + r'-\d{8}-\d{6}(?:-[A-Za-z0-9_-]+)?\.md$')
+    try:
+        with os.scandir(directory) as entries:
+            candidates = sorted(((e.stat(follow_symlinks=False).st_mtime, e.name) for e in entries
+                                 if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)), reverse=True)
+        if not candidates:
+            return {'text': None}
+        fd = os.open(directory / candidates[0][1], os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as file:
+            metadata = os.fstat(file.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 65536:
+                return {'text': None}
+            text = file.read(65537).decode('utf-8')
+        if 'No transcript data available' in text:
+            remainder = text.replace('No transcript data available', '', 1)
+            remainder = re.sub(r'^#.*$', '', remainder, flags=re.MULTILINE)
+            if len(re.sub(r'\s+', '', remainder)) < 200:
+                return {'text': None}
+        return {'text': text if text.strip() and len(text.encode('utf-8')) <= 65536 else None}
+    except (OSError, UnicodeError, ValueError):
+        return {'text': None}
 
 
 @router.post('/status')

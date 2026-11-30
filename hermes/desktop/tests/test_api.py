@@ -1,11 +1,8 @@
 import importlib.util
 import json
-import os
 from pathlib import Path
-import sys
 import tempfile
 import time
-import types
 import unittest
 
 API = Path(__file__).resolve().parents[1] / 'plugins/token-optimizer-bar/dashboard/plugin_api.py'
@@ -24,6 +21,27 @@ class StatusTests(unittest.TestCase):
     def tearDown(self):
         api.HOME = self.old_home
         self.tmp.cleanup()
+
+    def test_quality_uses_installed_measure_locator(self):
+        plugin = api.HOME / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        measure = Path(__file__).resolve().parents[3] / 'skills/token-optimizer/scripts/measure.py'
+        self.assertTrue(measure.is_file())
+        (plugin / 'measure-path').write_text(str(measure))
+        result = api.status({'context_used': 10000, 'context_max': 100000})
+        self.assertIsNotNone(result['quality'])
+
+    def test_reset_marks_old_window_stale(self):
+        now = time.time()
+        self.state.write_text(json.dumps({
+            'openai-codex': {'windows': {'Session': {'used': 92, 'checked_at': now - 10, 'reset': now - 1}}},
+            'anthropic': {'windows': {'Current session': {'used': 80, 'checked_at': now - 10, 'reset': now - 1}}},
+        }))
+        result = api.status({})['limits']
+        self.assertTrue(result['openai-codex']['five_hour']['stale'])
+        self.assertTrue(result['anthropic']['five_hour']['stale'])
+        self.state.write_text(json.dumps({'anthropic': {'windows': {'Current session': {'used': 2, 'checked_at': now, 'reset': now + 3600}}}}))
+        self.assertFalse(api.status({})['limits']['anthropic']['five_hour']['stale'])
 
     def test_missing_and_bad_context(self):
         result = api.status({'context_used': 'invalid', 'context_max': 0})

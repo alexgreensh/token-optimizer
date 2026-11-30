@@ -6,7 +6,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 
 router = APIRouter()
 HOME = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
@@ -24,8 +24,13 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
         except (sqlite3.Error, OSError):
             pass
     if context_used and context_max and 0 < context_used <= 100_000_000 and 0 < context_max <= 100_000_000:
-        scripts = HOME / 'token-optimizer' / 'skills' / 'token-optimizer' / 'scripts'
-        if scripts.is_dir():
+        plugin = HOME / 'plugins' / 'token-optimizer'
+        try:
+            located = Path((plugin / 'measure-path').read_text(encoding='utf-8').strip())
+            scripts = located.parent if located.is_file() and located.name == 'measure.py' else None
+        except (OSError, ValueError):
+            scripts = None
+        if scripts and scripts.is_dir():
             try:
                 if str(scripts) not in sys.path:
                     sys.path.insert(0, str(scripts))
@@ -54,7 +59,9 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
                 item = windows.get(name, {})
                 used, checked = item.get('used'), item.get('checked_at')
                 if isinstance(used, (int, float)) and isinstance(checked, (int, float)) and 0 <= used <= 100:
-                    entries.append({'used': used, 'checked_at': checked, 'reset': item.get('reset'), 'stale': time.time() - checked > 900})
+                    reset = item.get('reset')
+                    expired = isinstance(reset, (int, float)) and not isinstance(reset, bool) and reset <= time.time()
+                    entries.append({'used': used, 'checked_at': checked, 'reset': reset, 'stale': time.time() - checked > 900 or expired})
                 else:
                     entries.append(None)
             out['limits'][provider] = {'five_hour': entries[0], 'weekly': entries[1]}

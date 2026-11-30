@@ -6,14 +6,18 @@ const accent = 'var(--ui-accent, currentColor)'
 const muted = 'var(--ui-text-tertiary, currentColor)'
 const button = { border: '1px solid var(--ui-stroke-secondary, currentColor)', background: 'var(--ui-surface-secondary, transparent)', color: 'var(--ui-text-primary, inherit)', cursor: 'pointer', padding: '5px 9px', borderRadius: 7, fontSize: 12, fontWeight: 600, lineHeight: '18px' }
 function mascotFrame(tick, busy) { return busy ? tick % 8 : 0 }
-function Mascot({ busy, small }) {
+function mascotShiver(tick, cold) { return cold ? (tick % 2 ? 1 : -1) : 0 }
+function Mascot({ busy, small, cold }) {
   const [frame, setFrame] = useState(0)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const id = window.setInterval(() => setFrame(n => (n + 1) % 8), 180)
     return () => window.clearInterval(id)
   }, [])
-  return jsx('img', { src: `data:image/png;base64,${HERMES_FRAMES[mascotFrame(frame, busy)]}`, width: small ? 24 : 58, height: small ? 24 : 58, alt: busy ? 'Hermes is working' : 'Hermes is idle', style: { objectFit: 'contain', imageRendering: 'pixelated', flex: 'none' } })
+  return jsxs('span', { style: { position: 'relative', display: 'inline-flex', flex: 'none', width: small ? 24 : 58, height: small ? 24 : 58 }, children: [
+    jsx('img', { src: `data:image/png;base64,${HERMES_FRAMES[mascotFrame(frame, busy)]}`, width: small ? 24 : 58, height: small ? 24 : 58, alt: cold ? 'Hermes is cold' : busy ? 'Hermes is working' : 'Hermes is idle', style: { objectFit: 'contain', imageRendering: 'pixelated', transform: `translateX(${mascotShiver(frame, cold)}px)` } }),
+    cold && jsx('span', { 'aria-hidden': true, style: { position: 'absolute', right: -2, top: -2, color: 'var(--ui-accent, currentColor)', fontSize: small ? 10 : 15, lineHeight: 1, textShadow: '0 0 3px var(--ui-background, transparent)' }, children: '❄' })
+  ] })
 }
 function Ring({ value }) {
   const n = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null
@@ -178,7 +182,7 @@ function Bar({ ctx }) {
   const switchAccount = () => setSelected(p => p === 'auto' ? 'openai-codex' : p === 'openai-codex' ? 'anthropic' : 'auto')
   return jsxs('section', { 'aria-label': 'Token Optimizer', style: { padding: '4px 6px', border: '1px solid var(--ui-stroke-secondary, transparent)', borderRadius: 10, color: 'var(--ui-text-primary, inherit)', fontSize: 12 }, children: [
     jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', minWidth: 0 }, children: [
-      jsx(Mascot, { busy, small }),
+      jsx(Mascot, { busy, small, cold: cacheState.value === 'Cold' }),
       jsx('button', { type: 'button', style: button, onClick: () => setDetailsOpen(v => !v), 'aria-expanded': detailsOpen, 'aria-controls': 'token-optimizer-session-details', 'aria-label': detailsOpen ? 'Hide session details' : 'Show session details', children: detailsOpen ? '▴' : '▾' }),
       jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage.set('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Use full layout' : 'Use compact layout', children: small ? '+' : '−' }),
       jsxs('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, gap: 3 }, children: [
@@ -229,5 +233,5 @@ function Bar({ ctx }) {
     ] })
   ] })
 }
-export { cacheClock, mayCompress, mascotFrame, Metric, resetDescription, windowUsed, quotaWarning }
+export { cacheClock, mayCompress, mascotFrame, mascotShiver, Metric, resetDescription, windowUsed, quotaWarning }
 export default { id: 'token-optimizer-bar', name: 'Token Optimizer Bar', register(ctx) { ctx.register({ id: 'composer-bar', area: COMPOSER_AREAS.top, render: () => jsx(Bar, { ctx }) }) } }

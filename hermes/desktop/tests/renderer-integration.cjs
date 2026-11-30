@@ -11,16 +11,17 @@ const assert = require('node:assert/strict')
   let epoch = 1
   const drafts = []; const recoveryCalls = []; const openedSessions = []; let verifyOk = true; let recoveryHandler = async () => ({ text: 'checkpoint fixture', cwd: '/tmp/project' })
   const host = { state: { focusedUsage: atom(null), focusedSessionId: session, focusedStoredSessionId: atom('test-session'), focusedSessionProfile: profile, profile, busyBySession: busy, model: atom('model'), gateway }, composer: { insertText: async (...args) => { drafts.push(args); return true } }, openSession: async (...args) => { openedSessions.push(args) }, request: async (...args) => { calls.push(args); return args[0] === 'session.create' ? { session_id: 'fresh-runtime', stored_session_id: 'fresh-stored' } : { status: 'compressed' } }, notify: () => {}, notifyError: () => {} }
-  const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { crypto: { randomUUID: () => 'fixture-uuid' }, matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
+  let runEffects = false, reducedMotion = true, intervalCallback = null, intervalsStarted = 0, intervalsCleared = 0
+  const sandbox = vm.createContext({ console, Number, Date, Math, Boolean, window: { crypto: { randomUUID: () => 'fixture-uuid' }, matchMedia: () => ({ matches: reducedMotion }), setInterval: fn => { intervalsStarted++; intervalCallback = fn; return 1 }, clearInterval: () => { intervalsCleared++ } } })
   const module = new vm.SourceTextModule(code, { context: sandbox })
   const mocks = {
     '@hermes/plugin-sdk': { COMPOSER_AREAS: { top: 'top' }, host, useValue: atom => atom.get(), useQuery: options => ({ data: options.queryKey.includes('cache-clock') ? { prompt_cache: clock } : statusData }), gatewayActivationEpoch: () => epoch, Popover: 'Popover', PopoverTrigger: 'PopoverTrigger', PopoverContent: 'PopoverContent' },
-    react: { useRef: initial => { const i = cursor++; if (!(i in state)) state[i] = { current: initial }; return state[i] }, useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v }] }, useEffect: () => {} },
+    react: { useRef: initial => { const i = cursor++; if (!(i in state)) state[i] = { current: initial }; return state[i] }, useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v }] }, useEffect: fn => { if (runEffects) { const cleanup = fn(); if (cleanup) cleanup() } } },
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
   }
   await module.link(name => new vm.SyntheticModule(Object.keys(mocks[name]), function () { for (const [k,v] of Object.entries(mocks[name])) this.setExport(k,v) }, { context: sandbox }))
   await module.evaluate()
-  const { cacheClock, mayCompress, mascotFrame, Metric, resetDescription, windowUsed, quotaWarning } = module.namespace
+  const { cacheClock, mayCompress, mascotFrame, mascotShiver, Metric, resetDescription, windowUsed, quotaWarning } = module.namespace
   const when = 200000
   assert.match(quotaWarning({ used: 92, reset: 300, stale: false }, null, when), /5-hour limit 92% used.*Resets/)
   assert.match(quotaWarning({ used: 92, reset: 300, stale: false }, { used: 100, reset: 300, stale: false }, when), /Weekly limit reached/)
@@ -49,6 +50,9 @@ const assert = require('node:assert/strict')
   assert.equal(mascotFrame(9, false), 0)
   assert.equal(mascotFrame(1, true), 1)
   assert.equal(mascotFrame(9, true), 1)
+  assert.equal(mascotShiver(0, true), -1)
+  assert.equal(mascotShiver(1, true), 1)
+  assert.equal(mascotShiver(1, false), 0)
   const chip = Metric({ value: '85', text: 'quality', grade: 'A', title: 'Quality', children: 'Quality explanation' })
   assert.equal(chip.type, 'Popover')
   assert.equal(chip.props.children[0].type, 'PopoverTrigger')
@@ -62,6 +66,22 @@ const assert = require('node:assert/strict')
   const render = () => { cursor = 0; const element = root(); return element.type(element.props) }
   const buttons = node => !node || typeof node !== 'object' ? [] : [ ...(node.type === 'button' ? [node] : []), ...[].concat(node.props?.children || []).flatMap(buttons) ]
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[].concat(node.props?.children || []).flatMap(nodes)]
+  const mascot = nodes(render()).find(node => typeof node.type === 'function' && node.type.name === 'Mascot')
+  assert.equal(mascot.props.cold, true, 'expired cache marks Hermes cold')
+  cursor = 1000
+  const coldMascot = mascot.type(mascot.props)
+  assert.equal(nodes(coldMascot).find(node => node.type === 'img').props.alt, 'Hermes is cold')
+  assert.ok(nodes(coldMascot).some(node => node.props?.children === '❄'), 'cold mascot shows snowflake')
+  runEffects = true; reducedMotion = true; cursor = 1000; mascot.type(mascot.props)
+  assert.equal(intervalsStarted, 0, 'reduced motion starts no timer')
+  reducedMotion = false; cursor = 1000; mascot.type(mascot.props)
+  assert.equal(intervalsStarted, 1); assert.equal(intervalsCleared, 1, 'animation timer is cleaned up')
+  intervalCallback(); runEffects = false; cursor = 1000
+  assert.equal(nodes(mascot.type(mascot.props)).find(node => node.type === 'img').props.style.transform, 'translateX(1px)', 'cold mascot visibly shivers')
+  reducedMotion = true
+  clock = { confidence: 'observed', guaranteed_until: Math.floor(Date.now() / 1000) + 300, estimated_until: Math.floor(Date.now() / 1000) + 600 }
+  assert.equal(nodes(render()).find(node => typeof node.type === 'function' && node.type.name === 'Mascot').props.cold, false, 'warm cache is not marked cold')
+  clock = { confidence: 'observed', estimated_until: 1 }
   const toggle = () => buttons(render()).find(x => x.props['aria-label'] === 'Show session details' || x.props['aria-label'] === 'Hide session details')
   assert.ok(toggle(), 'arrow toggles inline session details')
   assert.equal(toggle().props['aria-expanded'], false)

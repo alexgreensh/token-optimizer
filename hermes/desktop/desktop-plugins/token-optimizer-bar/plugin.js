@@ -6,14 +6,14 @@ const accent = 'var(--ui-accent, currentColor)'
 const muted = 'var(--ui-text-tertiary, currentColor)'
 const button = { border: '1px solid var(--ui-stroke-secondary, currentColor)', background: 'var(--ui-surface-secondary, transparent)', color: 'var(--ui-text-primary, inherit)', cursor: 'pointer', padding: '5px 9px', borderRadius: 7, fontSize: 12, fontWeight: 600, lineHeight: '18px' }
 function mascotFrame(tick, busy) { return busy ? tick % 8 : 0 }
-function Mascot({ busy }) {
+function Mascot({ busy, small }) {
   const [frame, setFrame] = useState(0)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const id = window.setInterval(() => setFrame(n => (n + 1) % 8), 180)
     return () => window.clearInterval(id)
   }, [])
-  return jsx('img', { src: `data:image/png;base64,${HERMES_FRAMES[mascotFrame(frame, busy)]}`, width: 34, height: 34, alt: busy ? 'Hermes is working' : 'Hermes is idle', style: { objectFit: 'contain', imageRendering: 'pixelated', flex: 'none' } })
+  return jsx('img', { src: `data:image/png;base64,${HERMES_FRAMES[mascotFrame(frame, busy)]}`, width: small ? 24 : 58, height: small ? 24 : 58, alt: busy ? 'Hermes is working' : 'Hermes is idle', style: { objectFit: 'contain', imageRendering: 'pixelated', flex: 'none' } })
 }
 function Ring({ value }) {
   const n = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null
@@ -24,7 +24,7 @@ function Ring({ value }) {
 }
 function Metric({ value, text, percent, title, grade, children }) {
   return jsxs(Popover, { children: [
-    jsx(PopoverTrigger, { asChild: true, children: jsxs('button', { type: 'button', title, 'aria-label': `${text}: ${value}. Open details`, style: { display: 'inline-flex', gap: 5, alignItems: 'center', whiteSpace: 'nowrap', border: '1px solid var(--ui-stroke-secondary, transparent)', borderRadius: 7, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '4px 6px', font: 'inherit' }, children: [
+    jsx(PopoverTrigger, { asChild: true, children: jsxs('button', { type: 'button', title, 'aria-label': `${text}: ${value}. Open details`, style: { display: 'inline-flex', gap: 5, alignItems: 'center', whiteSpace: 'nowrap', border: 'none', borderRadius: 4, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '3px 4px', font: 'inherit' }, children: [
       grade ? jsx('span', { style: { display: 'inline-grid', placeItems: 'center', minWidth: 20, height: 20, borderRadius: 5, background: accent, color: 'var(--ui-background, white)', fontWeight: 700 }, children: grade }) : jsx(Ring, { value: percent }),
       jsx('strong', { style: { fontVariantNumeric: 'tabular-nums' }, children: value }),
       jsx('span', { style: { color: muted }, children: text })
@@ -129,18 +129,21 @@ function Bar({ ctx }) {
   const switchAccount = () => setSelected(p => p === 'auto' ? 'openai-codex' : p === 'openai-codex' ? 'anthropic' : 'auto')
   return jsxs('section', { 'aria-label': 'Token Optimizer', style: { padding: '4px 6px', border: '1px solid var(--ui-stroke-secondary, transparent)', borderRadius: 10, color: 'var(--ui-text-primary, inherit)', fontSize: 12 }, children: [
     jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', minWidth: 0 }, children: [
-      jsx(Mascot, { busy }),
+      jsx(Mascot, { busy, small }),
       jsx('button', { type: 'button', style: button, onClick: () => setDetailsOpen(v => !v), 'aria-expanded': detailsOpen, 'aria-controls': 'token-optimizer-session-details', 'aria-label': detailsOpen ? 'Hide session details' : 'Show session details', children: detailsOpen ? '▴' : '▾' }),
-      jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage.set('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Show metrics' : 'Hide metrics', children: small ? '+' : '−' }),
-      !small && jsx(Metric, { grade: badge, value: quality === null ? '—' : Math.round(quality), text: 'quality', title: 'Context quality', children: jsxs('div', { children: [
+      jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage.set('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Use full layout' : 'Use compact layout', children: small ? '+' : '−' }),
+      jsxs('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, gap: 3 }, children: [
+        !small && jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4 }, children: [jsx('strong', { children: 'Token Optimizer' }), jsx('span', { style: { color: muted }, children: backendStatus })] }),
+        jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', minWidth: 0 }, children: [
+      jsx(Metric, { grade: badge, value: quality === null ? '—' : Math.round(quality), text: 'quality', title: 'Context quality', children: jsxs('div', { children: [
         jsx('strong', { children: `Quality ${badge} ${quality === null ? '—' : Math.round(quality)}` }),
         jsx('p', { children: 'Token Optimizer context quality estimate; not equivalent to the full Claude score.' }),
         jsx('button', { type: 'button', style: button, disabled: busy || compressing || !session, onClick: compressSession, children: compressing ? 'Compacting…' : pendingCompress ? 'Confirm cleanup' : 'Clean up' }),
         pendingCompress && jsx('button', { type: 'button', style: { ...button, marginLeft: 6 }, onClick: () => setPendingCompress(null), children: 'Cancel' }),
         pendingCompress && jsx('p', { role: 'alert', children: 'Cleanup summarizes history, may lose details and consumes quota. Confirm to continue.' })
       ] }) }),
-      !small && jsx(Metric, { value: pct(context), text: 'context', percent: context, title: 'Session context', children: jsx('div', { children: `${usage?.context_estimated ? 'Estimated' : 'Percentage of'} context used: ${pct(context)}. Cleanup can free space but summarizes history.` }) }),
-      !small && jsx(Metric, { value: cacheState.value, text: cacheState.text, title: 'Cache status', children: cacheState.value === 'Cold' ? jsxs('div', { children: [
+      jsx(Metric, { value: pct(context), text: 'context', percent: context, title: 'Session context', children: jsx('div', { children: `${usage?.context_estimated ? 'Estimated' : 'Percentage of'} context used: ${pct(context)}. Cleanup can free space but summarizes history.` }) }),
+      jsx(Metric, { value: cacheState.value, text: cacheState.text, title: 'Cache status', children: cacheState.value === 'Cold' ? jsxs('div', { children: [
         jsx('strong', { children: 'Cold cache' }),
         jsx('p', { children: `The cache window appears to have expired${cacheQuery.data?.prompt_cache?.confidence === 'assumed' ? ' (estimated)' : ''}. The next request may need to reread the context${used === null ? '' : ` (about ${new Intl.NumberFormat('en-US').format(used)} current tokens)`} without a cache discount, depending on the provider.` }),
         jsx('p', { children: 'You can clean up first. This requires a model call and may reduce context for later requests; savings and cache reuse are not guaranteed.' }),
@@ -148,9 +151,9 @@ function Bar({ ctx }) {
         pendingCompress && jsx('button', { type: 'button', style: { ...button, marginLeft: 6 }, onClick: () => setPendingCompress(null), children: 'Cancel' }),
         pendingCompress && jsx('p', { role: 'alert', children: 'Cleanup summarizes history, may lose details and consumes quota. Confirm to continue.' })
       ] }) : jsx('div', { children: `${cacheState.title}. No automatic pings are sent.` }) }),
-      !small && jsx(Metric, { value: pct(cache), text: 'cache hit', percent: cache, title: 'Cache hit', children: jsx('div', { children: `Percentage of input reused from cache: ${pct(cache)}. This differs from remaining cache lifetime.` }) }),
-      !small && jsx(Metric, { value: pct(five), text: '5 hours', percent: five, title: '5-hour quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(five)} of the account quota used. This is not a per-model limit. ${resetDescription(limits.five_hour, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
-      !small && jsx(Metric, { value: pct(week), text: 'week', percent: week, title: 'Weekly quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(week)} of the weekly account quota used. This is not a per-model limit. ${resetDescription(limits.weekly, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
+      jsx(Metric, { value: pct(cache), text: 'cache hit', percent: cache, title: 'Cache hit', children: jsx('div', { children: `Percentage of input reused from cache: ${pct(cache)}. This differs from remaining cache lifetime.` }) }),
+      jsx(Metric, { value: pct(five), text: '5 hours', percent: five, title: '5-hour quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(five)} of the account quota used. This is not a per-model limit. ${resetDescription(limits.five_hour, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
+      jsx(Metric, { value: pct(week), text: 'week', percent: week, title: 'Weekly quota', children: jsxs('div', { children: [ jsx('div', { children: `${account}: ${pct(week)} of the weekly account quota used. This is not a per-model limit. ${resetDescription(limits.weekly, now)}` }), jsx('button', { type: 'button', style: { ...button, marginTop: 6 }, onClick: switchAccount, children: `Account: ${account}${selected === 'auto' ? ' · auto' : ''} ⇄` }) ] }) }),
       jsxs(Popover, { children: [ jsx(PopoverTrigger, { asChild: true, children: jsx('button', { type: 'button', style: button, 'aria-label': 'Open Token Optimizer details', children: '⋯' }) }), jsxs(PopoverContent, { side: 'top', align: 'end', sideOffset: 8, 'aria-label': 'Token Optimizer details', style: { width: 'min(320px, 80vw)', fontSize: 12, lineHeight: 1.5 }, children: [
         jsx('strong', { children: `Token Optimizer · ${backendStatus}` }),
         jsx('p', { children: `Model: ${model || '—'} · account: ${account}.` }),
@@ -159,6 +162,8 @@ function Bar({ ctx }) {
         jsx('label', { children: ['Dashboard port ', jsx('input', { type: 'number', min: 1, max: 65535, value: dashboardPort, 'aria-label': 'Dashboard port', onChange: e => { const value = e.target.value; setDashboardPort(value); if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535) ctx.storage.set('dashboardPort', Number(value)) }, style: { width: 72, color: 'inherit', background: 'transparent', border: '1px solid var(--ui-stroke-secondary)' } })] }),
         jsx('button', { type: 'button', style: button, disabled: !validPort, onClick: () => ctx.os.openExternal(`http://127.0.0.1:${portNumber}/`), children: 'Dashboard ↗' })
       ] }) ] })
+        ] })
+      ] })
     ] }),
     quotaWarning(limits.five_hour, limits.weekly, now) && jsx('div', { role: 'status', style: { padding: '4px', fontWeight: 600 }, children: `${account}: ${quotaWarning(limits.five_hour, limits.weekly, now)}` }),
     detailsOpen && jsxs('div', { id: 'token-optimizer-session-details', 'aria-label': 'Session details row', style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, padding: '6px 4px 2px', color: muted }, children: [

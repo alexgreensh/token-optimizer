@@ -2,7 +2,7 @@
 
 A desktop composer extension for the Hermes integration. It shows a context-quality score, context occupancy, Hermes's prompt-cache clock, cache-hit rate and optional subscription-window data; it includes a Hermes mascot that animates while the focused session is busy and a dashboard link. This is an **experimental** port, not the Claude Desktop plugin.
 
-Each metric is an accessible, compact chip that opens a popover with its explanation; the quality chip contains **Clean up**, and the `⋯` menu contains session details and the dashboard link. The arrow expands a session-details row; the `+/−` button switches between full and compact layouts and remembers the choice. The single-row strip scrolls horizontally on narrow windows.
+Each metric is an accessible, compact mark that opens a popover with its explanation; the quality mark contains **Clean up**, and the `⋯` menu contains session details and the dashboard link. The arrow expands a session-details row; the `+/−` button switches between a full layout and a slim single-row layout while retaining the metrics, and remembers the choice. The marks scroll horizontally on narrow windows.
 
 When the focused session's reported cache window is cold, the cache chip explains the expected re-read and offers **Clean up first**. The context count is approximate, savings depend on the provider, and no keep-warm request is sent automatically.
 

@@ -133,7 +133,7 @@ function Bar({ ctx }) {
       jsx('button', { type: 'button', style: button, onClick: () => setDetailsOpen(v => !v), 'aria-expanded': detailsOpen, 'aria-controls': 'token-optimizer-session-details', 'aria-label': detailsOpen ? 'Hide session details' : 'Show session details', children: detailsOpen ? '▴' : '▾' }),
       jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage.set('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Use full layout' : 'Use compact layout', children: small ? '+' : '−' }),
       jsxs('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, gap: 3 }, children: [
-        !small && jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4 }, children: [jsx('strong', { children: 'Token Optimizer' }), jsx('span', { style: { color: muted }, children: backendStatus })] }),
+        !small && jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4 }, children: [jsx('strong', { children: 'Token Optimizer' }), jsx('span', { style: { color: muted }, children: backendStatus }), Number.isFinite(data.savings?.total_30d_tokens) && data.savings.total_30d_tokens > 0 && jsx('span', { 'aria-label': '30-day savings summary', style: { color: muted }, children: `${Math.round(data.savings.total_30d_tokens).toLocaleString('en-US')} tokens saved · 30 days${data.savings.state === 'stale' ? ' (stale)' : ''}` })] }),
         jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', minWidth: 0 }, children: [
       jsx(Metric, { grade: badge, value: quality === null ? '—' : Math.round(quality), text: 'quality', title: 'Context quality', children: jsxs('div', { children: [
         jsx('strong', { children: `Quality ${badge} ${quality === null ? '—' : Math.round(quality)}` }),
@@ -171,7 +171,8 @@ function Bar({ ctx }) {
       jsx('span', { children: `Session: ${ageMinutes === null ? '—' : `${Math.floor(ageMinutes / 60)}h ${ageMinutes % 60}m`}` }),
       Number.isFinite(info.tool_calls) && jsx('span', { children: `Tools: ${info.tool_calls}` }),
       Number.isFinite(usage?.compressions) && usage.compressions > 0 && jsx('span', { children: `Compacted: ${usage.compressions}` }),
-      jsx('span', { children: Number.isFinite(data.savings?.total_30d_tokens) ? `30-day savings: ${Math.round(data.savings.total_30d_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''} (measured and estimated)` : 'Savings unavailable' }),
+      Number.isFinite(data.savings?.session_tokens) && jsx('span', { children: `Session savings: ${Math.round(data.savings.session_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''}` }),
+      jsx('span', { children: Number.isFinite(data.savings?.total_30d_tokens) ? `30-day savings: ${Math.round(data.savings.total_30d_tokens).toLocaleString('en-US')} tokens${data.savings.state === 'stale' ? ' (stale)' : ''} (includes estimates)` : 'Savings unavailable' }),
       jsx('span', { children: Number.isFinite(data.checkpoint_at) ? `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago` : ('checkpoint_at' in data ? 'No checkpoint for this session' : 'Checkpoint status unavailable') })
     ] })
   ] })

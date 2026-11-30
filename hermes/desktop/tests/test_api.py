@@ -111,6 +111,20 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(api.status({'session_id': 'wanted'})['savings'])
         self.assertIsNone(api.status({'session_id': '../wanted'})['savings'])
 
+    def test_session_savings_survive_empty_measured_total(self):
+        plugin = api.HOME / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        script = api.HOME / 'measure.py'
+        script.write_text("import json; print(json.dumps({'savings_state':'stale','savings':{'session_tokens':42,'total_30d_tokens':42,'total_30d_measured_tokens':0}}))")
+        (plugin / 'measure-path').write_text(str(script))
+        result = api.status({'session_id': 'wanted'})['savings']
+        self.assertIsNotNone(result)
+        self.assertEqual(result['session_tokens'], 42)
+        self.assertEqual(result['state'], 'stale')
+        script.write_text("import json; print(json.dumps({'savings_state':'fresh','savings':{'session_tokens':-1,'total_30d_tokens':42,'total_30d_measured_tokens':0}}))")
+        api._savings_snapshot.cache_clear()
+        self.assertIsNone(api.status({'session_id': 'wanted'})['savings']['session_tokens'])
+
     def test_malformed_collector(self):
         self.state.write_text('{')
         self.assertEqual(api.status({})['limits'], {})

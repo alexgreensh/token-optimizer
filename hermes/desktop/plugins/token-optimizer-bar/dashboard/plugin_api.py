@@ -38,12 +38,15 @@ def _savings_snapshot(home, session_id, minute):
         measured = values.get('total_30d_measured_tokens')
         if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0 for x in (total, measured)):
             return None
-        if total == 0 or measured == 0:
+        session_tokens = values.get('session_tokens')
+        if isinstance(session_tokens, bool) or not isinstance(session_tokens, (int, float)) or not math.isfinite(session_tokens) or session_tokens < 0:
+            session_tokens = None
+        if total == 0 and not session_tokens:
             return None
         state = data.get('savings_state')
         if state not in ('fresh', 'stale'):
             return None
-        return {'total_30d_tokens': total, 'total_30d_measured_tokens': measured, 'state': state}
+        return {'total_30d_tokens': total, 'total_30d_measured_tokens': measured, 'session_tokens': session_tokens, 'state': state}
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
 

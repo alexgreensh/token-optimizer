@@ -67,7 +67,9 @@ const assert = require('node:assert/strict')
   toggle().props.onClick()
   assert.equal(toggle().props['aria-expanded'], true)
   assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === 'Session details row'))
-  statusData = { savings: { total_30d_tokens: 1234, total_30d_measured_tokens: 1000, state: 'stale' } }
+  statusData = { savings: { total_30d_tokens: 1234, total_30d_measured_tokens: 1000, session_tokens: 42, state: 'stale' } }
+  assert.ok(nodes(render()).some(x => x.props?.['aria-label'] === '30-day savings summary' && typeof x.props.children === 'string' && x.props.children.includes('1,234') && x.props.children.includes('stale')), 'savings appear in the title row with freshness')
+  assert.ok(nodes(render()).some(x => typeof x.props?.children === 'string' && x.props.children.includes('Session savings: 42') && x.props.children.includes('stale')), 'session savings are visible and labelled stale')
   assert.ok(nodes(render()).some(x => typeof x.props?.children === 'string' && x.props.children.includes('1,234') && x.props.children.includes('stale')), 'savings summary and stale state are visible')
   statusData = {}
   toggle().props.onClick()

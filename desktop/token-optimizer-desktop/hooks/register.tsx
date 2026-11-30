@@ -86,6 +86,8 @@ let enabled = true
 let animate = true
 /** Hover cards on the marks; TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0 turns them off (#367). */
 let hoverCards = true
+/** The savings chip on the title row; TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0 hides it (#370). */
+let savingsChip = true
 let active = false
 /** Whether the TOKEN_OPTIMIZER_STATUS_BAR switches have been read in this environment. */
 let switchesRead = false
@@ -1120,6 +1122,7 @@ async function readSwitches($: EngineInterface): Promise<void> {
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR'), undefined))) enabled = false
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE'), undefined))) animate = false
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_CARDS'), undefined))) hoverCards = false
+  if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS'), undefined))) savingsChip = false
   sizeEnvDefault = envSize(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_SIZE'), undefined))
   timeOpts = timeOptions(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT'), undefined))
 }
@@ -1144,6 +1147,7 @@ export const register: Register = on => {
   enabled = true
   animate = true
   hoverCards = true
+  savingsChip = true
   // The store is re-read (the durable choice survives); the env default stays as read.
   sizeClicked = null
   sizeRead = false
@@ -1424,6 +1428,7 @@ export const register: Register = on => {
       tones: tonesFor(palette),
       sheetOpen: s?.sheetOpen ?? false,
       hoverCards,
+      showSavingsChip: savingsChip,
       savingsReason: s?.savingsReason ?? null,
       keepwarmNote: s?.keepwarmNote ?? null,
       savingsComputedAt: s?.savingsComputedAt ?? null,

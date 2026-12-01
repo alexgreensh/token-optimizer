@@ -2,7 +2,7 @@
 
 An optional bar above the Hermes Desktop composer. It shows, for the session you are looking at:
 
-- **Quality**: Token Optimizer's context quality score. Same scorer and inputs as the dashboard, so the numbers match.
+- **Quality**: Token Optimizer's context quality score, from the same scorer as the dashboard, so the same context numbers give the same score.
 - **Context**: how full the context is, as Hermes reports it.
 - **Cache**: time left in the prompt-cache window, from Hermes's own cache clock, and the cache hit rate.
 - **Savings**: tokens saved in the last 30 days (the dashboard's headline figure) and in this session.

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts/_measure/nudge_followthrough.py'
@@ -66,12 +67,17 @@ def test_price_each_request_cap_and_compaction_dedupe(tmp_path):
     conn.close()
 
 
+def _runway():
+    # As part of its package: it imports a sibling.
+    if str(MODULE.parents[1]) not in sys.path:
+        sys.path.insert(0, str(MODULE.parents[1]))
+    return importlib.import_module('_measure.runway_all_in')
+
+
 def test_runway_uses_all_savings_tiers():
     import datetime
     from types import SimpleNamespace
-    path = MODULE.with_name('runway_all_in.py')
-    spec = importlib.util.spec_from_file_location('runway_all_in', path)
-    runway = importlib.util.module_from_spec(spec); spec.loader.exec_module(runway)
+    runway = _runway()
     conn = sqlite3.connect(':memory:')
     conn.execute('CREATE TABLE session_log(parent_daily_usage_json TEXT, is_sidechain INTEGER)')
     today = datetime.date.today().isoformat()
@@ -89,8 +95,7 @@ def test_runway_uses_all_savings_tiers():
 def test_runway_estimate_increment_excludes_tokens_already_counted():
     import datetime
     from types import SimpleNamespace
-    spec = importlib.util.spec_from_file_location('runway_all_in_increment', MODULE.with_name('runway_all_in.py'))
-    runway = importlib.util.module_from_spec(spec); spec.loader.exec_module(runway)
+    runway = _runway()
     conn = sqlite3.connect(':memory:')
     conn.execute('CREATE TABLE session_log(parent_daily_usage_json TEXT, is_sidechain INTEGER)')
     today = datetime.date.today().isoformat()

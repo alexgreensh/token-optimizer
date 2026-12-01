@@ -153,6 +153,7 @@ def test_a_folder_swapped_in_after_listing_is_not_emptied(tmp_path):
 
 # Finding 21: a database replaced under its name is not answered from memory.
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not replace a file this run holds open")
 def test_a_replaced_trends_db_is_read_again(tmp_path):
     db = tmp_path / "trends.db"
 

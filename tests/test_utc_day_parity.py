@@ -42,8 +42,11 @@ def test_every_python_names_the_same_day(python):
     got = json.loads(out.stdout)
     wrong = [(s, want, day) for (s, want), (day, _none) in zip(TABLE, got) if day != want]
     assert not wrong, f"{python}: {wrong}"
-    # The local day exists exactly when the UTC day does.
-    assert [none for _day, none in got] == [want is None for _s, want in TABLE]
+    # The local day exists exactly when the UTC day does, except within a day of
+    # year 9999, where Windows has no local time.
+    edge = [bool(want) and want.startswith("9999") for _s, want in TABLE]
+    assert [none for (_day, none), far in zip(got, edge) if not far] == [
+        want is None for (_s, want), far in zip(TABLE, edge) if not far]
 
 
 def test_openclaw_names_the_same_day():

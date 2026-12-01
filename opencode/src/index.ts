@@ -488,8 +488,9 @@ export const TokenOptimizerPlugin: Plugin = async (
 
         const store = state.store;
         const idx = store.incrementOperationIndex();
-        const isSubstantive = text.split(/\s+/).filter(Boolean).length > 10;
-        store.recordMessage(idx, "user", text.length, isSubstantive);
+        // Size and substance are the message's own; redaction only decides what is kept.
+        const isSubstantive = raw.split(/\s+/).filter(Boolean).length > 10;
+        store.recordMessage(idx, "user", raw.length, isSubstantive);
 
         maybeComputeQuality(state, () => estimateFillFromSession(store, state.currentModel));
       } catch (err) {

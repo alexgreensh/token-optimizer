@@ -3,7 +3,7 @@
 ## [5.13.86] - 2026-12-01
 
 - **Come back to a warm session.** In Claude Code, keep-warm now runs on its own after one notice, inside a daily limit. Subscriptions pay no dollars for it. Off any time: `measure.py keepwarm-decide set off`.
-- **One command shows what to change and what it saves.** `/token-optimizer:next` lists each safe change once, and the status line shows when your prompt cache expires (#370, #371).
+- **One command shows what to change and what it saves.** `/token-optimizer:next` lists each safe change once, the status line shows when your prompt cache expires (#371), and the savings chip can be switched off (#370).
 - **A before-and-after you can stand behind.** A headline number appears when messages and API calls agree; otherwise you see both. Your counted savings stay in front.
 - **Past savings keep the price of their own day.** A later price change never moves them. Each tool counts only its own sessions.
 - **More tools, safer paths.** Hermes Desktop bar (experimental, opt-in; #352, thanks @giacbiologicbomb), JCode token tracking (beta, #304), Hermes hook checks (#372, #374), Antigravity restore (#366, thanks @diogojandiroba1) and no console flash on Windows (#354, thanks @luysfernnando). Secret-looking paths stay hidden.

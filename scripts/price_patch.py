@@ -172,7 +172,7 @@ def main(argv=None) -> int:
     ap.add_argument("command", choices=("verify", "check", "staged-release", "staged-review", "dist-hash"))
     ap.add_argument("--sha256")
     ap.add_argument("patch", nargs="?")
-    args = ap.parse_args(argv)
+    args = ap.parse_intermixed_args(argv)  # before 3.12 parse_args drops a path that follows --sha256
     try:
         if args.command == "dist-hash":
             print(dist_hash())

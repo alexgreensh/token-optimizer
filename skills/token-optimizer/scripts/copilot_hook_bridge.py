@@ -742,6 +742,12 @@ def main(argv=None):
     if not args or args[0] not in _HANDLERS:
         return 0
     os.environ.setdefault("TOKEN_OPTIMIZER_RUNTIME", "copilot")
+    try:
+        from plugin_env import runtime_opted_out
+        if runtime_opted_out("copilot"):  # consent --reset
+            return 0
+    except Exception:
+        pass
     payload = _read_stdin_payload()
     if payload is None:
         payload = {}

@@ -97,10 +97,11 @@ def _safe_load_json(path: Path):
         return None
 
 
-def _registered_plugin_data_dirs() -> list[Path]:
+def _registered_plugin_data_dirs(base: Path | None = None) -> list[Path]:
     """Return safe identities still referenced by installed_plugins.json."""
     candidates: list[Path] = []
-    registry = _safe_load_json(_INSTALLED_PLUGINS)
+    registry = _safe_load_json(base.parent / "installed_plugins.json" if base else _INSTALLED_PLUGINS)
+    base = base or _PLUGIN_DATA_BASE
     if not isinstance(registry, dict):
         return candidates
     plugins = registry.get("plugins", {})
@@ -112,8 +113,8 @@ def _registered_plugin_data_dirs() -> list[Path]:
         marketplace = key.split("@", 1)[1]
         if not _SAFE_MARKETPLACE_NAME.match(marketplace):
             continue
-        candidate = _PLUGIN_DATA_BASE / f"{_PLUGIN_NAME}-{marketplace}"
-        if _is_safe_subdir(candidate, _PLUGIN_DATA_BASE):
+        candidate = base / f"{_PLUGIN_NAME}-{marketplace}"
+        if _is_safe_subdir(candidate, base):
             candidates.append(candidate)
     return sorted(set(candidates), key=lambda path: path.name)
 
@@ -221,6 +222,39 @@ def _all_plugin_data_dirs() -> list[Path]:
     except OSError:
         pass
     return sorted(set(candidates), key=lambda path: path.name)
+
+
+_OPT_OUT_RUNTIMES = ("antigravity", "copilot", "cursor", "grok", "hermes")
+
+
+def runtime_opted_out(runtime: str, home: Path | None = None) -> bool:
+    """True only when `consent --reset` was run for this tool: an explicit false
+    in the config.json its CLI writes. Anything else, any error included, is False.
+
+    The folder is worked out from ``home`` instead of the module constants: a
+    bridge may import this module before it pins its runtime, and one Hermes
+    process serves several profiles. Same order as resolve_plugin_data_dir().
+    """
+    try:
+        if runtime not in _OPT_OUT_RUNTIMES:
+            return False
+        if home is None:
+            from runtime_env import runtime_home_for
+            home = runtime_home_for(runtime)
+        base = home / "plugins" / "data"
+        dedicated = os.environ.get("TOKEN_OPTIMIZER_PLUGIN_DATA")
+        data = Path(dedicated).resolve(strict=False) if dedicated else None
+        if data is None or not _is_safe_subdir(data, base):
+            found = _registered_plugin_data_dirs(base) or sorted(
+                p for p in base.glob(f"{_PLUGIN_NAME}-*") if _is_safe_subdir(p, base))
+            data = found[0] if found else None
+        path = (data / "config" if data else home / "token-optimizer") / "config.json"
+        if path.is_symlink():
+            return False
+        config = _safe_load_json(path)
+        return isinstance(config, dict) and config.get("enterprise_consent_shown") is False
+    except Exception:
+        return False
 
 
 def find_sibling_plugin_data_dirs(active: Path | None = None) -> list[Path]:

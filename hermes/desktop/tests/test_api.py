@@ -424,7 +424,12 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('SECRET', json.dumps(result))
         script.write_text("import json; print(json.dumps({'savings_state':'fresh','savings':{'total_30d_tokens':0,'total_30d_measured_tokens':0}}))")
         api._savings_snapshot.cache_clear()
-        self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['savings'])
+        # A measured zero is a value, not missing data.
+        self.assertEqual(api.status({'session_id': 'wanted'}, LOCAL)['savings'],
+                         {'total_30d_tokens': 0, 'total_30d_measured_tokens': 0, 'session_tokens': None, 'state': 'fresh'})
+        script.write_text("import json; print(json.dumps({'savings_state':'loading','savings':{'total_30d_tokens':0,'total_30d_measured_tokens':0}}))")
+        api._savings_snapshot.cache_clear()
+        self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['savings'], 'no fresh or stale snapshot: unavailable')
         script.write_text("print('[]')")
         api._savings_snapshot.cache_clear()
         self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['savings'])
@@ -446,6 +451,100 @@ class StatusTests(unittest.TestCase):
         script.write_text("import json; print(json.dumps({'savings_state':'fresh','savings':{'session_tokens':-1,'total_30d_tokens':42,'total_30d_measured_tokens':0}}))")
         api._savings_snapshot.cache_clear()
         self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['savings']['session_tokens'])
+
+    def test_an_unresolved_requesting_profile_is_unavailable_not_the_launch_profile(self):
+        self._install_engine()
+        (self.home / 'token-optimizer/checkpoints').mkdir(parents=True)
+        (self.home / 'token-optimizer/checkpoints/wanted-20261130-010000.md').write_text('# Checkpoint\nLAUNCH PROFILE')
+        self.assertIn('LAUNCH PROFILE', api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL)['text'])
+
+        def unbound():
+            raise RuntimeError('no profile bound')
+        for lookup in (unbound, lambda: ''):
+            sys.modules['hermes_constants'] = types.SimpleNamespace(get_hermes_home=lookup)
+            self.assertEqual(api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL), {'text': None})
+            result = api.status({'session_id': 'wanted'}, LOCAL)
+            self.assertIsNone(result['session_details'])
+            self.assertNotIn('checkpoint_at', result, 'checkpoint status unavailable, not "none"')
+
+    def test_linked_folders_under_the_profile_never_reach_another_profile(self):
+        import sqlite3
+        self._install_engine()
+        other = Path(tempfile.mkdtemp(dir=self.home))
+        (other / 'checkpoints').mkdir()
+        (other / 'checkpoints/wanted-20261130-020000.md').write_text('# Checkpoint\nOTHER PROFILE')
+        (self.home / 'token-optimizer').symlink_to(other)
+        self.assertEqual(api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL), {'text': None})
+        self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['checkpoint_at'])
+        (self.home / 'token-optimizer').unlink()
+        (self.home / 'token-optimizer').mkdir()
+        (self.home / 'token-optimizer/checkpoints').symlink_to(other / 'checkpoints')
+        self.assertEqual(api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL), {'text': None})
+        db = sqlite3.connect(other / 'state.db')
+        db.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, tool_call_count INTEGER, git_branch TEXT)')
+        db.execute('INSERT INTO sessions VALUES (?, ?, ?, ?)', ('wanted', 1.0, 3, 'other-branch'))
+        db.commit()
+        db.close()
+        (self.home / 'state.db').symlink_to(other / 'state.db')
+        self.assertIsNone(api.status({'session_id': 'wanted'}, LOCAL)['session_details'])
+
+    def test_engine_folder_and_sibling_modules_must_be_writable_by_this_user_only(self):
+        engine = self.home / 'engine'
+        engine.mkdir()
+        script = engine / 'measure.py'
+        script.write_text('')
+        (engine / 'helper.py').write_text('')
+        self._install_engine(script)
+        os.chmod(self.home / 'plugins/token-optimizer/measure-path', 0o600)
+
+        def located():
+            api._engine_trusted.cache_clear()
+            return api._locate_measure(self.home)
+        self.assertEqual(located(), script)
+        for path, mode, safe in ((engine / 'helper.py', 0o666, 0o644), (engine, 0o777, 0o755)):
+            os.chmod(path, mode)
+            self.assertIsNone(located(), (path.name, oct(mode)))
+            os.chmod(path, safe)
+        (engine / 'pkg').mkdir(mode=0o755)
+        os.chmod(engine / 'pkg', 0o757)
+        self.assertIsNone(located(), 'a world-writable package folder is refused')
+        os.chmod(engine / 'pkg', 0o755)
+        (engine / 'pkg/link.py').symlink_to(engine / 'helper.py')
+        self.assertIsNone(located(), 'a link inside the engine folder is refused')
+        (engine / 'pkg/link.py').unlink()
+        self.assertEqual(located(), script)
+        self.assertTrue(api._group_writers_ok(0, os.getuid()), "root's group can already become root")
+
+    def test_savings_use_the_durable_id_and_never_start_the_refresh_writer(self):
+        plugin = self.home / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        script = self.home / 'measure.py'
+        script.write_text("import json, os, sys; s = sys.argv[sys.argv.index('--session') + 1]; "
+                          "assert os.environ['TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY'] == '1'; "
+                          "print(json.dumps({'savings_state':'fresh','savings':{'total_30d_tokens':5,'total_30d_measured_tokens':5,"
+                          "'session_tokens': 7 if s == 'durable' else 0}}))")
+        (plugin / 'measure-path').write_text(str(script))
+        result = api.status({'session_id': 'live', 'stored_session_id': 'durable'}, LOCAL)['savings']
+        self.assertEqual(result['session_tokens'], 7, 'the ledger keys savings by the stored session id')
+        api._savings_snapshot.cache_clear()
+        self.assertEqual(api.status({'session_id': 'live'}, LOCAL)['savings']['session_tokens'], 0, 'live id is the fallback')
+
+    def test_checkpoint_recovery_has_one_deadline_inside_the_renderers(self):
+        self._install_engine()
+        (self.home / 'token-optimizer/checkpoints').mkdir(parents=True)
+        (self.home / 'token-optimizer/checkpoints/wanted-20261130-010000.md').write_text('# Checkpoint\nslow')
+        real_probe, budget = api._ENGINE_PROBE, api._RECOVERY_BUDGET_S
+        api._ENGINE_PROBE, api._RECOVERY_BUDGET_S = 'import time; time.sleep(30)', 1.5
+        started = time.monotonic()
+        try:
+            self.assertEqual(api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL), {'text': None})
+        finally:
+            api._ENGINE_PROBE, api._RECOVERY_BUDGET_S = real_probe, budget
+        self.assertLess(time.monotonic() - started, 4)
+        js = (API.parents[1] / 'desktop/plugin.js').read_text(encoding='utf-8')
+        import re
+        client_ms = int(re.search(r"'/checkpoint-recovery', \{[^}]*\}, timeoutMs: (\d+)", js).group(1))
+        self.assertGreater(client_ms / 1000, api._RECOVERY_BUDGET_S, 'the server answers before the renderer gives up')
 
 
 if __name__ == '__main__':

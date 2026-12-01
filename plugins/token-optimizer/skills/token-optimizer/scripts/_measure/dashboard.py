@@ -3766,6 +3766,8 @@ def _status_bar_start_refresh(session_id):
     computing and removes it only while it still owns that token.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY") == "1":
+        return False  # a read-only viewer (the Hermes bar): no writer, so no migration; the cache is shown as is
     token = _measure_facade._status_bar_acquire_lock(session_id)
     if token is None:
         return False

@@ -41,6 +41,12 @@ _FENCED_BODY_MAX_BYTES = 60000
 _CHECKPOINT_MAX_BYTES = 65536
 _CONTEXT_LIMIT = 100_000_000
 _APP_SCHEMES = ('app', 'file')
+_REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+# POSIX: folders under the profile are opened one by one without following links,
+# and the scan and the read name entries of that same open folder.
+_DIR_FDS = hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY') and os.open in os.supports_dir_fd \
+    and os.scandir in os.supports_fd
+_RECOVERY_BUDGET_S = 10  # the renderer waits 12 s for /checkpoint-recovery
 
 # Run in a child as ``python -I -c _ENGINE_PROBE <scripts dir> <used> <max> <model>``,
 # with a JSON list of texts on stdin. Quality is the Hermes dashboard's own scorer
@@ -90,14 +96,20 @@ def _home():
     Hermes binds the requesting profile with a context-local override that
     ``hermes_constants.get_hermes_home()`` reads; ``HERMES_HOME`` names only the
     launch profile. Same rule as the hook bridge's ``active_hermes_home``.
+    A Hermes without ``hermes_constants`` has one profile, ``HERMES_HOME``; one
+    that has it but cannot resolve the requesting profile gets None (unavailable),
+    never the launch profile.
     """
     try:
         from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-        if home:
-            return Path(home).expanduser()
-    except Exception:
-        pass
+    except ImportError:
+        get_hermes_home = None
+    if get_hermes_home is not None:
+        try:
+            home = get_hermes_home()
+        except Exception:
+            return None
+        return Path(home).expanduser() if home else None
     env = os.environ.get('HERMES_HOME', '').strip()
     return Path(env).expanduser() if env else Path.home() / '.hermes'
 
@@ -146,6 +158,93 @@ def _only_ours(path):
     return stat.S_ISREG(info.st_mode) and (getuid is None or not (info.st_mode & 0o022 or info.st_uid != getuid()))
 
 
+def _is_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & _REPARSE)
+
+
+@lru_cache(maxsize=16)
+def _group_writers_ok(gid, uid):
+    """Every account that can write through group ``gid`` is this user or root.
+    Root's group, and admin (80) on macOS, pass: their members can already become
+    root, and Homebrew and python.org folders are admin-writable (as py_trust)."""
+    if gid == 0 or (sys.platform == 'darwin' and gid == 80):
+        return True
+    try:
+        import grp
+        import pwd
+        me = pwd.getpwuid(uid).pw_name
+        try:
+            writers = set(grp.getgrgid(gid).gr_mem)
+        except KeyError:
+            writers = set() if gid == os.getegid() else {'?'}
+        if not writers <= {me, 'root'}:
+            return False
+        writers |= {pw.pw_name for pw in pwd.getpwall() if pw.pw_gid == gid}
+    except (ImportError, KeyError, OSError):
+        return False
+    return writers <= {me, 'root'}
+
+
+def _no_one_else_writes(info, uid, child_uid=None):
+    """Owned by this user or root, and writable by no other account. A sticky
+    world-writable folder (/tmp) passes when the next entry is ours or root's."""
+    if info.st_uid not in (uid, 0):
+        return False
+    if info.st_mode & 0o002 and not (info.st_mode & stat.S_ISVTX and child_uid in (uid, 0)):
+        return False
+    return not (info.st_mode & 0o020) or _group_writers_ok(info.st_gid, uid)
+
+
+@lru_cache(maxsize=8)
+def _engine_trusted(scripts, minute):
+    """The engine folder can run only code this user or root wrote.
+
+    The child imports ``measure`` and its sibling modules and packages from this
+    folder (``-I`` drops every other user-controlled path), so every folder on
+    the way to it, through each link hop, and every entry inside it, must be
+    owned by this user or root and writable by no one else; no links inside.
+    """
+    uid = os.getuid()
+    try:
+        cur, todo, hops = os.sep, os.path.abspath(scripts).split(os.sep)[1:], 0
+        while todo:
+            name = todo.pop(0)
+            if name in ('', '.'):
+                continue
+            if name == '..':
+                cur = os.path.dirname(cur)
+                continue
+            nxt = os.path.join(cur, name)
+            info = os.lstat(nxt)
+            if not _no_one_else_writes(os.stat(cur), uid, info.st_uid if stat.S_ISDIR(info.st_mode) else None):
+                return False
+            if stat.S_ISLNK(info.st_mode):
+                hops += 1
+                if hops > 40 or info.st_uid not in (uid, 0):
+                    return False
+                target = os.readlink(nxt)
+                cur = os.sep if os.path.isabs(target) else cur
+                todo[:0] = target.split(os.sep)
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+            cur = nxt
+        if not _no_one_else_writes(os.stat(cur), uid):
+            return False
+        for top, dirs, files in os.walk(cur, onerror=_raise):
+            for name in dirs + files:
+                info = os.lstat(os.path.join(top, name))
+                if stat.S_ISLNK(info.st_mode) or not _no_one_else_writes(info, uid):
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _raise(error):
+    raise error
+
+
 def _locate_measure(home):
     """The engine's measure.py, from the locator our Hermes installer writes.
 
@@ -161,15 +260,20 @@ def _locate_measure(home):
         if not _only_ours(locator):
             return None
         measure = Path(locator.read_text(encoding='utf-8').strip())
-        if not measure.is_absolute() or not _only_ours(measure):
+        if not measure.is_absolute() or not _only_ours(measure) or measure.name != 'measure.py':
             return None
     except (OSError, ValueError):
         return None
-    return measure if measure.name == 'measure.py' else None
+    if hasattr(os, 'getuid') and not _engine_trusted(str(measure.parent), int(time.time() // 60)):
+        return None
+    return measure
 
 
 def _engine_env(home):
-    env = {**os.environ, 'HERMES_HOME': str(home), 'TOKEN_OPTIMIZER_RUNTIME': 'hermes'}
+    # STATUS_BAR_READ_ONLY: a poll shows the savings cache as it is; it never starts
+    # the refresh writer, which may migrate the database. The engine's own runs do that.
+    env = {**os.environ, 'HERMES_HOME': str(home), 'TOKEN_OPTIMIZER_RUNTIME': 'hermes',
+           'TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY': '1'}
     env.pop('PYTHONPATH', None)
     return env
 
@@ -178,13 +282,13 @@ def _finite(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
-def _run_engine(home, used, window, model, texts=()):
+def _run_engine(home, used, window, model, texts=(), timeout=10):
     measure = _locate_measure(Path(home))
     if measure is None:
         return {}
     try:
         result = subprocess.run([sys.executable, '-I', '-c', _ENGINE_PROBE, str(measure.parent), str(used), str(window), model],
-                                input=json.dumps(list(texts)), capture_output=True, text=True, timeout=10, check=True,
+                                input=json.dumps(list(texts)), capture_output=True, text=True, timeout=timeout, check=True,
                                 env=_engine_env(home))
         lines = result.stdout.strip().splitlines()
         data = json.loads(lines[-1]) if lines else None
@@ -233,8 +337,6 @@ def _savings_snapshot(home, session_id, minute):
     session_tokens = values.get('session_tokens')
     if not _finite(session_tokens):
         session_tokens = None
-    if total == 0 and not session_tokens:
-        return None
     state = data.get('savings_state')
     if state not in ('fresh', 'stale'):
         return None
@@ -251,10 +353,34 @@ def _checkpoint_name_re(session_id):
     return re.compile(r'^' + re.escape(session_id) + r'-\d{8}-\d{6}(?:-u[0-9a-f]{16})?(?:-(?!\d{8}-\d{6})[A-Za-z0-9_-]+)?\.md$')
 
 
-def _checkpoints(home, session_id):
-    """(mtime, name) of this session's checkpoint files, newest first; symlinks skipped."""
+def _checkpoint_dir(home):
+    """The profile's checkpoint folder, reached without following a link or reparse
+    point below the profile folder: an open fd on POSIX, else a checked path.
+    The caller closes an fd."""
+    if not _DIR_FDS:
+        path = home
+        for part in ('token-optimizer', 'checkpoints'):
+            path = path / part
+            if _is_link(os.lstat(path)):
+                raise OSError(f'{path} is a link')
+        return path
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in ('token-optimizer', 'checkpoints'):
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _checkpoints(where, session_id):
+    """(mtime, name) of this session's checkpoint files in ``where`` (an fd or a path
+    from _checkpoint_dir), newest first; symlinks skipped."""
     pattern = _checkpoint_name_re(session_id)
-    with os.scandir(home / 'token-optimizer' / 'checkpoints') as entries:
+    with os.scandir(where) as entries:
         return sorted(((e.stat(follow_symlinks=False).st_mtime, e.name) for e in entries
                        if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)), reverse=True)
 
@@ -277,7 +403,11 @@ def _fence_checkpoint(text):
 
 def _session_details(home, session_id):
     try:
-        uri = (home / 'state.db').resolve().as_uri() + '?mode=ro'
+        db_path = Path(os.path.abspath(home / 'state.db'))
+        info = os.lstat(db_path)
+        if _is_link(info) or not stat.S_ISREG(info.st_mode):
+            return None  # a link could name another profile's database
+        uri = db_path.as_uri() + '?mode=ro'
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
             row = db.execute('SELECT started_at, tool_call_count, git_branch FROM sessions WHERE id = ?', (session_id,)).fetchone()
     except (sqlite3.Error, OSError, ValueError):
@@ -287,6 +417,8 @@ def _session_details(home, session_id):
 
 def status_data(context_used=None, context_max=None, model='', session_id='', stored_session_id=''):
     home = _home()
+    if home is None:  # the requesting profile is unknown: show nothing rather than another profile
+        return {'quality': None, 'dashboard_port': None, 'savings': None, 'session_details': None}
     minute = int(time.time() // 60)
     used = int(context_used) if _finite(context_used) and 0 < context_used <= _CONTEXT_LIMIT else 0
     window = int(context_max) if _finite(context_max) and 0 < context_max <= _CONTEXT_LIMIT else 0
@@ -300,11 +432,17 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
     if details:
         details['branch'] = probe['texts'][0] if branch and 'texts' in probe else None
     out = {'quality': probe.get('quality'), 'dashboard_port': probe.get('dashboard_port'),
-           'savings': _savings_snapshot(str(home), session_id, minute) if session_id else None,
+           # Ledger entries carry the durable id; the live id is only the fallback.
+           'savings': _savings_snapshot(str(home), durable, minute) if durable else None,
            'session_details': details, 'checkpoint_at': None}
     if durable:
         try:
-            found = _checkpoints(home, durable)
+            where = _checkpoint_dir(home)
+            try:
+                found = _checkpoints(where, durable)
+            finally:
+                if isinstance(where, int):
+                    os.close(where)
             out['checkpoint_at'] = found[0][0] if found else None
         except OSError:
             pass
@@ -312,14 +450,21 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
 
 
 def _checkpoint_recovery(session_id):
-    if not isinstance(session_id, str) or not _SESSION_RE.fullmatch(session_id) or not hasattr(os, 'O_NOFOLLOW'):
+    deadline = time.monotonic() + _RECOVERY_BUDGET_S
+    if not isinstance(session_id, str) or not _SESSION_RE.fullmatch(session_id) or not _DIR_FDS:
         return {'text': None}
     home = _home()
+    if home is None:
+        return {'text': None}
     try:
-        found = _checkpoints(home, session_id)
-        if not found:
-            return {'text': None}
-        fd = os.open(home / 'token-optimizer' / 'checkpoints' / found[0][1], os.O_RDONLY | os.O_NOFOLLOW)
+        folder = _checkpoint_dir(home)
+        try:
+            found = _checkpoints(folder, session_id)
+            if not found:
+                return {'text': None}
+            fd = os.open(found[0][1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+        finally:
+            os.close(folder)
         with os.fdopen(fd, 'rb') as file:
             metadata = os.fstat(file.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _CHECKPOINT_MAX_BYTES:
@@ -333,7 +478,9 @@ def _checkpoint_recovery(session_id):
             return {'text': None}
     if not text.strip():
         return {'text': None}
-    redacted = _run_engine(str(home), 0, 0, '', (text,)).get('texts')
+    # One deadline for the whole request: the redaction child gets what is left and is killed past it.
+    left = deadline - time.monotonic()
+    redacted = _run_engine(str(home), 0, 0, '', (text,), timeout=left).get('texts') if left > 0 else None
     return {'text': _fence_checkpoint(redacted[0]) if redacted and redacted[0].strip() else None}
 
 

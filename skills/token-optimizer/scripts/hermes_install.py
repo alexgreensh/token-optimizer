@@ -808,8 +808,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[Token Optimizer] {details['activation']}")
         if "bar_note" in details:
             print(f"[Token Optimizer] {details['bar_action']} {details['bar_dir']}. {details['bar_note']}")
-        if details.get("bar_action") in ("removed", "would-remove"):
-            print(f"[Token Optimizer] Desktop bar {details['bar_action']}: {details['bar_dir']}")
+        if details.get("bar_action") in ("removed", "would-remove", "partly-removed", "not-owned"):
+            print(f"[Token Optimizer] Desktop bar {details['bar_action']}: {details.get('bar_detail', details['bar_dir'])}")
         # v5.11.1: print the activation note on ALL uninstall outcomes,
         # including "not-found" -- the user may still have a stale plugins.enabled
         # entry to clean up.

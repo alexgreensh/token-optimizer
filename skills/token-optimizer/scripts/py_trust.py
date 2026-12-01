@@ -39,14 +39,14 @@ def py_trust_reason(p: str) -> str | None:
         st_dir = os.stat(os.path.dirname(real))
         # The interpreter's BYTES must never be world-writable, and must be
         # admin-owned. Group-writable is accepted ONLY in the self-group case
-        # (owner is us AND the group is our own primary group): hosted-CI tool
-        # caches extract the interpreter 0775 under the runner's own group, and
-        # that group is exactly the account running this installer. A file
-        # group-writable by any OTHER group is a swap vector.
+        # (owner is us AND every account that writes through that group is us
+        # or root): hosted-CI tool caches extract the interpreter 0775 under the
+        # runner's own group. Being our primary group is not enough: another
+        # member of it could swap the bytes.
         if st_file.st_mode & _stat.S_IWOTH:
             return f"{real} is world-writable"
         if st_file.st_mode & _stat.S_IWGRP and not (
-            st_file.st_uid == euid and st_file.st_gid == os.getegid()
+            st_file.st_uid == euid and _group_writers_ok(st_file.st_gid, euid)
         ):
             return f"{real} is group-writable by a foreign group"
         if not _admin_owned(st_file.st_uid):
@@ -54,14 +54,14 @@ def py_trust_reason(p: str) -> str | None:
         # The containing DIR must not be world-writable. Group-writable is the
         # admin-group case (hostedtoolcache 0775 under the runner's own group)
         # and is accepted only when root owns the dir, or when the owner is us
-        # AND the writable group is our own primary group -- a group-writable
+        # AND no one but us or root writes through that group -- a group-writable
         # dir whose group is any other account would let that account swap the
         # interpreter.
         if st_dir.st_mode & _stat.S_IWOTH:
             return f"{os.path.dirname(real)} is world-writable"
         if st_dir.st_mode & _stat.S_IWGRP and not (
             st_dir.st_uid == 0
-            or (st_dir.st_uid == euid and st_dir.st_gid == os.getegid())
+            or (st_dir.st_uid == euid and _group_writers_ok(st_dir.st_gid, euid))
         ):
             return (f"{os.path.dirname(real)} is group-writable by a group "
                     f"the user does not control (uid {st_dir.st_uid}, "

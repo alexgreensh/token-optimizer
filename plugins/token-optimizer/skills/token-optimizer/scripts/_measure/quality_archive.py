@@ -2667,7 +2667,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
     # No persistence without the shared redactor — tool output is the single
     # most likely place a credential lands in a transcript.
     try:
-        from credential_patterns import redact_credentials as _bf_redact
+        from credential_patterns import redact_credentials as _bf_redact; import path_privacy
     except Exception:
         return 0
     archived = 0
@@ -2688,7 +2688,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
         store = None
 
     try:
-        for item in outputs:
+        for item in path_privacy.newest_within(outputs):
             output_text = str(item.get("output") or "")
             if not output_text:
                 continue
@@ -2703,9 +2703,9 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 # entry, manifest, and SessionStore row all carry the same
                 # safe bytes. A redactor refusal (broken custom pattern
                 # config) skips this output rather than storing it raw.
-                # Redact the whole text and cut AFTER: a secret straddling
-                # the cap is otherwise a prefix no pattern sees.
-                import path_privacy; output_text = path_privacy.redact_for_cut(output_text, redact=_bf_redact, strict=True)
+                # Cut AFTER redaction: a secret straddling the cap is otherwise
+                # a prefix no pattern sees. Bounded: the Stop hook waits for it.
+                output_text = path_privacy.redact_for_archive(output_text, _bf_redact)
             except Exception:
                 continue
             if over_cap:

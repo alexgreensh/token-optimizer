@@ -91,6 +91,39 @@ def redact_for_cut(text, limit=None, margin=6000, redact=None, strict=False):
         return None
 
 
+ARCHIVE_CAP = 5_242_880
+ARCHIVE_CEILING = ARCHIVE_CAP + 262_144  # archive_result._STDIN_MAX_BYTES
+
+
+def redact_for_archive(text, redact):
+    """Redacted text for an archive that keeps ARCHIVE_CAP characters; raises when there
+    is none to keep. Up to ARCHIVE_CEILING the whole text is redacted. A longer one is cut
+    at its last line end in reach first, where no secret value can cross (a cut PEM block
+    is redacted to the end). With no line end there, or with user patterns, which may
+    cross one, it is refused: redacting all of it would stall the Stop hook."""
+    if len(text) > ARCHIVE_CEILING:
+        import credential_patterns as cp
+        end = -1 if cp.get_custom_patterns() else text.rfind("\n", ARCHIVE_CAP, ARCHIVE_CEILING)
+        if end == -1:
+            raise ValueError("too long to redact")
+        text = text[:end]
+    safe = redact(text)
+    if not safe.strip():
+        raise ValueError("nothing left to keep")
+    return safe
+
+
+def newest_within(items, budget=2 * ARCHIVE_CEILING):
+    """The items, oldest first, whose outputs fit the budget of one run, newest chosen first."""
+    chosen = []
+    for item in reversed(list(items)):
+        size = min(len(str(item.get("output") or "")), ARCHIVE_CEILING)
+        if size <= budget:
+            budget -= size
+            chosen.append(item)
+    return chosen[::-1]
+
+
 def cut_text(text, keep, mark="", **kw):
     """`text` when it fits, else its first `keep` characters, redacted before the cut."""
     if len(text) <= keep:

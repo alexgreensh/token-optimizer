@@ -87,7 +87,7 @@ def test_transformation_uses_selected_period_label(measure, monkeypatch, capsys,
     monkeypatch.setattr(measure, '_get_merged_savings', lambda days=30: summary)
     measure.savings_report(days=days)
     headline = next(line for line in capsys.readouterr().out.splitlines() if 'YOUR TRANSFORMATION:' in line)
-    assert headline.endswith(f'over {days} days')
+    assert headline.endswith(f'over {days} days, range not measured')
     assert '/mo' not in headline
 
 

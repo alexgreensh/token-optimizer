@@ -158,9 +158,12 @@ def overrun(rows, now):
 
     cancelled = {_attempt_id(row) for row in rows if row.get('status') == 'cancelled'}
     reserved, plan, receipts = {}, set(), {}
+    recent = {_attempt_id(row) for row in _auto_rows(rows)
+              if row.get('status') != 'firing' and 'cost_usd' in row and float(row['ts']) >= now - DAY}
     for row in _auto_rows(rows):
         ident = _attempt_id(row)
-        if ident in cancelled:
+        # An old reservation is read only to settle a recent receipt.
+        if ident in cancelled or ident not in recent:
             continue
         if row.get('status') == 'firing':
             reserved[ident] = max(reserved.get(ident, 0.0), _cost(row['est_cost_usd']))

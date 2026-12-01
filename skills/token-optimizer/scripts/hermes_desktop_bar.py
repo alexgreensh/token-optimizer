@@ -1,6 +1,7 @@
 """The experimental Token Optimizer bar for Hermes Desktop: install, remove, status.
 
-The bar is a Hermes "unified package" (one folder with ``plugin.yaml``, a
+The bar is a Hermes "unified package" (one folder with ``plugin.yaml``, an
+empty agent half ``__init__.py`` that Hermes's loader requires, a
 ``dashboard/`` backend and a ``desktop/plugin.js`` half) installed beside the
 main plugin as ``$HERMES_HOME/plugins/token-optimizer-bar/``. Hermes Desktop
 copies the desktop half into ``desktop-plugins/`` by itself and removes that
@@ -18,7 +19,7 @@ from pathlib import Path
 
 BAR_NAME = "token-optimizer-bar"
 # Every file the package ships, relative to its folder. Nothing else is copied.
-BAR_FILES = ("plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js")
+BAR_FILES = ("__init__.py", "plugin.yaml", "dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js")
 
 
 def bar_payload_dir(repo_root: Path) -> Path:

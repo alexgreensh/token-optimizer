@@ -261,7 +261,7 @@ def test_without_a_probe_key_the_checked_homes_hash_is_ok(host, monkeypatch):
 
 
 def test_a_failed_probe_downgrades_an_ok_live_line(host, monkeypatch):
-    monkeypatch.setenv("PYTHONPATH", "")  # hermes_cli not importable
+    monkeypatch.setenv("TOKEN_OPTIMIZER_HERMES_PYTHON", sys.executable)  # hermes_cli not importable there
     _recent_beat(host)
     got = _delivery(hermes_doctor._delivery_checks())
     assert got[PROBE]["status"] == "WARN"
@@ -293,3 +293,57 @@ def test_the_probe_never_imports_modules_from_the_current_folder(host, tmp_path,
     monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
     hermes_doctor._delivery_checks()
     assert not marker.exists()
+
+
+# 5.13.86 final review, finding 8: every folder on the way to the interpreter counts,
+# and a group-writable folder is safe only when no one but us or root is in the group.
+@posix_only
+def test_a_replaceable_folder_above_a_safe_venv_is_refused(tmp_path):
+    shared = tmp_path / "shared"
+    (shared / "venv" / "bin").mkdir(parents=True)
+    (shared / "venv" / "bin" / "python3").symlink_to(sys.executable)
+    for d in (shared / "venv" / "bin", shared / "venv"):
+        d.chmod(0o755)
+    shared.chmod(0o777)  # anyone can rename venv away and plant their own
+    try:
+        assert "world-writable" in py_trust.py_exec_trust_reason(str(shared / "venv" / "bin" / "python3"))
+    finally:
+        shared.chmod(0o755)
+
+
+@posix_only
+def test_a_folder_link_on_the_path_is_checked_where_it_lands(tmp_path):
+    ww = tmp_path / "ww"
+    (ww / "bin").mkdir(parents=True)
+    (ww / "bin" / "python3").symlink_to(sys.executable)
+    ww.chmod(0o777)
+    (tmp_path / "venv").mkdir()
+    (tmp_path / "venv" / "bin").symlink_to(ww / "bin", target_is_directory=True)
+    try:
+        assert "world-writable" in py_trust.py_link_chain_reason(str(tmp_path / "venv" / "bin" / "python3"))
+    finally:
+        ww.chmod(0o755)
+
+
+@posix_only
+def test_a_group_writable_folder_with_other_members_is_refused(tmp_path, monkeypatch):
+    import grp
+    import pwd
+    held = tmp_path / "held"
+    held.mkdir()
+    held.chmod(0o775)
+    gid = os.stat(held).st_gid
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    monkeypatch.setattr(grp, "getgrgid", lambda g: grp.struct_group(("g", "x", g, [me, "someone-else"])))
+    assert "group-writable" in py_trust._dir_reason(str(held), os.geteuid())
+    monkeypatch.setattr(grp, "getgrgid", lambda g: grp.struct_group(("g", "x", g, [me])))
+    monkeypatch.setattr(pwd, "getpwall", lambda: [pwd.getpwuid(os.geteuid())])
+    assert py_trust._dir_reason(str(held), os.geteuid()) is None
+    assert gid == os.stat(held).st_gid
+
+
+@posix_only
+def test_a_real_venv_still_passes_the_full_walk(tmp_path, pinned_real_python):
+    venv = tmp_path / "venv"
+    subprocess.run([str(pinned_real_python), "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    assert py_trust.py_exec_trust_reason(str(venv / "bin" / "python3")) is None

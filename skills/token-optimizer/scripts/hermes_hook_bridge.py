@@ -509,13 +509,21 @@ DELIVERY_PROBE_TOOL = "token_optimizer_doctor_probe"
 DELIVERY_FILE = "token-optimizer/hook-delivery.json"  # relative to the Hermes home
 LEGACY_DELIVERY_FILE = ".token-optimizer-hook-delivery.json"  # PR #374 drafts wrote this; cleanup only
 _DELIVERY_WRITE_GAP = 15.0
-_DELIVERY: dict[str, dict[str, Any]] = {}
-_DELIVERY_LAST_WRITE = [0.0]
+# Real calls, per canonical Hermes home key: one host process can serve several
+# profiles, and a call under one home is no evidence for another. Throttled per
+# home too. Synthetic doctor-probe calls go to _DELIVERY_PROBES only.
+_DELIVERY: dict[str, dict[str, dict[str, Any]]] = {}
+_DELIVERY_PROBES: dict[str, dict[str, Any]] = {}
+_DELIVERY_LAST_WRITE: dict[str, float] = {}
 _DELIVERY_LOCK = threading.Lock()
 
 
 _HOME_HASHES: dict[str, str] = {}
+_HOME_KEYS: dict[str, str] = {}
 _TMP_SEQ = iter(range(1 << 62))
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: junctions and other Windows links
+_DIR_FD_OK = (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
+              and {os.open, os.rename, os.unlink} <= os.supports_dir_fd)  # replace and stat share it
 
 
 def home_hash(key: Any) -> str:
@@ -529,60 +537,143 @@ def home_hash(key: Any) -> str:
     return found
 
 
-def _write_delivery(home: Path, payload: dict) -> None:
-    """Atomic, private write: a temp name unique per process, thread and call, created
-    O_EXCL with mode 0600 (never follows a planted file), never through a symlink."""
+def _is_link(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def open_delivery_dir(home: Path, create: bool = False) -> int | None:
+    """A handle on Token Optimizer's folder in this Hermes home, for writes and cleanup
+    that cannot be redirected: None when it is absent (and create is False), a symlink,
+    a Windows junction or other reparse point, or not a folder. On POSIX an fd opened
+    O_NOFOLLOW and matched to the lstat; -1 where dir_fd is unsupported (Windows), so
+    the caller uses paths inside the verified folder."""
     folder = home / Path(DELIVERY_FILE).parent
-    target = home / DELIVERY_FILE
-    # One lstat: a symlinked folder could point the write anywhere, so refuse it. A
-    # symlinked target is safe: os.replace swaps the link itself, never its target.
     try:
-        mode = os.lstat(folder).st_mode
+        st = os.lstat(folder)
     except FileNotFoundError:
+        if not create:
+            return None
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:  # another hook or process made it first
             pass
-        mode = os.lstat(folder).st_mode
-    if stat.S_ISLNK(mode):
+        st = os.lstat(folder)
+    if _is_link(st) or not stat.S_ISDIR(st.st_mode):
+        return None
+    if not _DIR_FD_OK:
+        return -1
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    held = os.fstat(fd)
+    if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino):  # swapped after the lstat
+        os.close(fd)
+        return None
+    return fd
+
+
+def _in_dir(fd: int, home: Path, name: str) -> tuple[str, dict]:
+    """(path argument, dir_fd keyword) for a name inside the folder open_delivery_dir checked."""
+    if fd >= 0:
+        return name, {"dir_fd": fd}
+    return str(home / Path(DELIVERY_FILE).parent / name), {}
+
+
+def _write_delivery(home: Path, payload: dict) -> None:
+    """Atomic, private write: a temp name unique per process, thread and call, created
+    O_EXCL with mode 0600 (never follows a planted file), all relative to a verified
+    handle on the folder, never through a symlinked or junctioned folder."""
+    fd = open_delivery_dir(home, create=True)
+    if fd is None:
         return
-    tmp = folder / ".hook-delivery-{}-{}-{}.tmp".format(os.getpid(), threading.get_ident(), next(_TMP_SEQ))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
+        tmp, kw = _in_dir(fd, home, ".hook-delivery-{}-{}-{}.tmp".format(
+            os.getpid(), threading.get_ident(), next(_TMP_SEQ)))
+        target, _ = _in_dir(fd, home, Path(DELIVERY_FILE).name)
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, **kw)
         try:
-            os.write(fd, json.dumps(payload).encode("utf-8"))
+            try:
+                os.write(out, json.dumps(payload).encode("utf-8"))
+            finally:
+                os.close(out)
+            # A symlinked target is safe: replace swaps the link itself, never its target.
+            if kw:
+                os.replace(tmp, target, src_dir_fd=fd, dst_dir_fd=fd)
+            else:
+                os.replace(tmp, target)
         finally:
-            os.close(fd)
-        os.replace(tmp, target)
+            try:
+                os.unlink(tmp, **kw)
+            except OSError:
+                pass
     finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def clear_delivery_file(home: Path) -> bool:
+    """Remove this home's heartbeat through a verified folder handle. Never follows a
+    linked folder into another profile. True when a file was removed."""
+    fd = open_delivery_dir(home)
+    if fd is None:
+        return False
+    try:
+        name, kw = _in_dir(fd, home, Path(DELIVERY_FILE).name)
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+            mode = os.stat(name, follow_symlinks=False, **kw).st_mode
+        except FileNotFoundError:
+            return False
+        if stat.S_ISDIR(mode):
+            return False
+        os.unlink(name, **kw)
+        return True
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _home_key(home: Path) -> str:
+    raw = str(home)
+    key = _HOME_KEYS.get(raw)
+    if key is None:
+        try:
+            from hermes_constants import hermes_home_key  # noqa: PLC0415
+
+            key = str(hermes_home_key(home))
+        except Exception:
+            key = raw
+        _HOME_KEYS[raw] = key
+    return key
+
+
+def delivery_counts(home: Any = None) -> dict[str, dict[str, Any]]:
+    """In-process real-call counters for one Hermes home (the active one by default)."""
+    raw = home if home is not None else active_hermes_home()
+    return _DELIVERY.get(_home_key(Path(raw)), {}) if raw else {}
 
 
 def _note_delivery(hook: str, tool_name: Any = "") -> None:
     """Count one host call of a hook and refresh the heartbeat. Never raises."""
     try:
         now = time.time()
-        with _DELIVERY_LOCK:
-            entry = _DELIVERY.setdefault(hook, {"calls": 0, "last": 0.0})
-            entry["calls"] += 1
-            entry["last"] = now
-            if (now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP and entry["calls"] != 1) or tool_name == DELIVERY_PROBE_TOOL:
-                return
-            _DELIVERY_LAST_WRITE[0] = now
-            snapshot = {name: dict(value) for name, value in _DELIVERY.items()}
+        if tool_name == DELIVERY_PROBE_TOOL:  # the doctor's synthetic call: never a real call
+            with _DELIVERY_LOCK:
+                entry = _DELIVERY_PROBES.setdefault(hook, {"calls": 0, "last": 0.0})
+                entry["calls"] += 1
+                entry["last"] = now
+            return
         raw = active_hermes_home()
         home = Path(raw) if raw else None
         if home is None or not home.is_dir():
             return
-        try:
-            from hermes_constants import hermes_home_key  # noqa: PLC0415
-
-            key = str(hermes_home_key(home))
-        except Exception:
-            key = str(home)
+        key = _home_key(home)
+        with _DELIVERY_LOCK:
+            counters = _DELIVERY.setdefault(key, {})
+            entry = counters.setdefault(hook, {"calls": 0, "last": 0.0})
+            entry["calls"] += 1
+            entry["last"] = now
+            if now - _DELIVERY_LAST_WRITE.get(key, 0.0) < _DELIVERY_WRITE_GAP and entry["calls"] != 1:
+                return
+            _DELIVERY_LAST_WRITE[key] = now
+            snapshot = {name: dict(value) for name, value in counters.items()}
         _write_delivery(home, {"python": sys.version.split()[0], "home_hash": home_hash(key),
                                "hooks": snapshot})
     except Exception as exc:

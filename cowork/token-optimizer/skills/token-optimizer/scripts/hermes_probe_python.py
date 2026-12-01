@@ -145,14 +145,22 @@ def version_tuple(text: str) -> tuple[int, ...]:
 
 def outside_requires_python(version: str, spec) -> bool:
     """True only when `version` clearly violates a simple Requires-Python spec
-    (>=, >, <=, <, ==, != clauses). Anything unparsed reads as inside (fail-open)."""
+    (>=, >, <=, <, ==, != on plain releases, and ==X.Y.* prefix equality). Release
+    tuples are zero-padded, so 3.11.0 equals 3.11. Anything else reads as inside
+    (undecided, fail-open)."""
     have = version_tuple(version)
     for clause in (spec.split(",") if have and isinstance(spec, str) else []):
-        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.strip().startswith(o)), None)
-        want = version_tuple(clause.strip()[len(op):]) if op and "*" not in clause else ()
-        a = have[:len(want)] if op in ("==", "!=") else have + (0,) * max(0, len(want) - len(have))
-        if want and not {">=": a >= want, "<=": a <= want, ">": a > want, "<": a < want,
-                         "==": a == want, "!=": a != want}[op]:
+        clause = clause.strip()
+        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.startswith(o)), None)
+        rest = clause[len(op):].strip() if op and not clause.startswith("===") else ""
+        wild = op == "==" and rest.endswith(".*")
+        if not re.fullmatch(r"\d+(?:\.\d+)*", rest[:-2] if wild else rest):
+            continue  # ~=, ===, !=X.*, pre-releases, local versions: undecided
+        want = version_tuple(rest)
+        size = len(want) if wild else max(len(have), len(want))
+        a = (have + (0,) * size)[:size]
+        b = want + (0,) * (size - len(want))
+        if not {">=": a >= b, "<=": a <= b, ">": a > b, "<": a < b, "==": a == b, "!=": a != b}[op]:
             return True
     return False
 

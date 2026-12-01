@@ -414,7 +414,7 @@ function parseSession(filePath, agentName, openclawDir) {
                         cacheWrite,
                         cacheWrite1h,
                         cacheWrite5m,
-                        model: modelId, at: lastTs,
+                        model: modelId, at: typeof record.timestamp === "string" ? record.timestamp : null,
                     });
                 }
                 else {
@@ -445,7 +445,9 @@ function parseSession(filePath, agentName, openclawDir) {
     }
     if (messageCount === 0)
         return null;
+    let priceBasis;
     for (const usage of requestUsage.values()) {
+        const normalizedModel = (0, pricing_1.normalizeModelName)(usage.model) ?? usage.model;
         const bucket = modelTokenBuckets[usage.model] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, cacheWrite5m: 0 };
         for (const key of ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h", "cacheWrite5m"])
             bucket[key] += usage[key];
@@ -455,9 +457,9 @@ function parseSession(filePath, agentName, openclawDir) {
         totalCacheWrite += usage.cacheWrite;
         totalCacheWrite1h += usage.cacheWrite1h;
         totalCacheWrite5m += usage.cacheWrite5m;
+        priceBasis ??= (0, pricing_1.unknownDayBasis)(usage.model || normalizedModel, openclawDir, usage.at);
         const current = modelUsage.get(usage.model) ?? 0;
         modelUsage.set(usage.model, current + usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
-        const normalizedModel = (0, pricing_1.normalizeModelName)(usage.model) ?? usage.model;
         const callCost = (0, pricing_1.calculateCost)({
             input: usage.input,
             output: usage.output,
@@ -528,7 +530,7 @@ function parseSession(filePath, agentName, openclawDir) {
         toolsUsed: Array.from(toolsUsed).sort(),
         sourcePath: filePath,
         cacheWrite1hTokens: totalCacheWrite1h,
-        cacheWrite5mTokens: totalCacheWrite5m,
+        cacheWrite5mTokens: totalCacheWrite5m, ...(priceBasis ? { priceBasis } : {}),
         ...(topic ? { topic } : {}),
     };
 }

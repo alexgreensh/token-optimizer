@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { GENERATED_DATED_PRICING } from "./prices.generated";
-import { DEFAULT_PRICING, ModelPricing, datedCard, getPricing, loadPricingTier, tierMultiplier, stripRoutePrefixes, stripClaudeRouteDecorations } from "./pricing";
+import { DEFAULT_PRICING, ModelPricing, UNKNOWN_DAY_BASIS, datedCard, getPricing, loadPricingTier, tierMultiplier, stripRoutePrefixes, stripClaudeRouteDecorations } from "./pricing";
 
 export function resolvePricedModel(model: string, openclawDir: string): string | null {
   const pricing = getPricing(openclawDir);
@@ -40,7 +40,7 @@ export function resolvePricedModel(model: string, openclawDir: string): string |
 }
 
 
-export const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
+export { UNKNOWN_DAY_BASIS };
 
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */

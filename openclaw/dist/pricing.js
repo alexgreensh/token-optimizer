@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_PRICING = exports.PRICING_TIER_LABELS = void 0;
+exports.UNKNOWN_DAY_BASIS = exports.DEFAULT_PRICING = exports.PRICING_TIER_LABELS = void 0;
 exports.tierMultiplier = tierMultiplier;
 exports.loadPricingTier = loadPricingTier;
 exports.applySonnetIntroPricing = applySonnetIntroPricing;
@@ -46,7 +46,9 @@ exports.referenceCardKey = referenceCardKey;
 exports.stripRoutePrefixes = stripRoutePrefixes;
 exports.stripClaudeRouteDecorations = stripClaudeRouteDecorations;
 exports.simulateModelSwitch = simulateModelSwitch;
+exports.utcDay = utcDay;
 exports.datedCard = datedCard;
+exports.unknownDayBasis = unknownDayBasis;
 exports.calculateCost = calculateCost;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
@@ -650,13 +652,44 @@ function simulateModelSwitch(tokens, currentModel, targetModel, openclawDir) {
         savingsPct: Math.round(savingsPct * 10) / 10,
     };
 }
-/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+exports.UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
+/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day. */
+function utcDay(asOf) {
+    if (asOf instanceof Date)
+        return isNaN(asOf.getTime()) ? null : asOf.toISOString().slice(0, 10);
+    if (typeof asOf !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(asOf))
+        return null;
+    const offset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(asOf.slice(10));
+    const at = Date.parse(offset ? asOf.replace(/([+-]\d{2})(\d{2})$/, "$1:$2") : `${asOf.slice(0, 10)}T00:00:00Z`);
+    return isNaN(at) ? null : new Date(at).toISOString().slice(0, 10);
+}
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
+ * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the cheaper card. */
 function datedCard(key, asOf) {
     if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key))
         return null;
-    const fallback = process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString();
-    const day = (asOf instanceof Date ? asOf.toISOString() : asOf || fallback).slice(0, 10);
-    return prices_generated_1.GENERATED_DATED_PRICING[key].find((step) => day < step.before)?.card ?? null;
+    const steps = prices_generated_1.GENERATED_DATED_PRICING[key];
+    const day = asOf === undefined
+        ? (process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10) : utcDay(asOf);
+    if (day === null)
+        return [exports.DEFAULT_PRICING[key], ...steps.map((s) => s.card)].reduce((a, b) => (b.input < a.input ? b : a));
+    return steps.find((step) => day < step.before)?.card ?? null;
+}
+/** UNKNOWN_DAY_BASIS when past usage of a dated model names no usable day, else undefined. */
+function unknownDayBasis(model, openclawDir, asOf) {
+    const { pricingKey, baseRates } = resolvePricing(model, openclawDir);
+    const dated = !!baseRates && baseRates === exports.DEFAULT_PRICING[pricingKey] && Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, pricingKey);
+    return dated && utcDay(asOf) === null ? exports.UNKNOWN_DAY_BASIS : undefined;
+}
+function resolvePricing(model, openclawDir) {
+    const pricing = getPricing(openclawDir);
+    // Own properties only: a model id like "__proto__" must not resolve to
+    // Object.prototype (that produced a NaN cost).
+    const own = (key) => Object.prototype.hasOwnProperty.call(pricing, key);
+    const pricingKey = own(model)
+        ? model
+        : (claudePricingKey(model, pricing) ?? pricedPrefixKey(model, pricing) ?? normalizeModelName(model) ?? model);
+    return { pricingKey, baseRates: own(pricingKey) ? pricing[pricingKey] : undefined };
 }
 /** Calculate USD cost. Uses user config pricing if available, then defaults.
  *
@@ -666,14 +699,7 @@ function datedCard(key, asOf) {
  * the 5m rate.
  */
 function calculateCost(tokens, model, openclawDir, cacheWriteSplit, asOf) {
-    const pricing = getPricing(openclawDir);
-    // Own properties only: a model id like "__proto__" must not resolve to
-    // Object.prototype (that produced a NaN cost).
-    const own = (key) => Object.prototype.hasOwnProperty.call(pricing, key);
-    const pricingKey = own(model)
-        ? model
-        : (claudePricingKey(model, pricing) ?? pricedPrefixKey(model, pricing) ?? normalizeModelName(model) ?? model);
-    const baseRates = own(pricingKey) ? pricing[pricingKey] : undefined;
+    const { pricingKey, baseRates } = resolvePricing(model, openclawDir);
     // Unknown model with no user-configured pricing: return 0 (show tokens only)
     if (!baseRates)
         return 0;

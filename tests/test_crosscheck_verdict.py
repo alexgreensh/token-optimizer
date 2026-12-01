@@ -73,6 +73,20 @@ def _seed_divergent_units(tmp, heavy_n=200, heavy_inp=20_000_000,
     conn.close()
 
 
+@pytest.fixture()
+def priced(measure, monkeypatch):
+    """The verdict under a runtime that prices tokens. Antigravity is credit metered
+    and headlines no before/after at all: that is checked first, then the
+    verdict runs as Claude so no assertion is skipped."""
+    mod, tmp = measure
+    if mod.detect_runtime() == "antigravity":
+        res = mod._estimate_before_after_savings(days=30)
+        assert res["reason"] == "estimated_billing"
+        assert res["monthly_savings_usd"] == 0.0
+        monkeypatch.setattr(mod, "detect_runtime", lambda: "claude")
+    return mod, tmp
+
+
 # ---------------------------------------------------------- 1. the helper
 
 def test_agrees_within_ten_percent(measure):
@@ -139,10 +153,10 @@ def test_verdict_recomputes_ignoring_stored_flag(measure):
 
 # ------------------------------------------- 2. verdict stored on the payload
 
-def test_pool_payload_carries_the_verdict(measure):
+def test_pool_payload_carries_the_verdict(priced):
     """crosscheck.agrees / crosscheck.gap_pct must ride on every payload so all
     surfaces read the same answer instead of comparing (or not) themselves."""
-    mod, tmp = measure
+    mod, tmp = priced
     _seed_divergent_units(tmp, light_msgs=120)  # proportional: agrees
     res = mod._estimate_before_after_savings(days=30)
     cross = (res.get("session_weight_pool") or {}).get("crosscheck")
@@ -154,11 +168,11 @@ def test_pool_payload_carries_the_verdict(measure):
 
 # ------------------------------------------------ 3. methods_disagree state
 
-def test_divergent_units_suppress_the_headline(measure):
+def test_divergent_units_suppress_the_headline(priced):
     """Oct 30 rule (62944086), restored: two units on opposite sides of zero, or more
     than 10% of the larger apart, headline nothing, whichever unit leads; both figures
     stay available for display."""
-    mod, tmp = measure
+    mod, tmp = priced
     _seed_divergent_units(tmp)  # 5x messages per call in the current era
     res = mod._estimate_before_after_savings(days=30)
     pool = res.get("session_weight_pool")
@@ -263,10 +277,10 @@ def test_legacy_path_without_work_unit_pool_headlines_nothing(measure, monkeypat
     assert res.get("transformation_pct") == 0.0
 
 
-def test_methods_disagree_keeps_estimated_pools_superseded(measure):
+def test_methods_disagree_keeps_estimated_pools_superseded(priced):
     """Parity with the net_negative early return: the estimated-volume pools
     must still be superseded (zeroed + labelled) on the disagree path."""
-    mod, tmp = measure
+    mod, tmp = priced
     _seed_divergent_units(tmp)
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
         "uncaptured_runtime": {"cost_saved_usd": 120.0},
@@ -279,10 +293,10 @@ def test_methods_disagree_keeps_estimated_pools_superseded(measure):
         assert pool.get("superseded_by") == "session_weight"
 
 
-def test_agreeing_units_still_headline(measure):
+def test_agreeing_units_still_headline(priced):
     """The agree path is unchanged: proportional units -> ok headline with the
     verdict stored for display."""
-    mod, tmp = measure
+    mod, tmp = priced
     _seed_divergent_units(tmp, light_msgs=120)
     res = mod._estimate_before_after_savings(days=30)
     pool = res.get("session_weight_pool")

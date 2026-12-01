@@ -42,6 +42,17 @@ def _sandbox_env(tmp_path):
     return env, snap, claude
 
 
+def home_of(path, tmp_path):
+    return Path(os.path.realpath(tmp_path)) in Path(os.path.realpath(path)).parents
+
+
+@pytest.fixture()
+def claude_host(monkeypatch):
+    """For tests that write a Claude transcript: the host that writes one is Claude.
+    Codex rollouts are covered by test_status_bar_codex.py."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+
+
 @pytest.fixture()
 def sb(tmp_path, monkeypatch):
     env, snap, claude = _sandbox_env(tmp_path)
@@ -54,6 +65,11 @@ def sb(tmp_path, monkeypatch):
     m._sb_env = env
     m._sb_snap = snap
     m._sb_claude = claude
+    # Token Optimizer's own files live under the running runtime's home (~/.codex on
+    # Codex); only Claude transcripts live under ~/.claude.
+    m._sb_runtime = Path(m.RUNTIME_DIR)
+    assert home_of(m._sb_runtime, tmp_path), m._sb_runtime
+    (m._sb_runtime / "token-optimizer").mkdir(parents=True, exist_ok=True)
     yield m
     sys.modules.pop("measure", None)
 
@@ -229,7 +245,7 @@ def test_one_hour_write_then_reads_returns_1h(sb):
     assert model == "claude-opus-4-5"
 
 
-def test_command_reads_transcript_by_session_id(sb):
+def test_command_reads_transcript_by_session_id(claude_host, sb):
     _write_transcript(sb, [
         _assistant("2026-10-03T10:00:00Z",
                    {"cache_creation": {"ephemeral_1h_input_tokens": 10}}),
@@ -245,7 +261,7 @@ def test_command_reads_transcript_by_session_id(sb):
 # --------------------------------------------------------------------------
 
 def _saved(sb, name):
-    cp = sb._sb_claude / "elsewhere" / name
+    cp = sb._sb_runtime / "elsewhere" / name
     cp.parent.mkdir(parents=True, exist_ok=True)
     cp.write_text("# checkpoint", encoding="utf-8")
     os.utime(cp, (10, 10))
@@ -253,11 +269,11 @@ def _saved(sb, name):
 
 
 def test_checkpoint_epoch_from_freshest_quality_cache(sb):
-    old = sb._sb_claude / "token-optimizer" / f"quality-cache-{SID_A}.json"
+    old = sb._sb_runtime / "token-optimizer" / f"quality-cache-{SID_A}.json"
     old.write_text(json.dumps({"last_checkpoint_epoch": 1000,
                                "last_checkpoint_path": _saved(sb, "old.md")}), encoding="utf-8")
     os.utime(old, (time.time() - 600, time.time() - 600))
-    plugin_dir = (sb._sb_claude / "plugins" / "data"
+    plugin_dir = (sb._sb_runtime / "plugins" / "data"
                   / "token-optimizer-alexgreensh-token-optimizer" / "token-optimizer")
     plugin_dir.mkdir(parents=True)
     (plugin_dir / f"quality-cache-{SID_A}.json").write_text(
@@ -270,19 +286,19 @@ def test_checkpoint_epoch_ignores_a_save_retention_removed(sb):
     # The quality cache still names the save after retention deleted the file.
     gone = _saved(sb, "gone.md")
     Path(gone).unlink()
-    (sb._sb_claude / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
         json.dumps({"last_checkpoint_epoch": 2000, "last_checkpoint_path": gone}), encoding="utf-8")
     assert sb._status_bar_checkpoint_epoch(SID_A) is None
-    (sb._sb_claude / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
         json.dumps({"last_checkpoint_epoch": 2000}), encoding="utf-8")
     assert sb._status_bar_checkpoint_epoch(SID_A) is None
 
 
 def test_checkpoint_epoch_counts_stop_checkpoint_files(sb):
     # A stop checkpoint never touches the quality cache; its file still counts.
-    (sb._sb_claude / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"quality-cache-{SID_A}.json").write_text(
         json.dumps({"last_checkpoint_epoch": 1000}), encoding="utf-8")
-    cp = sb._sb_claude / "token-optimizer" / "checkpoints" / f"{SID_A}-20261003-124125-stop.md"
+    cp = sb._sb_runtime / "token-optimizer" / "checkpoints" / f"{SID_A}-20261003-124125-stop.md"
     cp.parent.mkdir(parents=True, exist_ok=True)
     cp.write_text("# stop", encoding="utf-8")
     os.utime(cp, (5000, 5000))
@@ -290,10 +306,10 @@ def test_checkpoint_epoch_counts_stop_checkpoint_files(sb):
 
 
 def test_earlier_checkpoint_from_resumable_flag(sb):
-    cp = sb._sb_claude / "token-optimizer" / "checkpoints" / "99999999-aaaa-20261003-120001-stop.md"
+    cp = sb._sb_runtime / "token-optimizer" / "checkpoints" / "99999999-aaaa-20261003-120001-stop.md"
     cp.parent.mkdir(parents=True, exist_ok=True)
     cp.write_text("# checkpoint", encoding="utf-8")
-    flag = sb._sb_claude / "token-optimizer" / f"resumable-{SID_A}.json"
+    flag = sb._sb_runtime / "token-optimizer" / f"resumable-{SID_A}.json"
     flag.write_text(json.dumps({"checkpoint": str(cp), "ts": 1, "relevant": True}), encoding="utf-8")
     got = sb._status_bar_earlier_checkpoint(SID_A)
     assert got is not None and got["epoch"] == int(cp.stat().st_mtime)
@@ -302,19 +318,19 @@ def test_earlier_checkpoint_from_resumable_flag(sb):
 
 def test_earlier_checkpoint_none_without_flag_or_for_own_checkpoint(sb):
     assert sb._status_bar_earlier_checkpoint(SID_A) is None
-    own = sb._sb_claude / "token-optimizer" / "checkpoints" / f"{SID_A}-20261003-120001-stop.md"
+    own = sb._sb_runtime / "token-optimizer" / "checkpoints" / f"{SID_A}-20261003-120001-stop.md"
     own.parent.mkdir(parents=True, exist_ok=True)
     own.write_text("# mine", encoding="utf-8")
-    (sb._sb_claude / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
         json.dumps({"checkpoint": str(own), "relevant": True}), encoding="utf-8")
     assert sb._status_bar_earlier_checkpoint(SID_A) is None
 
 
 def test_earlier_checkpoint_hidden_when_not_relevant(sb):
-    cp = sb._sb_claude / "token-optimizer" / "checkpoints" / "88888888-bbbb-20261003-120001-stop.md"
+    cp = sb._sb_runtime / "token-optimizer" / "checkpoints" / "88888888-bbbb-20261003-120001-stop.md"
     cp.parent.mkdir(parents=True, exist_ok=True)
     cp.write_text("# other project", encoding="utf-8")
-    (sb._sb_claude / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
         json.dumps({"checkpoint": str(cp), "relevant": False}), encoding="utf-8")
     assert sb._status_bar_earlier_checkpoint(SID_A) is None
 
@@ -721,7 +737,7 @@ def test_earlier_checkpoint_outside_token_optimizer_folders_is_not_read(sb, tmp_
     outside = tmp_path / "elsewhere" / "88888888-cccc-20261003-120001-stop.md"
     outside.parent.mkdir(parents=True)
     outside.write_text("# not ours", encoding="utf-8")
-    (sb._sb_claude / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
+    (sb._sb_runtime / "token-optimizer" / f"resumable-{SID_A}.json").write_text(
         json.dumps({"checkpoint": str(outside), "relevant": True}), encoding="utf-8")
     assert sb._status_bar_earlier_checkpoint(SID_A) is None
 
@@ -777,7 +793,7 @@ def test_compaction_memo_off_a_line_boundary_recounts(sb, tmp_path):
 # --session takes a pasted/truncated id
 # --------------------------------------------------------------------------
 
-def test_truncated_session_id_resolves_a_unique_prefix(sb):
+def test_truncated_session_id_resolves_a_unique_prefix(claude_host, sb):
     """`status-bar --session aaaaaaaa`: the truncated ids our own listings
     print must resolve to the real session, not degrade to an empty report."""
     _write_transcript(sb, [
@@ -790,7 +806,7 @@ def test_truncated_session_id_resolves_a_unique_prefix(sb):
     assert out["last_request_epoch"] is not None
 
 
-def test_short_session_id_under_6_chars_resolves_a_unique_prefix(sb):
+def test_short_session_id_under_6_chars_resolves_a_unique_prefix(claude_host, sb):
     """`--session aaaa` sanitizes to "unknown" today; a unique prefix match
     should still find the one session it can only mean."""
     _write_transcript(sb, [
@@ -802,7 +818,7 @@ def test_short_session_id_under_6_chars_resolves_a_unique_prefix(sb):
     assert out["cache_lifetime"] == "1h"
 
 
-def test_ambiguous_session_id_prefix_says_so(sb):
+def test_ambiguous_session_id_prefix_says_so(claude_host, sb):
     """Two sessions share the prefix: refuse to guess and say why."""
     for sid in ("aaaa1111-0000-4000-8000-000000000001",
                 "aaaa2222-0000-4000-8000-000000000002"):

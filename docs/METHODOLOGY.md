@@ -15,7 +15,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | # | Rule | Enforced by |
 |---|---|---|
 | R1 | **One action headline.** The monthly total is logged actions, write-class premium, repeat reads and eligible estimates. Routing is separate. | `test_action_savings_components.py` |
-| R2 | **Parts add up to the total, to the cent.** Round once (largest remainder), never each part on its own. | `test_savings_display_cents.py` |
+| R2 | **Parts add up to the total, to the cent.** Round once (largest remainder), never each part on its own. The dashboard's 30-day hover card (whole dollars) and both folds (cents) do the same. | `test_savings_display_cents.py`, `test_savings_tab_small_bugs.py` |
 | R3 | **What-ifs stay outside.** "Could save" items, cache drops and the routing what-if are never in the headline. | `test_action_savings_components.py`, `test_opportunity_routing_split.py` |
 | R4 | **Since install separates evidence.** Show measured and estimated action savings separately, with stated-baseline routing in its own estimated band. | `test_since_install_all_in.py` |
 | R5 | **Longer never means smaller.** For non-negative parts, a longer window is at least the shorter one, and since install is at least the last 30 days. | `test_savings_invariants.py` |

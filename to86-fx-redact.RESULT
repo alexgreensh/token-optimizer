@@ -1,0 +1,27 @@
+sha=b809782451d11290d5faa1de60dcd1d0029cfcf0
+rc=0
+to86-fx-redact: fix commit 546fa8cc84d0595fd32fa9b8032f3220b40873f6 (branch cloud/to86-fx-redact); model claude-opus-5-5.
+
+Findings (checked against b8097824):
+1 High  opencode resume-lean session label: FIXED opencode/src/continuity/resume-lean.ts:456 (redact before safeScalar/slice).
+2 Med   opencode checkpoint trigger/sessionId: FIXED opencode/src/compaction/checkpoint.ts:88-89,107,138-139 (content and row). No committed opencode dist, so nothing rebuilt; tsc --noEmit from bun install --frozen-lockfile: rc 0.
+3 High  read_cache marker key collision: FIXED skills/token-optimizer/scripts/read_cache.py:71-80 (kind:sha256:<hex>). Old redacted-path markers miss (no follow-up event), never match another file.
+4 High  cursor structure map cut before redact: FIXED skills/token-optimizer/scripts/cursor_read_cache.py:325-336 (whole map redacted, input bounded 2,000+6,000; no redactor -> None). Also: StructureMapResult is frozen, so the old in-place set raised and maps over 2,000 chars were never served (reason-only message). Now copied with dataclasses.replace and served truncated, as the code intended. This is a behaviour change in opt-in soft_block mode.
+5 High  continuity read-time cuts: FIXED _measure/continuity.py:1083-1087 (_neutralize_recovered_body), :2088-2092 (_safe_recovered_scalar), :3520 (cold-resume label via _safe_recovered_scalar). Intel digest (:1828): ALREADY FIXED, because session_store.py:853 get_intel_events -> path_privacy.shown_rows redacts the whole summary on read (fail closed: WITHHELD). Proven by tests/test_continuity_read_time_redact.py::test_intel_digest_summary_is_redacted, which passes on base.
+6 High  cursor checkpoint/restore-context: FIXED skills/token-optimizer/scripts/cursor_bridge_checkpoint.py:124-135,161,225 (redact before the 8 KB byte cut; input already bounded to 16 KB; no redactor -> None).
+7 Med   read_cache delta vs legacy raw row: FIXED skills/token-optimizer/scripts/read_cache.py:1679 (re-redact old row; any change -> full read).
+8 Med   raw path keys: cursor_read_cache FIXED cursor_read_cache.py:147-156,203-206 (sha256 keys; legacy raw-path keys dropped on load, so they miss and the file gets a full read).
+        session_store NOT FIXED, by design: file_reads.file_path is read back as a path. Compact instructions print it, and closed-work detection matches it (continuity.py:4148,4264). handle_stats walks it (read_cache.py:2265). A hashed key would silently drop those features. A safe fix needs: a redacted display column added by an additive migration (schema v3) that runs outside hooks, hooks treating a v2 store as empty (a miss, then a full read), sha256 keys in the three tables, and a split of session_store.py first (1,008 lines, frozen by the size ratchet).
+Mirrors: plugins/ and cowork/ identical to skills/ (check-mirror-sync rc 0).
+
+Tests (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp; one file at a time, niced):
+claude: 20 files, 236 passed, 0 failed. codex: same 20 files, 236 passed, 0 failed.
+New: test_read_cache_delta_legacy_row_redact (2), test_cursor_read_cache_redact_cut (5), test_cursor_checkpoint_restore_redact (7), test_continuity_read_time_redact (9). Extended: test_read_cache_marker_key_redaction (4). Every fix has a test that fails on the base files: 3+1+4+4+4 red without it.
+opencode bun: metadata-redact (4, 2 red without fix), checkpoint.redact (3), resume-lean-* (15): all pass. Runtime-independent, run once.
+Gates: check_file_size --base b8097824 OK; check_measure_split OK; check_regression_guards for both mutations on touched files: 2/2 caught.
+Quality: base vs head on a clean checkpoint gives identical sha256 for compact_restore (982 B), build_lean_resume_context (331 B) and the cursor checkpoint restore (8,000 B). Byte-identity tests are in the suite.
+Hook cost: redact_credentials on 60 KB clean = 1.5 ms (1.8 ms with a secret). The bounded inputs here are 10 KB (0.27 ms), 16 KB (0.44 ms) and 8 KB (0.22 ms). The delta path adds one redaction of the cached old row, about 1.5 ms per 60 KB, only on a changed-file re-read.
+Test edits: test_cursor_read_cache.py now expects the digest key. The old plain-key assertion in test_read_cache_marker_key_redaction became a digest-key assertion. Both are as strict as before.
+
+Not proven: the bounded-margin approach (as in context_intel) can still let a secret through when earlier redactions shrink the text by more than 6,000 chars and another secret straddles the bound. Not run, per the rules: tests/test_hermes_desktop_bar_install.py, hermes/desktop/tests/*, tests/test_payload_load_time_imports.py, and the full suites.
+Grade: A- (all real findings fixed or justified; session_store key change deferred with a plan).

@@ -148,7 +148,7 @@ class Cache:
             # the two lstat checks are what refuses a link.
             fd = os.open(str(path), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
             try:
-                if os.name != 'nt':
+                if hasattr(os, 'fchmod'):
                     os.fchmod(fd, 0o600)
                 ours = os.fstat(fd)
             finally:

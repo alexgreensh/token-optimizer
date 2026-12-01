@@ -59,7 +59,7 @@
     "mutation": "session total drops the subagents (main thread only)",
     "edit": 0,
     "file": "skills/token-optimizer/scripts/measure.py",
-    "old": "        total_cost = sum(\n                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier)\n                for models in du.values() if isinstance(models, dict))\n",
+    "old": "        total_cost = sum(\n                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier, as_of=day if day in valid_days else row_day)\n                for day, models in du.items() if isinstance(models, dict))\n",
     "new": "        total_cost = session_cost\n",
     "symbol": "_price_session_row"
   }

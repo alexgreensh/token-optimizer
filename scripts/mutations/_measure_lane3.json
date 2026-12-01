@@ -83,8 +83,8 @@
     "mutation": "session-cost breakdown prices input at the family card",
     "edit": 0,
     "file": "skills/token-optimizer/scripts/_measure/savings.py",
-    "old": "        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier)",
-    "new": "        c_in = _measure_facade._get_model_cost(_measure_facade._normalize_model_name(model), fi, 0, 0, 0, tier=tier)",
+    "old": "        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier, as_of=day)",
+    "new": "        c_in = _measure_facade._get_model_cost(_measure_facade._normalize_model_name(model), fi, 0, 0, 0, tier=tier, as_of=day)",
     "symbol": "_session_cost_components"
   },
   {

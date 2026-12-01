@@ -6,7 +6,7 @@ never executed):
 
 - ``<jcode_home>/sessions/<id>.json``: the snapshot, a serialized ``Session``
   (``crates/jcode-base/src/session.rs``) with ``id``, ``model``,
-  ``provider_key``, ``created_at``, ``updated_at``, ``working_dir`` and
+  ``provider_key``, ``created_at``, ``updated_at``, ``working_dir`` (never read here) and
   ``messages``.
 - ``<jcode_home>/sessions/<id>.journal.jsonl``: append entries
   (``session/journal.rs`` ``SessionJournalEntry``) with ``meta`` and
@@ -119,7 +119,9 @@ def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
     if data is None:
         return None
     messages = data.get("messages") if isinstance(data.get("messages"), list) else []
-    meta = {k: data.get(k) for k in ("model", "provider_key", "working_dir", "updated_at")}
+    # working_dir is never read: a checkout path can embed a credential, and
+    # the summary (and its --json export) needs no path.
+    meta = {k: data.get(k) for k in ("model", "provider_key", "updated_at")}
     journal = snapshot.with_name(snapshot.stem + ".journal.jsonl")
     journal_entries = 0
     try:
@@ -142,7 +144,6 @@ def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
         "session_id": state.sanitize_session_id(data.get("id") or snapshot.stem),
         "model": meta["model"] if isinstance(meta["model"], str) else None,
         "provider_key": meta["provider_key"] if isinstance(meta["provider_key"], str) else None,
-        "working_dir": meta["working_dir"] if isinstance(meta["working_dir"], str) else None,
         "created_ts": _parse_time(data.get("created_at")),
         "updated_ts": _parse_time(meta["updated_at"]),
         "journal_entries": journal_entries,

@@ -581,7 +581,7 @@ def _manifest_entries():
 # plugin.sh), less than any cold compile of measure.py, so a cold SessionEnd
 # was killed there before the gate as well. The gate makes it no worse: the
 # kill lands during the wait and the detached compile carries on warming the
-# cache. stop_runner cannot tell SessionEnd from Stop before reading stdin.
+# cache. Since session_end.py, SessionEnd is handled before the gate.
 _HOST_KILL_EXPECTED = {("plugins/token-optimizer/hooks/hooks.json", "SessionEnd")}
 
 

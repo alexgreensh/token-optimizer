@@ -13,11 +13,11 @@ and caused each subcommand to start a separate interpreter and import
 The runner pays the import cost once, then captures the checkpoint and
 hands refresh and keep-warm to one detached worker under a shared deadline.
 
-The ``SessionEnd`` hook (a fourth entry: ``session-end-flush --trigger end
---defer``, timeout 60) joins this runner too. It synchronously marks the
-session ended before dispatching the SAME
-runner file, branching on ``hook_event_name`` so the trigger value ``end`` is
-preserved exactly. This saves one more measure.py import per session end.
+The ``SessionEnd`` hook shares this hooks.json command, but module_runner hands
+it to ``session_end.handled()`` before this file is imported: Claude Code gives
+SessionEnd about 1.5 s on exit, /clear and /resume, and a plugin's own timeout
+does not raise that. Only Claude Code cloud, or a worker that could not be
+started, reaches the SessionEnd branch below (trigger ``end``, marker first).
 
 This is the same consolidation the ``SessionStart`` and ``UserPromptSubmit``
 groups received (``hooks/sessionstart_runner.py``,
@@ -26,7 +26,7 @@ files.
 
 Key properties:
   - ONE shared ``HookDeadline`` (13s for Stop, 2s margin under the hooks.json
-    timeout of 15; 58s for SessionEnd, 2s margin under timeout 60) replaces the
+    timeout of 15; a 58s backstop for SessionEnd) replaces the
     three former per-entry timeouts (12 + 8 + 5 = 25s). Remaining time is
     budgeted fairly across the subcommands still pending (``_runner_budget``);
     the shared deadline's ``os._exit(0)`` is the ONLY kill switch in the
@@ -102,6 +102,7 @@ if _MEASURE_DIR and _MEASURE_DIR not in sys.path:
     sys.path.insert(0, _MEASURE_DIR)
 
 import measure  # noqa: E402  (path bootstrapped above)
+import session_end  # noqa: E402
 
 
 def _read_hook_input() -> dict:
@@ -113,6 +114,9 @@ def _read_hook_input() -> dict:
     and none of the three Stop handlers reads more.
     """
     try:
+        payload = session_end.take_payload()  # module_runner may have read it
+        if payload is not None:
+            return payload
         return measure._read_stdin_hook_input(max_bytes=1_000_000) or {}
     except Exception:
         return {}
@@ -123,14 +127,7 @@ def _record_payload_shape(hook_input: dict) -> None:
     values), so the doctor can tell "host sent nothing" from "we lost it"
     (issue #278). Best effort."""
     try:
-        def has(key):
-            return "yes" if isinstance(hook_input.get(key), str) and hook_input.get(key) else "no"
-        measure._record_hook_status(
-            "stop_payload",
-            f"stdin fields: {len(hook_input)}; session_id={has('session_id')}; "
-            f"transcript_path={has('transcript_path')}; "
-            f"CODEX_THREAD_ID env={'yes' if os.environ.get('CODEX_THREAD_ID') else 'no'}",
-        )
+        measure._record_hook_status("stop_payload", session_end.payload_shape(hook_input))
     except Exception:
         pass
 
@@ -146,8 +143,7 @@ def _is_session_end(hook_input: dict) -> bool:
     session-end-flush was needed is harmless and fail-open; the reverse would
     miss the checkpoint and keepwarm arm).
     """
-    event = str(hook_input.get("hook_event_name") or "").strip().lower()
-    return event == "sessionend"
+    return session_end.is_session_end(hook_input)
 
 
 def _run_safely(name: str, fn, *args, **kwargs) -> None:
@@ -196,15 +192,9 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
 #     UserPromptSubmit runners use.
 #
 # WHY 58s for SessionEnd:
-#   * SessionEnd runs synchronously with timeout=60. Its internal deadline is 58s (2s
-#     margin under 60). The work is trivial (spawn a detached worker and
-#     return), so the deadline is a safety net that never fires in practice.
-#   * The 58s applies to Claude Code only. The Codex
-#     marketplace plugin clamps SessionEnd to timeout=3 (via
-#     sync-codex-marketplace-plugin.sh CODEX_SESSION_END_TIMEOUT_CAP=3), so on
-#     Codex the host kills the process at 3s and the 58s deadline never fires.
-#     The work (spawn detached, return) completes well within 3s, so this is
-#     not a functional issue, only a headroom claim that is wrong for one host.
+#   * It only stops a fallback run from hanging. It is not time the host grants:
+#     Claude Code allows about 1.5 s on exit, whatever hooks.json declares, and
+#     Codex 3 s (CODEX_SESSION_END_TIMEOUT_CAP in sync-codex-marketplace-plugin.sh).
 # --------------------------------------------------------------------------- #
 
 _RUNNER_DEADLINE = None  # type: measure.HookDeadline | None
@@ -332,9 +322,8 @@ def main() -> int:
         _record_payload_shape(hook_input)
 
         # ONE shared HookDeadline for the entire runner. The budget differs by
-        # event: 13s for Stop (under the 15s declared timeout), 58s for SessionEnd
-        # (under the 60s declared timeout). The SessionEnd path runs one trivial
-        # subcommand (spawn detached, return), so the 58s deadline is a safety net.
+        # event: 13s for Stop (under the 15s declared timeout), and a 58s backstop
+        # for the SessionEnd fallback (see WHY 58s above).
         if is_session_end:
             _install_runner_deadline(58.0)
         else:

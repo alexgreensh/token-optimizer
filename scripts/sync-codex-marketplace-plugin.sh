@@ -78,9 +78,8 @@ find "${STAGE}" \( -name '__pycache__' -o -name '.DS_Store' -o -name '*.pyc' -o 
 #     (SessionEnd clamp) Codex hard-caps SessionEnd hook timeouts at 3s and prints
 #       "clamping SessionEnd hook timeout to 3s in .../hooks.json" as a load-time
 #       ISSUE whenever a SessionEnd hook declares more. Our SessionEnd hook runs
-#       `session-end-flush --defer`, which only spawns a detached worker and
-#       returns in well under a second, so the 60s Claude value is pure headroom
-#       Codex can never honor. Pre-clamp SessionEnd timeouts to 3 in the mirror so
+#       session_end.py, which writes the end marker, starts a detached worker
+#       and returns, so the 60s Claude value is headroom no host grants. Pre-clamp SessionEnd timeouts to 3 in the mirror so
 #       Codex loads it clean (no user-facing warning) with identical behavior.
 if [ -f "${STAGE}/hooks/hooks.json" ]; then
   python3 - "${STAGE}/hooks/hooks.json" <<'PYSTRIP' || { echo "ERROR: failed to apply Codex hooks.json transforms" >&2; exit 4; }

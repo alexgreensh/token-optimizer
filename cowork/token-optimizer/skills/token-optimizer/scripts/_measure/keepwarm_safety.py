@@ -781,6 +781,9 @@ def run_flush_worker(facade, args):
     """Arm before the refresh throttle and watch after releasing the flush lock."""
     record = None
     retry = []
+    shape = os.environ.pop('TOKEN_OPTIMIZER_END_PAYLOAD_SHAPE', None)  # session_end.PAYLOAD_SHAPE_ENV
+    if shape:
+        facade._record_hook_status('stop_payload', shape)
     try:
         def value(flag):
             return next(v for k, v in reversed(list(zip(args, args[1:]))) if k == flag)

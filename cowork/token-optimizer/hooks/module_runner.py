@@ -93,7 +93,7 @@ def _warn_readonly_scripts_dir_once(scripts_dir: str) -> None:
 # for interpreter start-up, loading the fresh .pyc and the hook's own work
 # (1.0-1.5 s warm on the #264 machine):
 #   UserPromptSubmit / SessionStart runners: host 20 s (Claude Code and Codex)
-#   Stop runner: host 15 s (SessionEnd runs it async with 60 s)
+#   Stop runner: host 15 s (a SessionEnd never gets here: session_end.handled)
 #   measure.py subcommands: StopFailure is the tightest at 12 s
 #   codex_hook_bridge: Codex SubagentStart/Stop, host 6 s
 # A compile that finishes inside the wait gives exactly the old behaviour (the
@@ -442,6 +442,15 @@ def main() -> int:
         "skills", "token-optimizer", "scripts")
     if os.path.isdir(_plugin_scripts) and _plugin_scripts not in sys.path:
         sys.path.append(_plugin_scripts)
+
+    # SessionEnd first: the host gives it about 1.5 s, less than a cold compile.
+    if module_name == "stop_runner":
+        try:
+            import session_end
+            if session_end.handled():
+                return 0
+        except Exception:
+            pass
 
     # Before anything imports measure.py: never compile it on the hook's
     # deadline (#264). See _measure_bytecode_ready.

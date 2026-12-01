@@ -48,6 +48,9 @@ def test_compaction_capture_sees_a_queued_decision(tmp_path, monkeypatch, capsys
     store.insert_intel_event("Read", "t1", "read a synthetic file", 7)
     store.close()
     _queue(store._store_dir, "synthetic-compact", {"kind": "decisions", "decisions": [DECISION]})
+    # Files that run earlier drop session_store from sys.modules, so the capture
+    # would import a fresh copy that never sees the patch below.
+    monkeypatch.setitem(sys.modules, "session_store", session_store)
     monkeypatch.setattr(session_store, "SNAPSHOT_DIR", tmp_path)
     import measure
     measure.dynamic_compact_instructions(session_id="synthetic-compact")

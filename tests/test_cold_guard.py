@@ -367,11 +367,11 @@ def test_windows_slow_checkpoint_is_killed_and_other_hooks_continue(guard, monke
     runner, _, cold_guard, _, _, marker, calls = guard
     monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
-    monkeypatch.setattr(cold_guard, "_WIN_WORKER", "import time; time.sleep(3)")
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", "import time; time.sleep(30)")
 
     started = time.monotonic()
     assert runner.main() == 0
-    assert time.monotonic() - started < 2.8
+    assert time.monotonic() - started < 10  # killed, not waited out; a busy runner starts processes slowly
     assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
     assert json.loads(marker.read_text())["kind"] == "warn"
     assert len(calls) == 6

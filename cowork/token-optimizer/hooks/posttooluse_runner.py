@@ -371,10 +371,13 @@ def _handler_deadline(seconds: float):
         setitimer(timer_kind, seconds)
         yield
     finally:
+        try:
+            live[0] = False
+        except _HandlerBudgetExceeded:
+            live[0] = False
         elapsed = time.monotonic() - started
         outer_delivered = False
         try:
-            live[0] = False
             setitimer(timer_kind, 0)
             # Never back to the default: clearing a timer does not recall a signal
             # already sent, and the default ends the process. A spent handler ignores it.

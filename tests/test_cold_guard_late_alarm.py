@@ -65,3 +65,26 @@ def test_a_late_alarm_never_ends_the_shared_hook_runner(body):
     done = _run(f"sys.path.insert(0, {str(HOOKS)!r})\nimport posttooluse_runner as ptr\n"
                 "ptr._RUNNER_DEADLINE = object()\n" + body + LATE)
     assert (done.returncode, done.stdout) == (0, "alive\n"), done.stderr
+
+
+def test_an_alarm_between_the_body_and_cleanup_keeps_the_outer_budget():
+    """The alarm lands as the cleanup starts: cleanup still runs to its end and
+    the outer timer is armed again."""
+    done = _run(f"sys.path.insert(0, {str(HOOKS)!r})\nimport posttooluse_runner as ptr\n"
+                "ptr._RUNNER_DEADLINE = object()\n"
+                "class Flag(list):\n"
+                "    def __setitem__(self, i, v):\n"
+                "        first = not getattr(self, 'hit', False)\n"
+                "        self.hit = True\n"
+                "        if first:\n"
+                "            os.kill(os.getpid(), signal.SIGALRM)\n"
+                "            for _ in range(1000): pass\n"
+                "        list.__setitem__(self, i, v)\n"
+                "import inspect, textwrap\n"
+                "src = inspect.getsource(ptr._handler_deadline).replace('live = [True]', 'live = Flag([True])')\n"
+                "ptr.Flag = Flag\nexec(src, ptr.__dict__)\n"
+                "signal.signal(signal.SIGALRM, lambda *a: None)\n"
+                "signal.setitimer(signal.ITIMER_REAL, 60)\n"
+                "with ptr._handler_deadline(30):\n    pass\n"
+                "print(50 < signal.getitimer(signal.ITIMER_REAL)[0] <= 60)\n")
+    assert (done.returncode, done.stdout) == (0, "True\n"), done.stderr

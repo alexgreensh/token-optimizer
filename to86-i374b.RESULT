@@ -1,0 +1,77 @@
+sha=adf2b16ac5fe820ea35297dd8cbb731970484471
+rc=0
+to86-i374b: last fix round on PR #374. Branch cloud/to86-i374b. Code head: 4ecd4db (this RESULT commit is on top of it).
+Every check I ran passed. Windows was not run (see NOT PROVEN).
+
+FIXES (canonical skills/token-optimizer/scripts/; plugins/ and cowork/ mirrors regenerated)
+1 Windows / hostile folder (new hermes_probe_python.py)
+  - Both lookups (hermes launcher, env-shebang target) use shutil.which(path=safe_search_path()): no empty,
+    relative, drive-relative, current-folder or current-checkout entries.
+  - Windows which() still puts the current folder first even with path= (always on 3.9-3.11; on 3.12+ unless
+    NoDefaultCurrentDirectoryInExePath is set). So any candidate (launcher, python next to it, shebang target)
+    that sits in the current folder or anywhere in the git checkout that holds it is refused. Only
+    TOKEN_OPTIMIZER_HERMES_PYTHON may live there.
+  - sys.executable: kept as the last fallback and exempt from the folder rule on purpose. It is the interpreter
+    already running this doctor, so running it again runs nothing new. It still passes the trust gate.
+  - Also found and fixed: python -c puts the working folder first on sys.path, so a json.py in a hostile repo
+    would be imported by the probe. The probe now runs in an empty private temp folder.
+2 POSIX symlinks (py_trust.py)
+  - New py_link_chain_reason: the folder of the path that is run and the folder of every symlink hop must be
+    owned by us or root, not world-writable (sticky included) and not group-writable by a foreign group.
+    Each link must be owned by us or root. py_exec_trust_reason = py_trust_reason + that.
+  - The unresolved path is still run, so a venv keeps its packages (tested with a real venv: sys.prefix).
+  - Other py_trust callers:
+    - cursor_install, grok_install, copilot_install, antigravity_install and devin_install persist the realpath,
+      so there is no hole and they are unchanged.
+    - grok_doctor "persisted python" only reports and runs nothing; unchanged.
+    - cursor_doctor --probe and grok_doctor --probe ran the unresolved argv[0] after checking only its target.
+      That is the same hole, so both now also require py_link_chain_reason.
+3 Hook delivery (live) (hermes_doctor.py)
+  - OK needs pre_tool_call calls > 0 and a recorded home hash.
+  - With a probe key, the hash must match it (existing). Without a key, it must match the hash of the home
+    being checked (path, expanduser or resolve form); otherwise WARN.
+  - A failed or missing probe next to an OK live line downgrades live to WARN and gives the probe's reason.
+  - A valid profile (HERMES_HOME=.../profiles/work) stays OK with and without a probe key (tested).
+4 SECURITY.md:54 now says that on Windows only file existence is checked; the protection there is the search
+  path and the current-folder/checkout rule; and a Python in a folder other accounts can write to is not
+  detected on Windows.
+Size: hermes_doctor.py 998 -> 957 lines (probe-python, version and JSON helpers moved to hermes_probe_python.py,
+  175 lines). The new file and py_trust.py are added to hermes_doctor.SKILL_INSTALL_FILES (the doctor's list)
+  and devin_source.REPO_MODULES. The plugins/ and cowork/ mirrors carry the file.
+  Install and cloud-kit: install.sh copies all of skills/, cloud_kit copies the whole tree with copytree, and
+  hermes_install copies only plugin runtime modules, which do not import the doctor. So no list there names
+  doctor files, and none needed an entry. CHECKSUMS.sha256 is regenerated at release; not touched.
+
+TESTS (new tests/test_hermes_probe_python.py: 19 functions, 21 cases)
+- Windows is simulated by monkeypatching hermes_probe_python.shutil.which with a which() that searches the
+  current folder first (as on 3.9-3.11), and _is_windows for the drive-relative rule. os.name is not patched.
+- Fail-first: with the base hermes_doctor/cursor_doctor/grok_doctor swapped back in, 11 of 20 fail. The 9 that
+  pass are positive controls (venv, override, profile OK, and so on).
+- Mutations: 15, one or more per fix, 0 survivors. A first profile mutation survived because resolve() covered
+  it; a stronger one was killed.
+  Killed: folder rule, raw PATH, drive rule, link-chain off, exec gate = target only, cursor gate, grok gate,
+  run realpath, calls>0, no-hash, keyless compare, probe downgrade, home forms, probe cwd.
+
+CHECKS RUN (as non-root user "tester", umask 022, niced, on a copy of 4ecd4db)
+- tests/test_hermes*.py (14 files): 266 passed under TO_TEST_RUNTIME claude, codex and antigravity on 3.13.18.
+  Under claude: 266 passed on 3.9.25, 3.11.18, 3.12.3 and 3.14.6 (each from a venv, so the symlink hop check
+  ran on a real venv interpreter). Base total was 246; +20 new.
+- Related suites, all passed:
+  - cursor_doctor 17, grok_adapter 36, cursor_safe_python 15, copilot_safe_python 14, antigravity_safe_python 3,
+    py_trust_shared_gate 18
+  - devin_closedset 226, devin_integration_payload 4, devin_hooks 140, devin_review_regressions 126
+  - measure_split_packaging 37, bridges_no_window 128 (+2 skipped), safe_int_ro_connect_parity 10,
+    env_fingerprint_matrix 185, poc_commands 13, codex_marketplace_plugin 3, session_store_fts_mirror 5
+- scripts/check-mirror-sync.sh rc=0; scripts/check_file_size.py --base adf2b16 rc=0; scripts/check_docs_claims.py
+  rc=0; scripts/check_regression_guards.py rc=0 ("All 206 known regressions are caught").
+- Nothing red, so there was no comparison with base to make.
+
+NOT PROVEN
+- No Windows run. Windows which() behavior is simulated, and the Windows py_trust still checks only that the
+  file exists.
+- No real Hermes.
+- A dotfiles git repo at ~ with the doctor run from inside it would refuse ~/.local/bin/hermes. The doctor gives
+  a WARN that names TOKEN_OPTIMIZER_HERMES_PYTHON.
+- Ancestors above the immediate folders are not checked (same scope as py_trust_reason).
+- Foreign-owned symlink rule: not tested (needs a second uid to own the link).
+Not done: no PR opened (gh pr is unavailable here; not required), no Actions run, no subagents.

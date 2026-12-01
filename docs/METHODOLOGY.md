@@ -27,7 +27,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R11 | **Estimates follow the window's model mix.** Estimated parts are priced at the usage-weighted input rate of the window, not the model of the latest session. | `test_since_install_all_in.py` |
 | R12 | **A vendor price cut is not routing.** Routing compares on one reference card per model family; the generation price gap is shown separately. | `test_routing_class_pricing.py`, `test_opportunity_routing_split.py` |
 | R13 | **Upgrades re-measure all history once, then say so.** Until it finishes, affected figures carry "so far" and a sessions-left count. | `test_upgrade_drain_and_remeasure.py` |
-| R14 | **History is never deleted.** Ledger rows stay; views decide what counts. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py` |
+| R14 | **History is never deleted.** Ledger rows stay; views decide what counts. `collect --rebuild` re-derives sessions, keeps recorded savings, and for transcript runtimes does nothing when no transcript is found. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py`, `test_rebuild_keeps_savings.py` |
 | R15 | **This document lists every part.** Every headline part and estimate key in the code is named below. | `test_savings_invariants.py` |
 | R16 | **The counted total never falls without a named correction.** | `test_counted_closes.py` |
 

@@ -1,6 +1,6 @@
 sha=e48ead247f5468b59d554bbd9a4b6855d5a34c4b
 rc=0
-to86-jcode-3: JCode path containment. Work commit 79f96715178a210cde4f816de9a14f2157b8e1a6 on cloud/to86-jcode-3 (base release/5.13.86 @ e48ead24); this RESULT/READY sit in the separate last commit after it.
+to86-jcode-3: JCode path containment. Head work commit 2ffa20dc8137bf9d3f9c8259d51970b412f71cda (follow-up fixes) on top of 79f96715178a210cde4f816de9a14f2157b8e1a6 (containment) on cloud/to86-jcode-3, base release/5.13.86 @ e48ead24. This RESULT/READY rewrite sits in the separate last commit after it. History: 945bdef (first RESULT/READY) stays in the branch; nothing was force-pushed.
 Model id printed first: claude-opus-5-5 (get_session: session_context.model and last_served_model).
 Branch note: the session harness named claude/jcode-path-containment-q5bzah; the task names cloud/to86-jcode-3 explicitly, so only that branch is pushed.
 
@@ -16,18 +16,27 @@ WHAT CHANGED (skills/token-optimizer/scripts; plugins/ and cowork/ mirrors regen
 - jcode_state.py:416 append_jsonl(home=) (the state writer used by the hook bridge) and :453 read_jsonl(home=) / :506 ledger_rows (the ledger reader) check containment; writer returns False (bridge never raises), reader raises ContainmentError.
 - jcode_install.py:278 _lock: checks token-optimizer/ and .install.lock before creating anything, again after the lease is held. :300 _check_tree checks data dir, plugin/, backups/ and each payload file in _plan, which install and uninstall both run before the lock and again under it. :309 _read_config checks config.toml. :339/:340/:363 all writes through state.write_file. :369 uninstall now plans (checks) before the lock and removes plugin/ via state.remove_tree (it used to rmtree through a linked parent, or unlink a linked plugin/ after rewriting config).
 - jcode_hook_bridge.py:63 passes home to append_jsonl. jcode_doctor.py:88 reports a "data folder" fail instead of reading through a link; jcode_session.py:242 exits 1 with the message.
-- tests/test_jcode_containment.py (new, 25 tests).
+- tests/test_jcode_containment.py (new, 32 tests).
+
+FOLLOW-UP (commit 2ffa20dc8137bf9d3f9c8259d51970b412f71cda, requested by a peer session)
+- jcode_session.py:178 iter_snapshots: <home>/sessions and every snapshot go through check_contained; a linked folder yields [] and a linked file is skipped; read-only, no output. :101 read_session(home=) reads the journal via read_jsonl(home=) and skips a linked journal; :67 _is_link (lstat + is_link_stat) replaces is_symlink in _load_json, so a junction or WSL link is also refused when no home is given. collect and jcode_doctor.py pass home. (There is no discover_sessions; iter_snapshots/collect/read_session are those code paths.)
+- jcode_state.py:220 is_inside: normcase on both sides before commonpath (and ValueError across drives -> outside); check_contained uses it.
+- jcode_state.py:488 read_jsonl: fd closed when os.fstat raises (returns []), or when the file is not regular / too big.
+- jcode_install.py:310 _read_config: the is_symlink pre-check is gone; check_contained refuses a linked config.toml ("config.toml is a symlink or junction"), proven by test_symlinked_config_is_refused_by_the_containment_check plus the existing test_install_refuses_symlinked_config.
+- Fail-first for these 7 new tests against the 79f96715 scripts: 5 failed, 2 passed. Red: junction sessions folder (base listed s1.json), WSL-link session file (base listed bad.json), mixed-case realpath (base raised ContainmentError for a path inside the home), fstat raising (base let OSError escape, fd left open), symlinked config (old message, not the containment check). Green on base by design: a plain POSIX symlinked sessions folder and a symlinked snapshot/journal, which is_symlink already caught; they now pin the behaviour. Junction/WSL cases are simulated by patching os.lstat to return a reparse-tag stat; the Windows case test patches os.path.realpath/normcase/commonpath (ntpath), scoped to the call.
 
 FAIL-FIRST EVIDENCE (new tests against base e48ead24 scripts): 23 failed, 2 passed. Behavioural reds: install with a link at token-optimizer/, plugin/, backups/ -> base rc 0 (expected 1); uninstall with link at token-optimizer/ or plugin/ -> rc 0; link swapped between plan and lock (install and uninstall) -> rc 0; dangling and looping link -> uncaught FileExistsError traceback instead of exit 1; uninstall after refused install -> rc 0; dangling/looping jcode home -> traceback. The rest were red because the API (append_jsonl home=, ContainmentError, remove_tree, is_link_stat) did not exist. The 2 base-green tests: .install.lock link (lease_lock already refuses via link/O_EXCL) and a symlinked home (already worked; now pinned).
 Manual demo on base: install, then token-optimizer/ swapped for a link to outside/ holding plugin/canary.txt; base uninstall rc=0 DELETED outside/plugin (canary gone) and wrote .install.lock + backups/ into outside/. Fixed code: rc=1, "refusing: .../token-optimizer is a symlink or junction ... nothing was changed", canary present, config.toml byte-identical.
 
 CHECKS RUN (all rc 0)
 - As non-root user "tester", env -i, HOME and TMPDIR pinned to a fresh mktemp dir, nice, -p no:cacheprovider, one file at a time, TO_TEST_RUNTIME in {claude, codex, antigravity}:
-  tests/test_jcode_adapter.py 45 passed; tests/test_jcode_containment.py 25 passed; tests/test_bridges_no_window.py (touches the jcode scripts) 128 passed, 2 skipped (both Windows-only, pre-existing). 9 runs, 9 green. Python 3.13.
+  tests/test_jcode_adapter.py 45 passed; tests/test_jcode_containment.py 32 passed; tests/test_bridges_no_window.py (touches the jcode scripts) 128 passed, 2 skipped (both Windows-only, pre-existing). 9 runs, 9 green. Python 3.13.
 - bash scripts/check-mirror-sync.sh -> OK (plugins/ and cowork/). scripts/sync-codex-marketplace-plugin.sh run first.
-- python3 scripts/check_file_size.py --base e48ead24 -> OK (16 files, limit 1000).
+- python3 scripts/check_file_size.py --base e48ead24 -> OK (18 files, limit 1000).
+(All of the above re-run after the follow-up commit.)
 
 WHAT IS NOT PROVEN / STAYS OPEN
+- Session store reads (snapshot open, glob) are path-based after the check, not dir_fd; a link swapped in between check and read could be read once (read-only, no write or delete).
 - Windows: not run. Junction detection is unit-tested only with synthetic stat objects (st_reparse_tag, st_file_attributes). On Windows there is no dir_fd, so the gap between check and write/delete stays open for the parent chain; rmtree on Windows (3.8+) unlinks a junction without entering it, but a parent swapped after the check is followed. Same gap on POSIX with Python 3.9/3.10 (rmtree has no dir_fd); test_without_dir_fd_the_late_swap_gap_is_real proves the gap is real when dir_fd is off.
 - Python 3.9 sees st_reparse_tag (3.8+); os.path.islink misses junctions before 3.12 and isjunction is 3.12+, so neither is used. 3.9/3.10/3.11/3.12 were not run (only 3.13 has pytest here); the fallback paths were exercised by monkeypatching HAS_DIR_FD/RMTREE_DIR_FD off on 3.13.
 - Ancestors ABOVE the jcode home, and the home link itself after it is resolved once, are out of scope by design.

@@ -157,6 +157,8 @@ Removed context that the next calls would otherwise have re-read from cache.
 - Attribution is by removal date: a removal on day D counts in D's window even if the
   re-reads it avoided happened later.
 - The first call's removal is already in logged actions and is not added again.
+- The dashboard labels this row modeled, with its own subtotal beside measured logged
+  actions. The full amount stays in every total.
 - The counted card (`counted_cumulative`) only follows removal classes whose
   magnitude was metered (`_COUNTED_SE_EVENT_TYPES`). Counterfactual classes are
   deliberately excluded so an inferred size never compounds into repeat-read

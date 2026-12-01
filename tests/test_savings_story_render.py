@@ -199,7 +199,7 @@ def test_hero_total_is_measured_plus_estimated_plus_routing_and_the_fold_adds_up
     assert 'Whole-dollar' not in h and 'class="st-legend"' not in h
     fold = h.split('<details')[1]
     assert 'How this is calculated' in h
-    assert '<strong>Last 30 days, $145.00</strong>: measured $83.00, estimated $12.00, routing $50.00.' in fold
+    assert '<strong>Last 30 days, $145.00</strong>: measured $52.60, modeled $30.40, estimated $12.00, routing $50.00.' in fold
     assert 'Context removed: $48.60' in fold and 'Re-reads avoided: $30.40' in fold and 'Model routing: $50.00' in fold
     parts = [float(v.replace(',', '')) for v in re.findall(r'(?:Context removed|Re-reads avoided|Setup cleanup[^:<]*|Other estimates|Model routing): \$([\d,]+\.\d{2})', fold)]
     assert sum(parts) == pytest.approx(145.0)

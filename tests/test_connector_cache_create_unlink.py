@@ -115,8 +115,9 @@ def test_a_stale_temp_is_swept_where_scandir_gives_no_file_id(tmp_path, monkeypa
             st[1] = st[2] = 0
             return os.stat_result(st)
 
-    monkeypatch.setattr(connector_cache.os, "scandir", lambda folder: [Entry(e) for e in real(folder)])
-    _open(folder).close()
+    with monkeypatch.context() as patch:
+        patch.setattr(connector_cache.os, "scandir", lambda folder: [Entry(e) for e in real(folder)])
+        _open(folder).close()
     assert _temps(folder) == []
 
 

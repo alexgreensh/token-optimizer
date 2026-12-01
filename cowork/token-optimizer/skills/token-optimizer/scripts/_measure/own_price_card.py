@@ -457,7 +457,27 @@ def owner_ok(facade, state):
     stamp = state.get("runtime")
     if stamp is not None:
         return stamp == getattr(facade, "detect_runtime", lambda: "claude")()
-    return ledger_is_native(facade)
+    return ledger_is_native(facade) or _own_rows_explain(facade, state)
+
+
+def _own_rows_explain(facade, state):
+    """True when this runtime's own sessions in the baseline's window are at least
+    the number it counted, so rows leaked later or outside it cannot be its source."""
+    try:
+        window = state["window"]
+        counted = int(window["sessions_total"])
+        conn = facade._init_trends_db()
+        try:
+            facade.ensure_activity_view(conn)
+            mine = conn.execute(
+                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
+                "AND COALESCE(is_sidechain,0)=0 AND date BETWEEN ? AND ? " + own_rows_sql(facade),
+                (window["start"], window["end"])).fetchone()[0]
+        finally:
+            conn.close()
+        return 0 < counted <= mine
+    except (facade.sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def park_foreign(facade, path):

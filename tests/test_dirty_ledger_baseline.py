@@ -59,7 +59,10 @@ def _as(monkeypatch, runtime):
 def _freeze_as_before(monkeypatch, frozen):
     """What the shipped version froze: every row counted, as Claude Code still does."""
     _as(monkeypatch, "claude")
-    assert install_baseline.get()["window"]["sessions_total"] >= 30
+    state = install_baseline.get()
+    assert state["window"]["sessions_total"] >= 30
+    state.pop("runtime")  # shipped versions froze without a stamp
+    frozen.write_text(json.dumps(state, indent=2))
     return frozen.read_text()
 
 

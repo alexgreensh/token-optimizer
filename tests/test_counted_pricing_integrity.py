@@ -533,13 +533,14 @@ def test_missing_cohort_note_reaches_cli_and_dashboard_payload(m, tmp_path, monk
     monkeypatch.setattr(m, "_savings_since_install", lambda: {"days": 90})
     monkeypatch.setattr(m, "_install_date", lambda: None)
     m.savings_report()
-    assert "removal events lack usable transcript evidence" in capsys.readouterr().out
+    # one event was added above, so the note is singular: "1 removal event lacks", not "1 removal events lack"
+    assert "1 removal event lacks usable transcript evidence" in capsys.readouterr().out
     m.savings_report(as_json=True)
     cli = json.loads(capsys.readouterr().out)
     dashboard = m._dashboard_savings_data()
     assert cli["action_savings"] == dashboard["action_savings"]
     assert not cli["action_savings"]["reread_pricing_complete"]
-    assert "removal events lack usable transcript evidence" in render(dashboard)
+    assert "1 removal event lacks usable transcript evidence" in render(dashboard)
 
 
 # --- initial removals: billed-class evidence and the input-rate floor -----------------

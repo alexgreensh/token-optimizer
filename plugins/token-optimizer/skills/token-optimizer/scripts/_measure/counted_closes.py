@@ -302,24 +302,32 @@ def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None))
     return {k: v for k, v in total(conn).items() if k != "last_correction"} | {"corrections_written": written}
 
 
-def _correction(date_applied, before, after, reason):
+def _correction(date_applied, before, after, reason, day=None):
+    """``day`` is the one day corrected; None when there are several or none, and then none is claimed."""
     if not date_applied:
         return None
+    try:
+        when = date.fromisoformat(day or "")
+        named = f" for {when:%b} {when.day}, {when.year}"
+    except ValueError:
+        named = ""
+    reason = (reason or "").replace(" for this day", named)
     return {"date": date_applied[:10], "delta_usd": round(after - before, 6), "reason": reason}
 
 
 def total(conn):
     """Read the counted balance and latest correction batch in one SQLite snapshot."""
     try:
-        usd, tokens, since, held, stamp, before, after, reason = conn.execute("""
+        usd, tokens, since, held, stamp, before, after, reason, day = conn.execute("""
             WITH totals AS (
                 SELECT SUM(usd) AS usd, SUM(tokens) AS tokens, MIN(CASE WHEN usd != 0 OR tokens != 0 THEN NULLIF(day, '') END) AS since
                 FROM counted_day_close
             )
             SELECT usd, tokens, since, (SELECT value FROM token_optimizer_meta WHERE key = ?),
-                   applied_at, from_usd, to_usd, reason_text
+                   applied_at, from_usd, to_usd, reason_text, day
             FROM totals LEFT JOIN (
-                SELECT last.applied_at, SUM(c.from_usd) AS from_usd, SUM(c.to_usd) AS to_usd, last.reason_text
+                SELECT last.applied_at, SUM(c.from_usd) AS from_usd, SUM(c.to_usd) AS to_usd, last.reason_text,
+                       CASE WHEN COUNT(DISTINCT c.day) = 1 THEN MIN(c.day) END AS day
                 FROM (SELECT applied_at, reason_code, reason_text
                       FROM counted_corrections ORDER BY applied_at DESC, id DESC LIMIT 1) AS last
                 JOIN counted_corrections c ON c.applied_at = last.applied_at AND c.reason_code = last.reason_code
@@ -330,7 +338,7 @@ def total(conn):
         except ValueError:
             held_days = 0
         return {"usd": round(usd or 0.0, 6), "tokens": tokens or 0, "since": since,
-                "held_days": held_days, "last_correction": _correction(stamp, before, after, reason)}
+                "held_days": held_days, "last_correction": _correction(stamp, before, after, reason, day)}
     except (sqlite3.Error, AttributeError):
         return dict(_EMPTY)
 
@@ -356,7 +364,7 @@ def total_overall(conn):
 def corrections(conn, now, *, overall=False):
     table = "overall_corrections" if overall else "counted_corrections"
     try:
-        rows = conn.execute(f"""SELECT applied_at, from_usd, to_usd, reason_text FROM {table}
+        rows = conn.execute(f"""SELECT applied_at, from_usd, to_usd, reason_text, day FROM {table}
             WHERE substr(applied_at, 1, 10) BETWEEN date(?, '-90 days') AND ?
             ORDER BY applied_at DESC, id DESC""", (now.isoformat(), now.isoformat()))
         return [_correction(*row) for row in rows]

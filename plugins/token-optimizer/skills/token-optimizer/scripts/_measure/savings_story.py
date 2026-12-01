@@ -5,6 +5,12 @@ _SKIP_COMPARISON = ContextVar('skip_since_install_comparison', default=False)
 _INSTALL_ANCHOR = ContextVar('since_install_anchor', default=None)
 
 
+def n(value, one, many=None):
+    """A count with its noun: "1 event", "1,200 events"."""
+    value = int(value or 0)
+    return f"{value:,} {one if value == 1 else many or one + 's'}"
+
+
 def since_install_summary(builder, days, since=None):
     """Skip an expensive comparison that the since-install card never reads."""
     token = _SKIP_COMPARISON.set(True)

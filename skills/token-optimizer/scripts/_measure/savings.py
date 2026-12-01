@@ -190,8 +190,8 @@ def _counted_coverage_totals(out):
     out["reread_pricing_note"] = _measure_facade._counted_pricing_note(out, reread_only=True)
     floor_events = int(out.get("oneshot_floor_events", 0))
     out["oneshot_floor_note"] = (
-        f"{floor_events:,} initial removals ({int(out.get('oneshot_floor_tokens', 0)):,} tokens) are "
-        "priced at the input rate, a minimum: their billed token class is not on record."
+        f"{savings_story.n(floor_events, 'initial removal')} ({savings_story.n(out.get('oneshot_floor_tokens'), 'token')}) {'is' if floor_events == 1 else 'are'} "
+        f"priced at the input rate, a minimum: {'its' if floor_events == 1 else 'their'} billed token class is not on record."
         if floor_events else "")
     return out
 
@@ -210,14 +210,14 @@ def _counted_pricing_note(out, reread_only=None):
                          f"({credit:,} credits, {debit:,} debits)")
     legacy = int(out.get("legacy_unverified_events", 0))
     if legacy:
-        parts.append(f"{legacy:,} historical events have unverifiable prices")
+        parts.append(f"{savings_story.n(legacy, 'historical event has', 'historical events have')} unverifiable prices")
     unmeasured = int(out.get("unmeasured_events", 0))
     if unmeasured:
         credit = int(out.get("unmeasured_removed_credit_tokens", 0))
         debit = int(out.get("unmeasured_removed_debit_tokens", 0))
-        parts.append(f"{unmeasured:,} removal events lack usable transcript evidence "
+        parts.append(f"{savings_story.n(unmeasured, 'removal event lacks', 'removal events lack')} usable transcript evidence "
                      f"({credit:,} known removed tokens, {debit:,} re-expanded tokens); "
-                     "their repeat-read counts are unavailable")
+                     f"{'its repeat-read count is' if unmeasured == 1 else 'their repeat-read counts are'} unavailable")
     text = "Priced subtotal only: " + "; ".join(parts) + ". The complete net dollar value is unavailable." if parts else ""
     mix_tokens = int(out.get("reread_session_mix_priced_tokens", 0))
     if mix_tokens:
@@ -6493,12 +6493,12 @@ def savings_report(days=None, as_json=None):
 
     since_display = (overall or summary["counted_headline"])["display"]
     print(since_display["long"] if since_display else "Since-install savings are still being counted.")
-    print(f"\n  Last {days} days ({start} to {end})")
+    print(f"\n  Last {savings_story.n(days, 'day')} ({start} to {end})")
     print(f"  {'=' * 58}")
     print(_compat.facade()._headline.cli_headline(summary["token_headline"], days, summary.get("session_effect")))
     keepwarm = summary.get("keepwarm_estimated")
     if keepwarm and keepwarm.get("events"):
-        print(f"  Keep-warm net, last {days} days: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
+        print(f"  Keep-warm net, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
 
     # Headline transformation. With the session-weight pool live it is the
     # work-normalized (per-API-call, constant-price) figure; otherwise the legacy
@@ -6507,7 +6507,7 @@ def savings_report(days=None, as_json=None):
     if float(ba.get("monthly_savings_usd", 0.0) or 0.0) > 0:
         wp = ba.get("session_weight_pool") or None
         print()
-        print(f"  YOUR TRANSFORMATION: ~${ba['monthly_savings_usd']:,.0f} over {days} days, range not measured")
+        print(f"  YOUR TRANSFORMATION: ~${ba['monthly_savings_usd']:,.0f} over {savings_story.n(days, 'day')}, range not measured")
         # Spend cap disclosure: when the counterfactual exceeds actual spend,
         # the headline is capped and the user must see why, not wonder why the
         # number stopped moving.
@@ -6719,7 +6719,7 @@ def savings_report(days=None, as_json=None):
         print("  Initial removals above are priced at the input rate, a minimum.")
         if _cents.get("class_premium"):
             print(f"  The next call billed new context at a cache-write rate for "
-                  f"{int(oneshot.get('class_events', 0)):,} removals; that premium is its own line below.")
+                  f"{savings_story.n(oneshot.get('class_events'), 'removal')}; that premium is its own line below.")
     trip = _measure_facade._headline_tripwire(total_cost + rr_usd, total_events, days)
     if trip:
         print()
@@ -6732,8 +6732,8 @@ def savings_report(days=None, as_json=None):
     else:
         print(f"  Total so far ({tracked} day{'' if tracked == 1 else 's'} tracked): ${_money(_cents['logged'])} (measured)")
     if _cents.get("class_premium"):
-        print(f"  + write-class premium: ~${_money(_cents['class_premium'])}{per} ({_act.get('class_premium_events', 0):,} "
-              "removals whose next call wrote to the cache, priced at that write rate) [measured]")
+        print(f"  + write-class premium: ~${_money(_cents['class_premium'])}{per} ({savings_story.n(_act.get('class_premium_events'), 'removal')} "
+              "whose next call wrote to the cache, priced at that write rate) [measured]")
 
     # Model routing is an assumption, shown on its own line and kept out of ALL IN.
     routing = summary.get("model_routing") or {}
@@ -6799,7 +6799,7 @@ def savings_report(days=None, as_json=None):
     if unc_cost > 0:
         unc_monthly = _money(_est_cents["uncaptured_runtime"])
         print(f"  + est. uncaptured runtime: ~${unc_monthly}{per} "
-              f"(sub-agent compression, {uncaptured.get('subagent_dispatches', 0):,} dispatches) [estimated]")
+              f"(sub-agent compression, {savings_story.n(uncaptured.get('subagent_dispatches'), 'dispatch', 'dispatches')}) [estimated]")
 
     # Estimated tier — behavioral coaching (loops prevented, etc.) that never bills.
     behavioral = summary.get("behavioral_estimate") or {}
@@ -6807,7 +6807,7 @@ def savings_report(days=None, as_json=None):
     if beh_cost > 0:
         beh_monthly = _money(_est_cents["behavioral_estimate"])
         print(f"  + est. behavioral (loops prevented): ~${beh_monthly}{per} "
-              f"({behavioral.get('loop_events', 0)} loops caught, repeated ~{behavioral.get('prevented_iterations', 0)}x "
+              f"({savings_story.n(behavioral.get('loop_events'), 'loop')} caught, repeated ~{behavioral.get('prevented_iterations', 0)}x "
               f"before catch; avoided continuation estimated at one more span) [estimated]")
 
     # cache_drop + output_waste are OPPORTUNITY (avoidable waste TO does not yet
@@ -6820,14 +6820,14 @@ def savings_report(days=None, as_json=None):
     if cre_cost > 0:
         cre_monthly = _money(_est_cents["checkpoint_restore_estimated"])
         print(f"  + est. checkpoint restores: ~${cre_monthly}{per} "
-              f"({cr_est.get('events', 0)} restores, inferred working-set re-reads) [estimated]")
+              f"({savings_story.n(cr_est.get('events'), 'restore')}, inferred working-set re-reads) [estimated]")
 
     # Estimated tier — FLAGSHIP: contamination-exit avoided rework (cohort).
     ce = summary.get("contamination_exit") or {}
     if float(ce.get("cost_saved_usd", 0.0) or 0.0) > 0:
         ce_monthly = _money(_est_cents["contamination_exit"])
         print(f"  + est. avoided rework (heeded nudges): ~${ce_monthly}{per} "
-              f"({ce.get('heeded_sessions', 0)} heeded vs {ce.get('ignored_sessions', 0)} ignored, "
+              f"({ce.get('heeded_sessions', 0):,} heeded vs {ce.get('ignored_sessions', 0):,} ignored, "
               f"~{ce.get('delta_tokens_per_session', 0):,} tok/session less rework, "
               f"confidence: {ce.get('confidence', '?')}) [estimated]")
 
@@ -6836,7 +6836,7 @@ def savings_report(days=None, as_json=None):
     if float(hr.get("cost_saved_usd", 0.0) or 0.0) > 0:
         hr_monthly = _money(_est_cents["handover_rerun"])
         print(f"  + est. avoided rework (continuity handover): ~${hr_monthly}{per} "
-              f"({hr.get('restored_sessions', 0)} restored vs {hr.get('baseline_sessions', 0)} baseline, "
+              f"({hr.get('restored_sessions', 0):,} restored vs {hr.get('baseline_sessions', 0):,} baseline, "
               f"confidence: {hr.get('confidence', '?')}) [estimated]")
 
     avoided_source = summary["action_savings"]["avoided_search_source"]
@@ -6844,10 +6844,10 @@ def savings_report(days=None, as_json=None):
     avoided_cost = summary["action_savings"]["estimates_usd"][avoided_source]
     if avoided_cost > 0:
         if avoided_source == "hint_followed":
-            detail = f"{avoided.get('events', 0)} hints used"
+            detail = savings_story.n(avoided.get('events'), 'hint used', 'hints used')
             label = "hints"
         else:
-            detail = f"{avoided.get('served_sessions', 0)} served sessions"
+            detail = savings_story.n(avoided.get('served_sessions'), 'served session')
             label = "retrieval"
         print(f"  + est. avoided search ({label}): ~${_money(_est_cents[avoided_source])}{per} "
               f"({detail}) [estimated]")
@@ -6868,8 +6868,8 @@ def savings_report(days=None, as_json=None):
               f"(counted as ongoing structural savings above, shown here once)")
     pd = summary.get("progressive_disclosure") or {}
     if int(pd.get("archived", 0) or 0) > 0:
-        print(f"  i  progressive disclosure: {pd.get('archived', 0)} tool results archived, "
-              f"{pd.get('reexpanded', 0)} re-expanded, "
+        print(f"  i  progressive disclosure: {savings_story.n(pd.get('archived'), 'tool result')} archived, "
+              f"{pd.get('reexpanded', 0):,} re-expanded, "
               f"{pd.get('net_collapsed_tokens', 0):,} tokens stayed collapsed")
 
     # Opportunity tier — what you could save by acting (never realized, never summed).
@@ -6895,14 +6895,14 @@ def savings_report(days=None, as_json=None):
         item_cents, items_total_cents = _measure_facade._allocate_cents([_mo(c) for c in concrete_items])
         item_text = iter(_measure_facade._format_cents(c) for c in item_cents)
         if pot_cost > 0:
-            print(f"    ~${next(item_text)}{per} structural: prune {potential.get('unused_skills', 0)} unused skills "
+            print(f"    ~${next(item_text)}{per} structural: prune {savings_story.n(potential.get('unused_skills'), 'unused skill')} "
                   f"(~{potential.get('recoverable_tokens', 0):,} tokens), compounds every session.")
         if ow_cost > 0:
-            print(f"    ~${next(item_text)}{per} output: {output_waste.get('avoidable_writes', 0)} of "
-                  f"{output_waste.get('writes', 0)} full-file Writes could be targeted Edits.")
+            print(f"    ~${next(item_text)}{per} output: {output_waste.get('avoidable_writes', 0):,} of "
+                  f"{savings_story.n(output_waste.get('writes'), 'full-file Write')} could be {'a targeted Edit' if output_waste.get('avoidable_writes') == 1 else 'targeted Edits'}.")
         if recl_cost > 0:
-            print(f"    ~${next(item_text)}{per} reclaimable: {reclaimable.get('tokens', 0):,} tokens of stale "
-                  f"re-reads across {reclaimable.get('sessions', 0)} sessions — avoid re-reading or use .contextignore.")
+            print(f"    ~${next(item_text)}{per} reclaimable: {savings_story.n(reclaimable.get('tokens'), 'token')} of stale "
+                  f"re-reads across {savings_story.n(reclaimable.get('sessions'), 'session')} — avoid re-reading or use .contextignore.")
         if len(concrete_items) > 1:
             print(f"    = ~${_measure_facade._format_cents(items_total_cents)}{per} from the items above (API-rate equivalent)")
         if cd_tokens > 0:  # an opportunity at API rates: own line, never folded into the total above
@@ -6910,7 +6910,7 @@ def savings_report(days=None, as_json=None):
             cache_name, resume = ("the 5-minute cache", "5 minutes") if 0 < ttl < 3600 else ("the 1-hour cache" if ttl >= 3600 else "the cache window", "the hour")
             cd_dollars = f", about ${_mo(cd_cost):.2f}{per} at API rates" if cd_cost > 0 else ""
             print()
-            print(f"    Cache drops (an opportunity, not a measurement): {cache_drop.get('drop_sessions', 0)} sessions idled "
+            print(f"    Cache drops (an opportunity, not a measurement): {savings_story.n(cache_drop.get('drop_sessions'), 'session')} idled "
                   f"past {cache_name} and re-wrote ~{int(_mo(cd_tokens)):,} tokens{per} of prefix{cd_dollars}. "
                   f"Resume within {resume}, or batch related work before stepping away.")
         if routing_potential > 0:

@@ -448,7 +448,8 @@ them:
    and since install divided by months is close to the monthly figure.
 3. **Category diff.** Compare each category with the previous release on the same data.
    Explain every change over 5%.
-4. **Leak check.** No test-suite or benchmark sessions in the counted totals (R7).
+4. **Leak check.** No test-suite sessions or synthetic benchmark fixtures in the counted totals;
+   benchmark sessions with transcript-proven API usage count (R7).
 5. **Pending check.** No figure is quoted while re-measuring is still in progress (R13).
 6. **Copy check.** When measuring on a copy of real data, the copy must keep the
    install snapshot, a fresh setup-size cache, and transcript paths that point at the

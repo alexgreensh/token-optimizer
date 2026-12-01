@@ -2,7 +2,8 @@
 
 The archive hook would have replaced the repeated result with a preview, so the
 preview is the saving. When the transcript shows that the host ignored the
-replacement, the whole result would have come back, and it all counts.
+replacement, the whole result would have come back, and it all counts. The
+denial itself goes back into the conversation, so its size comes off.
 """
 import json
 import sqlite3
@@ -35,10 +36,13 @@ def _rebuilt_chars(entry_path, tool_use_id):
     return len(structured_preview(response)) + len(footer)
 
 
-def credit(trends_db, session_id, tool_use_id, entry_path, full_tokens, chars_per_token):
-    """Tokens to log for one blocked re-fetch, never above the archived size."""
+def credit(trends_db, session_id, tool_use_id, entry_path, full_tokens, chars_per_token, denial_chars=0):
+    """Tokens to log for one blocked re-fetch: what it displaced, never above the
+    archived size, less the denial the model receives instead, never below zero."""
     row = _recorded(trends_db, session_id, tool_use_id)
     if row and row[1] == "full":
-        return full_tokens
-    chars = row[0] if row and row[0] else _rebuilt_chars(entry_path, tool_use_id)
-    return min(full_tokens, int(chars / chars_per_token))
+        kept = full_tokens
+    else:
+        chars = row[0] if row and row[0] else _rebuilt_chars(entry_path, tool_use_id)
+        kept = min(full_tokens, int(chars / chars_per_token))
+    return max(0, kept - int(denial_chars / chars_per_token))

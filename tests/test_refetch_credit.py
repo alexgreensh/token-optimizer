@@ -27,28 +27,39 @@ def _setup(tmp_path, verdict="pointer", pointer_chars=1650, row=True):
     return db
 
 
+DENIAL = []
+
+
 def _blocked(tmp_path, db):
     out = _hook("refetch_guard.py", {"hook_event_name": "PreToolUse", "session_id": SID,
                                      "tool_name": TOOL, "tool_input": ARGS}, tmp_path)
-    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    decision = json.loads(out)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    DENIAL[:] = [int(len(decision["permissionDecisionReason"]) / 3.3)]   # what the model reads instead
     with sqlite3.connect(db) as conn:
-        return conn.execute("SELECT tokens_saved FROM savings_events "
-                            "WHERE event_type='tool_archive_refetch_block'").fetchall()
+        try:
+            return conn.execute("SELECT tokens_saved FROM savings_events "
+                                "WHERE event_type='tool_archive_refetch_block'").fetchall()
+        except sqlite3.OperationalError:
+            return []
 
 
 def test_credit_is_the_preview_when_the_replacement_landed(tmp_path):
     db = _setup(tmp_path)
-    assert _blocked(tmp_path, db) == [(500,)]          # 1650 chars / 3.3
+    rows = _blocked(tmp_path, db)
+    assert 0 < DENIAL[0] < 500 and rows == [(500 - DENIAL[0],)]   # 1650 chars / 3.3, less the denial
 
 
 def test_unjudged_replacement_is_credited_as_the_preview(tmp_path):
     db = _setup(tmp_path, verdict=None)
-    assert _blocked(tmp_path, db) == [(500,)]
+    rows = _blocked(tmp_path, db)
+    assert rows == [(500 - DENIAL[0],)]
 
 
 def test_full_credit_when_the_host_ignored_the_replacement(tmp_path):
     db = _setup(tmp_path, verdict="full")
-    assert _blocked(tmp_path, db) == [(5000,)]         # the manifest's tokens_est
+    rows = _blocked(tmp_path, db)
+    assert rows == [(5000 - DENIAL[0],)]               # the manifest's tokens_est, less the denial
 
 
 def test_without_a_record_the_preview_is_rebuilt(tmp_path):
@@ -58,13 +69,29 @@ def test_without_a_record_the_preview_is_rebuilt(tmp_path):
     from refetch_fingerprint import expand_command
     body = len(tripwire.structured_preview("x" * 16500)) + len(expand_command(KEY))
     (tokens,), = _blocked(tmp_path, db)
-    # preview body plus a footer of under 300 characters (91 tokens)
-    assert int(body / 3.3) <= tokens <= int(body / 3.3) + 91
+    # preview body plus a footer of under 300 characters (91 tokens), less the denial
+    assert int(body / 3.3) - DENIAL[0] <= tokens <= int(body / 3.3) + 91 - DENIAL[0]
 
 
 def test_credit_never_exceeds_the_archived_size(tmp_path):
     db = _setup(tmp_path, pointer_chars=33000)         # 10000 tokens > 5000
-    assert _blocked(tmp_path, db) == [(5000,)]
+    rows = _blocked(tmp_path, db)
+    assert rows == [(5000 - DENIAL[0],)]
+
+
+def test_a_preview_no_larger_than_the_denial_books_nothing(tmp_path):
+    # The denial (reason and recovery command) is as large as the short preview it displaced.
+    db = _setup(tmp_path, pointer_chars=120)
+    assert _blocked(tmp_path, db) == [] and DENIAL[0] > int(120 / 3.3)
+
+
+def test_credit_is_net_of_the_denial_and_floored_at_zero(tmp_path, monkeypatch):
+    import archive_verify
+    from _measure import refetch_credit
+    monkeypatch.setattr(archive_verify, "verify", lambda *a, **k: None)
+    db = _setup(tmp_path, pointer_chars=660)            # 200 tokens of preview
+    assert refetch_credit.credit(str(db), SID, KEY, None, 5000, 3.3, 330) == 100
+    assert refetch_credit.credit(str(db), SID, KEY, None, 5000, 3.3, 990) == 0
 
 
 @pytest.mark.parametrize("folder", ["a#b", "a b", "a%20b", pytest.param("a?b", marks=pytest.mark.skipif(

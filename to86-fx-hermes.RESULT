@@ -1,0 +1,27 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=0
+to86-fx-hermes: fixes on head 71f02620079c6f7f8c90117c1046905f617ece28 (branch cloud/to86-fx-hermes, base release/5.13.86 @ a3e2d65f).
+Model id: claude-opus-5-5.
+
+Per finding (all six were still present at the base; each new test fails on a3e2d65f and passes on the fix):
+- 2 (High) FIXED. skills/token-optimizer/scripts/hermes_hook_bridge.py:544 open_delivery_dir (O_NOFOLLOW fd matched to the lstat; refuses symlinks and Windows reparse points), :580 _write_delivery (temp create, replace and unlink relative to that fd), :612 clear_delivery_file; hermes_install.py:452 clears through it; hermes_install.py:722 an uninstall without the plugin leaves the record alone.
+- 8 (High) FIXED. py_trust.py:111 py_link_chain_reason walks every path component and folder/file link from / down; py_trust.py:96 _dir_reason (sticky world-writable ancestor accepted only when the next real folder is ours or root's); py_trust.py:75 _group_writers_ok (group-writable only when every member plus every primary-group account is us or root). A real venv still passes.
+- 9 (High) FIXED. hermes_doctor.py:574 the probe runs `python -E -X utf8`; the environment is still passed whole, so HERMES_HOME reaches it.
+- 23 (Medium) FIXED. hermes_doctor.py:496 live check uses only pre_tool_call's own finite, not-future stamp and count; hermes_hook_bridge.py:653 counters and throttle are keyed by canonical home key; probe calls go to _DELIVERY_PROBES (hermes_doctor.py:449 reads them).
+- 29 (Medium) FIXED. hermes_install.py:103 and hermes_doctor.py:107 list the top-level session_activity.py; tests/test_hermes_engine_session_activity.py checks both against a copied payload.
+- 33 (Low) FIXED. hermes_probe_python.py:146 compares zero-padded releases; prefix matching only for ==X.*; ~=, ===, !=X.* and pre-release forms are undecided.
+Mirrors: plugins/ and cowork/ are identical to skills/ (scripts/check-mirror-sync.sh rc=0). No code file is over 1,000 lines (hermes_doctor.py is exactly 1000). scripts/mutations: the one entry on these files (env.py, py_trust) still applies and is caught (check_regression_guards --only, rc=0). No new dependencies.
+
+Test changes, not loosening: the stand-in Hermes host moved from PYTHONPATH into a temp venv's site-packages, because the probe now ignores PYTHONPATH. Two tests that hid the host by clearing PYTHONPATH now point the probe at the bare pinned interpreter. A stub for os.replace now passes through the dir_fd keywords. The clean fixture resets the new per-home state.
+
+Tests run (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders, niced, one file or small group at a time):
+- TO_TEST_RUNTIME=claude: test_hermes_hook_delivery, test_hermes_probe_python, test_hermes_engine_session_activity, test_py_trust_shared_gate, test_cursor_doctor, test_grok_adapter: 165 passed, 6 skipped.
+- TO_TEST_RUNTIME=codex: the same set: 165 passed, 6 skipped.
+- Default runtime: test_measure_split_packaging 37 passed; test_hermes_parity 90 passed; test_hermes_profiles 13 passed; test_bridges_no_window 131 passed, 2 skipped; test_python_launcher_probe 4 passed; test_hermes_fleet 16 passed.
+- Not run, per instructions: tests/test_hermes_desktop_bar_install.py, hermes/desktop/tests/*, tests/test_payload_load_time_imports.py. Full suites are left to CI.
+
+Not proven:
+- Windows. The junction refusal is tested only with a simulated reparse attribute. Windows has no dir_fd, so the writer falls back to path operations inside a folder it has checked, leaving a narrow window between check and use there. The venv-based test host has not been run on Windows.
+- macOS. Group-writer accounting reads grp/pwd. Directory-service-only members can be missed, and a Homebrew tree on a Mac with several admins is now refused. The full component walk has not been run on a macOS or hosted-CI toolcache layout.
+- Real Hermes. This was not run against a real Hermes install. A plugin copy installed before this change still counts probe calls in its old flat counters. The doctor falls back to reading those, and its stale-copy check already flags such a copy.
+Grade: A- (all findings fixed with failing-first tests; the cross-platform points above remain unproven).

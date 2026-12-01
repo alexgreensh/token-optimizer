@@ -54,10 +54,11 @@ def test_digest_fallback_names_no_secret(name, text):
 
 
 @pytest.mark.parametrize("name", NAMES + ["app"])
-def test_periphery_skeleton_names_no_secret(name):
+def test_periphery_skeleton_names_no_secret(tmp_path, name):
     from _measure import periphery_exposure
-    path, shown = "/x/" + name + ".py", []
-    out = periphery_exposure.build([path], 3, 9000, lambda p: SimpleNamespace(
+    path, shown = str(tmp_path / (name + ".py")), []
+    Path(path).write_text("def f(): ...\n")
+    out = periphery_exposure.build([path], 3, 9000, lambda p, **_: SimpleNamespace(
         replacement_text="def f(): ...", replacement_type="skeleton"), shown)
     _clean(out)
     assert "# periphery: " in out and shown == [path]

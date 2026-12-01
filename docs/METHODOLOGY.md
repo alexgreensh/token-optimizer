@@ -506,6 +506,12 @@ Recovery evidence remains provisional and its public panel remains observational
 - Each archived output's search index keeps at most **256 KiB** of UTF-8 head
   and tail text, including its truncation marker. The archive remains the full
   recovery source; the smaller search copy protects later session-store writes.
+- Maps of related files (one-hop periphery shown beside a read) are built from
+  the whole file after credential redaction, so short lines and custom rules
+  spanning omitted lines are covered. A file that cannot be redacted is skipped,
+  and the outbound block is scrubbed again (skipped if that fails). When redaction
+  breaks the file's parse, the raw-source map is used only if it holds no piece of
+  a removed value; otherwise the related file shows a redacted digest instead.
 
 - Routing and estimates are estimates. They are labelled and kept separate from
   measured parts. "Measured" covers observed token changes and observed actions

@@ -12,18 +12,20 @@ from test_read_cache_first_read_retarget import _run_read_cache, SESSION
 import json
 
 
-def test_builder_reports_only_paths_in_budget(monkeypatch):
-    monkeypatch.setattr(structure_map, "summarize_code_file", lambda path: SimpleNamespace(
+def test_builder_reports_only_paths_in_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(structure_map, "summarize_code_file", lambda path, **_: SimpleNamespace(
         replacement_text="def example(): ...", replacement_type="skeleton"))
     shown = []
-    text = structure_map.build_periphery_skeleton(
-        ["/a/one.py", "/b/two.py", "/c/three.py"], limit=2, shown_paths=shown)
-    assert shown == ["/a/one.py", "/b/two.py"]
+    paths = [str(tmp_path / n) for n in ("one.py", "two.py", "three.py")]
+    for p in paths:
+        Path(p).write_text("x = 1\n")
+    text = structure_map.build_periphery_skeleton(paths, limit=2, shown_paths=shown)
+    assert shown == paths[:2]
     assert "one.py" in text and "two.py" in text and "three.py" not in text
 
 
 def test_builder_excludes_a_path_that_exceeds_budget(monkeypatch):
-    monkeypatch.setattr(structure_map, "summarize_code_file", lambda path: SimpleNamespace(
+    monkeypatch.setattr(structure_map, "summarize_code_file", lambda path, **_: SimpleNamespace(
         replacement_text="x" * 100, replacement_type="skeleton"))
     shown = []
     assert structure_map.build_periphery_skeleton(["/a/one.py"], budget=10, shown_paths=shown) == ""

@@ -119,14 +119,14 @@ def span_cost(facade, models, first, last, price):
         return price(first), None
     a, b = utc_day(first), utc_day(last)
     if a is None and b is None:
-        days =sorted({d for model in models if steps(facade, model) for d in _days(steps(facade, model))})
+        days = sorted({d for model in models if steps(facade, model) for d in _days(steps(facade, model))})
         return min(price(d) for d in days), UNKNOWN_DAY_BASIS
     # A missing end stays unknown: the usage may reach to now, or back past every step.
     where = (f"up to {b} UTC, start unknown," if a is None else
              f"from {a} UTC, end unknown," if b is None else f"between {min(a, b)} and {max(a, b)} UTC")
     a, b = a or _EARLIEST, b or max(a, _now_day())
     a, b = min(a, b), max(a, b)
-    costs =[price(d) for d in [a] + sorted({s["before"] for s in dated if a < s["before"] <= b})]
+    costs = [price(d) for d in [a] + sorted({s["before"] for s in dated if a < s["before"] <= b})]
     low, high = min(costs), max(costs)
     if high - low < 1e-9:
         return costs[0], None

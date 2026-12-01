@@ -25,6 +25,7 @@ in ``~/.claude``.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -430,10 +431,7 @@ def write_new_file(home: Path, target: Path, data: bytes, mode: int) -> None:
         finally:
             os.close(dfd)
     else:
-        if Path(target).parent == Path(home):
-            os.makedirs(real.parent, exist_ok=True)
-        else:
-            _mkdirs_checked(home, Path(target).parent)
+        _mkdirs_checked(home, Path(target).parent)
         fd = os.open(str(real), flags, mode)
     try:
         view = memoryview(data)
@@ -444,73 +442,107 @@ def write_new_file(home: Path, target: Path, data: bytes, mode: int) -> None:
 
 
 class SwapConflict(RuntimeError):
-    """``target`` was not the expected bytes at the swap; nothing was lost."""
+    """``target`` was not the expected bytes; it was left exactly as found."""
 
 
-def swap_file(home: Path, target: Path, backup: Path, expect, data: bytes, mode: int) -> None:
-    """Replace ``target`` with ``data`` only if it still holds ``expect``
-    (None: absent). The live file is first renamed to ``backup`` (atomic, so a
-    save racing us lands in one of the two names), then checked, and the new
-    file is hard-linked in, which never replaces a file created meanwhile. On a
-    mismatch the displaced bytes stay in ``backup`` and go back to ``target``
-    unless a newer file is already there; SwapConflict says which. Links are
-    never followed: dir_fd handles where available, re-checked paths otherwise."""
-    target, backup = Path(target), Path(backup)
-    tmp = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
-    write_new_file(home, tmp, data, mode)
-    fds = []
-    try:
-        if HAS_DIR_FD:
-            fds.append(open_dir_chain(home, target.parent))
-            fds.append(open_dir_chain(home, backup.parent, create=True) if expect is not None else fds[0])
-            loc = {target: (target.name, fds[0]), tmp: (tmp.name, fds[0]), backup: (backup.name, fds[1])}
+# errno values meaning "this file system cannot hard-link here"; a backup is
+# then written from the planned bytes instead.
+_NO_LINK = {getattr(errno, n) for n in ("EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EXDEV",
+                                        "EMLINK", "ENOSYS") if hasattr(errno, n)}
+
+
+def replace_if_unchanged(home: Path, target: Path, backup: Path | None, expect, data: bytes,
+                         mode: int) -> None:
+    """Replace ``target`` with ``data`` only if it still holds ``expect`` (None:
+    absent). The only step that touches ``target`` is one os.replace of a
+    complete temporary file, so at every instant (error or kill included) it
+    holds complete bytes, old or new. Before that, ``backup`` (when given and
+    ``expect`` is not None) is a hard link to the live file, so a save that
+    rewrites it in place still reaches the backup; where links are not
+    supported it is written from ``expect``. Then the live bytes are compared
+    with ``expect``: a mismatch removes our temp file and backup, leaves
+    ``target`` as found and raises SwapConflict. Links are never followed."""
+    target = Path(target)
+    real = check_contained(home, target, final="file")
+    tmp_name = f".{real.name}.{secrets.token_hex(6)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    dfd = bfd = None
+    made_backup = made_tmp = False
+    if HAS_DIR_FD:
+        dfd = open_dir_chain(home, target.parent, create=True)
+        tloc, live = (tmp_name, dfd), (real.name, dfd)
+    else:
+        if target.parent == Path(home):
+            os.makedirs(real.parent, exist_ok=True)
         else:
-            if expect is not None:
-                _mkdirs_checked(home, backup.parent)
-            loc = {p: (str(check_contained(home, p, final="file")), None) for p in (target, tmp, backup)}
+            _mkdirs_checked(home, target.parent)
+        tloc, live = (str(real.parent / tmp_name), None), (str(real), None)
+    bloc = None
 
-        def move(src, dst, op):
-            (sn, sfd), (dn, dfd) = loc[src], loc[dst]
-            if sfd is None:
-                return op(sn, dn) if op is os.rename else op(sn, dn, follow_symlinks=False)
-            kw = {} if op is os.rename else {"follow_symlinks": False}
-            return op(sn, dn, src_dir_fd=sfd, dst_dir_fd=dfd, **kw)
-
-        if expect is not None:
-            bn, bfd = loc[backup]
-            try:
-                os.stat(bn, dir_fd=bfd, follow_symlinks=False) if bfd is not None else os.lstat(bn)
-                raise SwapConflict(f"{backup} already exists")
-            except FileNotFoundError:
-                pass
-            try:
-                move(target, backup, os.rename)
-            except FileNotFoundError:
-                raise SwapConflict(f"{target} was removed while this ran; nothing was written") from None
-            got = read_file(home, backup)
-            if got is None or got[0] != expect:
-                try:
-                    move(backup, target, os.link)
-                    where = f"it is back in place and also saved in {backup}"
-                except OSError:
-                    where = f"a newer one is in place; the displaced one is saved in {backup}"
-                raise SwapConflict(f"{target} changed while this ran; {where}")
+    def _unlink(loc):
         try:
-            move(tmp, target, os.link)
-        except FileExistsError:
-            raise SwapConflict(f"{target} was created while this ran; it was kept"
-                               + (f", the previous one is saved in {backup}" if expect is not None else "")) from None
-    finally:
-        tn, tfd = loc[tmp] if "loc" in locals() else (None, None)
-        try:
-            if tfd is not None:
-                os.unlink(tn, dir_fd=tfd)
-            else:
-                os.unlink(check_contained(home, tmp, final="file"))
+            os.unlink(loc[0], dir_fd=loc[1]) if loc[1] is not None else os.unlink(loc[0])
         except OSError:
             pass
-        for fd in set(fds):
+
+    try:
+        fd = os.open(tloc[0], flags, 0o600, dir_fd=tloc[1]) if tloc[1] is not None \
+            else os.open(tloc[0], flags, 0o600)
+        made_tmp = True
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            os.fsync(fd)
+        finally:
             os.close(fd)
+        if not hasattr(os, "fchmod"):  # Windows: no dir_fd here, tloc is a path
+            os.chmod(tloc[0], mode)
+        if backup is not None and expect is not None:
+            breal = check_contained(home, backup, final="file")
+            if HAS_DIR_FD:
+                bfd = open_dir_chain(home, Path(backup).parent, create=True)
+                bloc = (breal.name, bfd)
+            else:
+                _mkdirs_checked(home, Path(backup).parent)
+                bloc = (str(breal), None)
+            try:
+                if dfd is not None:
+                    os.link(live[0], bloc[0], src_dir_fd=dfd, dst_dir_fd=bfd, follow_symlinks=False)
+                else:
+                    os.link(live[0], bloc[0], follow_symlinks=False)
+                made_backup = True
+            except FileNotFoundError:
+                raise SwapConflict(f"{target} was removed while this ran; it was not modified") from None
+            except FileExistsError:
+                raise SwapConflict(f"{backup} already exists; {target} was not modified") from None
+            except OSError as exc:
+                if exc.errno not in _NO_LINK:
+                    raise
+                write_new_file(home, Path(backup), expect, 0o600)
+                made_backup = True
+        got = read_file(home, target)
+        if (None if got is None else got[0]) != expect:
+            raise SwapConflict(f"{target} changed while this ran; it was not modified")
+        # The instant between that comparison and this replace remains: a save
+        # landing exactly there is replaced (the backup keeps the compared bytes).
+        if dfd is not None:
+            os.replace(tloc[0], live[0], src_dir_fd=dfd, dst_dir_fd=dfd)
+        else:
+            os.replace(tloc[0], live[0])
+        made_tmp = False
+    except BaseException:
+        if made_backup:
+            _unlink(bloc)
+        raise
+    finally:
+        if made_tmp:
+            _unlink(tloc)
+        for fd_ in (dfd, bfd):
+            if fd_ is not None:
+                os.close(fd_)
 
 
 def remove_files(home: Path, target_dir: Path, names) -> dict:

@@ -5,7 +5,7 @@
 ## No External Data Transmission
 
 - **No telemetry**: No usage data, analytics, or metrics are sent anywhere.
-- **Network use**: Measurement sends nothing. The dashboard server listens on loopback (127.0.0.1) unless you set a LAN host. An open dashboard page asks Google Fonts for its fonts and GitHub for the star count. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent. One request you can turn off: Keep-Warm, on by default in Claude Code after a one-line notice in the terminal, asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
+- **Network use**: Measurement sends nothing. The dashboard server listens on loopback (127.0.0.1) unless you set a LAN host. An open dashboard page asks Google Fonts for its fonts and GitHub for the star count. Install and update checks contact GitHub (`api.github.com`) to verify release integrity, and the Claude cloud kit's installer downloads its package from the npm registry; no product data is sent. One request you can turn off: Keep-Warm, on by default in Claude Code after a one-line notice in the terminal, asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
 - **No third-party data processors**: No tracking pixels or analytics services.
 - **No accounts required**: No sign-up, login, or registration.
 

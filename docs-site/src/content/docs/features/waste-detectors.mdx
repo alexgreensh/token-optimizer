@@ -1,11 +1,11 @@
 ---
 title: Waste detectors
-description: "The waste detectors find idle burns, runaway sessions, and config bloat. Twelve run on Claude Code and Codex; OpenClaw runs its own native set of sixteen, tuned to its scheduled-agent surface."
+description: "The waste detectors find idle burns, runaway sessions, and config bloat. Twelve run on Claude Code, two of them also on Codex; OpenClaw runs its own native set of sixteen, tuned to its scheduled-agent surface."
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-A waste detector is a single rule that looks at your sessions or your config and flags one specific way tokens leak. Token Optimizer ships twelve that run on Claude Code and Codex. OpenClaw runs its own native set of sixteen detectors, tuned to its scheduled-agent surface: heartbeats, crons, and unattended fleet runs that can burn tokens with no one watching.
+A waste detector is a single rule that looks at your sessions or your config and flags one specific way tokens leak. Token Optimizer ships twelve for Claude Code. Two of them also report on Codex: output waste, and web search overhead (only `WebSearch`, `WebFetch` or Tavily crawl calls; Codex's built-in web search is not counted). OpenClaw runs its own native set of sixteen detectors, tuned to its scheduled-agent surface: heartbeats, crons, and unattended fleet runs that can burn tokens with no one watching.
 
 ## What they do
 
@@ -13,7 +13,7 @@ Each detector takes parsed session data or a config file, looks for one pattern,
 
 Detectors are conservative on purpose. A finding is suppressed at or below a 0.3 confidence threshold and flagged only when it affects a meaningful share of recent sessions, so the report shows real waste, not noise. Two detectors of the same family never double-count: if a model-routing finding already covers a session, the overlapping check stands down.
 
-## The twelve detectors on Claude Code and Codex
+## The twelve detectors on Claude Code
 
 These run on parsed session history and your project config.
 
@@ -113,7 +113,7 @@ None specific to the detectors. The read-cache hook that carries the PDF-ingesti
 
 ## Platform availability
 
-The twelve session detectors run on Claude Code and Codex and on any runtime where Token Optimizer collects sessions. The OpenClaw security checks run only when Fleet Auditor detects OpenClaw. See the [capability matrix](/reference/capability-matrix/).
+The twelve session detectors read Claude Code logs, settings and hooks. On Codex two of them report. The OpenClaw security checks run only when Fleet Auditor detects OpenClaw. See the [capability matrix](/reference/capability-matrix/).
 
 ## Related
 

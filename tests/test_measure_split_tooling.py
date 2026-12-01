@@ -265,6 +265,34 @@ def test_guard_applies_the_pass1_provider_ceiling(tmp_path, lines, rejected):
     assert not any('exceeds 1000 lines' in error for error in errors), errors
 
 
+def test_this_tree_passes_the_split_gate():
+    """The measure-split CI job is off for ordinary PRs, so the gate runs here on every one."""
+    import check_measure_split
+    errors, _ = check_measure_split.check(REPO)
+    assert errors == []
+
+
+@pytest.mark.parametrize('separator', ['\n', '; '])
+def test_split_gate_rejects_a_module_level_import(tmp_path, separator):
+    import shutil
+    import check_measure_split
+    root = tmp_path / 'root'
+    scripts = root / 'skills/token-optimizer/scripts'
+    shutil.copytree(REPO / 'skills/token-optimizer/scripts', scripts,
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    (root / 'scripts').mkdir()
+    shutil.copy2(REPO / 'scripts/measure_split_manifest.json', root / 'scripts')
+    path = scripts / '_measure/runtime.py'
+    lines = path.read_text(encoding='utf-8').splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith('from . import'))
+    lines[index] += separator + 'import path_privacy'
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    # Same line after "; ", the next one after a newline; index counts from 0, line numbers from 1.
+    line_number = index + (1 if separator == '; ' else 2)
+    errors, _ = check_measure_split.check(root)
+    assert f'runtime.py: provider carries module-level state or work at line {line_number}' in errors, errors
+
+
 def test_inspection_view_preserves_literals_and_resolves_fstrings_and_lambdas():
     from helpers.measure_split import _inspection_text
     source = '''def work():

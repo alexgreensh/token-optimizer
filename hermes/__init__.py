@@ -104,8 +104,7 @@ def _import_bridge():
         return _bridge
     except Exception as exc:
         logger.debug("[token-optimizer] hermes_hook_bridge not available: %s", exc)
-        # Do NOT cache None — allow retry on next call.
-        return None
+        return None  # not cached: retry on next call
 
 
 # Same lazy-cache pattern as _import_bridge, but the state reader is loaded by
@@ -1495,9 +1494,10 @@ def redaction_patterns() -> list[str]:
 
 def register(ctx: Any) -> None:
     """Register hooks, redaction patterns, slash command, and CLI subcommand."""
+    wrap = getattr(_import_bridge(), "counted_hook", None)  # delivery evidence for hermes-doctor
     for name, callback in HOOKS:
         try:
-            ctx.register_hook(name, callback)
+            ctx.register_hook(name, wrap(name, callback) if wrap else callback)
         except Exception as exc:
             # An older Hermes may not know a newer hook name: skip just that one.
             logger.debug("[token-optimizer] register_hook(%s) failed: %s", name, exc)

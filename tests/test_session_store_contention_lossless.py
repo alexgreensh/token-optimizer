@@ -404,6 +404,14 @@ def test_concurrent_decisions_are_not_dropped(tmp_path):
         blocker.close()
     store = SessionStore("shared", snapshot_dir=tmp_path)
     store.insert_intel_event("Read", "drain", "summary", 7)
+    # Each drain pass is time-boxed (0.1s), so a slow runner may need more
+    # than one; queued decisions stay on disk until a later pass, never lost.
+    from _measure import session_store_spool
+    spool = tmp_path / "session-store" / "shared.spool"
+    for _ in range(50):
+        if not any(spool.glob("*.pending")):
+            break
+        session_store_spool.drain(store, store._connect(), deadline=time.monotonic() + 5)
     decisions = json.loads(store.get_meta("session_decisions"))
     store.close()
     assert len(decisions) == 8

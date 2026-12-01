@@ -7,6 +7,9 @@ import time
 
 from path_privacy import redact_for_cut, safe_path
 
+# Redacting a whole file takes about a millisecond per KB; the read hook waits for it.
+MAX_RELATED_BYTES = 400 * 1024
+
 
 def build(paths, limit, budget, summarize, shown_paths=None):
     """The user did not open these files: each is redacted whole before any
@@ -19,6 +22,8 @@ def build(paths, limit, budget, summarize, shown_paths=None):
             break
         path = Path(raw)
         try:
+            if path.stat().st_size > MAX_RELATED_BYTES:
+                continue
             raw_text = path.read_text(encoding="utf-8", errors="replace")
             safe = redact_for_cut(raw_text)
             if safe is None:

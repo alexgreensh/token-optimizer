@@ -88,3 +88,15 @@ def test_raw_map_refused_when_it_would_show_a_redacted_value(tmp_path):
     assert TOKEN in structure_map.summarize_code_file(tmp_path / "big.py").replacement_text
     block = structure_map.build_periphery_skeleton([str(tmp_path / "big.py")])
     assert "(digest)" in block and TOKEN[:10] not in block
+
+
+def test_a_related_file_over_the_limit_is_skipped_unread(tmp_path, monkeypatch):
+    proj = _project(tmp_path)
+    (proj / "big.py").write_text("x = 1\n" * (periphery_exposure.MAX_RELATED_BYTES // 6 + 1))
+    seen = []
+    real = periphery_exposure.redact_for_cut
+    monkeypatch.setattr(periphery_exposure, "redact_for_cut", lambda t: seen.append(len(t)) or real(t))
+    shown = []
+    block = structure_map.build_periphery_skeleton([str(proj / "big.py"), str(proj / "settings.py")], shown_paths=shown)
+    assert "settings.py" in block and "big.py" not in block
+    assert shown == [str(proj / "settings.py")] and len(seen) == 1

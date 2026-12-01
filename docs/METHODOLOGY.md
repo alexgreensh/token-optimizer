@@ -89,7 +89,8 @@ read-only pipelines via `pipe_compress`, proven unchanged Bash file re-reads via
 `bash_reread_unchanged`, and opt-in large Bash output compression via
 `large_output_policy` (`TOKEN_OPTIMIZER_LARGE_OUTPUT=1`, default off)), archived tool results that stayed collapsed (`tool_archive`), lossless built-in tool compression (`builtin_grep`, `builtin_glob`),
 structure maps, big non-code read previews (`big_read_preview`), quality nudges,
-cross-turn dedup (`crossturn_dedup`).
+cross-turn dedup (`crossturn_dedup`, removed in November 2026: past
+rows still count, no new ones are written).
 Dedicated measured command-output features in `compression_events` include
 `cmd_git_diff_stat`, `cmd_git_ls`, `cmd_gh_log`, `cmd_gh_list`, `cmd_terraform`,
 `cmd_kubectl_describe`, `cmd_pkg_install`, and `cmd_mypy`.

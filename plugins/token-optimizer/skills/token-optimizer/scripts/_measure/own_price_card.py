@@ -435,12 +435,20 @@ def anchor_step(facade, budget_seconds=None, tier=None):
 
 
 def owner_ok(facade, state):
-    """True when a stored baseline belongs to the running runtime.
+    """True when a stored baseline may be shown by the running runtime."""
+    return owner(facade, state) is not False
 
-    A stamp must match exactly. An unstamped one needs this runtime's own rows to
-    reproduce its figures. Claude Code and Codex wrote no stamp before 5.13.86 and
-    the rows age out, so there the file in their own home stands unless the rows
-    contradict it; one adopted from outside that home needs the proof."""
+
+OWNER_NOTE = "This baseline is from an older version, owner not recorded."
+
+
+def owner(facade, state):
+    """Whose a stored baseline is: True this runtime's, False another's, "unrecorded".
+
+    A stamp must match exactly. Versions before 5.13.86 wrote none and the rows age
+    out, so an unstamped one is refused only when the rows prove it another runtime's
+    (see _rows_say). Otherwise it is shown, with OWNER_NOTE unless the rows reproduce
+    it or it lies in Claude Code's or Codex's own home with nothing against it."""
     if not isinstance(state, dict):
         return False
     stamp = state.get("runtime")
@@ -452,7 +460,9 @@ def owner_ok(facade, state):
         return True  # rows can only confirm a month anchor, never refuse it
     said = run_memo.db_memo("owner", getattr(facade, "TRENDS_DB", ""), json.dumps(state, sort_keys=True, default=str),
                             lambda: _rows_say(facade, state))
-    return here if said is None else said
+    if said is None:
+        return here or "unrecorded"
+    return "unrecorded" if said == "differs" else said
 
 
 def window_rows(rows):
@@ -468,19 +478,67 @@ def window_rows(rows):
 
 
 def _rows_say(facade, state):
-    """True when this runtime's rows reproduce the baseline within 2%, False when they
-    hold every session of an install baseline and give under half or over twice its
-    tokens, None when they say nothing. A session count alone proves nothing."""
+    """True when this runtime's rows reproduce the baseline within 2%, False when the
+    ledger proves it counted another runtime's rows, "differs" when the rows hold every
+    session of an install baseline and give under half or over twice its tokens (a
+    later recount or backfill does that to an honest one too), None when they say
+    nothing. A session count alone proves nothing."""
     try:
         if not facade.TRENDS_DB.exists():
             return None
         conn = facade._init_trends_db()
         try:
             facade.ensure_activity_view(conn)
-            return _compare_rows(facade, conn, state)
+            try:
+                said = _compare_rows(facade, conn, state)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                said = None
+            return said if said is True else False if counted_leaked(facade, conn, state) else said
         finally:
             conn.close()
-    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except sqlite3.Error:
+        return _undated_foreign(facade)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def counted_leaked(facade, conn, state):
+    """True when the ledger proves `state` counted Claude rows booked to this runtime:
+    its window holds some, and the runtime's own sessions there are too few to make up
+    the number it counted."""
+    own, metrics, window = own_rows_sql(facade), state.get("metrics"), state.get("window")
+    if not own or not (window or state.get("month")):
+        return False
+    if isinstance(window, dict):
+        where, params = "date BETWEEN ? AND ? ", (window["start"], window["end"])
+    elif window:
+        where, params = "date BETWEEN ? AND ? ", tuple(window)
+    else:
+        where, params = "date LIKE ? ", (state["month"] + "%",)
+    counted = int((metrics.get("sessions") if isinstance(metrics, dict) else window.get("sessions_total")) or 0)
+    # A month anchor counts delegated rows, an install baseline does not.
+    kind = "" if isinstance(metrics, dict) else "AND COALESCE(is_sidechain,0)=0 "
+    every, mine = (conn.execute(
+        "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL " + kind
+        + "AND " + where + clause, params).fetchone()[0] for clause in ("", own))
+    return mine < counted <= every
+
+
+def _undated_foreign(facade):
+    """False when the ledger has no dates to place a window in and holds another
+    runtime's rows, None otherwise (a locked ledger says nothing)."""
+    own = own_rows_sql(facade)
+    try:
+        conn = sqlite3.connect(str(facade.TRENDS_DB))
+        try:
+            if not own or "date" in {row[1] for row in conn.execute("PRAGMA table_info(session_log)")}:
+                return None
+            every, mine = (conn.execute("SELECT COUNT(*) FROM session_log WHERE 1 " + clause).fetchone()[0]
+                           for clause in ("", own))
+            return False if mine < every else None
+        finally:
+            conn.close()
+    except sqlite3.Error:
         return None
 
 
@@ -505,7 +563,7 @@ def _compare_rows(facade, conn, state):
     now = facade._winsorized_mean_session(rows)[0]
     old = [float(typical[k]) for k in ("fresh_input", "cache_write", "cache_read", "output")]
     if not 0 < sum(old) <= 2 * sum(now) or sum(now) > 2 * sum(old):
-        return False
+        return "differs"
     return all(abs(a - b) <= max(1.0, _REBUILD_TOLERANCE * b) for a, b in zip(now, old)) or None
 
 
@@ -547,7 +605,7 @@ def park_foreign(facade, path):
         except ValueError:
             state = None
         stamp = state.get("runtime") if isinstance(state, dict) else None
-        if stamp == getattr(facade, "detect_runtime", lambda: "claude")() or stamp is None and owner_ok(facade, state):
+        if stamp == getattr(facade, "detect_runtime", lambda: "claude")() or stamp is None and owner(facade, state) is True:
             return True
         safe = "".join(c for c in str(stamp or "unstamped") if c.isalnum() or c in "-_")[:32] or "unknown"
         return keep_copy(path, safe)

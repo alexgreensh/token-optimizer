@@ -267,10 +267,9 @@ def test_a_refused_window_never_reaches_the_page(tmp_path, runtime):
     assert "2026-06-01 to 2026-06-15" in prov["lead"]
 
 
-@pytest.mark.parametrize("row", ["/home/u/.claude/projects/p/s.jsonl", "hermes:session-1"])
-def test_an_unstamped_baseline_no_rows_reproduce_is_refused(tmp_path, row):
+def test_an_unstamped_baseline_beside_another_runtimes_rows_is_refused(tmp_path):
     _frozen(tmp_path)
-    _ledger(tmp_path, row)
+    _ledger(tmp_path, "/home/u/.claude/projects/p/s.jsonl")
     f = Owned(tmp_path, "hermes", EARLY)
     assert bp.routing_baseline(f)[1] == "history"
     assert bp._routing_window(f, "frozen_baseline") == ("2026-06-01", "2026-06-15")
@@ -282,6 +281,7 @@ def test_an_unstamped_baseline_no_rows_reproduce_is_refused(tmp_path, row):
     ("hermes", {"runtime": "hermes"}, ("/home/u/.claude/projects/p/s.jsonl",)),
     ("claude", {}, ()),
     ("codex", {}, ()),
+    ("hermes", {}, ("hermes:session-1",)),
 ])
 def test_routing_still_reads_this_runtimes_own_baseline(tmp_path, runtime, stamp, rows):
     _frozen(tmp_path, **stamp)

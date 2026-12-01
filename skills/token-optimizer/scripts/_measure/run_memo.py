@@ -153,6 +153,16 @@ def ready(facade):
     return conn
 
 
+def or_close(conn, step, *args):
+    """step(*args), closing `conn` when it fails: a migration that stops half-way
+    must not leave the file open (Windows could not replace it)."""
+    try:
+        return step(*args)
+    except BaseException:
+        conn.close()
+        raise
+
+
 def initialized(facade, conn):
     """Remember the database as migrated, only if the pass changed nothing.
 

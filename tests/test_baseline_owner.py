@@ -67,15 +67,22 @@ def test_own_or_established_monthly_anchor_is_kept(snap, monkeypatch, runtime):
         assert measure._stable_workload_anchor(None, "2031-02")[1] == "2031-01"
 
 
-def test_unstamped_hermes_anchor_needs_rows_that_reproduce_it(snap, monkeypatch):
+def test_unstamped_hermes_anchor_is_refused_only_beside_foreign_rows(snap, monkeypatch):
     monkeypatch.setattr(measure, "detect_runtime", lambda: "hermes")
+    opened, connect = [], measure._connect_trends_db
+    monkeypatch.setattr(measure, "_connect_trends_db", lambda: opened.append(connect()) or opened[-1])
     (snap / "workload_anchor.json").write_text(json.dumps(_anchor()))
     _ledger(snap / "trends.db", HERMES_ROW, CLAUDE_ROW)
     assert measure._stable_workload_anchor(None, "2031-02") == (None, "2031-02")
-    (snap / "trends.db").unlink()
-    _ledger(snap / "trends.db", HERMES_ROW)  # its own rows alone, with no figures, prove nothing
-    assert measure._stable_workload_anchor(None, "2031-02") == (None, "2031-02")
-    monkeypatch.setattr(card, "_rows_say", lambda f, s: True)  # reproduced: see test_baseline_proof.py
+    # Windows cannot replace a ledger a failed migration left open.
+    assert opened
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+    for name in ("trends.db", "trends.db-wal", "trends.db-shm"):
+        (snap / name).unlink(missing_ok=True)
+    _ledger(snap / "trends.db", HERMES_ROW)  # its own rows alone prove nothing against it
+    assert card.owner(measure, _anchor()) == "unrecorded"
     assert measure._stable_workload_anchor(None, "2031-02")[1] == "2031-01"
 
 

@@ -11,10 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"))
-import measure  # noqa: E402
-from _measure import install_baseline, own_price_card as card  # noqa: E402
-from test_baseline_proof import _anchor, _as, _state, snap  # noqa: E402,F401
+# The measure that `snap` patches, never a second copy (see test_handover_same_era.py).
+from test_baseline_proof import _anchor, _as, _ledger, _state, card, install_baseline, measure, snap  # noqa: F401
 
 
 def _f(runtime="claude"):
@@ -39,6 +37,7 @@ def test_a_failed_copy_stops_the_replacement(snap, monkeypatch, stamp):
     path = snap / "workload_anchor.json"
     old = dict(_anchor(100), **({"runtime": stamp} if stamp else {}))
     path.write_text(json.dumps(old))
+    _ledger(snap, path="/u/.claude/projects/p/s%d.jsonl")
 
     def full(*_a, **_k):
         raise OSError(28, "disk full")
@@ -52,6 +51,7 @@ def test_an_unproven_unstamped_anchor_is_kept_before_it_is_replaced(snap, monkey
     _as(monkeypatch, "hermes")
     path = snap / "workload_anchor.json"
     path.write_text(json.dumps(_anchor(100)))
+    _ledger(snap, path="/u/.claude/projects/p/s%d.jsonl")  # proof that it counted Claude rows
     measure._stable_workload_anchor(_anchor(50)["metrics"], "2031-02")
     assert json.loads(path.read_text())["month"] == "2031-02"
     assert [json.loads(p.read_text())["month"] for p in snap.glob("workload_anchor.*.json")] == ["2031-01"]
@@ -93,6 +93,7 @@ def test_the_versioned_backup_does_not_settle_for_an_older_one(snap, monkeypatch
     old = _rebuilds(snap, monkeypatch)
     old.pop("runtime")
     (snap / "baseline_state.json").write_text(json.dumps(old))
+    _ledger(snap, path="/u/.claude/projects/p/s%d.jsonl")
     (snap / ("baseline_state.v%s.json" % measure._BASELINE_VERSION)).write_text("an older one")
     measure._get_baseline_state()
     assert "the last copy" in "".join(p.read_text() for p in snap.glob("baseline_state.*.json"))

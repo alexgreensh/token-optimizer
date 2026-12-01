@@ -726,6 +726,7 @@ function savingsLimitsHtml(data) {
   if (direct > 0) methodLines.push('Measured directly by Token Optimizer: about ' + (Math.round(direct * 10) / 10) + '% more work per token');
   if (num(rw.estimated_work_pct) > 0) methodLines.push('This includes estimated savings, converted using your usage costs');
   methodLines.push('The gap to the figure above is not attributed: it can include your setup, habits and model choices');
+  if (prov.owner_note) methodLines.push(prov.owner_note);
   if (prov.claim) methodLines.push('Token Optimizer was already running in that month, so this is not a comparison with a time before it');
   methodLines.push(provider + "'s own improvements in that time are not separated out");
   var method = '<ul>' + methodLines.map(function(l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>';

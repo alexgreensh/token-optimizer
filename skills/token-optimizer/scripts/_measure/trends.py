@@ -775,7 +775,7 @@ def _init_trends_db():
         return conn
     _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     conn = _measure_facade._connect_trends_db()
-    conn.executescript(_measure_facade._SCHEMA)
+    run_memo.or_close(conn, conn.executescript, _measure_facade._SCHEMA)
     # Migrate existing DBs: add slug/topic columns if missing
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
@@ -891,7 +891,7 @@ def _init_trends_db():
                 conn.commit()
         except _measure_facade.sqlite3.Error as _e:
             _measure_facade._log_migration_error(f"{_origin_table} origin column", _e)
-    _measure_facade.ensure_activity_schema(conn)
+    run_memo.or_close(conn, _measure_facade.ensure_activity_schema, conn)
     # One-time data repair (#360): unmeasured sessions (grade '?') used to
     # store the scorer's fallback score (last_measured_score, default 100),
     # which then read as a perfect score in raw queries and any consumer that

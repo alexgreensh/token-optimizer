@@ -211,6 +211,14 @@ def transformation(facade, baseline, weight_pool):
         cov.update(anchor=anchor, pending_anchor=pending,
                    mix_source="stated" if stated else ("measured" if baseline.get("model_shares") or share > 0 else "current_mix"))
         cov["lead"], cov["note"] = _transformation_copy(cov)
+        from . import own_price_card
+        used = [baseline] if baseline else []
+        if anchor == "calendar_month":
+            stored = _read_json(facade.SNAPSHOT_DIR / "workload_anchor.json")
+            used += [stored] if isinstance(stored, dict) and stored.get("month") == label else []
+        if any(own_price_card.owner(facade, state) == "unrecorded" for state in used):
+            cov["owner_note"] = own_price_card.OWNER_NOTE
+            cov["note"] = (cov["note"] + " " + cov["owner_note"]).strip()
         if cov["coverage"] in ("post_install", "partial"):
             # The tool ran in the baseline month, so the comparison is with that
             # month, never with a time before Token Optimizer.

@@ -7,25 +7,18 @@ from . import _compat, baseline_provenance, own_price_card, run_memo
 
 
 def _counted_leaked_rows(f, state):
-    """True when the ledger proves `state` counted Claude rows booked to this runtime:
-    its window holds some, and the runtime's own sessions there are too few to make up
-    the number it counted. Without that proof a frozen baseline stays as it is."""
-    own = own_price_card.own_rows_sql(f)
+    """True when the ledger proves it (own_price_card.counted_leaked).
+    Without that proof a frozen baseline stays as it is."""
     window = state.get('window') if isinstance(state, dict) else None
-    if not own or not isinstance(window, dict) or not f.TRENDS_DB.exists():
+    if not own_price_card.own_rows_sql(f) or not isinstance(window, dict) or not f.TRENDS_DB.exists():
         return False
     try:
-        counted = int(window.get('sessions_total') or 0)
         conn = f._init_trends_db()
         try:
             f.ensure_activity_view(conn)
-            every, mine = (conn.execute(
-                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain,0)=0 AND date BETWEEN ? AND ? " + clause,
-                (window['start'], window['end'])).fetchone()[0] for clause in ("", own))
+            return own_price_card.counted_leaked(f, conn, {'window': window})
         finally:
             conn.close()
-        return mine < counted <= every
     except (f.sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         return False
 

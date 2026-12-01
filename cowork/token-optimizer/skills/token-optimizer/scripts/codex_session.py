@@ -301,7 +301,7 @@ def find_all_jsonl_files(days: int = 30, max_files: int = 500) -> list[tuple[Pat
             results.append((jf, mtime))
     # Limit after ordering, not before: rglob often returns old date folders
     # first. Read metadata only for the selected files.
-    newest = heapq.nlargest(max_files, results, key=lambda item: item[1])
+    newest = heapq.nlargest(max_files, results, key=lambda item: (item[1], str(item[0])))
     return [(jf, mtime, _project_name_from_file(jf)) for jf, mtime in newest]
 
 

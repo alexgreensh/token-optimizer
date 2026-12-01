@@ -4,7 +4,50 @@ import json
 import math
 import shutil
 
-from . import _compat, baseline_provenance, run_memo
+from . import _compat, baseline_provenance, own_price_card, run_memo
+
+
+def _counted_leaked_rows(f, state):
+    """True when the ledger proves `state` counted Claude rows booked to this runtime:
+    its window holds some, and the runtime's own sessions there are too few to make up
+    the number it counted. Without that proof a frozen baseline stays as it is."""
+    own = own_price_card.own_rows_sql(f)
+    window = state.get('window') if isinstance(state, dict) else None
+    if not own or not isinstance(window, dict) or not f.TRENDS_DB.exists():
+        return False
+    try:
+        counted = int(window.get('sessions_total') or 0)
+        conn = f._init_trends_db()
+        try:
+            f.ensure_activity_view(conn)
+            every, mine = (conn.execute(
+                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
+                "AND COALESCE(is_sidechain,0)=0 AND date BETWEEN ? AND ? " + clause,
+                (window['start'], window['end'])).fetchone()[0] for clause in ("", own))
+        finally:
+            conn.close()
+        return mine < counted <= every
+    except (f.sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def drop_leaked(f):
+    """Move a baseline that counted leaked Claude rows aside. True when it did."""
+    path = f.SNAPSHOT_DIR / 'baseline_state.json'
+    try:
+        if not _counted_leaked_rows(f, json.loads(path.read_text(encoding='utf-8'))):
+            return False
+        path.replace(path.with_name('baseline_state.leaked.json'))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _may_adopt(f, state):
+    """Plugin data folders are Claude Code's and Codex's; other runtimes adopt their own backup only."""
+    if not own_price_card.own_rows_sql(f):
+        return True
+    return str(state.get('adopted_from') or '').startswith(str(f.RUNTIME_DIR / '_backups'))
 
 
 def compute():
@@ -16,7 +59,8 @@ def compute():
             rows = run_memo.conn_memo('baseline_rows', conn, None, lambda: tuple(conn.execute(
                 "SELECT date,id,input_tokens,output_tokens,cache_create_5m_tokens,"
                 "cache_create_1h_tokens,cache_hit_rate FROM session_activity "
-                "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 ORDER BY date,id"
+                "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 "
+                + own_price_card.own_rows_sql(f) + "ORDER BY date,id"
             ).fetchall()))
             if not rows:
                 return None
@@ -45,7 +89,7 @@ def compute():
                 return None
             try:
                 model_rows = conn.execute(
-                    'SELECT model, SUM(total_tokens) FROM model_daily WHERE date >= ? AND date < ? GROUP BY model',
+                    'SELECT model, SUM(total_tokens) FROM ' + own_price_card.own_table(f, conn, 'model_daily') + ' WHERE date >= ? AND date < ? GROUP BY model',
                     (start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d'))).fetchall()
             except f.sqlite3.Error:
                 model_rows = []
@@ -53,7 +97,7 @@ def compute():
                 try:
                     raw_rows = conn.execute(
                         'SELECT model_usage_json, all_model_usage_json FROM session_activity '
-                        'WHERE date >= ? AND date < ? AND COALESCE(is_sidechain,0)=0',
+                        'WHERE date >= ? AND date < ? AND COALESCE(is_sidechain,0)=0 ' + own_price_card.own_rows_sql(f),
                         (start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d'))).fetchall()
                     for parent, combined in raw_rows:
                         usage = f._safe_json_dict(parent) or f._safe_json_dict(combined)
@@ -86,6 +130,8 @@ def compute():
 def get(freeze=True):
     f = _compat.facade()
     path = f.SNAPSHOT_DIR / 'baseline_state.json'
+    if freeze:
+        drop_leaked(f)
     try:
         old = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(old, dict) and old.get('version') == f._BASELINE_VERSION and old.get('activity_basis') == 1:
@@ -101,7 +147,7 @@ def get(freeze=True):
         if isinstance(old, dict) and old.get('activity_basis') == 1 and old.get('typical_session'):
             return old
         adopted = f._adopt_orphaned_baseline() if old is None else None
-        if adopted and adopted.get('activity_basis') == 1:
+        if adopted and adopted.get('activity_basis') == 1 and _may_adopt(f, adopted):
             return adopted
         return state
     # A shrinking baseline means the HISTORY thinned, not that the user got cheaper.

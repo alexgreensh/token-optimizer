@@ -4056,6 +4056,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     measurement fix such as model attribution).
     """
     _measure_facade = _compat.facade()
+    from . import install_baseline
+    install_baseline.drop_leaked(_measure_facade)
     if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
         # It may have been frozen from rows this rebuild drops; the next figure freezes it again.
         try: (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").unlink(missing_ok=True)

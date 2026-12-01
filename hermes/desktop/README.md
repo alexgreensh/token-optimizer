@@ -28,8 +28,8 @@ Remove it with `hermes-install --uninstall` (this removes the main plugin too). 
 - Authentication is Hermes's alone: Hermes checks the session token or the desktop grant before any plugin code runs. The bar adds only a same-computer check on top and cannot tell an authenticated request from an unauthenticated one.
 - Another user of the same computer who can reach the Hermes backend can read what the bar shows, by Hermes's own design.
 - Checkpoint text and the branch name pass through Token Optimizer's credential and home-path redaction when they are read. If the engine cannot be reached, the bar shows no text rather than unredacted text.
-- On Windows the engine locator is protected by the ACL of your own profile folder, not by file mode bits, which Windows does not use. The locator relies on your `HERMES_HOME` profile folder, so a shared `HERMES_HOME` is not safe on Windows.
+- On Windows the engine locator is protected by the ACL of your own profile folder, not by file mode bits, which Windows does not use. The locator relies on your `HERMES_HOME` profile folder, so a shared `HERMES_HOME` is not safe on Windows. The same holds for the engine folder: on macOS and Linux the bar runs the engine only when that folder, every folder above it and every file inside it are owned by you or root and writable by no other account (root's group and the macOS admin group count as root); on Windows it relies on your profile folder's ACL.
 - A Hermes Desktop without the APIs the bar reads shows a one-line message instead of the bar.
 - Not in this release, because the host calls could not be proven on Hermes v0.23.5: starting a fresh session from a checkpoint, one-click cleanup (compaction), and 5-hour / weekly quota windows.
 
-The Hermes animation frames come from NousResearch/hermes-agent (commit `51c68d4ab1a9`); their MIT license is in `HERMES-ASSET-LICENSE.txt`.
+The Hermes animation frames come from NousResearch/hermes-agent (commit `51c68d4ab1a9`); their MIT license is in `token-optimizer-bar/HERMES-ASSET-LICENSE.txt`, which the installer copies with them.

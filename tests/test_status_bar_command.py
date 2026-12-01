@@ -847,3 +847,21 @@ def test_compactions_counted_whatever_the_json_spacing(sb, tmp_path, seps):
     f.write_text("\n".join(json.dumps(r, separators=seps) for r in rows) + "\n", encoding="utf-8")
     assert sb._status_bar_compactions(f) == 2
     assert sb._recent_compact_boundary(f, now=now) is True
+
+
+def test_read_only_viewer_never_starts_the_refresh_writer(sb, monkeypatch):
+    """The Hermes bar polls with TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY=1: no writer
+    child, no lock, so a stale or old database is never refreshed or migrated."""
+    _three_day_fixture(sb)
+    spawns = []
+    monkeypatch.setattr(sb, "spawn_detached", lambda argv, **kw: spawns.append(argv) or object())
+    monkeypatch.setattr(sb, "_init_trends_db", lambda *a, **k: spawns.append("migrate"))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY", "1")
+    out = sb.status_bar_payload(SID_A)
+    assert out["refresh_started"] is False
+    assert out["savings"] is None and out["savings_state"] != "fresh"
+    assert spawns == []
+    assert not sb._status_bar_lock_path(SID_A).exists()
+    monkeypatch.delenv("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY")
+    assert sb.status_bar_payload(SID_A)["refresh_started"] is True, "the engine's own band still refreshes"
+    assert len(spawns) == 1

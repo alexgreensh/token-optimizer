@@ -10,7 +10,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'
 sys.path.insert(0, str(SCRIPTS))
 import measure
-from _measure import dashboard, structural_ledger, apply_safe
+from _measure import config_cache, dashboard, structural_ledger, apply_safe
 
 
 def test_apply_receipts_append_without_fchmod(tmp_path, monkeypatch):
@@ -30,7 +30,7 @@ def test_lane_apply_and_undo_restore_value(overlaps, monkeypatch, kind, ident, k
     from contextlib import nullcontext
     flags = {key: old}
     monkeypatch.setattr(measure, '_read_config_flag', lambda k, default=None: flags.get(k, default))
-    monkeypatch.setattr(measure, '_write_config_flag', lambda k, v: flags.update({k: v}))
+    monkeypatch.setattr(measure, '_write_config_flag', lambda k, v: config_cache.put(flags, k, v))
     monkeypatch.setattr(measure, '_settings_lock', lambda **kw: nullcontext(True))
     item = {'id': ident, 'kind': kind, 'net_usd_month': 1, 'own_cost_usd_month': 0}
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: {'items': [item]})
@@ -72,7 +72,7 @@ def test_lane_undo_refuses_a_later_edit(monkeypatch, kind, key, initial, applied
     from types import SimpleNamespace
     flags = {key: initial}
     facade = SimpleNamespace(_read_config_flag=lambda k, default=None: flags.get(k, default),
-                             _write_config_flag=lambda k, v: flags.update({k: v}))
+                             _write_config_flag=lambda k, v: config_cache.put(flags, k, v))
     module = import_module('_measure.' + kind)
     receipt = module.apply_item(facade, {'id': kind + (':on' if kind == 'keepwarm_auto' else ':ask')})
     assert flags[key] == applied

@@ -12,6 +12,7 @@ _cache = {}
 _lock = threading.Lock()
 _tier = contextvars.ContextVar('status_bar_pricing_tier', default=None)
 _expected = contextvars.ContextVar('config_write_expected', default={})
+_edit = contextvars.ContextVar('config_write_edit', default=None)
 _skip_scan = contextvars.ContextVar('status_bar_skip_cache_scan', default=False)
 
 
@@ -29,11 +30,23 @@ def only_if(expected):
         _expected.reset(token)
 
 
+@contextmanager
+def editing(edit):
+    """A write inside calls edit(cfg) under the config lock instead of saving its own key."""
+    token = _edit.set(edit)
+    try:
+        yield
+    finally:
+        _edit.reset(token)
+
+
 def put(cfg, key, value):
     """Runs under the config lock, on the file as it is now."""
     if any([name in cfg, cfg.get(name)] != held for name, held in _expected.get().items()):
         raise Changed(key)
-    if value is DELETE:
+    if _edit.get() is not None:
+        _edit.get()(cfg)
+    elif value is DELETE:
         cfg.pop(key, None)
     else:
         cfg[key] = value

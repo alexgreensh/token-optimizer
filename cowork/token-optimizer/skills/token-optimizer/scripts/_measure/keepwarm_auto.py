@@ -425,28 +425,44 @@ def plan_item(facade):
         return None
 
 
-def _set_flag(facade, enabled):
-    previous = facade._read_config_flag('keepwarm_auto', False)
-    if not enabled:
-        facade._write_config_flag('keepwarm_auto', False)
-        if facade._read_config_flag('keepwarm_auto', None) is not False:
-            # Clearing an earlier yes without this off would leave no answer, which is on by default.
-            raise OSError('Keep-warm preference could not be saved')
+def _set_flag(facade, enabled, expected=None, record=None):
+    """Save the choice in one write. What it replaced, what it wrote and the receipt of both
+    (given to `record` before the write) are taken under that write's lock."""
+    from . import config_cache
+    receipts = []
     # The newest choice wins: 'on' clears a decline, 'off' clears a yes. 'asked' is neither.
     stale = not enabled
-    if facade._read_config_flag('v5_keepwarm', None) is stale:
-        facade._write_config_flag('v5_keepwarm', None)
-        facade._write_config_flag('keepwarm_consent', 'asked')
-    elif facade._read_config_flag('keepwarm_consent', None) == ('enabled' if stale else 'declined'):
-        facade._write_config_flag('keepwarm_consent', 'asked')
-    if enabled:
-        facade._write_config_flag('keepwarm_auto', True)
-    if (facade._read_config_flag('v5_keepwarm', None) is stale
-            or facade._read_config_flag('keepwarm_consent', None) == ('enabled' if stale else 'declined')):
+    answer = 'enabled' if stale else 'declined'
+
+    def edit(cfg):
+        def value(key, default=None):
+            if key in cfg:
+                return cfg[key]
+            try:
+                team = getattr(facade, 'project_config_value', lambda key: None)(key)
+            except Exception:
+                team = None
+            return default if team is None else team
+        changed = {'keepwarm_auto': enabled}
+        if value('v5_keepwarm') is stale:
+            changed.update(v5_keepwarm=None, keepwarm_consent='asked')
+        elif value('keepwarm_consent') == answer:
+            changed['keepwarm_consent'] = 'asked'
+        before = {key: [key in cfg, cfg.get(key)] for key in CHOICE_KEYS}
+        after = {key: [True, changed[key]] if key in changed else before[key] for key in CHOICE_KEYS}
+        receipt = {'ok': True, 'before': value('keepwarm_auto', False), 'after': enabled,
+                   'settings': {'before': before, 'after': after}}
+        if record is not None:
+            record(receipt)
+        cfg.update(changed)
+        receipts.append(receipt)
+    with config_cache.only_if(expected or {}), config_cache.editing(edit):
+        facade._write_config_flag('keepwarm_auto', enabled)
+    if (not receipts or facade._read_config_flag('keepwarm_auto', None) is not enabled
+            or facade._read_config_flag('v5_keepwarm', None) is stale
+            or facade._read_config_flag('keepwarm_consent', None) == answer):
         raise OSError('Keep-warm preference could not be saved')
-    if facade._read_config_flag('keepwarm_auto', None) is not enabled:
-        raise OSError('Keep-warm preference could not be saved')
-    return previous
+    return receipts[0]
 
 
 CHOICE_KEYS = ('keepwarm_auto', 'v5_keepwarm', 'keepwarm_consent')
@@ -468,13 +484,11 @@ def _choice_state(facade):
     return state
 
 
-def apply_item(facade, item):
+def apply_item(facade, item, record=None):
     if item.get('id') != 'keepwarm_auto:on':
         raise ValueError('Invalid keep-warm approval')
-    before = _choice_state(facade)
-    previous = _set_flag(facade, True)
-    return {'ok': True, 'before': previous, 'after': True,
-            'settings': {'before': before, 'after': _choice_state(facade)}}
+    # A choice saved since this read wins over the approval: the write compares under its lock.
+    return _set_flag(facade, True, _choice_state(facade), record)
 
 
 def _undo_order(facade, before):

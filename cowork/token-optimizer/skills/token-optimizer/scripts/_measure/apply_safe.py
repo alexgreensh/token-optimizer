@@ -303,7 +303,12 @@ def apply(facade, plan, selected_ids, token):
             elif kind in ('cold_guard', 'keepwarm_auto'):
                 from importlib import import_module
                 module = import_module('.' + kind, __package__)
-                result = module.apply_item(facade, item)
+                if kind == 'keepwarm_auto':
+                    result = module.apply_item(facade, item, lambda done: _append_receipt(facade, {
+                        'receipt_id': receipt_id, 'status': 'intent',
+                        'item': {'id': ident, 'kind': kind, 'ok': True, 'undo_action': 'lane', 'lane_result': done}}))
+                else:
+                    result = module.apply_item(facade, item)
                 row.update(ok=bool(result.get('ok')), undo_action='lane', before=result.get('before'), after=result.get('after'), lane_result=result)
         except Exception as exc:
             row['ok'] = False

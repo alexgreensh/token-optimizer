@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from test_keepwarm_arm_dedup import m  # isolated measure facade fixture
 
-from _measure import keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_economics as economics, keepwarm_safety as safety
+from _measure import config_cache, keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_economics as economics, keepwarm_safety as safety
 
 
 NOW = 100 * auto.DAY
@@ -35,7 +35,7 @@ def policy(tmp_path, monkeypatch):
     facade = SimpleNamespace(
         SNAPSHOT_DIR=tmp_path, CONFIG_PATH=tmp_path / 'config.json', os=SimpleNamespace(environ={}), time=SimpleNamespace(time=lambda: NOW),
         _read_config_flag=lambda key, default: settings.get(key, default),
-        _write_config_flag=lambda key, value: settings.update({key: value}),
+        _write_config_flag=lambda key, value: config_cache.put(settings, key, value),
         _keepwarm_llm_ping_disabled=lambda env: env.get('TOKEN_OPTIMIZER_KEEPWARM') in auto.OFF,
         _KEEPWARM_PING_ENV='TOKEN_OPTIMIZER_KEEPWARM_PING',
         keepwarm_consent=lambda: 'unasked', detect_runtime=lambda: 'claude',

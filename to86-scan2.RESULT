@@ -1,0 +1,73 @@
+sha=c480bcbef242ccb88c4e4ce2cb589d385d422436
+rc=2
+to86-scan2: final static security gate, release/5.13.86 @ c480bcbe. VERDICT: CLEAN (0 true positives among the findings not in the baseline).
+Head of work: the commit that adds this file on cloud/to86-scan2. Its child, the to86-scan2.READY commit, is the final head.
+rc=2 because repo-forensics exited 2 (critical findings present) on all 3 runs. A red check is never rc=0. Every finding not in the baseline was triaged below: all are false positives.
+
+== Scanner
+repo-forensics  github.com/alexgreensh/repo-forensics  commit e67803d5c2cf9d3d10982f94d215a99c8527863c (same as the cloud/to86-scan lane; cloned OK)
+Local copy run_forensics_static.sh = skills/repo-forensics/scripts/run_forensics.sh with 2 recorded changes:
+  1. "dast:scan_dast.py" line removed. DAST executes target hook scripts, and the brief says scanning is static.
+  2. SCANNER_TIMEOUT=120 raised to 900. The first pass ran 3 targets in parallel with 120s. sast and skill_threats timed out (124) and every run
+     exited 99 (incomplete). The runs below were sequential with 900s, and no scanner timed out.
+Command (per target):  nice -n 10 timeout 3000 run_forensics_static.sh <TREE> --offline --format json > <t>.json ; echo $?
+  --offline: no IOC/OSV/KEV refresh. 28 of the 29 full-mode scanners ran (+ correlation). Nothing from the target was executed, imported or installed.
+Trees (git archive | tar -x into an empty directory, no .git):
+  full = c480bcbe whole tree
+  diff = only the 541 files changed since v5.13.85 (git diff --name-only --diff-filter=d v5.13.85 c480bcbe)
+  base = v5.13.85 (b8e71daf) whole tree
+
+== Exit codes and counts (critical/high/medium/low = total)
+  full  exit 2   73/412/119/762 = 1366   coverage INCOMPLETE: budget caps in ast_analysis, entropy, skill_threats (decode), oversize (archive), splitstream
+  diff  exit 2   28/79/22/184   = 313    coverage COMPLETE
+  base  exit 2   62/400/116/729 = 1307   coverage INCOMPLETE: same caps as full
+  The full and base runs hit the same budget caps. The diff run has COMPLETE coverage and covers every changed file, so the caps do not hide anything new.
+All findings (2986: run=full|diff|base; full rows carry new_vs_baseline): /tmp/to86-scan2.json (lane-local, not committed, 7.4 MB)
+
+== Findings in full NOT in baseline: 66 (11 critical, 14 high, 3 medium, 38 low)
+Matched on (scanner, title, file, snippet) because line numbers shift. Lines are from c480bcbe.
+The diff run has 4 findings that are not in full. All are artifacts of scanning a file subset: a CHANGELOG memory+curl co-occurrence (low), an @opencode-ai/plugin phantom dependency
+(low; its manifest is not in the subset), and 2 meta rows. All FP.
+CRITICAL
+  FP openclaw/src/checkpoint-read-redact.test.cjs:21, openclaw/src/read-cache-names.test.cjs:20 lifecycle "Dead-Man's Switch": rmSync of `home`, which is a
+     fs.mkdtempSync(os.tmpdir()) fixture made by the test itself, in an after() teardown. The real home is never touched.
+  FP same 2 files, correlation "Destructive + Credential Access": the same tmp-dir teardown plus saving/restoring HOME/USERPROFILE env. No credentials are read.
+  FP tests/test_dirty_ledger_anchor.py:147 mcp_security SQL concat (2 rows): concatenates own_rows_sql(), which returns one of two constant strings (own_price_card.py:84-91); in-memory test DB.
+  FP tests/test_run_memo_parity.py:206 mcp_security "UPDATE concat": a parameterized UPDATE (WHERE day = ?) in a test fixture. Nothing is concatenated.
+  FP tests/test_antigravity_restore_injection.py:23 skill_threats "Instruction override", plus correlation "Prompt-Assisted Code Execution": a deliberate hostile
+     fixture string. The test asserts that the restore path does NOT pass it to the model.
+  FP docs/antigravity.md:124 skill_threats "Confirmation bypass": a doc table row recording an observed hook reply ({"decision":"ask",...}), not an instruction.
+  FP docs/antigravity.md correlation "Destructive + credential": the destructive part is the documented uninstall `rm -rf ~/.gemini/token-optimizer`. No credential access.
+HIGH
+  FP tests/test_hermes_probe_python.py:207 ast_analysis + runtime_dynamism import_module(f"{doctor}_doctor"): doctor is parametrized over the literals cursor|grok.
+  FP hermes/desktop/token-optimizer-bar/desktop/plugin.js:8 entropy base64: decoded statically. 8 valid PNGs (IHDR/IDAT/IEND only, 0 trailing bytes), the mascot frames.
+     The file's only imports are @hermes/plugin-sdk and react (host-provided), and its only URL is http://127.0.0.1:${port}. No eval, fetch, Function or child_process.
+  FP .github/workflows/refresh-prices.yml:329 infra "Auto-Push": git push --atomic HEAD:main + tag was already in v5.13.85 (line 141). It moved, it is not new.
+     Triggers: schedule + workflow_dispatch only. Top-level permissions are contents: read.
+  FP .github/workflows/refresh-prices.yml:41 skill_threats "${{ }} interpolation": job `outputs:` mapping. Every ${{ }} in the file is in outputs/env/with, none is inside run:.
+  FP tests/test_price_patch.py:165, tests/test_bundled_prices.py:510 same rule: Python assert strings that check the workflow text.
+  FP opencode/src/checkpoint-read-redact.test.cjs:7 require(env TEST_TYPESCRIPT_PATH||'typescript'): a test-harness loader for the TS compiler.
+  FP skills/token-optimizer/scripts/py_trust.py:90 sast "Dangerous Exec": matched a docstring sentence. The function is a path-safety check that refuses unsafe paths.
+  FP skills/token-optimizer/scripts/_measure/refetch_credit.py:21 sast SQLi: f-string table name = archive_verify.TABLE constant ("archive_verifications"); values bound with ?.
+  FP skills/token-optimizer/scripts/_measure/dated_cards.py:151 sast SQLi: table comes from the facade's DATED_PRICES constant; all values bound with ?; read-only connection.
+  FP tests/test_api_call_row_data_gap.py:56 sast SQLi: column names from PRAGMA table_info of the test's own DB; value bound with ?.
+  FP tests/test_path_privacy.py:318 secrets "GitHub PAT": a synthetic sequential placeholder (a1b2c3...) used to test redaction. Not a real token.
+  FP skills/token-optimizer/scripts/_measure/keepwarm_budget.py:19 skill_threats "macOS Library": path constant for Claude Code's managed-settings.json, read only to check billing mode.
+MEDIUM
+  FP tests/test_connector_cache_rules.py:192, tests/test_api_call_row_data_gap.py:20 "Counter-based activation": test asserts and fixtures.
+  FP tests/test_path_privacy.py:32 "URI with Embedded Password": a test fixture with a made-up password built from joined literals to test redaction.
+LOW (38). All FP, grouped:
+  env reads of the tool's own switches or test save/restore (dated_prices.py:27, session_store_guard.py:20, jcode_hook_bridge.py:93, hermes_probe_python.py:75,
+    jcode_state.py:79, jcode_install.py:79, hermes plugin_api.py:100, hermes tests/test_api.py:59, tests/test_window_local_day.py:21, test_hermes_probe_python.py:31,
+    test_hermes_hook_delivery.py:98, openclaw *.test.cjs:9 x2); "bulk env" = tests that copy os.environ to build a child env (test_keepwarm_choice_order.py:110,
+    test_jcode_adapter.py:179, test_statusline_prompt_cache.py:26, test_run_memo_parity.py:112);
+  home-dir strings in docstrings and test fixtures (antigravity_hook_bridge.py:211, test_connector_cache_rules.py:88, test_antigravity_hook_bridge.py:151,
+    test_jcode_adapter.py:230, test_dirty_ledger_anchor.py:45, test_antigravity_pr366_findings.py:74, test_path_privacy.py:32);
+  127.0.0.1 loopback (plugin.js:64, renderer-integration.cjs:129, hermes tests/test_api.py:47,99); "IP" docs/antigravity.md:100 is the version string 2.32.2.0;
+  module_from_spec of repo-local files (hermes tests/test_api.py:38, scripts/price_patch.py:120); phantom deps @hermes/plugin-sdk and react in plugin.js
+    (provided by the Hermes Desktop host);
+  scanner budget notices: decode (test-source-loader.cjs, plugins hooks.json), splitstream (real-savings.svg); 2 meta summary rows.
+
+== Not run / limits
+Did not run DAST or any test, Hermes bar tests included. Ran offline with no threat-DB refresh. Whole-tree coverage hit scanner budget caps, the same caps as the baseline.
+No PR, no comments and no workflow dispatch, as the brief asks. This report quotes no secrets: the 2 secret-shaped findings are synthetic test fixtures and are not reproduced here.

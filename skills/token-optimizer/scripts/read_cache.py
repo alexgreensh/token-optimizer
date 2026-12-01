@@ -31,7 +31,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Optional
 
-import delta_serve; from path_privacy import safe_path
+import delta_serve; from path_privacy import redacted, safe_path
 from hook_io import read_stdin_hook_input
 from plugin_env import is_v5_flag_enabled, resolve_snapshot_dir
 from runtime_env import project_config_value, run_origin, runtime_home
@@ -1153,7 +1153,7 @@ def _inject_periphery_skeletons(
         if not related:
             return
         shown = []
-        block = build_periphery_skeleton(related, shown_paths=shown)
+        block = redacted(build_periphery_skeleton(related, shown_paths=shown) or "")  # outbound backstop; None skips
         if not block:
             return
         message = (

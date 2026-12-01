@@ -5,10 +5,13 @@ import json
 import os
 import time
 
-from path_privacy import safe_path
+from path_privacy import redact_for_cut, safe_path
 
 
 def build(paths, limit, budget, summarize, shown_paths=None):
+    """The user did not open these files: each is redacted whole before any
+    line is picked (so a short line or a rule spanning omitted lines is still
+    caught), and a file that cannot be redacted is skipped."""
     parts = []
     total = 0
     for raw in paths:
@@ -16,7 +19,13 @@ def build(paths, limit, budget, summarize, shown_paths=None):
             break
         path = Path(raw)
         try:
-            result = summarize(path)
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+            safe = redact_for_cut(raw_text)
+            if safe is None:
+                continue
+            result = summarize(path, content=safe)
+            if safe != raw_text and not getattr(result, "eligible", True):
+                result = _raw_map_if_clean(path, raw_text, safe, result, summarize)
         except Exception:
             continue
         if not result.replacement_text:
@@ -29,6 +38,37 @@ def build(paths, limit, budget, summarize, shown_paths=None):
         if shown_paths is not None:
             shown_paths.append(str(raw))
     return "\n\n".join(parts)
+
+
+_WINDOW = 6
+
+
+def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
+    """A placeholder can break the parse of redacted source. The map of the raw
+    source is kept only when it is a parsed map and holds no 6-character piece of
+    any value the redactor removed; otherwise the redacted digest stands."""
+    raw_lines, safe_lines = raw_text.splitlines(), safe.splitlines()
+    if len(raw_lines) != len(safe_lines):
+        return fallback
+    removed = []
+    for a, b in zip(raw_lines, safe_lines):
+        if a == b:
+            continue
+        start = 0
+        while start < min(len(a), len(b)) and a[start] == b[start]:
+            start += 1
+        end = 0
+        while end < min(len(a), len(b)) - start and a[-1 - end] == b[-1 - end]:
+            end += 1
+        removed.append(a[start:len(a) - end])
+    result = summarize(path, content=raw_text)
+    text = result.replacement_text or ""
+    if not result.eligible:
+        return fallback
+    for piece in removed:
+        if any(piece[i:i + _WINDOW] in text for i in range(max(1, len(piece) - _WINDOW + 1))):
+            return fallback
+    return result
 
 
 def _hash(value):

@@ -3775,7 +3775,7 @@ def _show_v5_welcome():
     print("Run 'measure.py consent --show' to check consent status.")
     print("Run 'measure.py purge --confirm' to delete all Token Optimizer data.")
     print()
-    _measure_facade._write_config_flag("enterprise_consent_shown", True)
+    if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False: _measure_facade._write_config_flag("enterprise_consent_shown", True)  # a reset holds
 
 
 def _get_v5_feature_status():

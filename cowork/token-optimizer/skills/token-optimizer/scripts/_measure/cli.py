@@ -786,19 +786,19 @@ def main():
             _measure_facade.v5 = _measure_facade._read_config_flag("v5_welcome_shown", False)
             print(f"Enterprise consent: {'granted' if _measure_facade.shown else 'not yet granted'}")
             print(f"V5 welcome shown: {'yes' if _measure_facade.v5 else 'no'}")
-            if not _measure_facade.shown and _measure_facade.v5:
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is None and _measure_facade.v5:
                 print("Note: v5 welcome was shown; consent will be backfilled on next hook invocation")
         elif _measure_facade.sub == "--reset":
             _measure_facade._write_config_flag("enterprise_consent_shown", False)
-            # Also clear v5_welcome_shown: run.py's backfill treats a present
-            # v5_welcome_shown as implied consent, so leaving it True would
-            # silently re-grant consent on the next hook.
-            # Clearing it is also what re-triggers the data notice on the next
-            # session start, matching the message below.
+            # Clearing this one re-triggers the notice. Showing it is not consent.
             _measure_facade._write_config_flag("v5_welcome_shown", False)
-            print("Consent reset. Data notice will appear on next session start.")
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False or _measure_facade._read_config_flag("v5_welcome_shown", False):
+                print("Consent was not reset: config.json is busy or not writable. Run it again.", file=_measure_facade.sys.stderr)
+                _measure_facade.sys.exit(1)
+            print("Consent reset. Data notice will appear on next session start. Hooks stay off until you run 'measure.py consent --grant'.")
         elif _measure_facade.sub == "--grant":
             _measure_facade._write_config_flag("enterprise_consent_shown", True)
+            if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not True: _measure_facade.sys.exit("Consent was not granted: config.json is busy or not writable. Run it again.")
             print("Consent granted.")
         else:
             print(f"Usage: consent [--show|--reset|--grant]", file=_measure_facade.sys.stderr)

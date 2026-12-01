@@ -141,7 +141,7 @@ You can add your own secret shapes (internal API keys, service tokens, record id
 On first activation, Token Optimizer shows a data notice describing what is stored locally and requires acknowledgment before data collection begins. Hooks exit early (no data collection, no blocking tool calls) until consent is granted.
 
 - Check consent status: `python3 measure.py consent --show`
-- Reset consent: `python3 measure.py consent --reset`
+- Reset consent: `python3 measure.py consent --reset` (the notice appears again at the next session start; hooks and on-by-default keep-warm stay off until you grant consent)
 - Grant consent: `python3 measure.py consent --grant`
 
 Existing users who already saw the v5 welcome notice are automatically considered consented (backward compatible).

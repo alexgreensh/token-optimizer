@@ -61,9 +61,10 @@ The consent check runs in `run.py` before any script is dispatched:
 
 1. Read `config.json` from the env-derived config path (inline, no imports from skills tree)
 2. If `enterprise_consent_shown` is True: proceed
-3. If absent but `v5_welcome_shown` is True: backfill consent atomically, proceed
-4. If neither: exit 0 (skip data collection, don't block the tool call)
-5. On any error: exit 0 (fail-open)
+3. If `enterprise_consent_shown` is False (`consent --reset`): exit 0 until `consent --grant`; showing the notice again does not grant it
+4. If absent but `v5_welcome_shown` is True: backfill consent atomically, proceed
+5. If neither key is present: proceed (first-run window, before the notice is recorded)
+6. On any error: exit 0 (fail-open)
 
 ### Data Isolation
 

@@ -97,6 +97,7 @@ def _prepare(facade, event, sid, ident, when):
             snapshot['proof_context'] = context
             estimate = max(estimate, decision['ping_cost_usd'], decision['reserve_usd'])
             when = now
+            flags['dollars'] = decision['dollars']
         _append(facade._keepwarm_ledger_path(), {'status': 'firing', 'source': 'claude-code-mod',
             'action': 'warm', 'action_id': ident, 'attempt_key': ident, 'session_id': sid,
             'ts': when, 'est_cost_usd': estimate, 'snapshot': snapshot, **flags})

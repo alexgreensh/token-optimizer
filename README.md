@@ -695,7 +695,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 ### Keep-Warm
 
-Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it never spends more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. Unless you turned it on yourself, it pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
+Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it has a $1.00 daily limit you can raise, checked before each ping; one unusually long reply can pass it once, after which pings stop for the day. A subscription uses plan allowance, not dollars. Unless you turned it on yourself, it pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
 
 ```bash
 python3 measure.py keepwarm-decide set off        # turn off any time

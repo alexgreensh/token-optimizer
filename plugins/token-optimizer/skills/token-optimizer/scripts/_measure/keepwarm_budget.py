@@ -82,17 +82,19 @@ def bills_dollars(facade, env, cwd=None):
         return True
 
 
-# Neither the Claude Code command line nor the in-session send can cap one request's output:
-# --max-budget-usd is checked after a request, and a smaller output limit changes the thinking
-# settings, which rewrites the cached messages. So a paid miss reserves the largest output a
-# Claude model writes in one request (128,000 tokens, an assumption for cards not yet published).
-WORST_OUTPUT_TOKENS = 128_000
+# A ping asks for a one-word reply, so the reservation covers 4,096 output tokens, not the longest
+# answer a model can write: reserving that (128,000) skipped every paid Sonnet and Opus ping at the
+# $1 default. The host cannot cap one reply (--max-budget-usd is checked after a request, and a
+# smaller output limit changes the thinking settings, which rewrites the cached messages), so a
+# reply past this allowance is booked in full and stops automatic pings in its billing lane for
+# a day (overrun below).
+OUTPUT_ALLOWANCE_TOKENS = 4_096
 
 
 def worst_case(facade, tokens, model):
     """A ping that finds no cache: the whole prefix written for an hour, 5% headroom, 1,000 fresh tokens,
-    and the longest answer the model can write."""
-    return facade._get_model_cost(model, 1000, WORST_OUTPUT_TOKENS, 0, tokens * 21 // 20,
+    and a realistic reply."""
+    return facade._get_model_cost(model, 1000, OUTPUT_ALLOWANCE_TOKENS, 0, tokens * 21 // 20,
                                   cache_create_1h=tokens * 21 // 20, cache_create_5m=0, per_request=True)
 
 
@@ -147,6 +149,28 @@ def spent(facade, rows, now):
     return total
 
 
+def overrun(rows, now, dollars):
+    """True when a receipt in the last 24 hours came in above its reservation, in this billing lane.
+
+    Rows from before the lane was recorded count for both lanes."""
+    from .keepwarm_auto import DAY, _attempt_id, _auto_rows
+
+    cancelled = {_attempt_id(row) for row in rows if row.get('status') == 'cancelled'}
+    reserved, lane, receipts = {}, {}, {}
+    for row in _auto_rows(rows):
+        ident = _attempt_id(row)
+        if ident in cancelled:
+            continue
+        if row.get('status') == 'firing':
+            reserved[ident] = max(reserved.get(ident, 0.0), _cost(row['est_cost_usd']))
+            if 'dollars' in row:
+                lane[ident] = row['dollars'] is True
+        elif 'cost_usd' in row and float(row['ts']) >= now - DAY:
+            receipts[ident] = max(receipts.get(ident, 0.0), _cost(row['cost_usd']))
+    return any(ident in reserved and cost > reserved[ident] and lane.get(ident, dollars) == dollars
+               for ident, cost in receipts.items())
+
+
 def left(facade, rows, now):
     return max(0.0, daily_limit(facade) - spent(facade, rows, now))
 
@@ -171,7 +195,7 @@ def default_blocked(facade):
 
 def notice_text(facade):
     return ('[Token Optimizer] Keep-warm is on: it refreshes paused sessions before their cache expires. '
-            f'API billing: never more than ${daily_limit(facade):.2f} a day unless you raise it. '
+            f'API billing: a ${daily_limit(facade):.2f} daily limit, checked before each ping; one unusually long reply can pass it once, then pings stop for the day. '
             'Subscription: it uses plan allowance, not dollars. '
             f'Turn it off: {facade._measure_cli()} keepwarm-decide set off')
 
@@ -227,6 +251,6 @@ def set_limit(facade, text):
     if facade._read_config_flag(LIMIT_KEY, None) != value:
         print('The daily limit was not saved. Try again.')
         return 1
-    print(f'API billing: automatic keep-warm never spends more than ${value:.2f} a day. Subscription: it uses plan allowance, not dollars.'
+    print(f'API billing: automatic keep-warm is checked against ${value:.2f} a day before each ping; one unusually long reply can pass it once, then pings stop for the day. Subscription: it uses plan allowance, not dollars.'
           if value else 'Automatic keep-warm is off in session and headless: its daily limit is $0.')
     return 0

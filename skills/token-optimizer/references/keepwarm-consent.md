@@ -1,6 +1,6 @@
 # Keep-Warm consent
 
-Automatic Keep-Warm pings a paused session's one-hour cache before it expires. In Claude Code it is on by default (API billing: never more than $1.00 a day unless the user raises it; subscription: plan allowance, not dollars), and nothing pings before a one-line notice was shown at a session start. Each ping spends plan limits (subscription) or API credits. Never run `set on` or raise the limit without an explicit yes.
+Automatic Keep-Warm pings a paused session's one-hour cache before it expires. In Claude Code it is on by default (API billing: a $1.00 daily limit the user can raise, checked before each ping; one unusually long reply can pass it once, after which pings stop for the day; subscription: plan allowance, not dollars), and nothing pings before a one-line notice was shown at a session start. Each ping spends plan limits (subscription) or API credits. Never run `set on` or raise the limit without an explicit yes.
 
 ## 1. Check whether to ask
 

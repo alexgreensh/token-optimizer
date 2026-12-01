@@ -191,7 +191,7 @@ Expired per-session file caches are removed when the read cache of all sessions 
 
 ## Keep-Warm
 
-Automatic pings are on by default in Claude Code after a one-line notice. On API billing they never spend more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. `keepwarm-decide set off` turns them off and `keepwarm-decide set budget DOLLARS` changes the limit (0 is off). Each ping spends plan limits or API credits. An unknown value in a variable below is off, also after a yes. See [Keep-Warm](/features/keep-warm/).
+Automatic pings are on by default in Claude Code after a one-line notice. On API billing they have a $1.00 daily limit you can raise, checked before each ping; one unusually long reply can pass it once, after which pings stop for the day. A subscription uses plan allowance, not dollars. `keepwarm-decide set off` turns them off and `keepwarm-decide set budget DOLLARS` changes the limit (0 is off). Each ping spends plan limits or API credits. An unknown value in a variable below is off, also after a yes. See [Keep-Warm](/features/keep-warm/).
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -330,7 +330,7 @@ The keys below cover the primary feature controls, not every internal cache, tim
 | daemon consent | Bookmarkable-URL preference | `daemon-consent --set` |
 | `pricing_tier` | Active pricing tier | `pricing-tier <tier>` |
 | `keepwarm_auto`, `keepwarm_consent` | Your choice about automatic Keep-Warm. No choice is on, after the notice | `keepwarm-decide set`, `keepwarm-disable` |
-| `keepwarm_daily_usd` | The most automatic Keep-Warm can spend per 24 hours on API billing, worst case included, in dollars. Default 1, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
+| `keepwarm_daily_usd` | Dollars of automatic Keep-Warm per 24 hours on API billing, checked before each ping with its reservation included; one unusually long reply can pass it once, then pings stop for the day. Default 1, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
 | `keepwarm_notice_usd` | Set after the Keep-Warm line was shown to you | session start |
 
 ## Host settings Token Optimizer reads

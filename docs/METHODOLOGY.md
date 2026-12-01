@@ -573,9 +573,14 @@ runtime show no line, so they never open the default. A higher default limit nee
 **Daily limit.** $1.00 per rolling 24 hours (`DEFAULT_DAILY_USD`), across both paths and
 every session, checked under the spend lock. On API billing, or when billing cannot be told,
 the ledger's automatic ping cost in that window plus the next ping's whole worst case must
-fit: a full one-hour rewrite of the prefix with 5% headroom and 1,000 fresh input tokens
-(`keepwarm_budget.worst_case`). So a cache miss cannot take the day past the limit. A large
-prefix whose rewrite alone is above the limit is not pinged. Billing counts as a subscription
+fit: a full one-hour rewrite of the prefix with 5% headroom, 1,000 fresh input tokens and a
+4,096-token reply at the model's output rate (`keepwarm_budget.worst_case`,
+`OUTPUT_ALLOWANCE_TOKENS`). A large prefix whose reservation is above the limit is not pinged.
+The limit is checked before each ping; it is not a cap on one reply, which the host cannot set.
+One unusually long reply can pass it once. Its receipt is booked in full, and a receipt above
+its reservation stops automatic pings in that billing lane (dollars or plan) for 24 hours
+(`keepwarm_budget.overrun`, reason `cap-overrun`). The headless `--max-budget-usd` is the larger of
+the full rewrite and the reservation, capped at what is left of the day, with no floor. Billing counts as a subscription
 only when an account sign-in is recorded, fresh 5-hour and weekly meters exist, and no API key,
 gateway or cloud provider appears in the environment or in user, project or managed settings
 (`bills_dollars`). A proven subscription pays no dollars: there the ping's predicted price must

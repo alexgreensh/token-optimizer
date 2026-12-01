@@ -43,6 +43,7 @@ SID = "c0ffee11-2222-4333-8444-555566667777"
 
 @pytest.fixture()
 def m(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "snap"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home" / ".claude"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

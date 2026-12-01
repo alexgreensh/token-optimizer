@@ -31,6 +31,7 @@ OWN = f"{REPO}/skills/token-optimizer/scripts/measure.py"
 
 @pytest.fixture()
 def m(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tempfile.mkdtemp(prefix="to-hp-"))
     sys.path.insert(0, str(SCRIPTS))
     sys.modules.pop("measure", None)

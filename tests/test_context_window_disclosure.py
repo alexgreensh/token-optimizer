@@ -24,6 +24,12 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" 
 sys.path.insert(0, str(SCRIPTS))
 
 import measure  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _claude_runtime(monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
 
 
 # --- the note itself -------------------------------------------------------

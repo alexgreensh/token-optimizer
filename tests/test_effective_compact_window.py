@@ -35,6 +35,7 @@ SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 
 @pytest.fixture()
 def measure(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "data"))
     monkeypatch.syspath_prepend(str(SCRIPTS))
     sys.modules.pop("measure", None)

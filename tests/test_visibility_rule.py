@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -14,6 +15,9 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+
+# On Codex and Antigravity the printed command names the runtime, so the model's shell finds the right archive.
+EXPAND_CMD = r"measure\.py (?:--runtime \S+ )?expand "
 
 
 def _run_bash_hook(monkeypatch, tmp_path, command: str, stdout: str, stderr: str = "", exit_code: int = 0, session_id: str = "vis-sess"):
@@ -69,7 +73,7 @@ class TestBashSearchResultsVisibility:
         out = _run_bash_hook(monkeypatch, tmp_path, "rg match_item src/", raw)
         assert out is not None
         assert "33 more matches in src/x.py (lines 13-45)" in out
-        assert "measure.py expand " in out
+        assert re.search(EXPAND_CMD, out)
         # Determinism
         out2 = _run_bash_hook(monkeypatch, tmp_path, "rg match_item src/", raw)
         assert out == out2
@@ -98,7 +102,7 @@ class TestBashSearchResultsVisibility:
         assert out is not None
         assert len(out) < len(raw)
         assert "41 more matches in src/mod.py (lines 20-220)" in out
-        assert "measure.py expand " in out
+        assert re.search(EXPAND_CMD, out)
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +131,7 @@ class TestPipeCompressVisibility:
         out = _run_bash_hook(monkeypatch, tmp_path, 'rg "error:" src/ | sort', raw)
         assert out is not None
         assert "41 more matches in src/a.py (lines 4-44)" in out
-        assert "measure.py expand " in out
+        assert re.search(EXPAND_CMD, out)
 
     def test_d_archive_failure_and_prune_return_none(self, monkeypatch, tmp_path):
         import archive_result
@@ -151,7 +155,7 @@ class TestCommandCompressExtraVisibility:
         import archive_result
         import command_compress_extra as cce
 
-        rows = [f"completed\tsuccess\tCI build #{i}\tmain\tpush\t1000{i}\t2m" for i in range(1, 28)]
+        rows = [f"completed\tsuccess\tCI build #{i}\tmain\tpush\t1000{i}\t2m" for i in range(1, 60)]
         rows[20] = "completed\tunknown\tJob hit ValueError on shard 3\tmain\tpush\t10021\t1m"
         rows[22] = "completed\tunknown\tJob hit TimeoutException exit code 1\tmain\tpush\t10023\t1m"
         raw = "\n".join(rows) + "\n"
@@ -162,11 +166,12 @@ class TestCommandCompressExtraVisibility:
         assert rows[20] in comp
         assert rows[22] in comp
         # (b) count + place (line range)
-        assert "more rows (lines 13-27 of 27 total)" in comp
+        # range(1, 60) is 59 rows; the first 12 are shown, so the hidden span is 13-59 of 59.
+        assert "more rows (lines 13-59 of 59 total)" in comp
 
         # (b)+(d) through hook: expand command present, and archive failure returns original
         out = _run_bash_hook(monkeypatch, tmp_path, "gh run list", raw)
-        assert out is not None and "measure.py expand " in out
+        assert out is not None and re.search(EXPAND_CMD, out)
 
         monkeypatch.setattr(archive_result, "archive_original", lambda *a, **k: None)
         out_fail = _run_bash_hook(monkeypatch, tmp_path, "gh run list", raw)
@@ -312,7 +317,7 @@ class TestBigReadPreviewVisibility:
         assert "ValueError: corrupt row checksum" in ctx
         # 600 lines total: head=8, tail=5, 2 preserved middle errors -> 585 omitted
         assert "585 lines omitted in events.csv, lines 9-595" in ctx
-        assert "measure.py expand deadbeef12345678" in ctx
+        assert re.search(EXPAND_CMD + "deadbeef12345678", ctx)
 
         # (d): archive write fails OR pruned -> try_big_noncode_read returns False (original file read stands)
         st = csv_file.stat()

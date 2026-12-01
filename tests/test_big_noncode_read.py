@@ -164,6 +164,7 @@ def _make_sarif_report(n_notes: int = 160) -> str:
 
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
     snap = tmp_path / "snapshots"
     snap.mkdir()
     monkeypatch.setattr(read_cache, "SNAPSHOT_DIR", snap)

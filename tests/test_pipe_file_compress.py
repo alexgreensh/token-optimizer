@@ -101,6 +101,7 @@ def _run_hook(
     env = os.environ.copy()
     env["HOME"] = str(home)
     env["CLAUDE_SESSION_ID"] = session_id
+    env["TOKEN_OPTIMIZER_RUNTIME"] = "claude"  # reads a Claude transcript
     env.pop("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", None)
     env.pop("TOKEN_OPTIMIZER_HOLDOUT", None)
     return subprocess.run(

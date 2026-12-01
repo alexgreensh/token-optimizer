@@ -8,6 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/token-optim
 from _measure.quality_continuity import continuity
 
 
+@pytest.fixture(autouse=True)
+def _claude_runtime(monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # Claude transcripts and paths
+
+
 @pytest.mark.parametrize('count,expected', [(0, 1), (1, .945), (3, .851), (10, .642), (20, .517), (1000, .45)])
 def test_unknown_boundaries(count, expected):
     assert continuity(count, [])[0] == pytest.approx(expected, abs=.001)

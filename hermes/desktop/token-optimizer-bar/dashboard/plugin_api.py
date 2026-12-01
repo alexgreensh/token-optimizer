@@ -130,7 +130,10 @@ def _local_caller(request):
     if origin is None:
         return True
     origin = origin.strip()
-    parts = urlsplit(origin)
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
     if parts.scheme in ('http', 'https'):
         return _is_loopback(parts.hostname)
     return parts.scheme in _APP_SCHEMES

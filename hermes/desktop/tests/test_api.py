@@ -95,7 +95,7 @@ class StatusTests(unittest.TestCase):
                         _request(origin='https://evil.example'), _request(origin='http://attacker.test:8080'),
                         _request(origin='null'), _request(origin=' null '), _request(origin=''),
                         _request(origin='chrome-extension://abcdef'), _request(origin='moz-extension://abcdef'),
-                        _request(origin='safari-web-extension://abcdef'), _request(origin='custom://x'), None):
+                        _request(origin='safari-web-extension://abcdef'), _request(origin='custom://x'), _request(origin='http://[::1'), None):
             for handler in (api.checkpoint_recovery, api.status):
                 self.assertEqual(handler({'session_id': 'wanted'}, request), {'error': 'forbidden'}, (handler.__name__, request))
         for origin in ('http://127.0.0.1:9119', 'http://localhost:5173', 'http://[::1]:9119', 'app://hermes', 'file://'):

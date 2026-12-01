@@ -51,7 +51,10 @@ section 1 are enforced by tests; a rule without a test is a wish.
   never moves them. With no usable day the cheaper card applies and the price basis says
   so. Days are not one clock: Python savings read the local day of the stored
   time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
-  near midnight can land on either side of a step. Forward-looking figures use the
+  near midnight can land on either side of a step. A session known only by its first and
+  last time (Antigravity, a Hermes total without its own cost) takes its card when both
+  fall on one, else the cheaper card with the range stated. A refresh that would change a
+  current card without keeping the old one as a dated step goes to human review. Forward-looking figures use the
   current card. Window comparisons price both sides on one card. Keep-warm does not use
   the day it happened: an estimated ping cost and a warm return's value are read at the card in
   force when the row is written, and the stored figure is kept. A ping's reported cost is used when

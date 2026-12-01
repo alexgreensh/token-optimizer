@@ -256,18 +256,24 @@ jobs:
           name: price-change
           path: ${{ runner.temp }}/change
       # Before anything is applied: the packed bytes, and nothing but price files.
+      # Release or review is decided here, against the trusted base, never by
+      # the fetch job's code alone: it can only make the decision stricter.
       - name: Apply the tested change
+        id: apply
         if: env.CODE != '0'
         env:
           PATCH_SHA256: ${{ needs.refresh.outputs.patch_sha256 }}
         run: |
           set -euo pipefail
           python3 -I scripts/price_patch.py check --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch"
+          decision=$(python3 -I scripts/price_patch.py decide --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch")
+          if [ "$CODE" != "10" ]; then decision=3; fi
+          echo "code=$decision" >> "$GITHUB_OUTPUT"
           git apply --index -- "$RUNNER_TEMP/change/prices.patch"
           cp "$RUNNER_TEMP/change/prices-summary.md" "$RUNNER_TEMP/prices-summary.md"
 
       - name: Release the new prices
-        if: env.CODE == '10' && env.TESTS_OK == 'true'
+        if: steps.apply.outputs.code == '10' && env.TESTS_OK == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -334,7 +340,7 @@ jobs:
           echo "Released $TAG and dispatched signing."
 
       - name: Open a review PR instead
-        if: env.CODE == '3' || (env.CODE == '10' && env.TESTS_OK != 'true')
+        if: steps.apply.outputs.code == '3' || (steps.apply.outputs.code == '10' && env.TESTS_OK != 'true')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

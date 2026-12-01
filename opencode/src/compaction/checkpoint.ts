@@ -84,8 +84,9 @@ export function captureCheckpoint(
     }
   }
 
-  // Redacted before use: the sanitizer strips punctuation, not secrets.
-  const safeSessionId = redact(sanitizeSessionId(sessionId));
+  // Redacted before the sanitizer, which breaks a secret's punctuation, and after
+  // it, because a replaced character can also complete a pattern.
+  const safeSessionId = redact(sanitizeSessionId(redact(sessionId)));
   const safeTrigger = redact(trigger);
   // This content is later injected into a system prompt, so neutralize anything
   // that isn't plausibly part of a file path. Drop punctuation an attacker would

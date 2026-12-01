@@ -74,3 +74,14 @@ test("clean checkpoint content is byte for byte as before", () => {
     s.close();
   }
 });
+
+test("a session id with punctuation in its secret is redacted before the sanitizer", () => {
+  const s = store("sess-punct");
+  try {
+    const body = "Qz7w".repeat(6);
+    const cp = captureCheckpoint(s, `https://user:${body}@host.example`, "compaction", "general", 80, 0.5, []);
+    expect(cp.content).not.toContain("Qz7w");
+  } finally {
+    s.close();
+  }
+});

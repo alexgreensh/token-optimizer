@@ -267,9 +267,6 @@ def _save_store(sid: str, store: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-_REDACT_MARGIN = 6000  # chars redacted past the 2,000-char structure-map cut
-
-
 def _redact_for_storage(text: str) -> str | None:
     """Redact file text before it reaches the persisted fingerprint store.
 
@@ -323,9 +320,9 @@ def _structure_message(file_path: str) -> str | None:
         if summary is None or not getattr(summary, "eligible", False) or not getattr(summary, "replacement_text", ""):
             return None
         # Redact the whole map BEFORE the cut: a secret straddling the cut
-        # would no longer match its pattern. Input bounded with a margin, as
-        # context_intel does; no redactor means no map.
-        text = _redact_for_storage(summary.replacement_text[:2000 + _REDACT_MARGIN])
+        # would no longer match its pattern. structure_map caps the input
+        # (MAX_REPLACEMENT_CHARS); no redactor means no map.
+        text = _redact_for_storage(summary.replacement_text)
         if not text:
             return None
         if len(text) > 2000:

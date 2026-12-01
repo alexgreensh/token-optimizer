@@ -19,8 +19,8 @@ What changed
 - PRIVACY.md:93, HOOKS.md:121, _measure/sessions.py docstrings. The writer's output is unchanged. Mirrors plugins/ and cowork/ are regenerated. scripts/check-mirror-sync.sh is green and scripts/check_docs_claims.py is OK.
 
 Tests (sha 8347114, one file at a time, niced)
-Antigravity: 16 files, 205 passed, 1 failed (the base red above)
-Claude/Codex/Cowork: hook_runtime_parity 27/1 (base red), command_runtime_detection 34, codex_marketplace_plugin 3, codex_sessionstart_json_contract 51, codex_hook_path 9, cowork_committed_plugin 10, continuity_scoping 12, compact_restore_choice 3, expand_pointer_every_runtime 22. Total 371 passed, 2 failed, and both also fail on base.
+Antigravity: 16 files, 218 passed, 1 failed (the base red above)
+Claude/Codex/Cowork: hook_runtime_parity 27/1 (base red), command_runtime_detection 34, codex_marketplace_plugin 3, codex_sessionstart_json_contract 51, codex_hook_path 9, cowork_committed_plugin 10, continuity_scoping 12, compact_restore_choice 3, expand_pointer_every_runtime 22. Claude/Codex/Cowork 171 passed. Total 389 passed, 2 failed, and both also fail on base.
 
 Not proven
 - No live agy run; the restore text was not observed reaching a model. Windows drive/UNC roots are tested only through PureWindowsPath, not on Windows.

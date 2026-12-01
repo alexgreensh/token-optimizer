@@ -60,7 +60,7 @@
   <!-- Title -->
   <g class="headline bgText">
     <text x="50" y="72" class="strong" font-size="32" font-weight="850">Session Database Flow</text>
-    <text x="50" y="108" class="muted" font-size="18" font-weight="560">Two local SQLite databases. Nothing leaves your machine. Zero network calls.</text>
+    <text x="50" y="108" class="muted" font-size="18" font-weight="560">Two local SQLite databases on your machine. No telemetry.</text>
   </g>
 
   <!-- Input -->

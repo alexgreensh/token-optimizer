@@ -7,8 +7,8 @@ import { Aside } from '@astrojs/starlight/components';
 
 When a session pauses longer than its prompt-cache lifetime and then resumes, most of the prefix is written again at the cache-write rate. A Keep-Warm ping reads the cached prefix just before it expires, which refreshes it for another hour at roughly a tenth of the input price.
 
-<Aside type="caution" title="On by default. API billing: a $1.00 daily limit, checked before each ping.">
-Each ping spends plan limits on a subscription, or API credits on API billing. If you have not chosen, Token Optimizer first prints one line at the start of a terminal session: that Keep-Warm is on, that API billing has a $1.00 daily limit (checked before each ping; one unusually long reply can pass it once, then pings stop for the day), that a subscription uses plan allowance and not dollars, and the command that turns it off. Before that line nothing pings, no pause is recorded and no watcher process starts. If you said no in an earlier version, nothing changes: no line and no ping.
+<Aside type="caution" title="On by default. API billing: a $1.00 rolling 24-hour budget, checked before each ping.">
+Each ping spends plan limits on a subscription, or API credits on API billing. If you have not chosen, Token Optimizer first prints one line at the start of a terminal session: that Keep-Warm is on, that API billing has a $1.00 rolling 24-hour budget (checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours), that a subscription uses plan allowance and not dollars, and the command that turns it off. Before that line nothing pings, no pause is recorded and no watcher process starts. If you said no in an earlier version, nothing changes: no line and no ping.
 
 Versions 5.13.76 through 5.13.85 sent headless pings by default, while this page said they were disabled. There was no notice and no dollar limit.
 </Aside>
@@ -47,18 +47,18 @@ A repository's `.claude/token-optimizer.json` can turn Keep-Warm off. It cannot 
 
 ## What it spends
 
-A ping is a cache read of the whole session prefix, a small write of up to 5%, and about 1,000 fresh input tokens, at your model's price. Hard caps apply to every automatic path together:
+A ping is a cache read of the whole session prefix, a small write of up to 5%, and about 1,000 fresh input tokens, at your model's price. These limits apply to every automatic path together:
 
 | Cap | Limit |
 |---|---|
 | Per pause | 2 pings |
 | Per session, 24 hours | 4 pings |
 | Whole installation, 24 hours | 8 pings |
-| Money, 24 hours | API billing: $1.00 unless you raise it (`set budget`), checked before each ping; one unusually long reply can pass it once, then pings stop for the day. Subscription: plan allowance, not dollars |
+| Money, 24 hours | API billing: a $1.00 rolling budget unless you raise it (`set budget`), checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. Subscription: plan allowance, not dollars |
 
 Subscription pings also need fresh readings of both limits, under 80% of the 5-hour limit and under 90% of the weekly limit. API billing has no such meter, so the caps and the daily dollar limit protect it.
 
-On API billing, or when Token Optimizer cannot tell how a session is billed, a ping goes out only if what pings cost in the last 24 hours plus the whole worst case of the next one fits your limit. The worst case is a missed cache, the full prefix written again for an hour, plus a reply of up to 4,096 tokens. A session too large to rewrite inside the limit is not pinged. Token Optimizer cannot cap a single reply, so one unusually long reply can pass the limit once. Paid pings go one at a time: the next waits up to 10 minutes for the bill of the last. A long reply is still counted in full, and automatic pings then stop until the next day.
+On API billing, or when Token Optimizer cannot tell how a session is billed, a ping goes out only if what pings cost in the last 24 hours plus the whole worst case of the next one fits your limit. The worst case is a missed cache, the full prefix written again for an hour, plus a reply of up to 4,096 tokens. A session too large to rewrite inside the limit is not pinged. Token Optimizer cannot cap a single reply, so an in-flight reply can run past the budget. Paid pings go one at a time: the next waits up to 10 minutes for the bill of the last. A long reply is still counted in full, and automatic pings then pause for 24 hours.
 
 A subscription counts as proven only when Claude Code is signed in with an account, fresh 5-hour and weekly meters exist, and no API key, gateway or cloud provider is set in the environment or in user, project or managed settings. Pings there use plan allowance, not dollars, and the meters above protect it.
 

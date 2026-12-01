@@ -2,7 +2,7 @@
 
 **Beta (v0.2.2).** The Token Optimizer feature set for [NousResearch Hermes](https://github.com/NousResearch/hermes-agent): smaller terminal and tool output, cheaper re-reads, loop warnings, checkpoints that survive compaction, prior-session hints, cost and quality tracking, and the shared dashboard.
 
-Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-agnostic. No telemetry, no network calls, no Python dependencies.
+Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-agnostic. No telemetry, no Python dependencies.
 
 ## What It Does
 
@@ -144,7 +144,7 @@ Compression savings are measured per call and stored with the Hermes session. Se
 - `state.db` is opened read-only (`mode=ro`, `PRAGMA query_only = ON`). Token Optimizer never writes to it.
 - Engines run in short child processes, never inside Hermes. Every hook catches its own errors; a failure leaves Hermes's output and turn exactly as they were. Hooks that run before a tool stay well inside Hermes's hook timeout, because Hermes blocks a tool when that hook times out.
 - Archives and checkpoints are redacted before they are written, and stored with private permissions under `~/.hermes/`. A checkpoint is built from a temporary private file that is deleted right after.
-- No telemetry. No network calls.
+- No telemetry.
 
 ## Model Support
 

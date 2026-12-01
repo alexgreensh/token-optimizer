@@ -5,8 +5,8 @@
 ## No External Data Transmission
 
 - **No telemetry**: No usage data, analytics, or metrics are sent anywhere.
-- **No runtime network calls**: Zero outbound network requests during normal operation. The only network activity at runtime is a loopback-only (127.0.0.1) dashboard server for local visualization. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent. One exception you can turn off: Keep-Warm, on by default in Claude Code after a one-line notice in the terminal, asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
-- **No third-party services**: No external APIs, tracking pixels, or data processors.
+- **Network use**: Measurement sends nothing. The dashboard server listens on loopback (127.0.0.1) unless you set a LAN host. An open dashboard page asks Google Fonts for its fonts and GitHub for the star count. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent. One request you can turn off: Keep-Warm, on by default in Claude Code after a one-line notice in the terminal, asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
+- **No third-party data processors**: No tracking pixels or analytics services.
 - **No accounts required**: No sign-up, login, or registration.
 
 ## What Token Optimizer Reads
@@ -213,7 +213,7 @@ The cloud setup script (`measure.py cloud-setup-script`) runs inside your cloud 
 
 Locally installed extensions (see `docs/local-extensions.md`) may run inside the session-end flush worker; Token Optimizer ships none by default.
 
-The same privacy guarantees apply across all supported platforms (Claude Code, Codex, OpenCode, Hermes, Copilot, Cursor, Google Antigravity). Data paths vary by platform but the architecture is identical: local-only, zero network, credential-redacted storage.
+The same privacy guarantees apply across all supported platforms (Claude Code, Codex, OpenCode, Hermes, Copilot, Cursor, Google Antigravity). Data paths vary by platform but the architecture is identical: local measurement, no telemetry, credential-redacted storage.
 
 Consent is tracked per-runtime. A user running both Claude Code and Codex must acknowledge consent separately in each runtime. Antigravity collection is additionally gated by the bridge itself (R20): the Antigravity hooks and rollup no-op until `~/.gemini/token-optimizer/config.json` records `antigravity_consent: true`.
 

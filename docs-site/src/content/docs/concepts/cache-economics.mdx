@@ -39,7 +39,7 @@ There are two ways to deal with the re-write penalty, and Token Optimizer offers
 
 **Behavioral: measure it and change when you resume.** The cache TTL watchdog analyzes your history and reports how many tokens you re-wrote because a session resumed after the window expired, broken down per provider. Often the cheapest fix is simply resuming sooner, or batching your work so you do not let the cache go cold mid-task. See [Cache TTL watchdog](/features/cache-watchdog/).
 
-**Optional automation and manual refresh.** Keep-Warm can refresh a paused one-hour cache before it expires. It is on by default in Claude Code inside a daily dollar limit, after a one-line notice. Every ping spends plan limits or API credits, and it has hard caps and a tripwire. The desktop Keep warm button is a separate explicit action. See [Keep-Warm](/features/keep-warm/).
+**Optional automation and manual refresh.** Keep-Warm can refresh a paused one-hour cache before it expires. It is on by default in Claude Code within a rolling 24-hour dollar budget on API billing, after a one-line notice. Every ping spends plan limits or API credits, and it has ping limits and a tripwire. The desktop Keep warm button is a separate explicit action. See [Keep-Warm](/features/keep-warm/).
 
 ## What this means on a subscription
 

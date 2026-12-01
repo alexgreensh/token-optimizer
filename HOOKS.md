@@ -85,7 +85,7 @@ These are the only modifications to host platform configuration. All other write
 ## Attack Surface Analysis
 
 **Can hooks exfiltrate data?**
-No. Zero network calls in the shipped hook tree. No HTTP clients, sockets, or DNS lookups imported. The only "network" code in the main plugin is the localhost-bound dashboard server. The separate Cowork diagnostics (`cowork/to-hook-probe`, which optionally POSTs a redacted env dump to a collector URL you configure, and `cowork/collector/`) do touch the network, but they ship only in the Cowork payload, not in this hook tree.
+No telemetry. The hooks send nothing to us or to any analytics service. Keep-warm, when on, has the host send the paused session to its model provider. Dashboard checks stay on localhost, and the Claude cloud kit's installer downloads its package. The separate Cowork diagnostics (`cowork/to-hook-probe`, which optionally POSTs a redacted env dump to a collector URL you configure, and `cowork/collector/`) do touch the network, but they ship only in the Cowork payload, not in this hook tree.
 
 **Can hooks execute arbitrary code?**
 No. No `eval()`, `exec()`, `importlib.import_module(variable)`, or dynamic code loading from external sources. All subprocess calls use static command lists.

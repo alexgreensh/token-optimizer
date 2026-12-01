@@ -78,7 +78,7 @@ Devin 是路线图的下一站。
 - 🗄️ **会话连续性(Session Continuity)**:跨会话提示、冷恢复、检查点评分
 - 📦 **主动压缩(Active Compression)**:9 项功能,全部默认开启(delta diff、骨架、bash/搜索压缩、精简输出提示、质量提示、循环检测、活动模式、决策提取)
 - 📊 **质量评分(Quality Scoring)**:7 个信号,实时,S–F 字母等级
-- 🗃️ **会话数据库(Session Database)**:SQLite,15 张表,完整审计追踪,零网络
+- 🗃️ **会话数据库(Session Database)**:SQLite,15 张表,完整审计追踪,无遥测
 - 🔍 **渐进式披露(Progressive Disclosure)**:大输出归档,按需展开
 - 🧠 **上下文情报摘要(Context Intel Digest)**:压缩后无需重读的重新定位
 - 🔀 **模型路由提示(Model Routing Nudges)**:引导到适合任务的层级
@@ -261,7 +261,7 @@ RTK 和 Boost 到达第一个面。Headroom 到达第一个和第三个。Token 
 | 零遥测 | 🟢 不离开机器 | 🟡 `HEADROOM_TELEMETRY` opt-in,默认关 | 🟡 opt-in | 🔴 收集调用的命令、命令参数、退出码、时长、CI 属性、IP | 🟡 各异 | 🟢 |
 | 多平台 | 🟢 Claude Code、VS Code、Codex、OpenClaw、OpenCode、Hermes、Copilot、Cursor | 🟢 Claude Code、Cursor、Codex、Aider、Copilot | 🟢 15 个集成 | 🟡 Cursor、Claude Code、Copilot、Codex CLI | 🟢 17 个集成 | 🔴 仅 Claude Code |
 | 按任务的模型和力度建议 | 🟢 `route` 在你花钱前衡量任务 | — | — | — | — | — |
-| Keep-Warm(缓存 TTL 刷新) | 🟢 通知后在每日限额内默认开启,绊线自动关 | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| Keep-Warm(缓存 TTL 刷新) | 🟢 通知后在 24 小时预算内默认开启,绊线自动关 | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | 端到端任务结果基准 | 🔴 仅输出 token A/B | — | — | 🟢 厂商报告 Terminal-Bench 2.0 相同通过率和约 12% 更低成本 | — | N/A |
 | 签名和校验和验证安装 | 🟢 每个发布 `CHECKSUMS.sha256`,安装时验证,CI 强制 | — | — | 🔴 安装器既不验证校验和也不验证签名 | — | N/A |
 
@@ -404,7 +404,7 @@ python3 measure.py compression-stats --days 30
 
 ## 会话数据库
 
-Token Optimizer 所做的一切由两个本地 SQLite 数据库支撑。没有东西离开你的机器。零网络调用。
+Token Optimizer 的所有测量数据都在你机器上的两个本地 SQLite 数据库中。它不发送遥测。
 
 <p align="center">
   <img src="skills/token-optimizer/assets/session-database-flow.svg" alt="会话数据库流程:工具调用被压缩、归档、记录到 SQLite、可检索" width="900">
@@ -504,7 +504,7 @@ Token Optimizer 用**精简输出提示**自动处理这个。当你的上下文
 
 质量评分追踪两件事:**资源健康**(你离退化悬崖多近)和**会话效率**(你的 token 是否在做有用的工作)。从 S 到 F 的字母等级让分诊即时。
 
-随着上下文填充,质量下降。MRCR 在 256K 和 1M 上下文之间从 93% 降到 76%。你的 AI 随窗口填充可测量地变笨。质量评分向你展示那何时发生。
+该评分是资源压力指标:它读取上下文填充、浪费和压缩,不衡量单个回答的准确性。另一种工作负载上的长上下文基准说明了压力为何重要:MRCR 在 256K 和 1M 之间从 93% 降到 76%。评分显示你的会话何时正在进入该区间。
 
 ![真实会话质量分解](skills/token-optimizer/assets/quality-example.svg)
 
@@ -574,12 +574,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### 浪费检测器
 
-11 个自动化检测器分析你的会话模式:
+12 个检测器:会话注册表(`detectors/registry.py`)中的 10 个,以及在内容到达处运行的 2 项独立检查:Read hook 中的 PDF 摄取和审计中的 Web 搜索。
 
 | 检测器 | 捕捉什么 |
 |---|---|
-| PDF/二进制摄取 | 消耗上下文的大文件 |
-| Web 搜索开销 | 太多 web 结果倾倒进上下文 |
+| PDF/二进制摄取(独立检查) | 消耗上下文的大文件 |
+| Web 搜索开销(独立检查) | 太多 web 结果倾倒进上下文 |
 | 重试搅动 | 同一工具带错误重试 3+ 次 |
 | 工具级联 | 3+ 连续工具错误 |
 | 循环 | 重复的相似消息 |
@@ -589,13 +589,14 @@ python3 measure.py setup-quality-bar --uninstall
 | 浪费思考 | 小编辑的扩展思考 >2x 输出 |
 | 输出浪费 | 对简单操作的冗长响应 |
 | 缓存不稳定 | 破坏提示缓存的 CLAUDE.md 模式 |
+| Bash 回复 | 每次 `!bash` 或斜杠命令输出后的模型回复(`respondToBashCommands`) |
 
 ### Keep-Warm
 
-在 Claude Code 中默认开启,每日上限 $1;在会话启动时显示一行通知之前不会发送任何 ping。ping 会消耗套餐额度或 API 额度。在你的提示缓存条目即将过期前发出一个微小的缓存读取 ping,刷新其 TTL。成本约为前缀的 ~0.1x,对比恢复时你要付的 1.25-2x 重写。如果 ping 不再自付成本,绊线自动关闭。
+在 Claude Code 中默认开启。按 API 计费时,有 $1.00 的滚动 24 小时预算(可提高),每次 ping 前检查;进行中的回复可能超出预算,此后自动 ping 暂停 24 小时。订阅使用套餐额度而不是美元。在会话启动时显示一行通知之前不会发送任何 ping。ping 会消耗套餐额度或 API 额度。在你的提示缓存条目即将过期前发出一个微小的缓存读取 ping,刷新其 TTL。成本约为前缀的 ~0.1x,对比恢复时你要付的 1.25-2x 重写。如果 ping 不再自付成本,绊线自动关闭。
 
 ```bash
-python3 measure.py keepwarm-decide set budget 3   # 24 小时限额(美元),0 为关闭
+python3 measure.py keepwarm-decide set budget 3   # 24 小时预算(美元),0 为关闭
 python3 measure.py keepwarm-report            # 净节省、支出、绊线状态
 python3 measure.py keepwarm-decide set off        # 随时关闭
 ```
@@ -620,7 +621,7 @@ python3 measure.py inject-routing              # 注入
 <details>
 <summary><b>🔒 它会降低我的上下文质量吗?</b></summary>
 
-不会。结构优化只移除真正未使用的组件。主动压缩控制可用单个命令或环境变量禁用。质量评分系统实时追踪退化。
+不会。结构优化只移除真正未使用的组件。主动压缩控制可用单个命令或环境变量禁用。质量评分实时追踪上下文压力。
 
 </details>
 
@@ -634,14 +635,14 @@ python3 measure.py inject-routing              # 注入
 <details>
 <summary><b>📡 它会把任何数据发到任何地方吗?</b></summary>
 
-无分析,无遥测端点,无产品数据离开你的机器。测量事件是你拥有的本地 SQLite 行。零网络调用。
+无分析,无遥测端点,无产品数据离开你的机器。测量事件是你拥有的本地 SQLite 行。Keep-Warm ping 开启时,是宿主向其模型提供商发送的普通请求。
 
 </details>
 
 <details>
 <summary><b>⚠️ 它会伤害我的会话吗?</b></summary>
 
-不会。所有 hook 都是非阻塞的失败开放设计。如果某个 Token Optimizer 脚本出错,你的命令正常运行。
+不会。hook 采用失败开放设计:如果某个 Token Optimizer 脚本出错,你的命令正常运行。有一项替换是有意设计的:重复读取未更改的文件时,可能返回结构摘要而不是完整文件。用 `TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow` 关闭。
 
 </details>
 

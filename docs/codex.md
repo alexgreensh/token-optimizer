@@ -173,7 +173,6 @@ These features work identically on Claude Code and Codex:
 | Dashboard | Single-file HTML with per-turn token breakdown, cache analysis, cost tracking, quality overlays. Codex-native paths and copy |
 | Fleet Auditor | Cross-system scanning across Claude Code, Codex, and custom transcript setups. Use the OpenClaw dashboard for OpenClaw runs |
 | Token Coach | Conversational coaching adapted for AGENTS.md, Codex memories, intelligence levels, reasoning effort |
-| Waste detectors | 11 detectors: PDF ingestion, web search overhead, retry churn, tool cascade, looping, overpowered model, weak model, bad decomposition, wasteful thinking, output waste, cache instability |
 | Cost tracking | Per-turn API-equivalent costs with GPT-5.6 Sol/Terra/Luna, GPT-5.5/5.4/5.4-Mini/5.3-Codex/5.2 pricing |
 | Memory/config audit | AGENTS.md audit (vs CLAUDE.md), Codex memories audit, skills/plugin/MCP inventory |
 | Setup repair | `codex-doctor` with 20 readiness checks, guided hook install, compact prompt setup |
@@ -186,6 +185,7 @@ Codex and Claude Code have different hook surfaces, so some features work differ
 | Feature | Claude Code | Codex | Why |
 |---------|------------|-------|-----|
 | Config file | `CLAUDE.md` | `AGENTS.md` | Different platforms |
+| Waste detectors | 12, see the README | 2: output waste, and web search overhead (only `WebSearch`, `WebFetch` or Tavily crawl calls; Codex's built-in web search is not counted) | The others read Claude Code logs, settings or hooks |
 | Memory system | `MEMORY.md` + project memory dirs | `~/.codex/memories/**/*.md` | Different storage |
 | Model routing advice | Opus/Sonnet/Haiku per-agent routing | Intelligence levels (Low/Medium/High/Extra High) + model selection (GPT-5.6 Sol/Terra/Luna, GPT-5.5, 5.4, 5.4-Mini, 5.3-Codex, 5.2) | Different model families |
 | Hook install | Auto via plugin, 8 hook events | `codex-install` command (global by default), 4 profiles, 3-5 hook events | Codex hooks are newer, fewer events |

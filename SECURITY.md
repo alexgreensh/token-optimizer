@@ -47,7 +47,7 @@ No data leaves the machine at any point in this flow.
 
 ### What Token Optimizer Never Does
 
-- Transmit data over the network (no HTTP clients, no sockets, no DNS lookups)
+- Send your data to us or to any analytics service (keep-warm, when on, has the host send the paused session to its model provider)
 - Access browser data, SSH keys, Keychain, or credentials outside the host platform directory
 - Modify source code files or project content
 - Execute user code or eval any content from transcripts
@@ -110,7 +110,7 @@ Bash compression output preserves credential-containing lines verbatim (not reda
 
 **At rest:** Token Optimizer does not encrypt local data stores. Data protection relies on filesystem permissions (`0o700` directories, `0o600` files on macOS and Linux; the user profile folder's access rules on Windows). For environments requiring encryption at rest, enable FileVault (macOS), LUKS (Linux), or BitLocker (Windows) at the OS level.
 
-**In transit:** No data is transmitted. The dashboard server uses plain HTTP but is bound to loopback only (`127.0.0.1`), so traffic never leaves the network stack.
+**In transit:** No telemetry is transmitted. The dashboard server uses plain HTTP and is bound to loopback (`127.0.0.1`) unless you set a LAN host. An open dashboard page loads Google Fonts and the GitHub star count over HTTPS.
 
 ---
 
@@ -169,7 +169,7 @@ The dataflow scanner flags `os.environ.get()` values flowing into `subprocess.ru
 
 ### "Potential data exfiltration" (CRITICAL, false positive)
 
-The correlation engine flags files that read environment variables AND contain network-related code. The "network code" is the localhost-only dashboard HTTP server bound to `127.0.0.1`. No outbound connections exist.
+The correlation engine flags files that read environment variables AND contain network-related code. The "network code" is the dashboard HTTP server, on `127.0.0.1` by default, and the Claude cloud kit's package lookup. Neither sends session data out.
 
 ### "Hook installation directive" (HIGH)
 

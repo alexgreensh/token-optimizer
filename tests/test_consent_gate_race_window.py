@@ -81,6 +81,13 @@ def race_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(REPO))
     monkeypatch.setattr(run, "_plugin_disabled_by_host", lambda: False)
+    # The product's own process scan also goes through Popen when no earlier test
+    # warmed it; this is its switch. Only the hook's child is counted below.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_NO_PROC_SCAN", "1")
+    monkeypatch.syspath_prepend(str(MEASURE_PY.parent))
+    import runtime_env
+    monkeypatch.setattr(runtime_env, "_PROC_SCAN_SNAPSHOT", None)  # restored afterwards
+    runtime_env.detect_runtime.cache_clear()
 
     spawned = {"argv": []}
 
@@ -118,7 +125,8 @@ def race_env(monkeypatch, tmp_path):
     env.write_config = write_config
     env.dispatch = dispatch
     env.spawned = spawned
-    return env
+    yield env
+    runtime_env.detect_runtime.cache_clear()
 
 
 def test_race_window_config_exists_flags_absent_consent_fails_open(race_env):

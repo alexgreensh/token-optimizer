@@ -1,0 +1,98 @@
+sha=83a74d6054c1fc70b0edd6e5087af42f2c344478
+rc=2
+to86-scan: static security gate for outside contributions (release/5.13.86 @ 83a74d60). Own head: the to86-scan.READY commit on cloud/to86-scan (parent __PARENT__).
+rc=2 because the scanner exited 2 (critical findings present) on 9 of 13 runs. Every critical/high finding in PR-changed files was triaged below; all are false positives or predate the PR. A red check is never rc=0, so rc=2 stands.
+
+== Scanner
+repo-forensics  github.com/alexgreensh/repo-forensics  commit e67803d5c2cf9d3d10982f94d215a99c8527863c (fetched OK)
+Local deviation, recorded: ran run_forensics_static.sh = skills/repo-forensics/scripts/run_forensics.sh with ONLY the line
+  "dast:scan_dast.py" removed (diff: 1 deleted line). scan_dast EXECUTES target hook scripts, which the brief forbids
+  ("scanning is static"). The other 28 full-mode scanners ran. --offline: no IOC/OSV/KEV refresh (scanner reports this as 1 low).
+Command per target:  nice timeout 900 run_forensics_static.sh <TREE> --offline --format json ; echo $?
+Trees: "full" = `git archive <sha> | tar -x` (whole tree, no .git). "diff" = only files changed (--diff-filter=d) between
+  merge base and head, extracted with git archive. Each head was fetched with `git fetch origin pull/N/head` into its own
+  ref and extracted to its own empty dir. Nothing from any head was executed, imported, installed or built.
+
+== Heads scanned (exact sha) | merge base | changed files | exit full / exit diff
+PR #354  176344d2dbbf8020613e93dab8b737beb89db9be | 9a8c35e2 (main) | 4  | full 2 / diff 0
+         (already merged into release/5.13.86 as aa5ccb4f; vs 83a74d60 its own diff is empty, so it was scanned vs its main base)
+PR #366  fe3b3a8d253e7ebcb013e36d59f6b1ae3ce7dc8d (= expected) | 9a8c35e2 | 22 | full 2 / diff 2
+PR #352  9fc1b2e4e2abd24d2c9b2354a435b90b9f91cbc9 (= expected) | 9a8c35e2 | 9  | full 2 / diff 1
+PR #374  6ebf2bb43b91a02fffb7342b33d3dbdf6a8877e5 (= expected) | 622ad745 | 10 | full 2 / diff 1
+Outside commits in release/5.13.86 since v5.13.85 (b8e71daf..83a74d60, 17 commits):
+  176344d2  Luys Fernnando (outside; = PR #354 head)          -> covered by the PR #354 runs
+  58ffd480  JCode adapter for outside issue #304 (filed by ijashuzain); authored by the owner, included as the brief asks
+            | parent 27594afd | 30 files | full 2 / diff 1
+  The other 15 are by the owner or their automation ("Alex G's Agent").
+Context runs: release 83a74d60 full: exit 2; release diff vs v5.13.85 (127 files): exit 2; baseline v5.13.85 b8e71daf full: exit 2.
+
+== Findings in files the PR changed (diff runs; whole-tree runs give the same set). Meta and "offline enrichment" lows omitted.
+PR #354: none.
+PR #366 (2 critical, 10 low):
+  FP  crit skill_threats docs/antigravity.md:123 "Confirmation bypass directive" - a table row recording the observed hook reply JSON {"decision":"ask","overwrite":{"Path":...}}. It is documentation, not an instruction to an agent.
+  FP  crit correlation   docs/antigravity.md "Destructive + credential access" - the "destructive" part is the uninstall line `rm -rf ~/.gemini/token-optimizer` (line 155, already there before the PR). The file has no credential access.
+  FP  low  secrets docs/antigravity.md:99 "IP" - this is a version string, 2.32.2.0.
+  PRE low  antigravity/README.md:56, docs/antigravity.md:155 - rm -rf of the adapter's own data dir; uninstall docs that predate the PR.
+  FP  low  env-var reads: antigravity_hook_bridge.py:411, antigravity_install.py:112 (both predate the PR), tests/*:227,52. These read the tool's own TOKEN_OPTIMIZER_* switches.
+  FP  low  home-dir paths in test data: tests/test_antigravity_session.py:36, test_antigravity_state.py:227 (both predate the PR), test_antigravity_hook_bridge.py:142 (a file:// URI fixture).
+PR #352 (3 high, 1 medium, 8 low):
+  FP  high entropy hermes/desktop/desktop-plugins/token-optimizer-bar/plugin.js:4 base64 - I decoded it statically: 8 valid PNGs (IHDR/IDAT/IEND only, no trailing bytes). These are the mascot frames, MIT-licensed from NousResearch/hermes-agent (license file is included).
+  FP  high skill_threats hermes/desktop/tests/renderer-integration.cjs:181 "Shell RC modification" - matched on assert.equal(calls[0][1].profile,'default').
+  PRE high skill_threats .github/workflows/tests.yml:65 matrix interpolation - the line predates the PR, and the matrix values are constants.
+  PRE med  infra .github/workflows/tests.yml:53 checkout@v7 not SHA-pinned - the line predates the PR. TRUE in kind: the PR's new job also uses actions/checkout@v7, setup-node@v4 and setup-python@v7 by tag. That matches the repo's convention (first-party actions by tag, third-party by SHA).
+  FP  low  127.0.0.1 x3 (dashboard link and tests); module_from_spec in test_api.py:10 (test loads plugin_api); env reads plugin_api.py:17 and test_api.py:137 (HERMES_HOME); workflow concurrency group: tests.yml:36 (predates the PR).
+PR #374 (1 high, 1 medium, 6 low) - all predate the PR except one:
+  PRE high hermes_doctor.py:114 module_from_spec; PRE med hermes/__init__.py:508 "counter threshold" (a fill-ratio heuristic); PRE low hermes/__init__.py:140, hermes_doctor.py:813 (127.0.0.1 port probe), :183, hermes_hook_bridge.py:131, hermes/__init__.py:224.
+  FP  low  tests/test_hermes_hook_delivery.py:88 sys.path from env (test harness).
+JCode 58ffd480 (3 high, 5 low):
+  PRE high tests/test_bridges_no_window.py:340 import_module(name) x2 (ast + runtime_dynamism); the commit only added a list entry in that file.
+  PRE high devin_source.py:90 exec(compile(...)) - the commit only adds 5 jcode_* names to the REPO_MODULES allowlist.
+  FP  low  env reads jcode_hook_bridge.py:92 (JCODE_HOOK_EVENT), jcode_state.py:75, jcode_install.py:75; test env copy test_jcode_adapter.py:175; "~/bin/notify" fixture string :226.
+
+== Untouched files (whole-tree runs) vs baseline v5.13.85 (1300: 62 crit / 400 high / 112 med / 726 low)
+Key = (scanner, file, title, severity). "new" = present at the head but not at v5.13.85.
+  #354 1294 untouched | new 2 (both low "budget reached" notes) | gone 8
+  #366 1284 | new 1 (low budget note) | gone 17
+  #352 1291 | new 2 (low budget notes) | gone 11
+  #374 1291 | new 0 | gone 9
+  58ffd480 1298 | new 4: 2 high on tests/test_dashfix_parallel_evidence.py:181 `pool.submit(eval,'__import__("sys").executable')`.
+        Constant string; it comes from the owner's follow-up 27594afd, not outside code. FP. Plus 2 low budget notes.
+  Note: PR bases (9a8c35e2, 622ad745) are not v5.13.85, so "gone" is base drift, not a PR effect. The 62 criticals are identical in count across every head and the baseline.
+
+== Manual read (all five diffs, mirrored cowork/ and plugins/ copies compared byte-for-byte: identical to skills/)
+Hidden/bidi/zero-width/tag/control characters in added lines: 0 in every diff. Non-ASCII is limited to typographic marks and emoji in docs and UI.
+Prompt-injection phrases in docs/skills/fixtures/test data: none. JCode fixtures are synthetic JSON with a provenance README.
+Network: none added, apart from a 127.0.0.1 dashboard link (#352) and an existing localhost port probe (#374).
+subprocess: all argv lists, no shell=True anywhere.
+  #352: plugin_api runs [sys.executable, measure.py, ...], where the measure.py path comes from $HERMES_HOME/plugins/token-optimizer/measure-path.
+  #374: the doctor runs [python, -c, PROBE] with a python resolved from TOKEN_OPTIMIZER_HERMES_PYTHON or the hermes launcher.
+  JCode: no subprocess in its runtime code.
+Writes outside the data folder:
+  #366 adds a key to the adapter's own config.json.
+  JCode install edits <jcode_home>/config.toml. It is user-run, refuses symlinks, writes atomically, backs up to the data dir, and keeps other hooks. Uninstall rmtree's <jcode_home>/token-optimizer/plugin and checks only the leaf for a symlink.
+  #374 writes a heartbeat file to the Hermes home.
+Install-time hooks: none added. #352 is a manual install that is not wired into install.sh.
+Workflow edits: #352 only. It adds a job "hermes-desktop-bar" that pip-installs fastapi==0.115.12 (version-pinned, no hash) and runs node/unittest.
+Changed pins: none. Path traversal: session ids are validated with ^[A-Za-z0-9_-]{1,200}$ (tests cover '../x'), and checkpoint reads use O_NOFOLLOW.
+Review notes for the owner (none of these is malicious):
+  #366: restore and nudge injection moves from ephemeralMessage to systemMessage, so text derived from conversation titles now enters at system level. It is still R22-filtered and capped at 200 chars per field.
+  #366: _restore_matches_workspace accepts an ancestor match in either direction, so cwd "/" or $HOME matches any restore. That is weaker than the "fail closed" claim.
+  #352: the dashboard POST endpoints have no auth of their own. /checkpoint-recovery returns checkpoint text and /start-fresh-prepare writes a checkpoint, so they rely on the Hermes dashboard's own access control (not verified).
+  #352: plugin_api puts the measure-path dir on sys.path and imports _measure into the dashboard process.
+  #374 (bug, not security): when no python sits next to the launcher, _hermes_python takes the first shebang token, so `#!/usr/bin/env python3` yields /usr/bin/env. The probe then fails and the doctor shows a WARN.
+
+== Verdict
+PR #354 176344d2  CLEAN
+PR #366 fe3b3a8d  CLEAN (both scanner criticals are FP; 2 review notes above)
+PR #352 9fc1b2e4  CLEAN (workflow edit is benign but still needs owner sign-off; 2 review notes above)
+PR #374 6ebf2bb4  CLEAN (owner automation; 1 bug noted)
+JCode #304 58ffd480 (in release) CLEAN
+
+== Not checked
+scan_dast (dynamic; excluded on purpose). OSV/KEV/IOC enrichment (--offline).
+Git-history scanners saw no .git (archive trees), so git_forensics reports provenance unavailable.
+Scanner "budget reached" notes mean decode/splitstream did not finish on a few large files.
+No tests run, no build, no CI. Hermes dashboard auth model not verified. Commits newer than 6ebf2bb4 on #374: none at fetch time.
+The 15 owner commits in the release range were scanned only as context (release diff: 5 crit / 18 high, not triaged; not outside code).
+
+== Grade: B+  (every requested head scanned on whole tree and changed files, with exact shas, and every finding triaged; minus because DAST was off by design, enrichment was offline and there was no .git history)

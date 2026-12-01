@@ -555,6 +555,9 @@ def install(
         locator = install_dir / _MEASURE_LOCATOR_NAME
         try:
             locator.write_text(f"{measure_py}\n", encoding="utf-8")
+            # Owner-writable only, whatever the umask: the desktop bar's backend
+            # refuses a locator anyone else could repoint.
+            os.chmod(locator, 0o644)
         except OSError as exc:
             raise ValueError(
                 f"Could not write measure.py locator to {locator}: {exc}."

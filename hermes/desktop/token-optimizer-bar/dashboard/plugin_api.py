@@ -11,7 +11,9 @@ Two POST routes, mounted by Hermes under ``/api/plugins/token-optimizer-bar/``:
 Token Optimizer's engine is never imported into the Hermes process: both
 projects ship a module named ``hermes_state``, and putting our scripts on the
 gateway's ``sys.path`` could shadow Hermes's own. Quality, the dashboard port
-and savings come from short-lived child processes of the installed engine.
+and savings come from short-lived child processes of the installed engine, and
+checkpoint text and the branch name pass through that child's credential and
+path redaction when read; without the engine they are not shown at all.
 """
 from functools import lru_cache
 import ipaddress
@@ -39,9 +41,12 @@ _FENCED_BODY_MAX_BYTES = 60000
 _CHECKPOINT_MAX_BYTES = 65536
 _CONTEXT_LIMIT = 100_000_000
 
-# Run in a child as ``python -I -c _ENGINE_PROBE <scripts dir> <used> <max> <model>``.
-# Quality is the Hermes dashboard's own scorer (hermes_session.compute_quality_score)
-# on the same inputs, so the bar and the dashboard agree.
+# Run in a child as ``python -I -c _ENGINE_PROBE <scripts dir> <used> <max> <model>``,
+# with a JSON list of texts on stdin. Quality is the Hermes dashboard's own scorer
+# (hermes_session.compute_quality_score) on the same inputs, so the bar and the
+# dashboard agree. Texts (checkpoint body, branch name) come back through the
+# engine's credential redactor and its home-to-~ path helper; on any failure no
+# ``texts`` key is printed and the caller shows nothing.
 _ENGINE_PROBE = r'''
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -58,6 +63,15 @@ try:
         q = compute_quality_score(0, 0, 0, model or 'unknown', context_window=window, context_tokens=used)
         if q.get('measured'):
             out['quality'] = {'score': q.get('score'), 'grade': q.get('grade'), 'band': q.get('band')}
+except Exception:
+    pass
+try:
+    texts = json.loads(sys.stdin.read() or '[]')
+    if texts:
+        import measure
+        from credential_patterns import redact_credentials
+        home = str(measure.Path.home()) + measure.os.sep
+        out['texts'] = [redact_credentials(t).replace(home, measure._display_path(home)) for t in texts]
 except Exception:
     pass
 print(json.dumps(out))
@@ -154,14 +168,14 @@ def _finite(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
-@lru_cache(maxsize=64)
-def _engine_probe(home, used, window, model, minute):
+def _run_engine(home, used, window, model, texts=()):
     measure = _locate_measure(Path(home))
     if measure is None:
         return {}
     try:
         result = subprocess.run([sys.executable, '-I', '-c', _ENGINE_PROBE, str(measure.parent), str(used), str(window), model],
-                                capture_output=True, text=True, timeout=10, check=True, env=_engine_env(home))
+                                input=json.dumps(list(texts)), capture_output=True, text=True, timeout=10, check=True,
+                                env=_engine_env(home))
         lines = result.stdout.strip().splitlines()
         data = json.loads(lines[-1]) if lines else None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -176,7 +190,15 @@ def _engine_probe(home, used, window, model, minute):
     if isinstance(quality, dict) and _finite(quality.get('score')):
         out['quality'] = {'score': quality['score'], 'grade': str(quality.get('grade') or '')[:4] or None,
                           'band': str(quality.get('band') or '')[:40] or None}
+    redacted = data.get('texts')
+    if texts and isinstance(redacted, list) and len(redacted) == len(texts) and all(isinstance(t, str) for t in redacted):
+        out['texts'] = redacted
     return out
+
+
+@lru_cache(maxsize=64)
+def _engine_probe(home, used, window, model, minute, texts=()):
+    return _run_engine(home, used, window, model, texts)
 
 
 @lru_cache(maxsize=32)
@@ -260,18 +282,22 @@ def status_data(context_used=None, context_max=None, model='', session_id='', st
     window = int(context_max) if _finite(context_max) and 0 < context_max <= _CONTEXT_LIMIT else 0
     if not (used and window):
         used = window = 0
-    probe = _engine_probe(str(home), used, window, model[:200], minute)
+    durable = stored_session_id or session_id
+    durable = durable if durable and _SESSION_RE.fullmatch(durable) else ''
+    details = _session_details(home, durable) if durable else None
+    branch = details['branch'] if details and isinstance(details['branch'], str) and details['branch'] else None
+    probe = _engine_probe(str(home), used, window, model[:200], minute, (branch,) if branch else ())
+    if details:
+        details['branch'] = probe['texts'][0] if branch and 'texts' in probe else None
     out = {'quality': probe.get('quality'), 'dashboard_port': probe.get('dashboard_port'),
            'savings': _savings_snapshot(str(home), session_id, minute) if session_id else None,
-           'session_details': None, 'checkpoint_at': None}
-    durable = stored_session_id or session_id
-    if durable and _SESSION_RE.fullmatch(durable):
+           'session_details': details, 'checkpoint_at': None}
+    if durable:
         try:
             found = _checkpoints(home, durable)
             out['checkpoint_at'] = found[0][0] if found else None
         except OSError:
             pass
-        out['session_details'] = _session_details(home, durable)
     return out
 
 
@@ -295,7 +321,10 @@ def _checkpoint_recovery(session_id):
         remainder = re.sub(r'^#.*$', '', text.replace('No transcript data available', '', 1), flags=re.MULTILINE)
         if len(re.sub(r'\s+', '', remainder)) < 200:
             return {'text': None}
-    return {'text': _fence_checkpoint(text) if text.strip() else None}
+    if not text.strip():
+        return {'text': None}
+    redacted = _run_engine(str(home), 0, 0, '', (text,)).get('texts')
+    return {'text': _fence_checkpoint(redacted[0]) if redacted and redacted[0].strip() else None}
 
 
 def _text_field(body, key):

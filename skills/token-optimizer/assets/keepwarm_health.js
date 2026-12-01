@@ -7,8 +7,8 @@ function keepwarmNetHtml(data) {
   if (!Number(auto.pings_7d) || auto.net_usd_7d == null) return '';
   var net = Number(auto.net_usd_7d), sign = net < 0 ? '&minus;' : '';
   return '<p>Keep-warm net over 7 days: ' + sign + '$' + Math.abs(net).toFixed(2) +
-    ' estimated at API rates (' + Number(auto.pings_7d) + ' pings, ' +
-    Number(auto.proof_failed_7d || 0) + ' failed proofs).</p>';
+    ' estimated at API rates (' + Number(auto.pings_7d) + (auto.pings_7d == 1 ? ' ping, ' : ' pings, ') +
+    Number(auto.proof_failed_7d || 0) + (auto.proof_failed_7d == 1 ? ' failed proof)' : ' failed proofs)') + '.</p>';
 }
 
 function keepwarmStateHtml(data) {
@@ -61,9 +61,9 @@ function keepwarmHealthHtml(data) {
   return '<div class="card wide"><div class="card-header"><span>Keep-warm</span></div>' +
     (auto || '<p>Keep-warm: no automatic pings yet. State: keepwarm-decide status</p>' +
       (paused[kw.gate_reason] ? '<p>Also paused because ' + paused[kw.gate_reason] + '</p>' : '')) +
-    (keepwarmNetHtml(data) || '<p>' + Number(kw.pings_7d || 0) + ' pings in the last 7 days.</p>') +
-    '<p>' + Number(kw.pings_30d || 0) + ' pings in the last 30 days.</p>' +
-    (Number(kw.manual_pings_30d || 0) ? '<p>' + Number(kw.manual_pings_30d) + ' manual warm-ups from the Claude Code mod.</p>' : '') +
+    (keepwarmNetHtml(data) || '<p>' + Number(kw.pings_7d || 0) + (Number(kw.pings_7d || 0) == 1 ? ' ping' : ' pings') + ' in the last 7 days.</p>') +
+    '<p>' + Number(kw.pings_30d || 0) + (Number(kw.pings_30d || 0) == 1 ? ' ping' : ' pings') + ' in the last 30 days.</p>' +
+    (Number(kw.manual_pings_30d || 0) ? '<p>' + Number(kw.manual_pings_30d) + (kw.manual_pings_30d == 1 ? ' manual warm-up' : ' manual warm-ups') + ' from the Claude Code mod.</p>' : '') +
     '<p>Estimated net value: $' + Number(kw.net_usd || 0).toFixed(2) + ' at API rates.</p>' +
     meter(samples.five_hour, '5-hour limit') + meter(samples.seven_day, 'Weekly limit') +
     ((!samples.five_hour || samples.five_hour.median_pct == null) &&

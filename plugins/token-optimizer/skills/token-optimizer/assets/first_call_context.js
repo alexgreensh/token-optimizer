@@ -47,13 +47,13 @@ function firstCallContextHtml(result) {
       var day = new Date(Number(s.trim_epoch) * 1000).toISOString().slice(0, 10);
       var line;
       if (s.status === 'measured') {
-        var calls = n(s.calls_since) + ' main-thread calls since the trim', usd = Number(s.usd);
-        line = 'first call context fell from ' + n(s.before_median) + ' to ' + n(s.after_median) + ' tokens' + (s.observed_drop_tokens > s.drop_tokens ? '; credited ' + n(s.drop_tokens) + ' per call, the trim\'s own size,' : ', a step of ' + n(s.drop_tokens)) +
+        var calls = n(s.calls_since) + (s.calls_since == 1 ? ' main-thread call' : ' main-thread calls') + ' since the trim', usd = Number(s.usd);
+        line = 'first call context fell from ' + n(s.before_median) + ' to ' + n(s.after_median) + (s.after_median == 1 ? ' token' : ' tokens') + (s.observed_drop_tokens > s.drop_tokens ? '; credited ' + n(s.drop_tokens) + ' per call, the trim\'s own size,' : ', a step of ' + n(s.drop_tokens)) +
           ' carried by ' + calls + (usd > 0 ? ', about $' + usd.toFixed(2) + ' at each call\'s cache-read rate (measured)' : '') + '.';
       } else if (s.status === 'no_step') {
         line = 'no step down is visible in the first call context, so nothing is credited here and any earlier estimate stands.';
       } else if (s.status === 'pending') {
-        line = 'waiting for ' + n(Math.max(0, s.window - s.n_after)) + ' more sessions before the before and after can be compared.';
+        line = 'waiting for ' + n(Math.max(0, s.window - s.n_after)) + (Math.max(0, s.window - s.n_after) == 1 ? ' more session' : ' more sessions') + ' before the before and after can be compared.';
       } else if (s.status === 'overlap') {
         line = 'another trim falls too close to tell them apart, so nothing is credited here.';
       } else {
@@ -64,7 +64,7 @@ function firstCallContextHtml(result) {
     steps = '<p>Measured against the first call context (your first message excluded, 20 sessions before against 20 after):</p><ul>' + steps + '</ul>';
   }
   var fold = '<details class="fold"><summary>What\'s in it</summary><div class="fold__body">' +
-    '<p>' + monthName(latest.month) + ', ' + n(latest.n) + ' sessions, median tokens per component. Components overlap and do not add up to the total.</p>' + split +
+    '<p>' + monthName(latest.month) + ', ' + n(latest.n) + (latest.n == 1 ? ' session' : ' sessions') + ', median tokens per component. Components overlap and do not add up to the total.</p>' + split +
     '<p>Recorded trim dates: ' + (dates.length ? dates.join(', ') : 'none observed') + '. A date alone does not prove a step down.</p>' + steps +
     '</div></details>';
   return '<div class="card wide st-card"><h2 class="st-h">Context before your first message</h2>' +

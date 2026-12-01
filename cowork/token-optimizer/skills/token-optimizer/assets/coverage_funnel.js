@@ -23,8 +23,8 @@ function coverageFunnelHtml(data) {
     n = Number(n) || 0;
     return n >= 1000000 ? (n / 1000000).toFixed(1) + 'M' : n.toLocaleString();
   };
-  var lead = 'Token Optimizer saw ' + tok(cf.tokens) + ' tokens of command output in the last ' +
-    (cf.window_days || 30) + ' days and acted on ' + pct(cf.acted_share) + '. Not eligible: ' +
+  var lead = 'Token Optimizer saw ' + tok(cf.tokens) + (cf.tokens == 1 ? ' token' : ' tokens') + ' of command output in the last ' +
+    (cf.window_days || 30) + (cf.window_days == 1 ? ' day' : ' days') + ' and acted on ' + pct(cf.acted_share) + '. Not eligible: ' +
     pct(cf.not_eligible_share) + '.';
   if (cf.top_reject) lead += ' Top reason: ' + cf.top_reject.reason + ' (' + pct(cf.top_reject.share) + ').';
   var html = head + '<p class="cf-lead">' + e(lead) + '</p>' +

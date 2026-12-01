@@ -270,7 +270,7 @@ function savingsStoryHtml(data, extras) {
       (bashExpand ? '<p>Bash compression, net of re-expands: ' + usd(bashNet) + ' once, before repeat-reads.</p>' : '') +
       (num((as.estimates_usd || {}).expand_overhead) ? '<p>Estimated expand-command overhead: ' + usd(as.estimates_usd.expand_overhead) + '.</p>' : '') +
       (num((as.estimates_usd || {}).handover_rerun) > 0 ? '<p>Continuity handovers, ' + usd(as.estimates_usd.handover_rerun) + ' (estimated): sessions resumed from a saved checkpoint re-read fewer stale files than sessions that started cold, and that gap is counted here.</p>' : '') +
-      (totalTok > 0 ? '<p>The ' + tok(totalTok) + ' tokens kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') + '.</p>' : '') +
+      (totalTok > 0 ? '<p>The ' + tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') + '.</p>' : '') +
       '<p>Measured rows come from the ledger: each removal, the cache rate the next call would have paid, and every later turn that would have re-read it, up to the session&rsquo;s next compaction.</p>' +
       (s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? '<p>Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.</p>' : '') +
       savingsPerSessionHtml(ps, overhead) +
@@ -332,7 +332,7 @@ function savingsStoryHtml(data, extras) {
       '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
-          tipCard('st-tip-tokens', tok(totalTok) + ' tokens kept out of context', tipTokLines) +
+          tipCard('st-tip-tokens', tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context', tipTokLines) +
           '<span class="st-mega__unit">tokens kept out of context in ' + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
         capacity +
       '</div>' +
@@ -519,7 +519,7 @@ function savingsBaselineProgressHtml(ba) {
   var span = num(b.early_window_days) > 0 ? num(b.early_window_days) : 30;
   var line;
   if (left > 0) {
-    line = 'Building your baseline: ' + count(Math.min(got, need)) + ' of ' + count(need) + ' sessions, ' + count(left) + ' day' + (left === 1 ? '' : 's') + ' left. ' +
+    line = 'Building your baseline: ' + count(Math.min(got, need)) + ' of ' + count(need) + (need == 1 ? ' session' : ' sessions') + ', ' + count(left) + ' day' + (left === 1 ? '' : 's') + ' left. ' +
       'Your before-and-after comparison appears here when it is ready.';
   } else if (got < need) {
     line = 'Your first ' + savingsN(span, 'day') + ' on record had ' + count(got) + ' session' + (got === 1 ? '' : 's') + '. A stable baseline needs ' + count(need) + ', so the before-and-after comparison is not shown. Everything above is still counted.';
@@ -760,7 +760,7 @@ function savingsOnTableHtml(data, extras) {
   if (lb && typeof lb === 'object' && lb.available && num(lb.cost_usd) > 0) {
     var bm = /^\d{4}-\d{2}$/.test(lb.baseline_month || '') ? new Date(lb.baseline_month + '-01T00:00:00').toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : '';
     rows.push({ key: 'skills', label: 'Skill listing', action: 'Trim the skill list budget', usd: num(lb.cost_usd), fix: fixes.skills || null });
-    how.push('<li>Skill listing: your skill list grew from ' + count(lb.baseline_chars) + ' to ' + count(lb.current_chars) + ' characters per message' + (bm ? ' since ' + esc(bm) : '') +
+    how.push('<li>Skill listing: your skill list grew from ' + count(lb.baseline_chars) + ' to ' + count(lb.current_chars) + (lb.current_chars == 1 ? ' character' : ' characters') + ' per message' + (bm ? ' since ' + esc(bm) : '') +
       '. Trimming it back is worth the ' + tok(lb.growth_tokens) + '-token difference &times; ' + savingsN(lb.calls, 'call') + ' on this computer in the last ' + savingsN(lb.period_days || days, 'day') + ' &times; each call&rsquo;s cache-read price.</li>');
   }
   if (!rows.length) return '';
@@ -896,7 +896,7 @@ function healthNotesHtml(data) {
       '<h2 class="st-h">Context quality</h2>' +
       '<p class="st-big">Your context scored <span class="st-num">' + avg + '</span> out of 100 on average' + (trend ? ', ' + trend : '') + '.</p>' +
       '<div class="st-ratio__track st-quality" role="img" aria-label="' + avg + ' out of 100"><span class="st-ratio__carry" style="width:' + Math.min(100, Math.max(0, avg)) + '%"></span></div>' +
-      f.fold('What this means', '<p>Averaged across your last ' + f.count(wn) + ' sessions. The score drops as context fills with stale reads, repeated output and old tool results; tighter context gives sharper answers and fewer compactions.</p>' +
+      f.fold('What this means', '<p>Averaged across your last ' + f.count(wn) + (wn == 1 ? ' session' : ' sessions') + '. The score drops as context fills with stale reads, repeated output and old tool results; tighter context gives sharper answers and fewer compactions.</p>' +
         '<p>The session table above scores single sessions.</p>') +
       '</div>';
   }
@@ -904,8 +904,8 @@ function healthNotesHtml(data) {
   if (f.num(hs.overruns) > 0) {
     out += '<div class="card wide st-health">' +
       '<h2 class="st-h">Hook time limits</h2>' +
-      '<p class="st-lead">Hooks ran out of time ' + f.count(hs.overruns) + ' times' + (hs.where ? ' ' + esc(hs.where) : '') +
-        (f.num(hs.skipped_compressions) > 0 ? ' and skipped about ' + f.count(hs.skipped_compressions) + ' compressions (' + f.pct(hs.skip_rate) + ' of compressible output)' : '') +
+      '<p class="st-lead">Hooks ran out of time ' + f.count(hs.overruns) + (hs.overruns == 1 ? ' time' : ' times') + (hs.where ? ' ' + esc(hs.where) : '') +
+        (f.num(hs.skipped_compressions) > 0 ? ' and skipped about ' + f.count(hs.skipped_compressions) + (hs.skipped_compressions == 1 ? ' compression' : ' compressions') + ' (' + f.pct(hs.skip_rate) + ' of compressible output)' : '') +
         '.</p>' +
       '</div>';
   }

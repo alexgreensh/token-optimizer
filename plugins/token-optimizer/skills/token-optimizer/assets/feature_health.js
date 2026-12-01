@@ -24,11 +24,11 @@ function featureHealthHtml(data) {
   };
   var warn = Number(fh.warnings) || 0;
   var lead = warn > 0
-    ? warn + (warn === 1 ? ' savings feature needs' : ' savings features need') + ' a look. Compared with your own earlier rate, scaled to how much you used it in the last ' + (fh.window_days || 30) + ' days.'
-    : 'Every savings feature is firing at about your usual rate for the last ' + (fh.window_days || 30) + ' days.';
+    ? warn + (warn === 1 ? ' savings feature needs' : ' savings features need') + ' a look. Compared with your own earlier rate, scaled to how much you used it in the last ' + (fh.window_days || 30) + (fh.window_days == 1 ? ' day' : ' days') + '.'
+    : 'Every savings feature is firing at about your usual rate for the last ' + (fh.window_days || 30) + (fh.window_days == 1 ? ' day' : ' days') + '.';
   var html = head + '<p class="fh-lead">' + e(lead) + '</p>' +
     '<table class="session-table fh-table"><thead><tr><th>Feature</th><th>Status</th>' +
-    '<th>Last ' + (fh.window_days || 30) + ' days</th><th>Expected</th><th>Last fired</th></tr></thead><tbody>';
+    '<th>Last ' + (fh.window_days || 30) + (fh.window_days == 1 ? ' day' : ' days') + '</th><th>Expected</th><th>Last fired</th></tr></thead><tbody>';
   var order = {quiet: 0, no_effect: 1, fading: 2};
   var rows = (fh.features || []).slice().sort(function(a, b) {
     var x = order.hasOwnProperty(a.status) ? order[a.status] : 9;

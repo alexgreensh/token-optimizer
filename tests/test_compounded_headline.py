@@ -69,7 +69,7 @@ def test_opus_55_uses_its_exact_cache_read_rate(m):
     assert card['cache_read'] == pytest.approx(.20)
 
 
-def test_traffic_includes_cache_and_uses_activity_dates():
+def test_traffic_includes_cache_and_uses_activity_dates(m):
     import sqlite3
     from _measure.headline import input_traffic
     db = sqlite3.connect(':memory:')

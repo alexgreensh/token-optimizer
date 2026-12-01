@@ -20,7 +20,7 @@ function holdoutHtml(data) {
   var cell = function(m, f) { return f(m.mean) + ' <span class="ho-ci">(' + f(m.low) + ' to ' + f(m.high) + ')</span>'; };
   var html = '<div class="card wide ho-card"><div class="card-header"><span>With and without Token Optimizer</span></div>' +
     '<p class="ho-lead">' + e('Sessions where Token Optimizer ran in shadow (' + h.arms.control + ') compared with sessions where it acted (' +
-    h.arms.treatment + '). ' + Math.round((h.interval || 0.95) * 100) + '% intervals; sessions under ' + h.min_calls + ' calls are left out.') + '</p>' +
+    h.arms.treatment + '). ' + Math.round((h.interval || 0.95) * 100) + '% intervals; sessions under ' + h.min_calls + (h.min_calls == 1 ? ' call' : ' calls') + ' are left out.') + '</p>' +
     '<table class="session-table ho-table"><thead><tr><th>Measure</th><th>Without</th><th>With</th><th>Difference</th></tr></thead><tbody>';
   rows.forEach(function(r) {
     var m = h.metrics[r[1]];

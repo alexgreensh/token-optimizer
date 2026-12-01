@@ -394,7 +394,7 @@ def _one_build(tmp_path, monkeypatch, arm, resets_at):
     assert str(m.CLAUDE_DIR).startswith(str(tmp_path))
     m.collect_sessions(quiet=True)
     m._keepwarm_read_meters = lambda rate_limits_path=None, now=None: {
-        "available": True, "stale": False, "age_s": 60, "ts": time.time(),
+        "available": True, "stale": False, "age_s": 60, "ts": resets_at - 280800,  # both builds share one meter stamp (3 d 6 h before reset)
         "five_hour_pct": 20.0, "seven_day_pct": 56.0, "seven_day_resets_at": resets_at}
     m._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS = 2
     m._AFTER_MIN_SESSIONS = 1

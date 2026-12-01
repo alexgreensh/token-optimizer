@@ -58,7 +58,12 @@ def _seed_model_months(tmp, before_model, after_model, before_factor=1.0, after_
     conn = sqlite3.connect(db)
     conn.executescript(_SCHEMA)
     now = datetime.now()
+    # The before month must end up wholly outside the 30-day "now" window, whatever
+    # today is. The 1st of last month is exactly 30 days ago on Dec 1 (Nov has 30
+    # days), so the before rows were counted as "now": 120 + 120 + 1 = 241, not 121.
     anchor_month = (now.replace(day=1) - timedelta(days=1)).replace(day=1)
+    if anchor_month.date() >= (now - timedelta(days=30)).date():
+        anchor_month = (anchor_month - timedelta(days=1)).replace(day=1)
     rows = []
     for i in range(120):
         rows.append((anchor_month.strftime("%Y-%m-%d"), int(100_000 * before_factor), before_model, 20))

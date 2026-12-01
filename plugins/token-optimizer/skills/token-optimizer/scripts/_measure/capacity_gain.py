@@ -33,7 +33,8 @@ def compute(savings):
         # The itemized share is a floor under the whole before/after picture.
         floor = alt.get("capacity_pct") if alt else None
         return {"pct": pct, "basis": basis, "window_days": days, "kind": "before_after",
-                "itemized_pct": floor if floor and 0 < floor < pct else None}
+                "itemized_pct": floor if floor and 0 < floor < pct else None,
+                **pilot_report.unit_disclosure(savings.get("before_after"))}
     if alt and alt.get("capacity_pct", 0) > 0:
         return {"pct": alt["capacity_pct"], "basis": alt.get("basis"),
                 "window_days": days, "kind": "same_budget"}

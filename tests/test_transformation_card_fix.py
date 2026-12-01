@@ -222,7 +222,12 @@ def test_net_negative_still_reports_the_real_arms(measure):
     """
     mod, tmp = measure
     # A costlier-than-baseline current mix (heavy Fable 5 at $10/MTok) drives net < 0.
-    _seed(tmp, [(25_000_000, 0.999, 600_000, 150_000,
+    # Codex has no frozen Anthropic mix: its baseline mix is its current mix, so Fable costs the
+    # same in both arms and the 0.999 hit (baseline pool 20,616,554 / 20,659,950 = 0.9979) is a
+    # real saving there. Its loss has to come from cache: at 0.90, ten percent of the pool is
+    # fresh against 0.21% in the baseline, at the same prices, so the current arm costs more.
+    hit = 0.90 if mod.detect_runtime() == "codex" else 0.999
+    _seed(tmp, [(25_000_000, hit, 600_000, 150_000,
                  {"claude-fable-5": 1_000_000}, 12.0)] * 40)
     res = mod._estimate_before_after_savings(days=30)
     assert res.get("reason") == "net_negative", f"expected net_negative, got {res.get('reason')}"

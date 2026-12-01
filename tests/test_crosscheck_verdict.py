@@ -152,35 +152,66 @@ def test_pool_payload_carries_the_verdict(measure):
 
 # ------------------------------------------------ 3. methods_disagree state
 
-def test_divergent_units_headline_per_message(measure):
-    """Messages are the headline unit: a per-API-call disagreement is disclosed
-    on session_weight_pool, never allowed to hide a per-message saving."""
+def test_divergent_units_suppress_the_headline(measure):
+    """Oct 30 rule (62944086), restored: two units on opposite sides of zero, or more
+    than 10% of the larger apart, headline nothing, whichever unit leads; both figures
+    stay available for display."""
     mod, tmp = measure
     _seed_divergent_units(tmp)  # 5x messages per call in the current era
     res = mod._estimate_before_after_savings(days=30)
     pool = res.get("session_weight_pool")
     assert pool is not None, "session-weight pool did not engage"
-    assert pool["work_unit"] == "message"
-    assert pool["crosscheck"]["unit"] == "api_call"
+    # Messages lead (20M/120 -> 10M/600 tokens per message), per call 20M/40 -> 10M/40:
+    # both positive and far more than 10% apart.
+    assert pool["work_unit"] == "message" and pool["crosscheck"]["unit"] == "api_call"
     assert pool["crosscheck"]["agrees"] is False
-    assert res.get("transformation_state") == "ok"
-    assert res.get("uncapped_monthly_savings_usd") == pytest.approx(pool["transformation_usd"], rel=0.02)
-    assert res.get("monthly_savings_usd") > 0
-    # The disputed per-call figure stays readable for the card's fold.
+    assert res.get("reason") == "methods_disagree"
+    assert res.get("transformation_state") == "methods_disagree"
+    assert res.get("monthly_savings_usd") == 0.0
+    assert pool["transformation_usd"] > 0
     assert pool["crosscheck"]["transformation_usd"] != pytest.approx(
         pool["transformation_usd"], rel=0.1)
+    assert res.get("main_transformation_usd", 0) > 0
+    assert res.get("actual_monthly_usd", 0) > 0
+
+
+def test_net_negative_takes_precedence_over_disagreement(measure):
+    """A period with no net saving reports net_negative, not methods_disagree.
+
+    Same price per token in both eras (same model, same shape), 200 sessions each:
+      anchor 10M tokens, 40 calls, 120 messages; now 20M, 120 calls, 120 messages.
+      per message: 10M/120 -> 20M/120 tokens, at 120 messages now the counterfactual
+        is 10M, half of actual: transformation = -actual/2 (negative).
+      per call: 10M/40 = 250K -> 20M/120 = 166.7K; counterfactual 250K x 120 = 30M,
+        1.5x actual: transformation = +actual/2 (positive). The units disagree.
+    """
+    mod, tmp = measure
+    _seed_divergent_units(tmp, heavy_inp=10_000_000, light_inp=20_000_000,
+                          light_calls=120, light_msgs=120)
+    res = mod._estimate_before_after_savings(days=30)
+    assert res.get("monthly_savings_usd") == 0.0
+    if mod.detect_runtime() == "antigravity":
+        # Antigravity never prices a before/after (no billed usage): that reason comes first.
+        assert res.get("reason") == "estimated_billing"
+        return
+    assert res.get("reason") == "net_negative"
+    pool = res["session_weight_pool"]
+    actual = pool["actual_usd"]
+    assert pool["transformation_usd"] == pytest.approx(-actual / 2, rel=0.01)
+    assert pool["crosscheck"]["transformation_usd"] == pytest.approx(actual / 2, rel=0.01)
+    assert pool["crosscheck"]["agrees"] is False
 
 
 def test_methods_disagree_keeps_estimated_pools_superseded(measure):
-    """A per-message headline over a disagreeing per-call cross-check must still
-    supersede (zero + label) the estimated-volume pools: no double count."""
+    """Parity with the net_negative early return: the estimated-volume pools
+    must still be superseded (zeroed + labelled) on the disagree path."""
     mod, tmp = measure
     _seed_divergent_units(tmp)
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
         "uncaptured_runtime": {"cost_saved_usd": 120.0},
         "behavioral_loops": {"cost_saved_usd": 45.0},
     })
-    assert res.get("transformation_state") == "ok"
+    assert res.get("reason") == "methods_disagree"
     for name, pool in (res.get("estimated_volume_pools") or {}).items():
         assert pool["transformation_usd"] == 0.0, \
             f"pool {name} leaked a nonzero transformation on the disagree path"
@@ -217,6 +248,10 @@ def test_weekly_full_value_falls_back_when_methods_disagree(measure, monkeypatch
                             "agrees": False, "gap_pct": 1000.0})
     monkeypatch.setattr(mod, "_session_weight_pool_savings",
                         lambda *a, **kw: pool)
+    assert mod._weekly_full_savings(resets_at=now + 3 * 86400, now=now) is None
+    # The same when messages lead: no unit is exempt from the rule.
+    pool["work_unit"] = "message"
+    pool["crosscheck"]["unit"] = "api_call"
     assert mod._weekly_full_savings(resets_at=now + 3 * 86400, now=now) is None
 
 

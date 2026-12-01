@@ -82,8 +82,8 @@ def test_visible_savings_hero_renders_capacity_gain(tmp_path):
     probe = "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');}\n" + js + """
 ;var out = [savingsCapacityMega({pct: 53, window_days: 30}),
             savingsCapacityMega({pct: 0}), savingsCapacityMega(null),
-            savingsCapacityMega({pct: 19, window_days: 30, kind: 'before_after',
-              basis: 'your earliest tracked month (fallback window)', itemized_pct: 3})];
+            savingsCapacityNote({pct: 19, window_days: 30, kind: 'before_after',
+              basis: 'your earliest tracked month (fallback window)', itemized_pct: 3, unit: 'message'})];
 process.stdout.write(JSON.stringify(out));
 """
     import json, shutil
@@ -99,6 +99,7 @@ process.stdout.write(JSON.stringify(out));
     shown, zero, missing, ba = json.loads(res.stdout)
     assert "+53%" in shown and "more work from the same budget, last 30 days" in shown
     assert zero == "" and missing == ""
-    assert "Cost per message vs your earliest tracked month: +3% itemized by TO" in ba
-    assert "fallback" not in ba and "Cost per message" not in shown
-    assert "savingsCapacityMega(s.capacity_gain)" in js
+    assert "Cost per message vs your earliest tracked month (fallback window). This is a difference between two periods, not attributed to Token Optimizer. Token Optimizer itemizes +3% on its own (measured, estimated and routing)." in ba
+    # the explanation is its own full-width line (cells stay equal height); the cell keeps the number only
+    assert "cache, context" not in ba and "Cost per message" not in shown
+    assert "savingsCapacityMega(s.capacity_gain)" in js and "savingsCapacityNote(s.capacity_gain)" in js

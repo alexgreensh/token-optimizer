@@ -1,5 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
+from session_activity import net_replayed_messages
 from . import _compat, transcript_stream, quality_continuity, upgrade_drain_control
 
 
@@ -3732,6 +3733,8 @@ def _session_activity_evidence(filepath, parsed=None, subagent_files=None, conn=
             if counted or own:
                 net_merged = _measure_facade._net_of_counted(merged, counted, own)
                 parent_parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own)
+                metrics = net_replayed_messages(metrics, parsed.get("request_usage"),
+                                                parent_parsed.get("request_usage"), _measure_facade._request_base_key)
             if _measure_facade._stable_hash63(owner_id) in live_owners:
                 retained = _measure_facade._retained_requests(conn, owner_id, merged)
                 if retained:
@@ -4232,6 +4235,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         # longer streamed reply) is left out of this one; this session adds only
         # the difference, so the sessions together hold each request's largest usage.
         counted, retained, own_shares = {}, {}, {}
+        raw_requests = parsed.get("request_usage")
         if merged is not None:
             if _measure_facade._stable_hash63(owner_id) in live_owners:
                 retained = _measure_facade._retained_requests(conn, owner_id, merged)
@@ -4246,6 +4250,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             if counted or own_shares:
                 merged = _measure_facade._net_of_counted(merged, counted, own_shares)
                 parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own_shares)
+                session_daily_metrics = net_replayed_messages(
+                    session_daily_metrics, raw_requests, parsed.get("request_usage"), _measure_facade._request_base_key)
             if retained:
                 merged = {**merged, **retained}
                 parsed = _measure_facade._parsed_with_requests(

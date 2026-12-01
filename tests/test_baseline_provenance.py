@@ -135,14 +135,14 @@ def test_no_older_transcripts_never_claims_a_before(tmp_path):
     assert prov["coverage"] == "post_install"
     assert "before you installed" not in prov["lead"] + prov["note"]
     assert "earliest tracked month (2026-01-06 to 2026-02-05)" in prov["lead"]
-    assert "already running" in prov["note"] and "understates" in prov["note"]
+    assert "already running" in prov["note"] and "no before-and-after-install gap can be measured" in prov["note"]  # owner rule 2026-12-01: the before/after difference is never credited to TO
     assert "2026-01-05" in prov["note"]
 
 
 def test_install_inside_the_window_is_disclosed_with_its_size(tmp_path):
     _snapshot(tmp_path, "2026-01-20")
     note = bp.transformation(Facade(tmp_path), BASELINE, PINNED)["note"]
-    assert "17 of its 31 days" in note and "understates" in note
+    assert "17 of its 31 days" in note and "not from before install" in note and "true gap" not in note  # owner rule 2026-12-01: the before/after difference is never credited to TO
 
 
 def test_unknown_install_date_is_said_plainly(tmp_path):
@@ -181,7 +181,7 @@ def test_method_paragraph_carries_the_note_instead_of_a_fixed_claim(tmp_path):
     assert "Token Optimizer was" not in before
     _snapshot(tmp_path, "2026-01-05")
     after = bp.weight_pool_caveat("label", bp.transformation(Facade(tmp_path), BASELINE, PINNED))
-    assert after.endswith("this figure understates it.")
+    assert after.endswith("no before-and-after-install gap can be measured.")  # owner rule 2026-12-01: the before/after difference is never credited to TO
 
 
 # ---------------------------------------------------------- routing baseline
@@ -258,7 +258,7 @@ def test_transformation_payload_discloses_a_post_install_baseline(measure):
     result = mod._estimate_before_after_savings(days=30)
     prov = result["baseline_provenance"]
     assert prov["coverage"] == "post_install" and prov["install_date"] == "2026-03-03"
-    assert prov["mix_source"] == "stated" and "understates" in prov["note"]
+    assert prov["mix_source"] == "stated" and "no before-and-after-install gap can be measured" in prov["note"]  # see owner rule above
     assert mod._install_date() == "2026-03-03"
 
 
@@ -314,7 +314,7 @@ def test_card_does_not_say_before_you_installed_for_a_post_install_baseline(tmp_
     assert "before you installed" not in html
     assert "your earliest tracked month (Jan 6 to Feb 5)" in html
     above, fold = html.split("How this is calculated")
-    assert "already running" in fold and "understates" in fold
+    assert "already running" in fold and "not attributed to Token Optimizer" in html  # owner rule 2026-12-01: the before/after difference is never credited to TO
     assert "already running" not in above  # the lead is true; the caveat lives in the fold
     assert "measured in your earliest tracked month" in html
 

@@ -16,7 +16,8 @@ card stays in use and is named as such on the page.
 from . import like_for_like
 
 CLASSES = ("input", "output", "cache_read", "cache_write")
-_ZERO = {"sessions": 0, "usd": 0.0, "tokens": 0.0, "flat_usd": 0.0, "api_calls": 0, "messages": 0}
+_ZERO = {"sessions": 0, "usd": 0.0, "tokens": 0.0, "flat_usd": 0.0, "api_calls": 0, "messages": 0,
+         "unmessaged_tokens": 0.0}
 # A rebuilt baseline may differ this much from the pinned one and still lend it
 # its class split; beyond that the transcripts are no longer the same window.
 _REBUILD_TOLERANCE = 0.02
@@ -31,8 +32,20 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
     usd = flat_usd = tokens = 0.0
     api_calls = messages = 0
     classes = dict.fromkeys(CLASSES, 0.0)
+    unmessaged = 0.0
+    billed = 0
     for r in rows:
         fi, cw, cr, out = facade._session_token_vector(r[:5])
+        if fi + cw + cr + out <= 0:
+            # No usage on this day. Usually a resume, fork or teleport copy whose
+            # requests another transcript already counted, but it can also be a real
+            # prompt with no billed reply, a failed billing parse or a zero-token
+            # model. Its dollars are absent, so its messages and calls stay out of the
+            # ratio too; METHODOLOGY states the error in each direction.
+            continue
+        billed += 1
+        if not int(r[8] or 0):
+            unmessaged += fi + cw + cr + out
         tokens += fi + cw + cr + out
         for key, value in zip(CLASSES, (fi, out, cr, cw)):
             classes[key] += value
@@ -59,9 +72,9 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
         else:
             cost = facade._get_model_cost(default_model, int(fi), int(out), int(cr), int(cw), tier=tier)
         usd += cost
-    return {"sessions": len(rows), "usd": usd, "tokens": tokens,
+    return {"sessions": billed, "usd": usd, "tokens": tokens,
             "flat_usd": flat_usd, "api_calls": api_calls, "messages": messages,
-            "classes": classes,
+            "classes": classes, "unmessaged_tokens": unmessaged,
             "model_classes": like_for_like.rows_to_model_classes(facade, rows),
             # Sessions whose dated per-day call evidence was never recorded.
             # api_calls is then a lower bound, not a measured total.
@@ -78,6 +91,56 @@ def classes_of(metrics):
         return out if all(v == v and v >= 0 for v in out.values()) and sum(out.values()) > 0 else None
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
+
+
+def lend_messages(frozen, conn, window, parser_version):
+    """Pinned anchors counted whole sessions, not their in-window days. While the
+    ledger still holds the same window (tokens agree), use its message count, the
+    rule the current arm uses. In memory, no rescan; an aged-out window keeps its
+    larger count, which can only understate the saving."""
+    from session_activity import ledger_window_units
+    try:
+        messages, tokens, unmessaged = ledger_window_units(conn, window[0], window[1], parser_version)
+        old = float(frozen["tokens"])
+        if frozen.get("messages_basis") == 2 or messages <= 0 or old <= 0 or abs(tokens - old) > _REBUILD_TOLERANCE * old:
+            return False
+        frozen["messages"] = messages
+        frozen["unmessaged_tokens"] = unmessaged
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def other_units(unit, before, now, before_usd, now_usd):
+    """The same two arms per every unit the headline does not use, for disclosure
+    only: [{"unit", "capacity_pct"}]. Capacity is the cost-per-unit ratio minus one."""
+    out = []
+    candidates = [("message", before.get("messages"), now.get("messages"),
+                   messages_complete(before) and messages_complete(now)),
+                  ("api_call", before.get("api_calls"), now.get("api_calls"),
+                   not (before.get("api_calls_unknown") or now.get("api_calls_unknown"))),
+                  ("output_token", (classes_of(before) or {}).get("output"),
+                   (classes_of(now) or {}).get("output"), True)]
+    for name, b, n, usable in candidates:
+        counted = b and n and b > 0 and n > 0 and before_usd > 0 and now_usd > 0
+        if name == unit or not (usable and counted or name == "api_call"):
+            continue
+        if not counted:
+            # A data gap never hides the API-call row: the reader is told it is missing.
+            out.append({"unit": name, "capacity_pct": None, "missing": True})
+            continue
+        out.append({"unit": name,
+                    "capacity_pct": round(((before_usd / b) / (now_usd / n) - 1) * 100, 1),
+                    **({} if usable else {"partial": True})})
+    return out
+
+
+def messages_complete(arm):
+    """Message counts can carry the headline: every session has at least one, and
+    at most 5% of the arm's tokens sit on days with none recorded."""
+    tokens = float(arm.get("tokens") or 0)
+    return (arm["messages"] > 0 and arm["messages"] >= arm["sessions"]
+            and float(arm.get("unmessaged_tokens") or 0) <= 0.05 * tokens)
 
 
 def lend_classes(frozen, fresh):
@@ -194,7 +257,7 @@ def _walk(facade, progress, start, end, budget_seconds, tier):
         priced = facade._price_parent_rows([row], tier) if row else None
         if priced:
             for key in _ZERO:
-                metrics[key] += priced[key]
+                metrics[key] = (metrics.get(key) or 0) + (priced.get(key) or 0)
             for key in CLASSES:
                 metrics["classes"][key] += priced["classes"][key]
             like_for_like.merge_model_classes(metrics["model_classes"], priced.get("model_classes"))
@@ -282,7 +345,7 @@ def anchor_step(facade, budget_seconds=None, tier=None):
         start, end = window
         if state.get("window") != [start, end] or state.get("rates") != facade._WEIGHT_POOL_FLAT_RATES:
             state = {"status": "building", "window": [start, end], "rates": facade._WEIGHT_POOL_FLAT_RATES,
-                     "activity_basis": 1, "cursor": 0, "seen": [], "metrics": _blank()}
+                     "activity_basis": 1, "cursor": 0, "seen": [], "metrics": dict(_blank(), messages_basis=2)}
         if _walk(facade, state, start, end, budget_seconds, tier):
             m = state["metrics"]
             state = {"status": "pinned" if _usable(facade, m) else "unavailable", "window": [start, end],

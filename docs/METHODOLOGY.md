@@ -227,7 +227,7 @@ correction. Plan-window figures still use their own reset boundaries.
 | Routing what-if | If about 20% of Opus work ran on the current Sonnet: fresh input and output only (`_ROUTABLE_OPUS_FRACTION`) | Assumption, never added |
 | Your transformation | Cost per unit of work now vs the old way. Both arms are priced at the same current reference card per model family (`like_for_like`), so generation/vendor price drift cannot count while real family routing still can. Its removed-token and estimated-volume add-backs reprice at section 3.2's standardized baseline-to-actual ratio (`_routing_mix_reprice_ratio`), the same factor the Savings surfaces publish, computed over the same window (days or since-reset) as the dollars it multiplies; pending or unavailable routing reprices neutrally and the card discloses the neutral basis (`compression_reprice_basis`). Within ±5% it reads "no measurable change" (`_TRANSFORMATION_FLAT_BAND`) | Cross-check, never the headline |
 | Token card | Metered tokens plus five estimate pools (MCP caps, hints, verbosity, lean resumes, checkpoint restores). Repeat reads and routing are not in it | Its own scope, labelled |
-| Cost-per-message trend | Indexed monthly cost per message on the same current per-model-family reference card as Your transformation. It is per message, while the transformation headline is normally per API call, so changes in messages per API call can move them differently; the before/after payload carries `cost_per_message_comparison` with that explanation. Never attributed to Token Optimizer | Its own scope, labelled |
+| Cost-per-message trend | Indexed monthly cost per message on the same current per-model-family reference card as Your transformation. Its message denominator is the trend's own, while the transformation headline is per message (per API call only when messages were not recorded) and charges delegated spend to parent messages, so the two can move differently; the before/after payload carries `cost_per_message_comparison` with that explanation. Never attributed to Token Optimizer | Its own scope, labelled |
 | Plan card | Extra work per token: saved context times the model-mix factor, against your live rate-limit windows. The model-mix factor is section 3.2's standardized baseline cost divided by its standardized actual cost (`_runway_routing_lever`): same baseline, reference cards, class weights and exclusions. Above 1 the mix got lighter, below 1 heavier. While routing is pending or unavailable the card says so and leaves it out of the factor. Hidden below a 2% change. The mix-coverage line names the window the snapshot computed over (`routing_window_days`) | Its own scope, labelled |
 
 Transformation subagent accounting: parent activity rows use the combined parent+delegated usage and call maps, so nested delegated work is already inside the work-normalized pool. Standalone sidechain rows are admitted only when the request-claiming usage parser proves their stored usage is disjoint from parent claims. Any Token-Optimizer-caused reduction is therefore counted exactly once. The raw sidechain scan overlaps both mechanisms, so its delta is a drill-down diagnostic and is never added again. A pinned baseline built before per-model evidence existed borrows detailed model classes from the retained ledger when possible; transcript rebuild is the aged-out-window fallback.
@@ -288,8 +288,45 @@ Transformation subagent accounting: parent activity rows use the combined parent
   and object values; invalid buckets and multi-day sessions keep unknown.
   Work-unit figures (`_price_parent_window`, the structural compounding formula)
   disclose `api_calls_unknown` sessions, and the api_call work unit is only used
-  when both eras have complete call evidence — otherwise the unit falls back to
-  messages rather than pricing a lower bound as measured.
+  when both eras have complete call evidence ; a lower bound is never priced as measured.
+- The headline unit is **messages** when both eras recorded them (at least one per session,
+  at most 5% of tokens on message-less days: `messages_complete`), else API calls. The API-call
+  figure is always shown next to it; the output-token one is shown when it differs by more than
+  10% or in sign (dashboard cards, weekly figure, pilot-report; the CLI prints every unit: `other_units`). Messages are counted
+  for work billed there: a row-day with no usage adds no messages, calls or sessions, in both
+  periods. Most such rows are resume, fork or teleport copies of requests another transcript
+  already counted, but a real prompt with no billed reply, a failed billing parse or a model that
+  reports zero tokens looks the same. Error directions: a real message dropped from the current
+  period lowers the figure, one dropped from the baseline raises it; a copy left in the current
+  period raises it, one left in the baseline lowers it. The rule was adopted after its effect on one
+  real ledger had been seen (it lowered that headline); a tuned cap on messages per call was
+  rejected. Most of the messages it drops are matched by request claims, the ledger's own dedup
+  (that is not independent proof of their dollars); the rest are unmatched and may be real prompts.
+  Replies copied onto a billed day leave the count when that transcript is collected. Rows stored
+  earlier still carry them until re-collected, which flatters the figure,
+  and copied user prompts on billed days carry no request id, so they stay in both periods.
+  If the session that holds a copied request's claim is deleted (retention is off by default), both
+  copies stay out until the remaining one is collected again: its dollars and messages leave together. A pinned baseline counts only messages dated in its window. While the ledger
+  still holds that window, the correction is read from it; otherwise the larger count stays and can
+  only understate the saving.
+- The baseline and the current window never share a day: when the baseline reaches into the
+  window, the current arm starts the day after it (`compared_from`), also for the weekly figure.
+- A before/after difference is a description of two periods. It is not attributed to Token
+  Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
+- **A before/after figure is shown only when its two units of work agree** (messages and API calls):
+  same sign, and no more than 10% of the larger one apart. Otherwise nothing is headlined
+  (`methods_disagree`): the card says it cannot tell yet and gives both cost changes in words, the
+  weekly figure falls back to counted savings, and no color or amount stands in for it. With no
+  second unit recorded there is nothing to compare, and the figure shows. When it shows, it is
+  neutral in color and says "range not measured", because no confidence range is computed. Units
+  other than the headline's are one sentence per card. A flat result, then no net saving, are
+  reported before this rule is applied.
+  History: `62944086` (Oct 30) introduced the rule for every unit. `fe47122c` (Nov 29) made messages
+  the leading unit and exempted them from it, so the card would show again; its message gives no
+  measurement reason for the exemption, and its tests were changed to expect a headline the rule
+  would have withheld. The exemption is removed and those expectations are back (Dec 1). Messages
+  still lead when the units agree. On periods where the units disagree this takes a number away;
+  it never adds one.
 - Missing or invalid dates remain **incomplete coverage** and contribute no
   invented volume to a period. Lifetime session-cost queries still show retained
   estimates. Date queries sum only `on_date`; recent queries sum `in_window`, while

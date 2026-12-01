@@ -148,7 +148,7 @@ def test_full_report_text_and_json(measure, monkeypatch, capsys, tmp_path):
     lines = pilot_report.render(report)
     assert len(lines) <= 12
     text = "\n".join(lines)
-    assert "+38% more work per token vs your 30 days before install" in text
+    assert "+38% more work from the same budget, vs your 30 days before install" in text  # the figure is per unit of work, never per token
     assert "Saved since install: $150.00" in text
     assert "Saved in the last 7 days: $15.00" in text
     assert "measured $100.00 / estimated $20.00 / routing $30.00" in text
@@ -174,7 +174,7 @@ def test_fallback_window_is_labeled(measure, monkeypatch):
     _wire_dashboard(measure, monkeypatch, coverage="post_install")
     lines = pilot_report.render(pilot_report.collect(measure))
     capacity = next(l for l in lines if l.startswith("Capacity"))
-    assert "+38% more work per token vs your earliest tracked month (fallback window)" in capacity
+    assert "+38% more work from the same budget, vs your earliest tracked month (fallback window)" in capacity
 
 
 def test_routing_off_retains_historical_credit(measure, monkeypatch):

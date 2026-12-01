@@ -21,6 +21,50 @@ def activity_bounds(*maps):
                    for day in activity_days(usage)})
 
 
+def replayed_replies(before, after, base_key):
+    """{day: replies} another transcript already counted: requests whose own
+    usage netted to zero calls. `before`/`after` are request maps around netting."""
+    out, seen = {}, set()
+    for key, u in (before or {}).items():
+        base = base_key(key)
+        net = (after or {}).get(key)
+        if (base is None or base in seen or u.get("advisor") or not u.get("day")
+                or net is None or int(net.get("n", 1) or 0) > 0):
+            continue
+        seen.add(base)
+        out[u["day"]] = out.get(u["day"], 0) + 1
+    return out
+
+
+def net_replayed_messages(metrics, before, after, base_key):
+    """Copy of per-day metrics without the replies a resume/fork/teleport copied."""
+    replayed = replayed_replies(before, after, base_key)
+    return {day: (dict(row, message_count=max(0, int(row.get("message_count") or 0) - replayed[day]))
+                  if day in replayed and isinstance(row, dict) else row)
+            for day, row in (metrics or {}).items()}
+
+
+def window_messages(parsed, before, after, start, end, base_key):
+    """Messages dated inside [start, end], net of copies; whole-session count when undated."""
+    daily = parsed.get("daily_metrics")
+    if not isinstance(daily, dict) or not daily:
+        return int(parsed.get("message_count") or 0)
+    daily = net_replayed_messages(daily, before, after, base_key)
+    return sum(int((row or {}).get("message_count") or 0)
+               for day, row in daily.items() if start <= day <= end)
+
+
+def ledger_window_units(conn, start, end, parser_version):
+    """(messages on billed days, tokens, tokens on days with no message) of a window."""
+    row = conn.execute(
+        "SELECT SUM(COALESCE(message_count,0)), SUM(input_tokens+output_tokens), "
+        "SUM(CASE WHEN COALESCE(message_count,0)=0 THEN input_tokens+output_tokens ELSE 0 END) "
+        "FROM session_activity WHERE input_tokens IS NOT NULL AND date BETWEEN ? AND ? "
+        "AND (COALESCE(is_sidechain,0)=0 OR COALESCE(usage_parser_version,0)>=?) "
+        "AND input_tokens+output_tokens>0", (start, end, parser_version)).fetchone()
+    return int(row[0] or 0), float(row[1] or 0), float(row[2] or 0)
+
+
 def activity_coverage(conn):
     columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)")}
     if "daily_usage_json" not in columns:

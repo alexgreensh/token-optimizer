@@ -112,7 +112,7 @@ def test_runway_usd_label_is_api_value_for_the_actual_window():
         "runway card still labels the per-window USD as a pro-rata slice -- the "
         "time-slice proration was replaced by a real-span estimate"
     )
-    assert "in API-equivalent savings this week" in body and "without Token Optimizer" in body, (
+    assert "less than at your baseline this week (API prices)" in body and "without Token Optimizer" not in body, (  # never credited to TO
         "runway card must label the API-price estimate for the same work"
     )
     assert "Your plan may cover some or all of that usage" in body

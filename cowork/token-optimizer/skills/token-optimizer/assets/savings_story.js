@@ -284,9 +284,9 @@ function savingsStoryHtml(data, extras) {
     var rolling = '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
         tipCard('st-tip-total', 'What makes up ' + usd(bigTotal), tipTotalLines) +
         '<span class="st-mega__unit">' + (hasDailyClose ? 'Last ' + days + ' days (moves as days roll off)' : 'saved in the last ' + days + ' days') + soFar(soFar30) + '</span></div>';
-    var capacity = s.capacity_gain ? savingsCapacityMega(s.capacity_gain) : '';
+    var capacity = s.capacity_gain && !savingsUnitsDisagree(s) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
-      '<h2 class="st-h">What Token Optimizer saved</h2>' +
+      '<h2 class="st-h">What Token Optimizer saved' + (capacity && s.capacity_gain.kind === 'before_after' ? ', and how your capacity changed' : '') + '</h2>' +
       '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
@@ -294,6 +294,7 @@ function savingsStoryHtml(data, extras) {
           '<span class="st-mega__unit">tokens kept out of context in ' + days + ' days' + soFar(cp.remeasuring === true) + '</span></div>' : '') +
         capacity +
       '</div>' +
+      (capacity ? savingsCapacityNote(s.capacity_gain) : '') +
       (soFar30 || soFarAll ? '<p class="st-lead st-progress">Updating your history after an upgrade' + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. These totals are in progress and will change when it finishes.</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
@@ -325,16 +326,36 @@ function savingsStoryHtml(data, extras) {
 }
 
 // Capacity gain: how much more work the same budget now covers (pilot-report's lead number).
+// Units the headline does not use: one plain sentence per card, normal text size.
+var SAVINGS_UNIT = { message: 'message', api_call: 'API call', output_token: 'output token' };
+function savingsOtherUnits(list) {
+  var parts = (Array.isArray(list) ? list : []).map(function(o) {
+    var v = Math.round(Number(o && o.capacity_pct)), name = SAVINGS_UNIT[o && o.unit];
+    if (name && o.missing) return 'per ' + name + ' was not recorded in both periods';
+    if (!name || !isFinite(v)) return '';
+    return (v ? Math.abs(v) + '% ' + (v < 0 ? 'less' : 'more') + ' work' : 'no change') + ' per ' + name +
+      (o.partial ? ' (some days have no call counts)' : '');
+  }).filter(Boolean);
+  return parts.length ? '<p class="st-lead">Counted another way: ' + parts.join(', ') + '.</p>' : '';
+}
 function savingsCapacityMega(cg) {
   var pct = cg && Math.round(Number(cg.pct));
   if (!(pct > 0)) return '';
   var days = Number(cg.window_days) || 30;
-  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">+' + pct + '%</span>' +
-    '<span class="st-mega__unit">more work from the same budget, last ' + days + ' days</span>' +
-    (cg.kind === 'before_after' ? '<span class="st-mega__unit" style="display:block;font-size:16px;margin-top:8px">Cost per message vs ' +
-      esc(String(cg.basis || 'your earliest month').replace(/ *\(.*\)$/, '')) +
-      (cg.itemized_pct > 0 ? ': +' + Math.round(cg.itemized_pct) + '% itemized by TO, the rest from cache, context, and workflow.' : '.') + '</span>' : '') +
+  // A before/after figure is neutral and says its range is not measured; only counted savings are colored.
+  var ba = cg.kind === 'before_after';
+  return '<div class="st-mega__item"><span class="st-mega' + (ba ? '' : ' st-mega--usd') + '">+' + pct + '%</span>' +
+    '<span class="st-mega__unit">more work from the same budget' + (ba ? ', range not measured' : '') + ', last ' + days + ' days</span>' +
     '</div>';
+}
+// The capacity cell holds the number only, so the hero cells stay the same height;
+// its explanation and the other units sit in full-width lines under the row.
+function savingsCapacityNote(cg) {
+  if (!cg || cg.kind !== 'before_after' || !(Math.round(Number(cg.pct)) > 0)) return '';
+  return '<p class="st-lead">' + (SAVINGS_UNIT[cg.unit] ? 'Cost per ' + SAVINGS_UNIT[cg.unit] + ' vs ' : 'Compared with ') +
+      esc(String(cg.basis || 'your earliest month')) +
+      '. This is a difference between two periods, not attributed to Token Optimizer.' +
+      (cg.itemized_pct > 0 ? ' Token Optimizer itemizes +' + Math.round(cg.itemized_pct) + '% on its own (measured, estimated and routing).' : '') + '</p>' + savingsOtherUnits(cg.other_units);
 }
 
 function savingsOverallAmount(overall) {
@@ -462,11 +483,45 @@ function savingsBaselineProgressHtml(ba) {
   return '<div class="card st-card st-baseline-progress"><h2 class="st-h">What the same work used to cost</h2><p class="st-lead">' + line + '</p></div>';
 }
 
-// Transformation: what this month would cost without Token Optimizer, against
+// The two work units disagree (opposite directions, or more than 10% apart): the
+// before/after is said in words. No amount, no color, no claim about the budget.
+function savingsUnitsDisagree(savings) {
+  return ((savings || {}).before_after || {}).transformation_state === 'methods_disagree';
+}
+function savingsDisagreeHtml(data) {
+  var f = savingsStoryFmt();
+  var ba = ((data && data.savings) || {}).before_after || {}, wp = ba.session_weight_pool || {};
+  function words(name, change) {
+    var p = Math.round(change * 100);
+    return 'cost per ' + name + ' is ' + (p ? Math.abs(p) + '% ' + (p < 0 ? 'lower' : 'higher') : 'unchanged');
+  }
+  var before = Number(wp.before_cost_per_unit), after = Number(wp.after_cost_per_unit), unit = wp.work_unit, parts = [];
+  if (SAVINGS_UNIT[unit] && before > 0 && after > 0) parts.push(words(SAVINGS_UNIT[unit], after / before - 1));
+  var since = String((ba.baseline_provenance || {}).lead || 'compared with your earliest tracked month.')
+    .replace(/(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})/g, function(m, a, b) { return f.day(a) + ' to ' + f.day(b); })
+    .replace(/^compared with /i, '').replace(/\.$/, '').replace(/^your own baseline from /i, '');
+  if (parts.length) parts[0] += ' than ' + (/^before /i.test(since) ? '' : 'in ') + since;
+  if (parts.length && /unchanged than/.test(parts[0])) parts[0] = parts[0].replace('unchanged than', 'unchanged from');
+  (wp.other_units || []).forEach(function(o) {
+    var cap = Number(o && o.capacity_pct);
+    if (!o || o.missing || (o.unit !== 'api_call' && o.unit !== 'message') || o.unit === unit || !(cap > -100)) return;
+    parts.push(words(SAVINGS_UNIT[o.unit], 1 / (1 + cap / 100) - 1));
+  });
+  var line = parts.join(', ');
+  line = line ? line.charAt(0).toUpperCase() + line.slice(1) + '.' : 'Your two ways of counting work do not agree.';
+  return '<div class="card st-card st-transform"><h2 class="st-h">What the same work used to cost</h2>' +
+    '<p class="st-unsure">Can&rsquo;t tell yet whether your budget goes further.</p>' +
+    '<p class="st-lead">' + esc(line) + ' This is a difference between two periods, not attributed to Token Optimizer.</p>' +
+    savingsOtherUnits(wp.other_units) +
+    '</div>';
+}
+
+// Transformation: what this month would cost at the baseline's cost per unit,
 // the user's own baseline from before install. Hidden unless the payload says ok.
 function savingsTransformationHtml(data) {
   var f = savingsStoryFmt(), num = f.num, has = f.has, usd = f.usd;
   var ba = ((data && data.savings) || {}).before_after || {};
+  if (savingsUnitsDisagree((data || {}).savings)) return savingsDisagreeHtml(data);
   if (ba.transformation_state !== 'ok' || !(num(ba.monthly_savings_usd) > 0)) return savingsBaselineProgressHtml(ba);
   var share = has(ba.transformation_pct) && num(ba.transformation_pct) > 0 ? Math.round(num(ba.transformation_pct) * 100) : 0;
   // Where the "before" came from. Older payloads carry no provenance and keep the fixed sentence.
@@ -478,8 +533,8 @@ function savingsTransformationHtml(data) {
     return f.day(a) + ' to ' + f.day(b);
   });
   var desc = friendlyLead.replace(/^compared with /i, '').replace(/\.$/, '').replace(/^your own baseline from /i, '');
-  var lead = 'This month&rsquo;s work would have cost ' + usd(ba.monthly_savings_usd) + ' more at what each request cost you ' +
-    (/^before /i.test(desc) ? '' : 'in ') + esc(desc) + (share > 0 ? '. That is ' + share + '% saved.' : '.');
+  var lead = 'Range not measured: this month&rsquo;s work would have cost ' + usd(ba.monthly_savings_usd) + ' more at what each ' + (SAVINGS_UNIT[(ba.session_weight_pool || {}).work_unit] || 'request') + ' cost you ' +
+    (/^before /i.test(desc) ? '' : 'in ') + esc(desc) + (share > 0 ? '. That is ' + share + '% less, a difference between two periods that is not attributed to Token Optimizer.' : '. It is not attributed to Token Optimizer.');
   // A work-normalized figure prices both periods at one fixed rate card, so its
   // "now" side is not the user's spend: name the card and show the exact-card cost.
   var wp = ba.session_weight_pool || {}, fr = wp.flat_rates || null;
@@ -487,7 +542,7 @@ function savingsTransformationHtml(data) {
   var own = fixed && wp.price_basis === 'own_prices';
   var reference = wp.price_basis === 'current_model_reference';
   var rate = function(v) { return '$' + Number(num(v).toFixed(2)); };
-  var method = '<ul><li>' + (prov.versus_label ? esc(prov.versus_label) : 'Without Token Optimizer') + (reference ? ', at the same current model-family price card' : own ? ', at your current prices' : fixed ? ', at the fixed price card' : '') + ': ' + savingsCents(ba.counterfactual_monthly_usd) + ' a month</li>' +
+  var method = '<ul><li>' + (prov.versus_label ? esc(prov.versus_label) : 'At your baseline\u2019s cost') + (reference ? ', at the same current model-family price card' : own ? ', at your current prices' : fixed ? ', at the fixed price card' : '') + ': ' + savingsCents(ba.counterfactual_monthly_usd) + ' a month</li>' +
     '<li>' + (reference ? 'This period, at the same current model-family price card' : own ? 'This period, at your current prices' : fixed ? 'This period, at the same fixed price card' : 'What you actually spent') + ': ' + savingsCents(ba.actual_monthly_usd) + ' a month</li>' +
     '<li>Difference: ' + savingsCents(ba.monthly_savings_usd) + ' a month</li></ul>' +
     (reference ? '<p>Both sides are priced at today\'s reference card for the model family that ran each token, so a newer generation inside the same family cannot count as a saving or a loss. Routing between families still counts because it changes what the same work costs.</p>'
@@ -499,8 +554,8 @@ function savingsTransformationHtml(data) {
     (ba.breakdown_caveat ? '<p>' + esc(ba.breakdown_caveat) + '</p>' : '');
   return '<div class="card st-card st-transform">' +
     '<h2 class="st-h">What the same work used to cost</h2>' +
-    '<p class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--usd st-mega--card">' + usd(ba.monthly_savings_usd) + '<span class="st-mega__per"> a month</span></span>' +
-      '</p><p class="st-lead">' + lead + '</p>' +
+    '<p class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--card">' + usd(ba.monthly_savings_usd) + '<span class="st-mega__per"> a month</span></span>' +
+      '</p><p class="st-lead">' + lead + '</p>' + savingsOtherUnits(((data.savings || {}).capacity_gain || {}).other_units) +
     f.fold('How this is calculated', method) +
     '</div>';
 }
@@ -511,7 +566,7 @@ function savingsTransformationHtml(data) {
 function savingsLimitWindows(rw, ratio, versus) {
   // What the second number is measured against: a time without Token
   // Optimizer, or (when it already ran in the baseline month) that month.
-  var vs = versus ? esc(versus) : 'without Token Optimizer';
+  var vs = versus ? esc(versus) : 'at your baseline';
   var f = savingsStoryFmt(), num = f.num;
   var names = { five_hour: '5-hour limit', seven_day: 'Weekly limit' };
   function ok(w) {
@@ -555,9 +610,18 @@ function savingsLimitsHtml(data) {
   var warm = typeof keepwarmNetHtml === 'function' ? keepwarmNetHtml(data) : '';
   var warmCard = warm ? '<div class="card st-card"><h2 class="st-h">Keep-warm and your limits</h2>' + warm + '</div>' : '';
   if (!rw || typeof rw !== 'object') return warmCard;
-  var ba = ((data && data.savings) || {}).before_after || {};
+  if (savingsUnitsDisagree((data || {}).savings)) return warmCard;
+  var sv = (data && data.savings) || {}, ba = sv.before_after || {};
   var actual = num(ba.actual_monthly_usd), before = num(ba.counterfactual_monthly_usd);
   var ratio = ba.transformation_state === 'ok' && actual > 0 && before > actual ? before / actual : 0;
+  var gainFb = sv.capacity_gain || {};
+  if (!(ratio > 1) && gainFb.kind === 'same_budget' && Number(gainFb.pct) > 0) {
+    return '<div class="card st-card st-limits-card"><div class="st-limits__head"><h2 class="st-h">Your limits go further</h2>' +
+      '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + Math.round(Number(gainFb.pct)) + '%</span></p>' +
+      '<p class="st-lead">more work from the same budget, counted from what Token Optimizer itemized in the last ' + (Number(gainFb.window_days) || 30) + ' days</p></div>' +
+      '<div class="st-limits__body">' + savingsLimitsLifetime(data) + warm +
+      '<p class="st-sub">No before and after gain is available this period, so this is the itemized figure.</p></div></div>';
+  }
   if (!(ratio > 1)) return warmCard;
   var pctGain = Math.round((ratio - 1) * 100);
   // Weekly window first; the 5-hour window is the fallback when no weekly
@@ -576,14 +640,15 @@ function savingsLimitsHtml(data) {
     ? 'about ' + Math.round(rawWithout) + '%: right at your limit'
     : Math.round(rawWithout) + '%';
   // The bar names the user's own baseline: before install when that history exists, else the earliest tracked month.
-  var unitName = (ba.session_weight_pool || {}).work_unit || 'request';
+  var poolUnit = (ba.session_weight_pool || {}).work_unit;
+  var unitName = SAVINGS_UNIT[poolUnit] || 'request';
   var preInstall = /before you installed/i.test(String((ba.baseline_provenance || {}).lead || ''));
   var barLabel = preInstall ? 'At your cost per ' + unitName + ' before you installed' : 'At your earliest month\u2019s cost per ' + unitName;
   var bars = win
     ? '<div class="st-limitbar"><div class="st-limitbar__label"><span>' + esc(barLabel) + '</span>' +
         '<span class="st-limitbar__val">' + esc(withoutTxt) + '</span></div>' +
         '<div class="st-limitbar__track"><span class="st-limitbar__fill st-limitbar__fill--ghost" style="width:' + Math.min(100, Math.round(rawWithout)) + '%"></span></div></div>' +
-      '<div class="st-limitbar"><div class="st-limitbar__label"><span>With Token Optimizer</span>' +
+      '<div class="st-limitbar"><div class="st-limitbar__label"><span>Now</span>' +
         '<span class="st-limitbar__val">' + Math.round(used) + '% ' + esc(withSuffix) + '</span></div>' +
         '<div class="st-limitbar__track"><span class="st-limitbar__fill" style="width:' + Math.round(used) + '%"></span></div></div>'
     : '<p class="st-sub">No weekly limit reading right now; the comparison comes from your usage history.</p>';
@@ -600,15 +665,15 @@ function savingsLimitsHtml(data) {
   var methodLines = [];
   if (direct > 0) methodLines.push('Measured directly by Token Optimizer: about ' + (Math.round(direct * 10) / 10) + '% more work per token');
   if (num(rw.estimated_work_pct) > 0) methodLines.push('This includes estimated savings, converted using your usage costs');
-  methodLines.push('The rest comes from your setup, habits and model choices since your earliest tracked month');
-  if (prov.claim) methodLines.push('Token Optimizer was already running in that month, so the full gap is larger than shown');
+  methodLines.push('The gap to the figure above is not attributed: it can include your setup, habits and model choices');
+  if (prov.claim) methodLines.push('Token Optimizer was already running in that month, so this is not a comparison with a time before it');
   methodLines.push(provider + "'s own improvements in that time are not separated out");
   var method = '<ul>' + methodLines.map(function(l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>';
   return '<div class="card st-card st-limits-card">' +
     '<div class="st-limits__head">' +
-      '<h2 class="st-h">Your limits go further</h2>' +
-      '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">' + pctGain + '%</span></p>' +
-      '<p class="st-lead">more work fits in your weekly limit</p>' +
+      '<h2 class="st-h">Your limits, then and now</h2>' +
+      '<p class="st-limits__mega"><span class="st-mega st-mega--card">' + pctGain + '%</span></p>' +
+      '<p class="st-lead">more work fits in your weekly limit, per ' + esc(unitName) + ', range not measured, not attributed to Token Optimizer</p>' + savingsOtherUnits(((data.savings || {}).capacity_gain || {}).other_units) +
     '</div>' +
     '<div class="st-limits__body">' +
       bars + warm +

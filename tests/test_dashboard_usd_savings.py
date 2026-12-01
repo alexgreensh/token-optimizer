@@ -315,7 +315,7 @@ def test_dashboard_per_window_card_shows_usd():
     body = html[start:end]
     assert "w.saved_usd" in body
     # API-price savings can remain inside the subscription allowance.
-    assert "in API-equivalent savings this week" in body and "at API prices" in body, (
+    assert "less than at your baseline this week (API prices)" in body and "at API prices" in body, (
         "per-window card does not distinguish API value from a bill"
     )
     assert "Your plan may cover some or all of that usage" in body

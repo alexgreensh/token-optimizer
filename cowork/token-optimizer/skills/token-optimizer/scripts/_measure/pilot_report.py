@@ -130,6 +130,48 @@ def _capacity(before_after):
     return pct, basis
 
 
+_UNIT_NAMES = {"message": "message", "api_call": "API call", "output_token": "output token"}
+
+
+def unit_name(unit):
+    return _UNIT_NAMES.get(unit, "message")
+
+
+def unit_disclosure(before_after):
+    """What the headline is measured per, and every other unit that differs from
+    it by more than 10% or in direction. The API call row (or the message row, when
+    API calls lead) is listed even when it agrees. {} when there is nothing to add."""
+    wp = (before_after or {}).get("session_weight_pool") or {}
+    pct, _ = _capacity(before_after)
+    out = {}
+    if wp.get("work_unit"):
+        out["unit"] = wp["work_unit"]
+    differing = []
+    for other in wp.get("other_units") or []:
+        if other.get("missing"):
+            if pct is not None:
+                differing.append({"unit": other.get("unit"), "capacity_pct": None, "missing": True})
+            continue
+        value = _num(other.get("capacity_pct"))
+        base = max(abs(value), abs(pct or 0))
+        always = other.get("unit") in ("api_call", "message")
+        if pct is not None and (always or base > 0 and ((value > 0) != (pct > 0) or abs(value - pct) / base > 0.10)):
+            differing.append({"unit": other.get("unit"), "capacity_pct": int(round(value)),
+                              **({"partial": True} if other.get("partial") else {})})
+    if differing:
+        out["other_units"] = differing
+    return out
+
+
+def _unit_tail(report):
+    units = report.get("capacity_units") or {}
+    tail = "; ".join(
+        "per %s: not recorded in both periods" % unit_name(o["unit"]) if o.get("missing") else
+        "%+d%% per %s%s" % (o["capacity_pct"], unit_name(o["unit"]),
+                            " (some days have no call counts)" if o.get("partial") else "") for o in units.get("other_units") or [])
+    return " (same comparison: %s)" % tail if tail else ""
+
+
 def _routing_excluded(si):
     excluded = (si or {}).get("excluded_usd") or {}
     return _num(excluded.get("routing"))
@@ -255,7 +297,15 @@ def _capacity_alt(data, days=30):
         return None
     # actual is a monthly figure; a younger install's window saving must be
     # put on the same 30-day footing or the share comes out too small.
-    saved = saved * 30.0 / days
+    # `actual` covers fewer days when the baseline ran into the window.
+    start = ((before_after.get("session_weight_pool") or {}).get("compared_from"))
+    basis_days = 30.0
+    if start:
+        try:
+            basis_days = min(30.0, max(1, (datetime.now() - datetime.fromisoformat(start)).days + 1))
+        except ValueError:
+            pass
+    saved = saved * basis_days / days
     denominator = actual + saved
     if denominator <= 0:
         return None
@@ -361,6 +411,10 @@ def collect(facade=None):
     pct, basis = _capacity(data.get("before_after"))
     report["capacity_pct"] = pct
     report["capacity_basis"] = basis
+    report["capacity_days"] = capacity_days
+    report["capacity_units"] = unit_disclosure(data.get("before_after")) if pct is not None else {}
+    report["capacity_units_disagree"] = (
+        (data.get("before_after") or {}).get("transformation_state") == "methods_disagree")
     if pct is None:
         report["capacity_alt"] = _capacity_alt(data, capacity_days)
 
@@ -407,8 +461,11 @@ def render(report):
 
     pct = report.get("capacity_pct")
     if pct is not None:
-        lines.append("Capacity since install: %+d%% more work per token vs %s"
-                     % (pct, report.get("capacity_basis") or "your baseline period"))
+        lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
+                     % (report.get("capacity_days") or 30, pct, (", per " + unit_name(report["capacity_units"]["unit"])
+                             if (report.get("capacity_units") or {}).get("unit") else ""),
+                        report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
+        lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
     else:
         alt = report.get("capacity_alt") or {}
         alt_pct = alt.get("capacity_pct")
@@ -418,6 +475,8 @@ def render(report):
             lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
                          % (alt.get("window_days") or 30, alt_pct,
                             alt.get("basis") or "same budget, 1/(1-s) the work"))
+        if report.get("capacity_units_disagree"):
+            lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
 
     saved = _money(report.get("saved_since_install_usd"))
     lines.append("Saved since install: %s (all-in, API-price equivalent)"

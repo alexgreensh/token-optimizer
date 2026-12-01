@@ -753,10 +753,11 @@ def test_transformation_card_is_big_with_caption_share_and_fold():
     s['before_after'] = ok_transformation()
     out = story({'savings': s})
     card = out.split('class="card st-card st-transform"')[1].split('</details></div>')[0]
-    assert 'st-mega st-mega--usd st-mega--card">$3,366<span class="st-mega__per"> a month</span></span>' in card
+    # neutral, not green: only counted savings are colored (owner rule, savings-7)
+    assert 'st-mega st-mega--card">$3,366<span class="st-mega__per"> a month</span></span>' in card
     # F13: plain-language lead with friendly dates and the share saved.
     assert 'would have cost $3,366 more at what each request cost you in' in card
-    assert 'That is 14% saved.' in card
+    assert 'That is 14% less, a difference between two periods that is not attributed to Token Optimizer.' in card
     fold = card.split('<details')[1]
     assert 'How this is calculated' in card
     assert '$23,560.08 a month' in fold and '$20,194.49 a month' in fold and '$3,365.59 a month' in fold
@@ -802,9 +803,10 @@ def test_limits_card_headline_bars_basis_and_method():
     s['before_after'] = ok_transformation()
     card = limits_card(story({'savings': s, 'runway': runway()}))
     # 23560.08 / 20194.49 = 1.1667 -> 17% more work fits.
-    assert 'st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">17%</span>' in card
+    # neutral, not green: a before/after figure whose range is not measured
+    assert 'st-limits__mega"><span class="st-mega st-mega--card">17%</span>' in card
     assert 'more work fits in your weekly limit' in card
-    assert 'At your earliest month’s cost per' in card and 'With Token Optimizer' in card
+    assert 'At your earliest month’s cost per' in card and '<span>Now</span>' in card and 'With Token Optimizer' not in card
     assert 'Without Token Optimizer' not in card
     # Weekly window wins: used 78%, without = 78 * 1.1667 = 91%.
     assert '<span class="st-limitbar__val">91%</span>' in card
@@ -815,7 +817,7 @@ def test_limits_card_headline_bars_basis_and_method():
     assert 'Compared with your earliest tracked month.' in card
     method = card.split('<details')[1]
     assert 'Measured directly by Token Optimizer: about 2.7% more work per token' in method
-    assert 'The rest comes from your setup, habits and model choices since your earliest tracked month' in method
+    assert 'The gap to the figure above is not attributed' in method
     assert "Anthropic&#39;s own improvements in that time are not separated out" in method
     assert 'over the limit' not in card
 

@@ -115,8 +115,8 @@ def test_baseline_frozen_on_the_older_message_rule_is_recounted():
     from _measure import own_price_card
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE session_activity (date TEXT, input_tokens INT, output_tokens INT, "
-                 "message_count INT, is_sidechain INT, usage_parser_version INT)")
-    conn.execute("INSERT INTO session_activity VALUES ('2026-03-16', 900, 100, 2, 0, 3)")
+                 "message_count INT, is_sidechain INT, usage_parser_version INT, messages_version INT)")
+    conn.execute("INSERT INTO session_activity VALUES ('2026-03-16', 900, 100, 2, 0, 3, 1)")
     old = {"tokens": 1000, "messages": 3, "messages_basis": 2}
     assert own_price_card.lend_messages(old, conn, ("2026-03-01", "2026-03-31"), 3)
     assert old["messages"] == 2

@@ -60,6 +60,11 @@ What it does not do, and why:
 - **The ledger and the session store are never added together.** The ledger
   counts turns since install. The session store counts what is still on disk;
   a rewind that rewrites the snapshot drops the usage of removed messages.
+  With `--days`, a request whose message carries a timestamp counts only
+  inside the window; a request without one is counted over the session's
+  whole life and reported as `undated_requests`, and the summary says so.
+  A ledger that exists but cannot be read is reported as unreadable (exit 1),
+  never as zero turns.
 - **No savings headline.** Nothing here reduces tokens yet, so there is no
   saving to report. JCode is not wired into the Claude Code dashboard or its
   savings figures.

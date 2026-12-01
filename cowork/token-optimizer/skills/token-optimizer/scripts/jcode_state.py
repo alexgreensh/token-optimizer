@@ -52,6 +52,7 @@ TOKEN_FIELDS = (
 _SESSION_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 _INT_RE = re.compile(r"\d{1,19}")
 _MAX_READ_BYTES = 256 * 1024 * 1024
+_MAX_LINE_BYTES = 8 * 1024 * 1024
 
 
 def _fallback_home() -> Path:
@@ -597,68 +598,88 @@ def append_jsonl(path: Path, row: dict, home: Path | None = None) -> bool:
         return False
 
 
+def iter_jsonl(path: Path, home: Path, *, max_bytes: int | None = None):
+    """Stream the rows of a JSONL file below ``home``; malformed or overlong
+    lines are skipped, never guessed at. No row list is built, so a large
+    ledger is read in full rather than shown as empty.
+
+    The file is opened (and verified) before this returns: an absent file
+    gives no rows, a link raises ContainmentError, and a file that exists but
+    is not a readable regular file (a FIFO, a folder, an I/O error, over
+    ``max_bytes``) raises UnreadableError, also mid-read, so the caller can
+    tell an unreadable history from an empty one."""
+    fd = open_regular(home, path, max_bytes=max_bytes)
+    if fd is None:
+        return iter(())
+    return _iter_rows(os.fdopen(fd, "rb"), path)
+
+
+def _iter_rows(fh, path):
+    with fh:
+        while True:
+            try:
+                line = fh.readline(_MAX_LINE_BYTES + 1)
+                if len(line) > _MAX_LINE_BYTES:  # skip the rest of an overlong line
+                    while line and not line.endswith(b"\n"):
+                        line = fh.readline(_MAX_LINE_BYTES)
+                    continue
+            except OSError as exc:
+                raise _unreadable(path, f"stopped reading ({exc})") from exc
+            if not line:
+                return
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
 def read_jsonl(path: Path, home: Path | None = None) -> list:
-    """Rows of a JSONL file; malformed lines are skipped, never guessed at.
-
-    With ``home``, a link at any level from the jcode home down raises
-    ContainmentError instead of reading another directory's file."""
-    rows = []
+    """Rows of a JSONL file (at most _MAX_READ_BYTES); a file that cannot be
+    read gives []. With ``home``, a link at any level from the jcode home down
+    raises ContainmentError instead of reading another directory's file."""
     if home is not None:
-        real = check_contained(home, path, final="any")
-        if not os.path.lexists(real):
-            return rows
-        if HAS_DIR_FD:
-            dfd = open_dir_chain(home, Path(path).parent)
-            try:
-                fd = os.open(real.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
-            except OSError:
-                return rows
-            finally:
-                os.close(dfd)
-            try:
-                st = os.fstat(fd)
-                ok = _stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_READ_BYTES
-                fh = os.fdopen(fd, "r", encoding="utf-8", errors="replace") if ok else None
-            except OSError:
-                ok, fh = False, None
-            if fh is None:
-                os.close(fd)  # fstat failed, not a regular file, or too big
-                return rows
-            return _parse_lines(fh)
-        path = real
+        try:
+            return list(iter_jsonl(path, home, max_bytes=_MAX_READ_BYTES))
+        except UnreadableError:
+            return []
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        if path.is_symlink() or not path.is_file():
-            return rows
-        if path.stat().st_size > _MAX_READ_BYTES:
-            return rows
-        return _parse_lines(path.open("r", encoding="utf-8", errors="replace"))
+        if path.is_symlink():
+            return []
+        fd = os.open(str(path), flags)
     except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        ok = _stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_READ_BYTES
+        if ok and hasattr(os, "set_blocking"):
+            os.set_blocking(fd, True)
+    except OSError:
+        ok = False
+    if not ok:
+        os.close(fd)
+        return []
+    try:
+        return list(_iter_rows(os.fdopen(fd, "rb"), path))
+    except UnreadableError:
         return []
 
 
-def _parse_lines(fh) -> list:
-    rows = []
-    try:
-        with fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(obj, dict):
-                    rows.append(obj)
-    except OSError:
-        return []
-    return rows
+def ledger_iter(home: Path | None = None):
+    """Stream ledger rows (see iter_jsonl for what raises)."""
+    home = home if home is not None else jcode_home()
+    return iter_jsonl(data_dir(home) / LEDGER_NAME, home)
 
 
 def ledger_rows(home: Path | None = None) -> list:
-    """Ledger rows. Raises ContainmentError when a level is a link."""
-    home = home if home is not None else jcode_home()
-    return read_jsonl(data_dir(home) / LEDGER_NAME, home=home)
+    """Ledger rows as a list. Raises ContainmentError when a level is a link,
+    UnreadableError when the ledger exists but cannot be read."""
+    return list(ledger_iter(home))
 
 
 def summarize_ledger(rows, since_ts=None) -> dict:

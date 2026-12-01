@@ -1,0 +1,11 @@
+sha=be3f6162a3182fe0046ff3fd7a693980605b709c
+rc=1
+Head before RESULT: ea9a55d0 on cloud/to86-fx7-story. All findings handled; rc=1 only because tests/test_cold_guard.py::test_read_only_marker_directory_passes fails, identically on the base (root ignores the read-only directory in this container).
+H21 REAL (also v5.13.85): b3be3228. Fold/ledger show modeled re-reads as modeled with their own subtotal; totals unchanged. Red: "measured $15.00" for $10 logged + $5 modeled; green: "measured $10.00, modeled $5.00".
+H22 REAL (also v5.13.85): 53877667. Known ledger tokens count once per row, priced or not. Red: totalTok 100 (one unpriced) / 0 (all unpriced); green: 1100 both, same as priced.
+N15 REAL (also v5.13.85): e85dbb75. Leak check follows R7.
+N16 REAL (also v5.13.85): ec8a843d. README/SECURITY network and hook wording scoped.
+N17 REAL (also v5.13.85): b1b77799. Quality score described as a resource-pressure indicator; MRCR named as a separate workload.
+N18 REAL (also v5.13.85): ea9a55d0. Table lists 10 registry detectors + 2 separate checks; checker derives the same 12.
+N19 NOT CHANGED: BENCHMARK.md has no generator in the repo and routing's sub-cent precision is unpublished; $78.59 matches R2 largest-remainder only if routing's remainder is under 0.32 cent, which the files do not prove.
+Left: README.ja/ko/zh-CN keep the old N16-N18 wording; docs/codex.md still says "11 detectors"; CHECKSUMS.sha256 was already stale at base and is regenerated at signing.

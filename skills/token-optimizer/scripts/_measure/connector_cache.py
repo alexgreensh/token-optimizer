@@ -311,7 +311,7 @@ def _sweep(folder):
         if not _TEMP.match(entry.name):
             continue
         try:
-            st = entry.stat(follow_symlinks=False)
+            st = os.lstat(entry.path)  # scandir's own stat has no file id on Windows
             if (not stat_module.S_ISREG(st.st_mode)
                     or hasattr(os, 'geteuid') and st.st_uid != os.geteuid()):
                 continue
@@ -377,7 +377,11 @@ class Cache:
             if not _private(self.folder) or not _sidecars_mine(self.folder):
                 raise _Foreign
             _sweep(self.folder)
-            before = _marked(path)
+            try:
+                before = _marked(path)
+            except _Foreign:  # another process is between its link and its cleanup
+                _sweep(self.folder)
+                before = _marked(path)
             if before is None:
                 _create(self.folder)
                 before = _marked(path)

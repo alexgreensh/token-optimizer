@@ -98,6 +98,47 @@ def test_an_empty_leftover_temp_is_swept_and_an_unknown_one_is_kept(tmp_path):
     assert unknown.read_bytes() == b"invented, not a database"
 
 
+def test_a_stale_temp_is_swept_where_scandir_gives_no_file_id(tmp_path, monkeypatch):
+    """Windows: DirEntry.stat() reports st_dev and st_ino as 0."""
+    folder = _folder(tmp_path)
+    temp = folder / f".{NAME}.{'a' * 16}.tmp"
+    temp.write_bytes(b"")
+    os.utime(temp, (OLD, OLD))
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.name, self.path = entry.name, entry.path
+
+        def stat(self, follow_symlinks=True):
+            st = list(os.lstat(self.path))
+            st[1] = st[2] = 0
+            return os.stat_result(st)
+
+    monkeypatch.setattr(connector_cache.os, "scandir", lambda folder: [Entry(e) for e in real(folder)])
+    _open(folder).close()
+    assert _temps(folder) == []
+
+
+@POSIX
+def test_a_name_seen_between_link_and_cleanup_is_opened_not_reported(tmp_path, monkeypatch):
+    folder = _folder(tmp_path)
+    path = _fresh(folder)
+    real, calls = connector_cache._marked, []
+
+    def linked_once(target, dir_fd=None):
+        if not calls:
+            calls.append(1)
+            os.link(path, folder / f".{NAME}.{'b' * 16}.tmp")
+        return real(target, dir_fd)
+
+    monkeypatch.setattr(connector_cache, "_marked", linked_once)
+    cache = _open(folder)
+    assert calls and cache.conn is not None and cache.skipped == []
+    cache.close()
+    assert _temps(folder) == []
+
+
 def test_a_name_taken_during_creation_is_left_as_it_is(tmp_path, monkeypatch):
     folder = _folder(tmp_path)
     real = sqlite3.connect

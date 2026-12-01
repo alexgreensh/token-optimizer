@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup; import path_privacy
+from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup
 
 
 def _int_env(key: str, default: int) -> int:
@@ -1518,6 +1518,7 @@ def compute_quality_score(quality_data, session_id=None):
 
     recovery = _measure_facade._assess_compaction_recovery(quality_data, session_id)
 
+    import path_privacy  # here, where reread paths are shown: providers stay definition-only
     breakdown = {
         "context_fill_degradation": {
             "score": signals["context_fill_degradation"],

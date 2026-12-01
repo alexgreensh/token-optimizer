@@ -1,6 +1,7 @@
 """Read-only status for the experimental Token Optimizer bar in Hermes Desktop.
 
-Two POST routes, mounted by Hermes under ``/api/plugins/token-optimizer-bar/``:
+Two GET routes, mounted by Hermes under ``/api/plugins/token-optimizer-bar/``
+(the bar only reads, so it has no POST route):
 
 * ``/status`` - context quality, 30-day savings, session details, the newest
   checkpoint time and the dashboard port. Nothing here writes, spends model
@@ -41,10 +42,11 @@ _CONTEXT_LIMIT = 100_000_000
 
 # Run in a child as ``python -I -c _ENGINE_PROBE <scripts dir> <used> <max> <model>``.
 # Quality is the Hermes dashboard's own scorer (hermes_session.compute_quality_score)
-# on the same inputs, so the bar and the dashboard agree.
+# on the same inputs, so the bar and the dashboard agree. Only absolute entries
+# stay on sys.path, so the current folder ('' or '.') can never win an import.
 _ENGINE_PROBE = r'''
-import json, sys
-sys.path.insert(0, sys.argv[1])
+import json, os, sys
+sys.path[:] = [sys.argv[1]] + [p for p in sys.path if p and os.path.isabs(p) and p != sys.argv[1]]
 out = {}
 try:
     import measure
@@ -65,21 +67,19 @@ print(json.dumps(out))
 
 
 def _home():
-    """The Hermes home of the profile this request runs for.
+    """The Hermes home of the profile this request runs for, or None.
 
     Hermes binds the requesting profile with a context-local override that
-    ``hermes_constants.get_hermes_home()`` reads; ``HERMES_HOME`` names only the
-    launch profile. Same rule as the hook bridge's ``active_hermes_home``.
+    ``hermes_constants.get_hermes_home()`` reads (hermes_constants.py:107 in
+    hermes-agent 0.19.0). Outside Hermes there is no home and the bar shows no
+    data: no environment variable or current folder is consulted here.
     """
     try:
         from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-        if home:
-            return Path(home).expanduser()
+        home = Path(get_hermes_home())
     except Exception:
-        pass
-    env = os.environ.get('HERMES_HOME', '').strip()
-    return Path(env).expanduser() if env else Path.home() / '.hermes'
+        return None
+    return home if home.is_absolute() else None
 
 
 def _is_loopback(host):
@@ -91,43 +91,104 @@ def _is_loopback(host):
         return False
 
 
-def _local_caller(request):
-    """Refuse anything that is not the desktop app on this machine.
+def _hermes_authenticated(request):
+    """Hermes's own dashboard auth, asked again inside the route.
 
-    Hermes already requires a session token or the desktop's native grant on
-    every ``/api/plugins/`` route, and the native grant is refused when an
-    Origin header is present or the peer is not loopback. Hermes Desktop sends
-    ``ctx.rest`` from its main process with no Origin. This guard holds even if
-    Hermes is bound to a network address: a non-loopback client, any http(s)
-    page that is not on loopback, and ``Origin: null`` (a sandboxed page) are
-    refused. Non-web schemes (app://, file://) are an app shell, not a page.
+    Hermes's ``auth_middleware`` already 401s an ``/api/plugins/`` request
+    without the session token (hermes_cli/web_server.py:579-600 in 0.19.0);
+    this repeats Hermes's ``_require_token`` (web_server.py:359-386: the
+    ``X-Hermes-Session-Token`` header, or the gate's verified session) so the
+    route stays closed even if a host build mounts it without that middleware.
+    No Hermes web server loaded, no auth function, or any error: refused.
     """
-    client = getattr(request, 'client', None)
-    if request is None or client is None or not _is_loopback(getattr(client, 'host', None)):
+    server = sys.modules.get('hermes_cli.web_server')
+    require = getattr(server, '_require_token', None)
+    if not callable(require):
         return False
-    origin = (getattr(request, 'headers', None) or {}).get('origin')
-    if origin is None:
-        return True
-    origin = origin.strip()
-    parts = urlsplit(origin)
-    if parts.scheme in ('http', 'https'):
-        return _is_loopback(parts.hostname)
-    return parts.scheme not in ('', 'null') and origin != 'null'
+    try:
+        require(request)
+    except Exception:
+        return False
+    return True
+
+
+def _loopback_url_host(value):
+    if not isinstance(value, str) or not value.strip():
+        return False
+    return _is_loopback(urlsplit('//' + value.strip()).hostname)
+
+
+def _local_caller(request):
+    """Refuse anything that is not an authenticated client on this machine.
+
+    Three checks, all required, on every route:
+
+    * auth: Hermes's session token (see ``_hermes_authenticated``);
+    * loopback: the peer address and the Host header name loopback, so a
+      network client or a DNS-rebound hostname is refused;
+    * origin: no Origin (Hermes Desktop's main process), a loopback http(s)
+      page, or an app scheme (app://, file://). Any other web page and
+      ``Origin: null`` (a sandboxed page) are refused.
+    """
+    if request is None:
+        return False
+    client = getattr(request, 'client', None)
+    if client is None or not _is_loopback(getattr(client, 'host', None)):
+        return False
+    headers = getattr(request, 'headers', None) or {}
+    host = headers.get('host')
+    if host is not None and not _loopback_url_host(host):
+        return False
+    origin = headers.get('origin')
+    if origin is not None:
+        origin = origin.strip()
+        parts = urlsplit(origin)
+        if parts.scheme in ('http', 'https'):
+            if not _is_loopback(parts.hostname):
+                return False
+        elif parts.scheme in ('', 'null') or origin == 'null':
+            return False
+    return _hermes_authenticated(request)
 
 
 def _locate_measure(home):
-    """The engine's measure.py, from the locator our Hermes installer writes."""
+    """The engine's measure.py, from the locator our Hermes installer writes.
+
+    Only an absolute path to a regular file named measure.py is accepted, so a
+    relative entry can never resolve against the current folder.
+    """
     try:
         measure = Path((home / 'plugins' / 'token-optimizer' / 'measure-path').read_text(encoding='utf-8').strip())
     except (OSError, ValueError):
         return None
-    return measure if measure.name == 'measure.py' and measure.is_file() else None
+    if not measure.is_absolute() or measure.name != 'measure.py' or measure.is_symlink() or not measure.is_file():
+        return None
+    return measure
+
+
+def _python():
+    """Hermes's own interpreter, by absolute path: never a PATH or current-folder lookup.
+
+    An absolute program path also means Windows never searches the current
+    folder for the executable.
+    """
+    exe = sys.executable
+    return exe if exe and os.path.isabs(exe) and os.path.isfile(exe) else None
 
 
 def _engine_env(home):
-    env = {**os.environ, 'HERMES_HOME': str(home), 'TOKEN_OPTIMIZER_RUNTIME': 'hermes'}
-    env.pop('PYTHONPATH', None)
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('PYTHON')}
+    env.update({'HERMES_HOME': str(home), 'TOKEN_OPTIMIZER_RUNTIME': 'hermes'})
     return env
+
+
+def _run_engine(argv, measure, home, timeout):
+    """Run the engine with the trusted scripts folder as the working folder."""
+    python = _python()
+    if python is None:
+        raise OSError('no absolute Python interpreter')
+    return subprocess.run([python, *argv], capture_output=True, text=True, timeout=timeout, check=True,
+                          cwd=str(measure.parent), env=_engine_env(home))
 
 
 def _finite(value):
@@ -140,8 +201,8 @@ def _engine_probe(home, used, window, model, minute):
     if measure is None:
         return {}
     try:
-        result = subprocess.run([sys.executable, '-I', '-c', _ENGINE_PROBE, str(measure.parent), str(used), str(window), model],
-                                capture_output=True, text=True, timeout=10, check=True, env=_engine_env(home))
+        result = _run_engine(['-I', '-c', _ENGINE_PROBE, str(measure.parent), str(used), str(window), model],
+                             measure, home, 10)
         lines = result.stdout.strip().splitlines()
         data = json.loads(lines[-1]) if lines else None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -167,8 +228,10 @@ def _savings_snapshot(home, session_id, minute):
     if measure is None:
         return None
     try:
-        result = subprocess.run([sys.executable, str(measure), 'status-bar', '--session', session_id, '--json'],
-                                capture_output=True, text=True, timeout=3, check=True, env=_engine_env(home))
+        # -E -s: no PYTHON* variables, no user site; sys.path[0] is the
+        # script's own absolute folder, never the current one.
+        result = _run_engine(['-E', '-s', str(measure), 'status-bar', '--session', session_id, '--json'],
+                             measure, home, 3)
         data = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -233,8 +296,14 @@ def _session_details(home, session_id):
     return {'started_at': row[0], 'tool_calls': row[1], 'branch': row[2]} if row else None
 
 
+def _empty_status():
+    return {'quality': None, 'dashboard_port': None, 'savings': None, 'session_details': None, 'checkpoint_at': None}
+
+
 def status_data(context_used=None, context_max=None, model='', session_id='', stored_session_id=''):
     home = _home()
+    if home is None:
+        return _empty_status()
     minute = int(time.time() // 60)
     used = int(context_used) if _finite(context_used) and 0 < context_used <= _CONTEXT_LIMIT else 0
     window = int(context_max) if _finite(context_max) and 0 < context_max <= _CONTEXT_LIMIT else 0
@@ -259,6 +328,8 @@ def _checkpoint_recovery(session_id):
     if not isinstance(session_id, str) or not _SESSION_RE.fullmatch(session_id) or not hasattr(os, 'O_NOFOLLOW'):
         return {'text': None}
     home = _home()
+    if home is None:
+        return {'text': None}
     try:
         found = _checkpoints(home, session_id)
         if not found:
@@ -278,22 +349,35 @@ def _checkpoint_recovery(session_id):
     return {'text': _fence_checkpoint(text) if text.strip() else None}
 
 
-def _text_field(body, key):
-    value = body.get(key) if isinstance(body, dict) else None
-    return value[:200] if isinstance(value, str) else ''
+def _query(request):
+    params = getattr(request, 'query_params', None)
+    return params if hasattr(params, 'get') else {}
 
 
-@router.post('/status')
-def status(body: dict, request: Request = None):
+def _text_param(params, key):
+    """A short text parameter; an over-long one is dropped, never cut to another id."""
+    value = params.get(key)
+    return value if isinstance(value, str) and len(value) <= 200 else ''
+
+
+def _number_param(params, key):
+    value = params.get(key)
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,12}', value):
+        return None
+    return int(value)
+
+
+@router.get('/status')
+def status(request: Request):
     if not _local_caller(request):
         return _FORBIDDEN
-    body = body if isinstance(body, dict) else {}
-    return status_data(body.get('context_used'), body.get('context_max'), _text_field(body, 'model'),
-                       _text_field(body, 'session_id'), _text_field(body, 'stored_session_id'))
+    params = _query(request)
+    return status_data(_number_param(params, 'context_used'), _number_param(params, 'context_max'), _text_param(params, 'model'),
+                       _text_param(params, 'session_id'), _text_param(params, 'stored_session_id'))
 
 
-@router.post('/checkpoint-recovery')
-def checkpoint_recovery(body: dict, request: Request = None):
+@router.get('/checkpoint-recovery')
+def checkpoint_recovery(request: Request):
     if not _local_caller(request):
         return _FORBIDDEN
-    return _checkpoint_recovery(body.get('session_id') if isinstance(body, dict) else None)
+    return _checkpoint_recovery(_text_param(_query(request), 'session_id') or None)

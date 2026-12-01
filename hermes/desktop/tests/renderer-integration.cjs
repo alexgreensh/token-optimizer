@@ -12,9 +12,11 @@ function setup({ status = STATUS, isError = false, breakdown, sdkPatch, ctxPatch
   const env = h.fakeHost({ breakdown })
   if (hostPatch) hostPatch(env.host)
   const queries = []
+  const queryFns = {}
   const fake = h.fakeSdk(env.host, {
     query: opts => {
       queries.push(opts.queryKey[1])
+      queryFns[opts.queryKey[1]] = opts.queryFn
       if (opts.queryKey[1] === 'cache-clock') return { data: breakdown ?? { prompt_cache: null }, isError: false }
       return { data: status, isError }
     }
@@ -26,7 +28,7 @@ function setup({ status = STATUS, isError = false, breakdown, sdkPatch, ctxPatch
   plugin.default.register(ctx)
   const root = h.createRoot()
   const render = () => root.render(registered[0].render())
-  return { ...env, fake, ctx, plugin, registered, root, render, queries }
+  return { ...env, fake, ctx, plugin, registered, root, render, queries, queryFns }
 }
 
 const tests = []
@@ -58,6 +60,26 @@ test('has no control that spends quota, changes a session or replaces a draft', 
   assert.deepEqual([...new Set(s.calls.request.map(c => c[0]))].filter(m => m !== 'session.context_breakdown'), [])
 })
 
+test('the bar only reads: every backend call is a GET with no body', async () => {
+  const s = setup()
+  s.render()
+  await s.queryFns.status()
+  await h.byLabel(s.render(), 'Show session details').props.onClick()
+  await h.buttonByText(s.render(), 'Add checkpoint to draft').props.onClick()
+  assert.equal(s.calls.rest.length, 2)
+  for (const [path, options] of s.calls.rest) {
+    assert.equal(options.method, 'GET', path)
+    assert.equal(options.body, undefined, path)
+  }
+  assert.equal(s.calls.rest[0][0], '/status?session_id=rt-1&stored_session_id=stored-1&model=claude-sonnet-4-5&context_used=84200&context_max=200000')
+})
+
+test('readPath leaves out empty values and sends whole token counts', () => {
+  const { readPath } = setup().plugin
+  assert.equal(readPath('/status', { session_id: '', model: undefined, context_used: null, context_max: NaN }), '/status')
+  assert.equal(readPath('/status', { session_id: 'a&b=c', context_used: 12.6, context_max: -1 }), '/status?session_id=a%26b%3Dc&context_used=13')
+})
+
 test('details row: session facts and a checkpoint that is appended, never sent', async () => {
   const s = setup()
   await h.byLabel(s.render(), 'Show session details').props.onClick()
@@ -68,7 +90,7 @@ test('details row: session facts and a checkpoint that is appended, never sent',
   assert.match(h.text(row), /Session savings: 4,321 tokens/)
   assert.match(h.text(row), /Checkpoint 5m ago/)
   await h.buttonByText(tree, 'Add checkpoint to draft').props.onClick()
-  assert.equal(JSON.stringify(s.calls.rest.map(c => [c[0], c[1].body])), JSON.stringify([['/checkpoint-recovery', { session_id: 'stored-1' }]]))
+  assert.equal(JSON.stringify(s.calls.rest.map(c => [c[0], c[1].method, c[1].body])), JSON.stringify([['/checkpoint-recovery?session_id=stored-1', 'GET', undefined]]))
   assert.equal(s.calls.insert.length, 1)
   assert.equal(s.calls.insert[0][0], 'rt-1')
   assert.equal(JSON.stringify(s.calls.insert[0][2]), '{"mode":"block"}')

@@ -120,7 +120,7 @@ function loadPlugin(sdk, { window: win } = {}) {
   source = source.replace(/^export \{([^}]*)\}$/m, (_, names) => `Object.assign(__exports, {${names}})`)
   if (/^\s*(import|export)\b/m.test(source)) throw new Error('plugin.js has an import/export the harness does not map')
   const exportsObj = {}
-  const context = vm.createContext({ __mods: { sdk, jsx: jsxRuntime, react }, __exports: exportsObj, console, Number, Date, Math, Boolean, String, Object, Array, JSON, Intl, Promise, Error, window: win || { matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
+  const context = vm.createContext({ __mods: { sdk, jsx: jsxRuntime, react }, __exports: exportsObj, console, Number, Date, Math, Boolean, String, Object, Array, JSON, Intl, Promise, Error, URLSearchParams, window: win || { matchMedia: () => ({ matches: true }), setInterval: () => 1, clearInterval: () => {} } })
   vm.runInContext(source, context, { filename: PLUGIN })
   return exportsObj
 }

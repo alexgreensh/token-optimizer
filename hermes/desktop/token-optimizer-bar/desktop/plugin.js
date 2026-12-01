@@ -62,6 +62,17 @@ function cacheClock(clock, now) {
 }
 const tokens = n => `${Math.round(n).toLocaleString('en-US')} tokens`
 function dashboardUrl(port) { return Number.isInteger(port) && port >= 1 && port <= 65535 ? `http://127.0.0.1:${port}/token-optimizer` : null }
+// Read-only routes are GETs; values go in the query string. Empty values are left out
+// and token counts are sent as whole numbers, the only form the backend accepts.
+function readPath(path, params) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === 'number') { if (Number.isFinite(value) && value >= 0) query.set(key, String(Math.round(value))) }
+    else if (typeof value === 'string' && value) query.set(key, value)
+  }
+  const text = query.toString()
+  return text ? `${path}?${text}` : path
+}
 function checkpointLabel(data, now) {
   if (Number.isFinite(data.checkpoint_at)) return `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago`
   return 'checkpoint_at' in data ? 'No checkpoint for this session' : 'Checkpoint status unavailable'
@@ -96,7 +107,7 @@ function Bar({ ctx }) {
     if (!active || !stored || !unchanged() || typeof host.composer?.insertText !== 'function') return
     recovering.current = true
     try {
-      const result = await ctx.rest('/checkpoint-recovery', { method: 'POST', body: { session_id: stored }, timeoutMs: 5000 })
+      const result = await ctx.rest(readPath('/checkpoint-recovery', { session_id: stored }), { method: 'GET', timeoutMs: 5000 })
       if (!unchanged()) { host.notify?.({ kind: 'warning', message: 'Session changed or is busy; nothing was inserted.' }); return }
       if (typeof result?.text !== 'string' || !result.text.trim()) { host.notify?.({ kind: 'warning', message: 'Checkpoint unavailable.' }); return }
       // 'block' appends a paragraph at the end of this session's own draft; it never replaces or sends it.
@@ -111,7 +122,7 @@ function Bar({ ctx }) {
   const max = Number.isFinite(usage?.context_max) ? usage.context_max : null
   const query = useQuery({
     queryKey: ['token-optimizer-bar', 'status', sessionProfile, session, storedSession, model, used, max],
-    queryFn: () => ctx.rest('/status', { method: 'POST', body: { session_id: session || '', stored_session_id: storedSession || '', model: model || '', context_used: used, context_max: max }, timeoutMs: 15000 }),
+    queryFn: () => ctx.rest(readPath('/status', { session_id: session, stored_session_id: storedSession, model, context_used: used, context_max: max }), { method: 'GET', timeoutMs: 15000 }),
     enabled: gateway === 'open', refetchInterval: 30000, retry: 1
   })
   const refused = query.data?.error === 'forbidden'
@@ -175,7 +186,7 @@ function Bar({ ctx }) {
     ] })
   ] })
 }
-export { cacheClock, checkpointLabel, dashboardUrl, mascotFrame, mascotShiver, Metric, missingHostApis, Bar, Unsupported }
+export { cacheClock, checkpointLabel, dashboardUrl, readPath, mascotFrame, mascotShiver, Metric, missingHostApis, Bar, Unsupported }
 export default {
   id: 'token-optimizer-bar',
   name: 'Token Optimizer Bar (experimental)',

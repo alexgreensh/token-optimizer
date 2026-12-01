@@ -212,11 +212,11 @@ def _notice_seen(facade):
     return _amount(told) and told >= DEFAULT_DAILY_USD
 
 
-def default_blocked(facade):
+def default_blocked(facade, heed_reset=True):
     """Why the on-by-default state does not apply yet, or None when it does."""
     if facade.detect_runtime() != 'claude' or facade._remote_lean_profile():
         return 'platform-gap'
-    if facade._read_config_flag('enterprise_consent_shown', None) is False:
+    if heed_reset and facade._read_config_flag('enterprise_consent_shown', None) is False:
         return 'consent-declined'  # `consent --reset` holds until `consent --grant`
     return None if _notice_seen(facade) else 'notice-needed'
 

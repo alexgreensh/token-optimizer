@@ -494,7 +494,7 @@ def park_foreign(facade, path):
             return
         safe = "".join(c for c in str(stamp) if c.isalnum() or c in "-_")[:32] or "unknown"
         keep = path.with_name("%s.%s%s" % (path.stem, safe, path.suffix))
-        if not keep.exists():
+        if not keep.exists() and not keep.is_symlink():  # a dangling link would be written through
             import shutil
             shutil.copy2(path, keep)
     except (OSError, ValueError, TypeError, AttributeError):

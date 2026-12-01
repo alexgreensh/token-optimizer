@@ -5,6 +5,7 @@ must not pick another runtime's window, and a baseline file copied between
 runtimes must not be read, rebuilt over, or unlinked as if it were this one's.
 """
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timedelta
@@ -177,3 +178,12 @@ def test_baseline_window_ignores_another_runtimes_rows(tmp_path, monkeypatch):
     assert baseline["typical_session"]["fresh_input"] == 100
     assert baseline["model_shares"] == {"sonnet": 1.0}
     assert baseline["runtime"] == "hermes"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_parking_a_copy_never_writes_through_a_dangling_link(tmp_path):
+    path, target = tmp_path / "baseline.json", tmp_path / "elsewhere.json"
+    path.write_text(json.dumps({"runtime": "codex"}), encoding="utf-8")
+    (tmp_path / "baseline.codex.json").symlink_to(target)
+    card.park_foreign(SimpleNamespace(json=json, detect_runtime=lambda: "claude"), path)
+    assert not target.exists()

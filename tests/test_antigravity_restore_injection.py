@@ -175,8 +175,8 @@ def test_unknown_and_extra_lines_are_never_passed_through(ab, tmp_path):
 
 def test_parse_restore_returns_only_typed_fields(ab, tmp_path):
     rec = ab._parse_restore(_writer_body(HOSTILE_TITLE, tmp_path / "p", model=HOSTILE_MODELS[0], killed=True))
-    assert set(rec) == {"working_dir", "incomplete"}
-    assert rec["incomplete"] is True
+    assert set(rec) == {"working_dir", "workspace_id", "incomplete"}
+    assert rec["incomplete"] is True and rec["workspace_id"] is None  # older format: path line only
     assert HOSTILE_TITLE not in str(rec) and HOSTILE_MODELS[0] not in str(rec)
 
 
@@ -285,3 +285,44 @@ def test_posix_root_never_matches_as_ancestor(ab, tmp_path):
     proj.mkdir()
     assert not ab._restore_matches_workspace("- Working dir: /", {"cwd": str(proj)})
     assert not ab._restore_matches_workspace("- Working dir: //", {"cwd": str(proj)})
+
+
+_NOTE_LINE = "- NOTE: that session ended without a clean shutdown (crash/kill)."
+
+
+def _id_reply(ab, wd, cwd):
+    body = f"[Token Optimizer] header\n- Workspace id: {ab.workspace_id(str(wd))}\n{_NOTE_LINE}\n"
+    ab._read_restore_text = lambda home: body
+    return ab._restore_reply(Path("unused"), {"cwd": str(cwd)})
+
+
+def test_workspace_id_matches_like_the_path_it_replaces(ab, monkeypatch, tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "sub").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    monkeypatch.setattr(ab, "_read_restore_text", ab._read_restore_text)
+    assert _id_reply(ab, proj, proj)
+    assert _id_reply(ab, proj, proj / "sub")  # opened in a subfolder of the crashed project
+    assert _id_reply(ab, proj, tmp_path) == {}  # never the parent
+    assert _id_reply(ab, proj, tmp_path / "other") == {}
+    assert ab.workspace_id("relative/dir") is None and ab.workspace_id(None) is None
+
+
+@posix_only
+def test_workspace_id_at_home_matches_only_exactly(ab, monkeypatch, tmp_path):
+    home = tmp_path / "h"
+    (home / "proj").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(ab, "_read_restore_text", ab._read_restore_text)
+    assert _id_reply(ab, home, home)
+    assert _id_reply(ab, home, home / "proj") == {}
+    assert _id_reply(ab, "/", home / "proj") == {}
+
+
+def test_malformed_workspace_id_never_matches(ab, monkeypatch, tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    for ident in ("", "zz" * 32, ab.workspace_id(str(proj))[:-1]):
+        monkeypatch.setattr(ab, "_read_restore_text",
+                            lambda home, i=ident: f"- Workspace id: {i}\n{_NOTE_LINE}\n")
+        assert ab._restore_reply(Path("unused"), {"cwd": str(proj)}) == {}

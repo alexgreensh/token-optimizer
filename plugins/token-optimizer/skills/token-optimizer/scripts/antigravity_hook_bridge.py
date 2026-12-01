@@ -135,7 +135,8 @@ def _emit(obj: dict) -> None:
 # sentence, sent only when the previous session in this folder ended without
 # a clean shutdown; a clean previous session injects nothing. The working dir
 # is read only to gate the restore to the same folder.
-_WORKING_DIR_PREFIX = "- Working dir:"
+_WORKING_DIR_PREFIX = "- Working dir:"  # older files; read during the transition
+_WORKSPACE_ID_PREFIX = "- Workspace id:"
 _INCOMPLETE_LINE = "- NOTE: that session ended without a clean shutdown (crash/kill)."
 _RESTORE_INCOMPLETE_TEXT = (
     "[Token Optimizer] The previous session in this folder ended without a "
@@ -157,16 +158,37 @@ def _read_restore_text(home: Path) -> str | None:
     return content or None
 
 
-def _parse_restore(content: str) -> dict:
-    """Parse the restore file as untrusted input into two typed fields.
+def workspace_id(raw_path) -> str | None:
+    """A one-way id of a normalized workspace, enough to test it for equality.
 
-    Known lines only; every other line (header, ``- Topic:``, ``- Model:``,
-    anything an attacker appended) is ignored. ``working_dir`` gates the
-    restore and is never emitted. ``incomplete`` is True only for the exact
-    NOTE line the writer produces.
+    The restore file stores this instead of the path, so a credential in a
+    folder name is never copied to disk; None when the path cannot be pinned.
     """
-    rec: dict = {"working_dir": None, "incomplete": False}
+    norm = _norm_workspace_path(raw_path) if isinstance(raw_path, str) else None
+    return None if norm is None else _workspace_digest(norm)
+
+
+def _workspace_digest(norm: PurePath) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(("antigravity-workspace\0" + str(norm)).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _parse_restore(content: str) -> dict:
+    """Parse the restore file as untrusted input into typed fields.
+
+    Known lines only; every other line (header, the older ``- Topic:`` and
+    ``- Model:``, anything an attacker appended) is ignored. ``workspace_id``
+    (or the older ``working_dir``) gates the restore and is never emitted.
+    ``incomplete`` is True only for the exact NOTE line the writer produces.
+    """
+    rec: dict = {"working_dir": None, "workspace_id": None, "incomplete": False}
     for line in str(content or "").splitlines():
+        if rec["workspace_id"] is None and line.startswith(_WORKSPACE_ID_PREFIX):
+            ident = line[len(_WORKSPACE_ID_PREFIX):].strip().lower()
+            if len(ident) == 64 and all(ch in "0123456789abcdef" for ch in ident):
+                rec["workspace_id"] = ident
+            continue
         if rec["working_dir"] is None and line.startswith(_WORKING_DIR_PREFIX):
             wd = _clean_field(line[len(_WORKING_DIR_PREFIX):])
             rec["working_dir"] = wd or None
@@ -188,7 +210,10 @@ def _restore_reply(home: Path, payload: dict) -> dict:
     rec = _parse_restore(content)
     if rec.get("incomplete") is not True:
         return {}
-    if not _workspace_matches(rec.get("working_dir"), payload):
+    if rec.get("workspace_id"):
+        if not _workspace_id_matches(rec["workspace_id"], payload):
+            return {}
+    elif not _workspace_matches(rec.get("working_dir"), payload):
         return {}
     return _inject_system_message(_RESTORE_INCOMPLETE_TEXT)
 
@@ -274,20 +299,7 @@ def _workspace_matches(raw_wd, payload: dict) -> bool:
     if restore_wd is None:
         return False
 
-    candidates: list[Path] = []
-    if isinstance(payload, dict):
-        cwd = payload.get("cwd")
-        if isinstance(cwd, str) and cwd.strip():
-            norm = _norm_workspace_path(cwd)
-            if norm is not None:
-                candidates.append(norm)
-        ws_paths = payload.get("workspacePaths")
-        if isinstance(ws_paths, list):
-            for entry in ws_paths:
-                if isinstance(entry, str) and entry.strip():
-                    norm = _norm_workspace_path(entry)
-                    if norm is not None:
-                        candidates.append(norm)
+    candidates = _payload_workspaces(payload)
     if not candidates:
         return False
 
@@ -302,6 +314,41 @@ def _workspace_matches(raw_wd, payload: dict) -> bool:
                 return True
         except ValueError:
             continue
+    return False
+
+
+def _payload_workspaces(payload: dict) -> list[Path]:
+    """The normalized folders a hook payload names (cwd, workspacePaths)."""
+    candidates: list[Path] = []
+    if isinstance(payload, dict):
+        cwd = payload.get("cwd")
+        if isinstance(cwd, str) and cwd.strip():
+            norm = _norm_workspace_path(cwd)
+            if norm is not None:
+                candidates.append(norm)
+        ws_paths = payload.get("workspacePaths")
+        if isinstance(ws_paths, list):
+            for entry in ws_paths:
+                if isinstance(entry, str) and entry.strip():
+                    norm = _norm_workspace_path(entry)
+                    if norm is not None:
+                        candidates.append(norm)
+    return candidates
+
+
+def _workspace_id_matches(ident: str, payload: dict) -> bool:
+    """_workspace_matches for a stored id: the same folder, or one inside it.
+
+    Each candidate and its ancestors are hashed the same way; an ancestor
+    that is a broad dir (root, home) matches only exactly, as with a path.
+    """
+    broad = _broad_dirs()
+    for cand in _payload_workspaces(payload):
+        for index, path in enumerate([cand, *cand.parents]):
+            if index and _is_broad_dir(path, broad):
+                continue
+            if _workspace_digest(path) == ident:
+                return True
     return False
 
 

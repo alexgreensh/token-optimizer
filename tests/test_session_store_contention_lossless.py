@@ -10,6 +10,17 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 
+def _drain_all(store, root):
+    # Each drain pass is time-boxed (0.1s), so a slow runner may need more than
+    # one; queued writes stay on disk until a later pass, never lost.
+    from _measure import session_store_spool
+    spool = root / "session-store" / "shared.spool"
+    for _ in range(50):
+        if not any(spool.glob("*.pending")):
+            break
+        session_store_spool.drain(store, store._connect(), deadline=time.monotonic() + 5)
+
+
 def test_eight_contended_intel_writes_are_recovered(tmp_path):
     from session_store import SessionStore
 
@@ -117,6 +128,7 @@ def test_contended_tool_output_is_recovered(tmp_path):
     assert all(child.returncode == 0 for child in children), results
     store = SessionStore("shared", snapshot_dir=tmp_path)
     store.insert_intel_event("Read", "next", "summary", 7)
+    _drain_all(store, tmp_path)
     rows = store.search_tool_outputs("searchable")
     store.close()
     assert sorted(row["tool_use_id"] for row in rows) == [str(i) for i in range(8)]
@@ -147,6 +159,7 @@ def test_contended_hint_serves_are_recovered(tmp_path):
     assert all(child.returncode == 0 for child in children), results
     store = SessionStore("shared", snapshot_dir=tmp_path)
     store.insert_intel_event("Read", "drain", "summary", 7)
+    _drain_all(store, tmp_path)
     rows = store._connect().execute("SELECT file_path FROM hint_serves").fetchall()
     store.close()
     assert sorted(Path(row[0]).name for row in rows) == [f"file{i}.py" for i in range(8)]
@@ -178,6 +191,7 @@ def test_contended_file_edit_evidence_is_recovered(tmp_path):
     assert all(child.returncode == 0 for child in children), results
     store = SessionStore("shared", snapshot_dir=tmp_path)
     store.insert_intel_event("Read", "drain", "summary", 7)
+    _drain_all(store, tmp_path)
     assert all(store.was_file_edited(f"file{i}.py") for i in range(8))
     store.close()
 

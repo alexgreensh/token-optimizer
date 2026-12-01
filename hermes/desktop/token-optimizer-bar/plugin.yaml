@@ -1,0 +1,4 @@
+name: token-optimizer-bar
+version: "0.1.0"
+description: "Experimental, read-only Token Optimizer bar for Hermes Desktop: context quality, cache and savings"
+author: Local

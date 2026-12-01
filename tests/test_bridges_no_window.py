@@ -64,6 +64,7 @@ BRIDGE_FILES = (
     "hermes_doctor.py",
     "hermes_state.py",
     "hermes_install.py",
+    "hermes_desktop_bar.py",
     "copilot_install.py",
     "copilot_doctor.py",
     "copilot_session.py",

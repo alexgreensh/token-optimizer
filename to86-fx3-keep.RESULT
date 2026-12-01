@@ -1,0 +1,34 @@
+sha=133d30a653cadc5a68f86ab1a3f2dcb6c5f7e57a
+rc=0
+model: claude-opus-5-5. Fix head: 4d104ba (this RESULT and READY commit follows it). Findings 8 and 20 and the receipt rule are unchanged; only finding 9 moved.
+
+Finding 9 (paths under skills/token-optimizer/scripts/_measure; plugins/ and cowork/ mirrors synced in the same commit)
+- keepwarm_budget.py: WORST_OUTPUT_TOKENS=128,000 replaced by OUTPUT_ALLOWANCE_TOKENS = 4,096, with the reason beside it. worst_case = full 1h rewrite of prefix x 1.05 at the card's write rate + 1,000 input + 4,096 output at the model's output rate.
+- keepwarm_budget.overrun(rows, now, dollars): a receipt in the last 24 h above its attempt's reservation, in the same billing lane. keepwarm_auto.decide returns stop 'cap-overrun' before reserving. The lane (dollars True/False) is stored on each firing row (headless: keepwarm_safety; in session: mod_action_booking). Rows without it count for both lanes. The day is rolling 24 h from the receipt, matching the limit's own window.
+- A missing or zero receipt keeps the full reservation (spent() unchanged). The headless --max-budget-usd is min(max(rewrite, reservation), day left), with no floor (unchanged code, comment updated).
+Hand-worked from the card (Sonnet 4.5: $3 in / $15 out / $6 1h write; Opus 5.5: $4 / $20 / $8):
+- Sonnet 4.5, 120K, paid, $1: 126,000 x 6/M + 0.003 + 4,096 x 15/M = $0.82044 <= $1: SENT, host budget $0.82044.
+- Opus 5.5, 200K, paid: 210,000 x 8/M + 0.004 + 4,096 x 20/M = $1.76592: skipped at $1 (cap-money), sent at $3.
+
+Sentences changed (old -> new: "checked before each ping; one unusually long reply can pass it once, then pings stop for the day")
+- notice (keepwarm_budget.notice_text): "API billing: never more than $X a day unless you raise it."
+- CLI set budget (keepwarm_budget.set_limit): "automatic keep-warm never spends more than $X a day."
+- CLI set on (keepwarm_auto.py): "API billing never more than $X a day"
+- docs/METHODOLOGY.md 11.4 Daily limit: "So a cache miss cannot take the day past the limit." (now also names OUTPUT_ALLOWANCE_TOKENS, overrun, cap-overrun and the host budget)
+- docs/STATE-MACHINES.md: cap-money paragraph gains the cap-overrun rule.
+- README.md (and cowork mirror): "On API billing it never spends more than $1.00 a day unless you raise it"
+- skills/token-optimizer and token-coach references/keepwarm-consent.md: "API billing: never more than $1.00 a day unless the user raises it"
+- docs-site keep-warm.mdx: caution title "never more than $1.00 a day"; notice description "never charged more than $1.00 a day"; cap table "never more than $1.00"; "So a miss cannot take the day past the limit".
+- docs-site token-coach.mdx: "stays inside a daily dollar limit"
+- docs-site reference/configuration.mdx: "they never spend more than $1.00 a day"; keepwarm_daily_usd row "The most automatic Keep-Warm can spend per 24 hours ... worst case included"
+- docs-site reference/data-and-privacy.mdx: "never spends more than $1.00 a day unless you raise it"
+PRIVACY.md has no limit promise, so it was not changed. Its "Keep-Warm (off by default)" line is stale, but that is outside this finding.
+
+Tests (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, TOKEN_OPTIMIZER_PLUGIN_DATA temp; one file at a time, niced)
+New tests/test_keepwarm_output_allowance.py (10): 9 fail on base code. The unpriced test passes on base too and stays as a guard.
+claude and codex runtimes, all passed: output_allowance 10, reserve_and_undo 14, default_on 229, keepwarm_auto 55, consent 92, mod_action_booking 14, economics 8.
+claude, all passed: arm_dedup 49, choice_order 175, generation 19, health_card 5, late_stops 5, linux_scheduler 4, owner_cache 8, parent_eligibility 4, ping_price 5, plist_heal 6, rearm 9, upgrade 16, writer_races 15, apply_safe 34, duplicate_script_sync 2, session_store_fts_mirror 5. check-mirror-sync OK, check_file_size OK.
+Existing tests were moved to the new numbers by hand, not loosened. WORST is now 0.82044. The skip-at-$1 test now spends $0.20 first. The no-receipt test now runs at the $1 default, so $0.17956 left cannot hold a second miss. Forecast at $1/$2.01/$3 on dollars: 1/3/6. Opus thresholds are 8.48/8.49 and 1.76/1.77.
+Not run, by instruction: test_payload_load_time_imports.py, test_hermes_desktop_bar_install.py, hermes/desktop/tests/*. tests/test_measure_split_lane4.py (red at fx2 base) was not run: it is unrelated.
+
+Not proven: 4,096 tokens as a typical ping reply. No real ping was sent. A reply past it is booked in full and stops that lane for 24 h. A subscription in-session reservation is the read estimate, so one cache miss there stops plan-lane pings for the day too (deliberate).

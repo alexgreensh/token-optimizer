@@ -6,12 +6,12 @@ import multiprocessing.context
 import ntpath
 import sys
 import threading
+import types
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import spawn
 from pathlib import Path
 
 _POOL_GATE = threading.BoundedSemaphore(1)
-_EXECUTABLE_LOCK = threading.Lock()
 
 
 def safe_entrypoint():
@@ -58,31 +58,70 @@ def gui_twin(executable, windows, in_venv, is_file):
     return gui if is_file(gui) else None
 
 
-class _ScopedExecutableProcess(multiprocessing.context.SpawnProcess):
-    """A spawn process that uses its own interpreter only while it starts.
+class _SpawnView:
+    """multiprocessing.spawn as one worker sees it: same module, own interpreter."""
 
-    multiprocessing keeps the spawn interpreter in one module global, and
-    context.set_executable() rewrites it for every later spawn in the process.
-    Here it is swapped in under a lock just for this start and restored in a
-    finally, so other pools and later spawns keep the interpreter they had,
-    even when the start raises or several of our pools start at once.
+    def __init__(self, executable):
+        # The same text or bytes form spawn.set_executable() would store.
+        self._executable = os.fsdecode(executable) if sys.platform == 'win32' else os.fsencode(executable)
+
+    def __getattr__(self, name):
+        return getattr(spawn, name)
+
+    def get_executable(self):
+        return self._executable
+
+    def get_command_line(self, **kwds):
+        command = spawn.get_command_line(**kwds)
+        command[0] = self._executable
+        return command
+
+
+def _scoped_popen(executable):
+    """The stdlib spawn Popen for one interpreter, or None when it cannot be made.
+
+    multiprocessing reads the spawn interpreter from one process-wide global,
+    and any pool in the process, ours or another library's on another thread,
+    starts from whatever it holds at that moment. So the global is never
+    touched: the stdlib launch function is re-bound to a module namespace whose
+    ``spawn`` answers with this interpreter. When that function is not the
+    expected shape (a frozen app, an unknown Python), there is no override and
+    the caller takes the standard spawn path.
+    """
+    if getattr(sys, 'frozen', False):
+        return None
+    try:
+        if sys.platform == 'win32':
+            from multiprocessing import popen_spawn_win32 as module
+            method = '__init__'
+        else:
+            from multiprocessing import popen_spawn_posix as module
+            method = '_launch'
+        function = module.Popen.__dict__[method]
+        if 'spawn' not in function.__code__.co_names:
+            return None
+    except (ImportError, AttributeError, KeyError):
+        return None
+    namespace = dict(module.__dict__, spawn=_SpawnView(executable))
+    bound = types.FunctionType(function.__code__, namespace, function.__name__,
+                               function.__defaults__, function.__closure__)
+    return type('ScopedPopen', (module.Popen,), {method: bound})
+
+
+class _ScopedExecutableProcess(multiprocessing.context.SpawnProcess):
+    """A spawn process started with its own interpreter, chosen at creation.
+
     Module level so the child can unpickle it.
     """
     _scoped_executable = None
 
     @staticmethod
     def _Popen(process_obj):
-        start = multiprocessing.context.SpawnProcess._Popen
         executable = process_obj._scoped_executable
-        if executable is None:
-            return start(process_obj)
-        with _EXECUTABLE_LOCK:
-            previous = spawn.get_executable()
-            spawn.set_executable(executable)
-            try:
-                return start(process_obj)
-            finally:
-                spawn.set_executable(previous)
+        popen = _scoped_popen(executable) if executable is not None else None
+        if popen is None:
+            return multiprocessing.context.SpawnProcess._Popen(process_obj)
+        return popen(process_obj)
 
 
 class _ScopedSpawnContext(multiprocessing.context.SpawnContext):

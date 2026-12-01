@@ -1,6 +1,9 @@
+import os
 import sqlite3
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'))
 from _measure import session_effect
@@ -113,55 +116,71 @@ def test_spawn_context_leaves_global_executable_alone(monkeypatch):
     assert spawn.get_executable() == before
 
 
-def _record_starts(monkeypatch, seen, fail=False, pause=0.0):
-    import multiprocessing.context
+def _record_launches(monkeypatch, seen, pause=0.0):
+    """Stop each real launch at process creation and note what it would start."""
     import time
-    import types
-    from multiprocessing import spawn
-    def start(process_obj):
-        seen.append((process_obj._scoped_executable, spawn.get_executable()))
+    from multiprocessing import spawn, util
+    def launch(executable, args, passfds):
+        seen.append((os.fsdecode(executable), os.fsdecode(args[0]), spawn.get_executable()))
         time.sleep(pause)
-        if fail:
-            raise OSError('CreateProcess failed')
-        return types.SimpleNamespace(sentinel=None, poll=lambda: 0)
-    monkeypatch.setattr(multiprocessing.context.SpawnProcess, '_Popen', staticmethod(start))
+        raise OSError('CreateProcess failed')
+    monkeypatch.setattr(util, 'spawnv_passfds', launch)
 
 
-def test_scoped_executable_is_restored_when_start_raises(monkeypatch):
-    import os
-    import pytest
+
+@pytest.mark.skipif(os.name == 'nt', reason='drives the POSIX launch; Windows re-binds __init__ the same way')
+def test_scoped_start_never_changes_the_process_wide_executable(monkeypatch):
     from multiprocessing import spawn
     from _measure import evidence_parallel
     before = spawn.get_executable()
     seen = []
-    _record_starts(monkeypatch, seen, fail=True)
+    _record_launches(monkeypatch, seen)
     process = evidence_parallel._ScopedSpawnContext('/opt/gui/pythonw').Process(target=print)
     with pytest.raises(OSError):
         process.start()
-    assert [(wanted, os.fsdecode(active)) for wanted, active in seen] == [('/opt/gui/pythonw', '/opt/gui/pythonw')]
+    # The worker gets its own interpreter while another pool's spawn would still see the old one.
+    assert seen == [('/opt/gui/pythonw', '/opt/gui/pythonw', before)]
     assert spawn.get_executable() == before
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='drives the POSIX launch')
 def test_concurrent_pools_each_see_only_their_own_executable(monkeypatch):
-    import os
     import threading
     from multiprocessing import spawn
     from _measure import evidence_parallel
     before = spawn.get_executable()
     seen = []
-    _record_starts(monkeypatch, seen, pause=0.002)
+    _record_launches(monkeypatch, seen, pause=0.002)
     contexts = [evidence_parallel._ScopedSpawnContext('/opt/gui%d/pythonw' % number) for number in range(4)]
     def start_many(ctx):
         for _ in range(10):
-            ctx.Process(target=print).start()
+            with pytest.raises(OSError):
+                ctx.Process(target=print).start()
     threads = [threading.Thread(target=start_many, args=(ctx,)) for ctx in contexts]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
     assert len(seen) == 40
-    assert all(os.fsdecode(active) == wanted for wanted, active in seen)
+    assert all(exe == cmd and exe.startswith('/opt/gui') and active == before for exe, cmd, active in seen)
     assert spawn.get_executable() == before
+
+
+def test_no_override_takes_the_standard_spawn_path(monkeypatch):
+    import multiprocessing.context
+    import types
+    from multiprocessing import spawn
+    from _measure import evidence_parallel
+    before = spawn.get_executable()
+    seen = []
+    def start(process_obj):
+        seen.append(spawn.get_executable())
+        return types.SimpleNamespace(sentinel=None, poll=lambda: 0)
+    monkeypatch.setattr(multiprocessing.context.SpawnProcess, '_Popen', staticmethod(start))
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    assert evidence_parallel._scoped_popen('/opt/gui/pythonw') is None
+    evidence_parallel._ScopedSpawnContext('/opt/gui/pythonw').Process(target=print).start()
+    assert seen == [before] and spawn.get_executable() == before
 
 
 def test_scoped_pool_really_starts_workers_with_the_chosen_interpreter(tmp_path):

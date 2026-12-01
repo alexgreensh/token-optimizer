@@ -91,8 +91,42 @@ def deadline(seconds):
 
 def bounded_evaluate(facade, hook_input, now, seconds):
     expires = time.monotonic() + seconds
-    with deadline(seconds):
-        return evaluate(facade, hook_input, now, expires)
+    pending = {}
+    try:
+        with deadline(seconds):
+            return evaluate(facade, hook_input, now, expires, pending)
+    except BudgetExceeded:
+        result = _late_decision(facade, pending)
+        if result is None:
+            raise
+        return result
+
+
+def _late_decision(facade, pending):
+    """What the host still hears after the budget, or None for nothing.
+
+    A decision already in the marker stands: this gap is never told again. A
+    checkpoint attempt that used up the budget leaves the plain warning, never
+    a hold. The runner's own deadline still bounds the marker write.
+    """
+    if not pending:
+        return None
+    state, path = pending["state"], pending["path"]
+    current = _maybe_marker(path)
+    if all(current.get(key) == state[key] for key in ("gap_key", "told_at")):
+        kind = current.get("kind")
+        return {"kind": kind, "text": pending["text"][kind]}
+    if not pending["tried"]:
+        return None
+    state["kind"] = "warn"
+    state.pop("prompt_fingerprint", None)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not _publish(facade, path, state):
+            return dict(_PASS)
+    except OSError:
+        return dict(_PASS)
+    return {"kind": "warn", "text": pending["text"]["warn"]}
 
 
 class _Worker:
@@ -386,7 +420,7 @@ def _bounded_last_usage(path):
     return None, None, None
 
 
-def evaluate(facade, hook_input, now, expires=None):
+def evaluate(facade, hook_input, now, expires=None, pending=None):
     """Return a decision without emitting output or retaining any prompt text."""
     directory = _marker_dir(facade)
     _prune(facade, directory, now)
@@ -423,12 +457,18 @@ def evaluate(facade, hook_input, now, expires=None):
         "gap_key": str(ts), "told_at": now, "kind": "warn", "context": context, "model": model,
         "ttl": ttl, "session_id": session_id, "project_id": _project_id(path.parent),
     }
+    if pending is not None:
+        pending.update(state=state, text=text, path=marker_path, tried=False)
     if (mode == "ask" and not _recent_block(current, now) and not hook_input.get("attachments")
             and "[Image #" not in prompt and "[Pasted text #" not in prompt):
         from . import keepwarm_safety
         if keepwarm_safety.session_owner(facade.SNAPSHOT_DIR, session_id, now):
-            remaining = _CHECKPOINT_BUDGET if expires is None else expires - time.monotonic() - _WARNING_BUDGET
+            # Stopping the worker takes time of its own; the in-process alarm does not.
+            reserve = _WARNING_BUDGET + (0 if alarm_available else _KILL_GRACE)
+            remaining = _CHECKPOINT_BUDGET if expires is None else expires - time.monotonic() - reserve
             save = _checkpoint_saved if alarm_available else _checkpoint_in_worker
+            if pending is not None:
+                pending["tried"] = remaining > 0
             if remaining > 0 and save(facade, path, session_id, min(remaining, _CHECKPOINT_BUDGET)):
                 state["kind"] = "block"
                 state["prompt_fingerprint"] = _prompt_fingerprint(prompt, os.urandom(16).hex())

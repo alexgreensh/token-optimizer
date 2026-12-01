@@ -426,6 +426,121 @@ def test_windows_no_write_lands_after_a_timed_out_checkpoint(guard, monkeypatch,
     assert not wrote.exists()
 
 
+def _fake_clock(monkeypatch, cold_guard):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(cold_guard, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
+    return clock
+
+
+# Guard budget 2.0. Scheduling delay on top of the worker's allowance and its
+# 0.10 kill grace; the 0.75 one ends after the budget whatever is reserved.
+@pytest.mark.parametrize("delay", [0.0, 0.2, 0.75])
+@pytest.mark.parametrize("saved", [False, True])
+def test_windows_worker_that_uses_its_whole_allowance_still_warns(guard, monkeypatch, capsys, delay, saved):
+    runner, _, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def whole_allowance(facade, path, session_id, seconds):
+        clock.now += seconds + cold_guard._KILL_GRACE + delay
+        return saved
+
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", whole_allowance)
+    assert runner.main() == 0
+    late = clock.now - 100.0 >= 2.0
+    assert clock.now - 100.0 < 2.8  # the ceiling of the slow-checkpoint test
+    out = json.loads(capsys.readouterr().out or "{}")
+    # A late decision never holds the prompt, even when the checkpoint was saved.
+    if saved and not late:
+        assert set(out) == {"decision", "reason"}
+        return
+    assert list(out) == ["systemMessage"]
+    state = json.loads(marker.read_text())
+    assert state["kind"] == "warn"
+    assert "prompt_fingerprint" not in state
+    assert len(calls) == 6
+
+
+def test_windows_worker_allowance_leaves_the_whole_warning_budget(guard, monkeypatch):
+    _, facade, cold_guard, hook_input, _, _, _ = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    _fake_clock(monkeypatch, cold_guard)
+    given = []
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", lambda *args: given.append(args[3]))
+    assert cold_guard.bounded_evaluate(facade, hook_input, time.time(), 2.0)["kind"] == "warn"
+    # 2.0 budget - 0.25 to warn in - 0.10 to kill the worker = 1.65
+    assert given == [pytest.approx(1.65)]
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_posix_alarm_after_a_checkpoint_attempt_still_warns(guard, monkeypatch, capsys, saved):
+    """A capture the inner alarm could not interrupt in time: the outer alarm is due
+    as soon as the inner one is restored."""
+    runner, _, cold_guard, _, _, marker, calls = guard
+    if not hasattr(cold_guard.signal, "setitimer"):
+        pytest.skip("Requires an in-process interval timer")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def overruns(facade, path, session_id, seconds):
+        clock.now += 2.5
+        if not saved:
+            raise cold_guard.BudgetExceeded(seconds)
+        return True
+
+    monkeypatch.setattr(cold_guard, "_checkpoint_saved", overruns)
+    assert runner.main() == 0
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
+    state = json.loads(marker.read_text())
+    assert state["kind"] == "warn"
+    assert "prompt_fingerprint" not in state
+    assert len(calls) == 6
+
+
+def test_posix_uninterruptible_checkpoint_still_warns(guard, monkeypatch, capsys):
+    """The same loss with the real alarms, held back past both deadlines."""
+    runner, facade, cold_guard, _, _, marker, calls = guard
+    if not hasattr(cold_guard.signal, "setitimer"):
+        pytest.skip("Requires an in-process interval timer")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    sig = cold_guard.signal
+
+    def blocked(**kwargs):
+        sig.pthread_sigmask(sig.SIG_BLOCK, {sig.SIGALRM})
+        try:
+            time.sleep(2.2)
+        finally:
+            sig.pthread_sigmask(sig.SIG_UNBLOCK, {sig.SIGALRM})
+
+    monkeypatch.setattr(facade, "compact_capture", blocked)
+    assert runner.main() == 0
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert len(calls) == 6
+    assert sig.getitimer(sig.ITIMER_REAL)[0] == 0
+
+
+@pytest.mark.parametrize("mode", ["warn", "ask"])
+def test_a_recorded_decision_reaches_the_host_after_the_deadline(guard, monkeypatch, capsys, mode):
+    """Once the marker is written this gap is never told again."""
+    runner, facade, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", mode)
+    monkeypatch.setattr(cold_guard, "_checkpoint_saved", lambda *a: False)
+    monkeypatch.setattr(cold_guard, "_checkpoint_in_worker", lambda *a: False)
+    clock = _fake_clock(monkeypatch, cold_guard)
+
+    def slow_log(*args, **kwargs):
+        clock.now += 5
+
+    monkeypatch.setattr(facade, "_log_compression_event", slow_log)
+    assert runner.main() == 0
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert list(json.loads(capsys.readouterr().out or "{}")) == ["systemMessage"]
+    assert len(calls) == 6
+
+
 @pytest.mark.parametrize("case", ["exception", "overrun"])
 def test_guard_failure_leaves_other_hooks_running(guard, case, monkeypatch, capsys):
     runner, _, cold_guard, _, _, marker, calls = guard

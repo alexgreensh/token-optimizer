@@ -1,0 +1,6 @@
+sha=c9b946becae9aab629b9f3558c7580b69a03fb72
+rc=0
+Fix head 76f6601: PostToolUse savings rows (measured compression_events, archive tool_archive) are held per handler and written only after the on-time or late answer was written in full; a dropped late answer counts nothing (R17 in docs/METHODOLOGY.md). Red first: test_a_dropped_compression_is_not_counted failed ['measured'] == [] on cli and codex_plugin; green after.
+Linux 6.18, Python 3.13: test_hook_late_output, test_posttooluse_budget_output, test_env_fingerprint_matrix x codex/claude x PYTHONHASHSEED 0/1/random = 18 runs, 0 red. Kernel: pipe 65536 (F_GETPIPE_SZ), pipe-max 1048576, unix socketpair SO_SNDBUF 212992 (quarter 53248, 95232 accepted unread), wmem_default 212992. HOME in a temp dir outside home and git.
+test_cold_guard::test_posix_uninterruptible_checkpoint_still_warns: passes 3/3 on base c9b946b and 3/3 on head 76f6601 here (Linux).
+Not done: posttooluse_runner.py is still over 1,000 lines (1101 at base, 1096 now).

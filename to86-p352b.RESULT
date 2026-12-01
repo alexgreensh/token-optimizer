@@ -1,0 +1,162 @@
+sha=c2effe226f6a849b637980e01fbc95a7e2a39de5
+rc=1
+Lane head (work content): 357202b on cloud/to86-p352b; RESULT/READY land in the commit after it. rc=1 because the fast suite is red from failures that are identical to base b35e1e5; every lane-specific check passed.
+
+Model id: claude-opus-5-5
+
+VERDICT: SHIP (experimental, opt-in, read-only bar). Start fresh, Clean up and the
+quota windows are OFF (removed) because Hermes v0.23.5 source disproves or cannot
+prove their host calls.
+
+Hermes source, read as data (empty dirs outside the repo, git over HTTPS; codeload,
+jsDelivr and the GitHub API were refused by the proxy; PyPI only has 0.19.0):
+- v0.23.5 = NousResearch/hermes-agent a428f534 (tag v0.23.5, 2026-11-27), "Hermes Agent" README, MIT.
+- README pin 51c68d4ab1a9 = "Add Hermes desktop app (#20059)", pyproject 0.15.1. It has no
+  desktop plugin SDK at all; it matters only as the source of the 8 mascot frames, which
+  are cropped/downscaled copies of apps/desktop/public/hermes-frames/hermes-frame-0..7.png
+  (checked side by side; not byte-identical).
+Paths below are in the v0.23.5 tree.
+
+Evidence table (every HOLD-report NOT FOUND row, plus what the design rests on):
+| item | answer | evidence |
+| session.create with hidden messages | REFUSED by host: Start fresh removed | apps/desktop/src/api/canonical-protocol.ts:542-545 throws on any key outside its allow-list (messages, idempotency_key are not in it); gateway/session_policy.py:15-20 CREATE_FIELDS, :443-446 refuses unknown create fields |
+| sessions.transcript_revision | exists (persistence/sqlite/_schema_ddl.py:191) but now unused | only start-fresh read it |
+| composer.insertText(..., {mode:'block'}) | appends a paragraph at the end; never replaces or sends; fail-closed per session | apps/desktop/src/sdk/composer.ts:103-116; website/docs/developer-guide/desktop-plugin-sdk.md:595-599, 622-646 |
+| host.openSession | exists (apps/desktop/src/sdk/index.ts:832) | moot: only start-fresh used it |
+| multi-profile | backend resolves the home per request via hermes_constants.get_hermes_home() (context-local profile override) | hermes_constants.py:208-215; plugin routes run inside the profile scope: hermes_cli/web_server_dashboard.py:1155-1175 |
+| dashboard bind | 127.0.0.1 by default | `hermes dashboard --help` (--host default 127.0.0.1); real run: LISTEN 127.0.0.1:9119 (/proc/net/tcp) |
+| auth on /api/plugins/* | Hermes requires a session token, OAuth session or desktop native grant before plugin code runs | hermes_cli/web_server.py:462-482 (auth_middleware), :333-357 (_require_token); real run: all 4 paths 401 without a token |
+| CORS / Host | trusted loopback origins only; Host header checked | hermes_cli/web_server.py:581-595, :387-404 |
+| Origin the renderer sends | none: ctx.rest -> pluginRest -> IPC 'hermes:api' -> Node http.request in Electron main, no Origin header; the local native grant is refused if an Origin is present or the peer is not loopback | apps/desktop/src/api/plugins.ts:73-87; apps/desktop/electron/main.ts:15682, :5183-5225; hermes_cli/dashboard_auth/native_http.py:199-202 |
+| `null` Origin | stays refused (source shows the desktop never sends one) | as above |
+| plugin-host isolation | client is httpx ASGITransport's fixed loopback; Hermes forwards headers after its own auth | hermes_cli/plugin_host_child.py:352-362; web_server_dashboard.py:1177-1205; real run with plugins.isolation: host: same answers |
+| backend import gate | only when listed in plugins.enabled | desktop-plugin-sdk.md:2339-2345 |
+| unified package | Hermes copies plugins/<id>/desktop/plugin.js to desktop-plugins/<id>/ and removes it when the package folder goes; desktop half is opt-in | apps/desktop/electron/desktop-plugins-root.ts:12-16; desktop-plugin-sdk.md:2201-2245, :2271-2277 |
+| loader needs __init__.py | yes, or it logs "Failed to load plugin" each start | hermes_cli/plugins_loader.py:847-849; real run showed the warning, fixed |
+| defaultEnabled, ctx.storage.get(k, fallback), ctx.os.openExternal -> false | present | apps/desktop/src/contrib/plugin.ts:205, :55-59, :66-76 |
+| SDK exports used | present | apps/desktop/src/sdk/index.ts:559-613 (host.state atoms), :1746 Popover*, :1892 gatewayActivationEpoch, :1975 useValue, :1979 useQuery; app/chat/composer/contrib.ts:32-44 COMPOSER_AREAS.top |
+| namespace import of the SDK | rewritten like named imports | apps/desktop/src/contrib/runtime-loader.ts:84, :335-342 |
+| UsageStats fields | context_used/max/percent/estimated, cache_hit_pct, compressions | apps/desktop/src/types/hermes.ts:906-925 |
+| cache clock | prompt_cache {confidence, guaranteed_until, estimated_until} | agent/context_breakdown.py:227; agent/prompt_cache_clock.py:68, :95-105, :725-739 |
+| gateway state 'open' | yes | apps/shared/src/json-rpc-gateway.ts:15 |
+| session.compress (Clean up) | routed to session.mutate(compress); receipt carries counts, not the status/compressed fields the button read; can refuse with compression_checkpoint_required; spends quota. Not proven: OFF | canonical-protocol.ts:252, :319, :450, :770-780; gateway/session_mutations.py:249-310; gateway/session_mutation_compress.py:46-47 |
+| quota windows (limit-watches/account-limits.json) | no writer in Hermes v0.23.5 or this repo: OFF | grep over both trees |
+| state.db columns read | started_at, tool_call_count, git_branch exist | persistence/sqlite/_schema_ddl.py:126-156; query run against Hermes's own SCHEMA_SQL |
+| name clash | Hermes ships hermes_state.py; so do our scripts. The old backend put our scripts on the gateway's sys.path | v0.23.5 root hermes_state.py; fixed: engine runs in a child |
+
+Security pass before running anything:
+- repo-forensics (github.com/alexgreensh/repo-forensics, main) over the whole v0.23.5 tree:
+  exit 99 = INCOMPLETE (7 scanners timed out on 437 MB). Findings are what an agent
+  framework does by design (dynamic import, exec + network + credentials, SQL builders);
+  nothing in the install path.
+- Manual audit of the install path: setup.py cmdclass only BLOCKS wheel/sdist builds
+  (setup.py:49-72); deps exact-pinned; httpx2 is a documented pin of the mcp extra only
+  (pyproject.toml:424-433), not installed; npm preinstall and skills/*/setup.py are not
+  run by a Python install. Clean enough to run in a throwaway venv.
+
+What ran for real vs a fake host:
+- REAL: Hermes v0.23.5 from its own uv.lock (uv sync --frozen, Python 3.14.6, [web]) in a
+  throwaway venv, throwaway HOME/HERMES_HOME, no credentials or API keys. Our installer
+  (hermes-install --enable --desktop-bar) installed into it. `hermes dashboard` mounted
+  /api/plugins/token-optimizer-bar/ (in-process and with plugins.isolation: host).
+  /status answered with engine-computed quality and port; /checkpoint-recovery returned
+  a fenced, defanged checkpoint; removed routes 404; Origin evil/null -> forbidden;
+  loopback http, app:// and no Origin -> data. `hermes plugins doctor token-optimizer-bar`:
+  all passed, 0 tools, 0 hooks. Our hermes-doctor reported the bar. Real uninstall removed it.
+  Note: despite --skip-build, Hermes ran a one-time web UI recovery build (installed its
+  Node deps) inside the sandbox.
+- NOT REAL: Electron did not run (no display; the native-grant path needs the desktop
+  main process). The renderer was rendered with React 19.3.0 + esbuild from Hermes's own
+  web build in headless Chromium (Playwright) with a FAKE SDK host (atoms, useQuery data,
+  a portaling Popover). Behaviour tests use a small per-component renderer, also a fake host.
+  The renderer's Origin is from source, not observed.
+
+What ships (opt-in twice: hermes-install --desktop-bar [--enable], then the desktop toggle;
+defaultEnabled:false; labelled Experimental):
+- Read-only bar: quality (the dashboard's own scorer, hermes_session.compute_quality_score,
+  same inputs), context %, cache clock, cache hit, 30-day and session savings (the dashboard
+  headline via status-bar), session details, newest checkpoint age, dashboard link (port
+  from the engine, not hard-coded).
+- 'Add checkpoint to draft': host.composer.insertText(session, fenced text, {mode:'block'})
+  after re-checking session, profile, gateway epoch and busy state; one at a time.
+- Every host API feature-detected; a Hermes without one shows a one-line message.
+- Backend: 2 POST routes, local caller only, fails closed, engine out of process.
+OFF (removed): Start fresh, Clean up / Clean up first, 5-hour and weekly quota marks.
+
+Tests (exact counts):
+- hermes/desktop backend: Ran 19 tests OK (7 of the first 18 fail on the previous backend;
+  the locator test failed before its fix).
+- renderer: 16/16 (no --experimental-vm-modules; hook state per component; the run fails
+  if a test never finishes).
+- tests/test_hermes_desktop_bar_install.py: 9 passed (all 9 fail on the previous installer).
+- with test_hermes_parity, _profiles, _fleet, test_devin_closedset, test_host_safety_guard:
+  360 passed, under TO_TEST_RUNTIME=claude,
+  codex and antigravity each; backend 18 OK and renderer 16/16 under all three.
+- Guard mutation check: 18/18 mutants killed (locator writable, locator link/FIFO, origin, null origin, network client,
+  symlinks, longer session id, host sys.path, profile home, forged fence, port validation,
+  recheck after fetch, in-flight lock, insert mode, feature detection, disconnected query,
+  dashboard port, defaultEnabled). One survived at first (in-flight lock); the test was
+  passing by never finishing; fixed.
+- check-mirror-sync OK; check_file_size --base b35e1e5 OK (70 files); check_docs_claims OK;
+  check_regression_guards: no registered mutation touches these files.
+- Fast suite (pytest tests/ -q --ignore-glob='tests/test_measure_split_lane*.py', at 5d7542f):
+  17 failed, 12699 passed, 113 skipped, 2 warnings, 6 errors, 2 subtests passed in 1948.58s.
+  3 of the 17 were mine (devin closed-set module list, host-safety env pin) and are fixed
+  in 8cc3da0; re-run of all 22 failing ids plus both files: identical to base
+  b35e1e5 in a clean worktree (12 failed + 6 errors, same ids; the other 5 full-run
+  failures pass alone on both). So the suite is RED from pre-existing failures: rc=1.
+
+Peer review notes (token-optimizer session), answered:
+1. Auth, live against real Hermes 0.23.5: no token -> 401 (web_server.py:462-482); Host
+   evil.example -> 400 even with a token (web_server.py:387-404); cross-origin preflight
+   -> 400, no ACAO on / (web_server.py:581-595), so a page cannot read the token; plugin
+   guard refuses evil/null Origin; start-fresh routes are gone (404). Residual, outside the
+   plugin's reach: another local OS user can GET / on loopback and read the session token
+   (Hermes's loopback trust model for all of /api). The bar's routes then return this
+   user's checkpoint text and status to that user; nothing writes.
+2. No sys.path change or engine import in the dashboard process: child with fixed argv
+   [python, -I, -c, PROBE, scripts_dir, used, max, model]; savings via fixed-argv
+   status-bar. The measure-path locator must be a regular file (not a link or FIFO),
+   owned by this user, not group/world-writable; the installer writes it 0644.
+3. CI job: no pip install (fastapi dropped in 9057d3c); unittest, node --check, node test.
+
+No PR opened (brief: no PR). Hooks lane #372 (cloud/to86-i372 at ccbb966) only adds
+tests/test_hermes_tool_path_contract.py: no overlap; register() and hermes_doctor
+liveness untouched.
+
+Not done / limits:
+- Electron never ran; the native-grant path and the renderer's Origin are proven from
+  source, not observed. Popover placement and the desktop toggle were not seen in the app.
+- Multi-profile: per-request home is from source + a stand-in override test; not run with
+  two real profiles.
+- repo-forensics scan incomplete (exit 99).
+- CHANGELOG not edited (release tooling owns versions). Suggested line:
+  "Hermes Desktop bar (experimental): an opt-in, read-only bar with quality, context,
+  cache and savings. Install with hermes-install --desktop-bar. Thanks to Giacomo (giacbiologicbomb)."
+
+Honest grade: 8/10. The shipped surface is small, local, read-only and checked against
+the real host; the remaining gap is that nobody has seen it inside Electron.
+
+Reply draft to the contributor (Giacomo), for the owner to post or adapt:
+
+Hi Giacomo, thank you for the Hermes bar. The design, the mascot and the care around
+confirmations made this easy to build on, and your commits stay in the history.
+
+We checked every host call against Hermes v0.23.5 and ran the backend inside a real
+Hermes. What ships in this release is the read-only bar: quality, context, cache clock,
+cache hits, savings, session details and "Add checkpoint to draft". It is opt-in and
+labelled experimental, and our installer and doctor handle it.
+
+Three parts are off for now, only because the current Hermes can't support them yet:
+- Start fresh: Desktop refuses session.create with seed messages (canonical-protocol.ts).
+- Clean up: compaction now returns a different receipt, and it spends quota, so we want
+  to wire it to the new response first.
+- 5-hour / weekly marks: nothing in Hermes writes the limits file they read.
+
+Two small changes you may notice: quality and the dashboard port now come from a child
+process (Hermes and Token Optimizer both have a module named hermes_state, so importing
+our engine into the gateway could shadow theirs), and the package now installs as one
+folder with an empty __init__.py, which Hermes's loader needs.
+
+If you'd like to bring Clean up or Start fresh back on top of the new Hermes APIs, we'd
+be glad to review it.

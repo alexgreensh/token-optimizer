@@ -15,7 +15,7 @@ import os
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -46,6 +46,10 @@ def home(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.startswith("JCODE_HOOK"):
             monkeypatch.delenv(key, raising=False)
+    # Hosted CI runs a world-writable toolcache python, which the installer
+    # rightly refuses. Offer the system python; it still has to pass the check.
+    if os.name == "posix" and os.path.exists("/usr/bin/python3"):
+        monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", "/usr/bin/python3")
     return jhome
 
 
@@ -306,7 +310,7 @@ def test_dry_run_writes_nothing(home):
 ])
 def test_command_quoting_matches_jcode_parser(path):
     py = "C:\\Python 3\\python.exe" if path.startswith("C:") else "/usr/bin/python3"
-    cmd = inst.hook_command(py, Path(path) if not path.startswith("C:") else path, "turn_end")
+    cmd = inst.hook_command(py, PurePosixPath(path) if not path.startswith("C:") else path, "turn_end")
     assert parse_hook_command(cmd) == [py, str(path), "turn_end"]
     assert inst.is_ours(cmd)
     assert not inst.is_ours("~/bin/notify jcode_hook_bridge.py")

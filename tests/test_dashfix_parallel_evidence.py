@@ -138,7 +138,7 @@ def test_scoped_executable_is_restored_when_start_raises(monkeypatch):
     process = evidence_parallel._ScopedSpawnContext('/opt/gui/pythonw').Process(target=print)
     with pytest.raises(OSError):
         process.start()
-    assert seen == [('/opt/gui/pythonw', os.fsencode('/opt/gui/pythonw') if os.name != 'nt' else '/opt/gui/pythonw')]
+    assert [(wanted, os.fsdecode(active)) for wanted, active in seen] == [('/opt/gui/pythonw', '/opt/gui/pythonw')]
     assert spawn.get_executable() == before
 
 

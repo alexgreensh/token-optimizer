@@ -20,11 +20,14 @@ Either way, Path(__file__).parent / "measure.py" resolves correctly.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -488,6 +491,71 @@ def to_claude_payload(
             payload["tool_response"] = result
         out.append(payload)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Hook delivery evidence
+# ---------------------------------------------------------------------------
+# register() succeeding says nothing about whether the host later calls the
+# callbacks. Each registered hook is wrapped so the process counts its own calls
+# and leaves a small heartbeat in the active Hermes home; hermes_doctor reads
+# both and drives one real invoke_hook call through the host. DELIVERY_PROBE_TOOL is the
+# doctor's synthetic tool name: counted in-process, never written to the file.
+
+DELIVERY_PROBE_TOOL = "token_optimizer_doctor_probe"
+DELIVERY_FILE = ".token-optimizer-hook-delivery.json"
+_DELIVERY_WRITE_GAP = 15.0
+_DELIVERY: dict[str, dict[str, Any]] = {}
+_DELIVERY_LAST_WRITE = [0.0]
+_DELIVERY_LOCK = threading.Lock()
+
+
+def _note_delivery(hook: str, tool_name: Any = "") -> None:
+    """Count one host call of a hook and refresh the heartbeat. Never raises."""
+    try:
+        now = time.time()
+        with _DELIVERY_LOCK:
+            entry = _DELIVERY.setdefault(hook, {"calls": 0, "last": 0.0})
+            entry["calls"] += 1
+            entry["last"] = now
+            first = entry["calls"] == 1
+            if tool_name == DELIVERY_PROBE_TOOL or (not first and now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP):
+                return
+            _DELIVERY_LAST_WRITE[0] = now
+            snapshot = {name: dict(value) for name, value in _DELIVERY.items()}
+        raw = active_hermes_home()
+        home = Path(raw) if raw else None
+        if home is None or not home.is_dir():
+            return
+        try:
+            from hermes_constants import hermes_home_key  # noqa: PLC0415
+
+            key = str(hermes_home_key(home))
+        except Exception:
+            key = str(home)
+        payload = {"pid": os.getpid(), "python": sys.version.split()[0], "home": str(home),
+                   "home_key": key, "hooks": snapshot}
+        tmp = home / "{}.{}.tmp".format(DELIVERY_FILE, os.getpid())
+        try:
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, home / DELIVERY_FILE)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    except Exception as exc:
+        logger.debug("[token-optimizer] delivery note failed: %s", exc)
+
+
+def counted_hook(name: str, callback: Any) -> Any:
+    """Wrap a hook callback so every host call is counted. Keeps its signature."""
+    @functools.wraps(callback)
+    def _counted(*args: Any, **kwargs: Any) -> Any:
+        _note_delivery(name, kwargs.get("tool_name"))
+        return callback(*args, **kwargs)
+
+    return _counted
 
 
 if __name__ == "__main__":

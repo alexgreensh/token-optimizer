@@ -6,15 +6,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+from hermes_probe_python import hermes_python as _hermes_python  # noqa: F401  (tests call it here)
+from hermes_probe_python import last_json_line as _last_json_line
+from hermes_probe_python import outside_requires_python as _outside_requires_python
 from runtime_env import detect_runtime, hermes_home, runtime_home
 
 # Windows: a console-subsystem child (python.exe) flashes a console window
@@ -139,6 +142,8 @@ SKILL_INSTALL_FILES = (
     "SKILL.md",
     "scripts/hermes_install.py",
     "scripts/hermes_doctor.py",
+    "scripts/hermes_probe_python.py",  # imported by hermes_doctor at load
+    "scripts/py_trust.py",  # the probe's interpreter trust gate
     "scripts/measure.py",
     "scripts/session_store.py",
     "scripts/session_store_guard.py",
@@ -418,75 +423,6 @@ print(json.dumps(out))
 """
 
 
-def _hermes_python() -> tuple[str | None, str]:
-    """(interpreter, note) for the probe: TOKEN_OPTIMIZER_HERMES_PYTHON, else the
-    interpreter next to the `hermes` launcher or named by its shebang (also
-    `#!/usr/bin/env python3`), else the one running the doctor. Every candidate must
-    pass py_trust; an untrusted one is never run. None when nothing is trusted."""
-    from py_trust import py_trust_reason  # noqa: PLC0415
-
-    def _first_trusted(cands: list[str]) -> tuple[str | None, str]:
-        reasons = [(c, py_trust_reason(c)) for c in cands]
-        ok = [c for c, r in reasons if r is None]
-        return (ok[0], "") if ok else (None, f"refused untrusted interpreter ({reasons[0][1]})")
-
-    override = os.environ.get("TOKEN_OPTIMIZER_HERMES_PYTHON", "").strip()
-    if override:
-        return _first_trusted([override])
-    cands: list[str] = []
-    launcher = shutil.which("hermes")
-    if launcher:
-        bindir = Path(launcher).resolve().parent
-        cands += [str(bindir / n) for n in ("python.exe", "python3", "python") if (bindir / n).is_file()]
-        try:
-            first = Path(launcher).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
-        except (OSError, IndexError):
-            first = ""
-        words = first[2:].split() if first.startswith("#!") else []
-        if words and Path(words[0]).name == "env":  # also `env -S` and `env VAR=value`
-            words = [w for w in words[1:] if not w.startswith("-") and "=" not in w][:1]
-            words = [shutil.which(words[0]) or ""] if words else []
-        if words and Path(words[0]).name.lower().startswith("python") and Path(words[0]).is_file():
-            cands.append(words[0])
-        elif words and not cands:
-            picked, why = _first_trusted([sys.executable])
-            return picked, why or (f"could not resolve the `hermes` launcher's shebang ({first[2:].strip()[:80]}) "
-                                   f"to a Python safely, so the probe used {picked}")
-    return _first_trusted(cands + [sys.executable])
-
-
-def _version_tuple(text: str) -> tuple[int, ...]:
-    import re  # noqa: PLC0415
-
-    found = re.match(r"\s*(\d+(?:\.\d+)*)", str(text))
-    return tuple(int(x) for x in found.group(1).split(".")) if found else ()
-
-
-def _outside_requires_python(version: str, spec: Any) -> bool:
-    """True only when `version` clearly violates a simple Requires-Python spec
-    (>=, >, <=, <, ==, != clauses). Anything unparsed reads as inside (fail-open)."""
-    have = _version_tuple(version)
-    for clause in (spec.split(",") if have and isinstance(spec, str) else []):
-        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.strip().startswith(o)), None)
-        want = _version_tuple(clause.strip()[len(op):]) if op and "*" not in clause else ()
-        a = have[:len(want)] if op in ("==", "!=") else have + (0,) * max(0, len(want) - len(have))
-        if want and not {">=": a >= want, "<=": a <= want, ">": a > want, "<": a < want,
-                         "==": a == want, "!=": a != want}[op]:
-            return True
-    return False
-
-
-def _last_json_line(text: str) -> dict | None:
-    for line in reversed((text or "").strip().splitlines()):
-        try:
-            data = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(data, dict):
-            return data
-    return None
-
-
 _LIVE_MAX_AGE_DAYS = 7
 
 
@@ -525,9 +461,12 @@ def _live_delivery(home: Path, plugin_dir: Path) -> tuple[dict[str, str], str | 
     if time.time() - last > _LIVE_MAX_AGE_DAYS * 86400:
         return (_check("WARN", name, f"{detail}; older than {_LIVE_MAX_AGE_DAYS} days, so hooks may have stopped "
                        "since. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, False)
-    if "pre_tool_call" not in calls:
+    if calls.get("pre_tool_call", 0) <= 0:
         return (_check("WARN", name, f"{detail}; no pre_tool_call from a real session yet, "
                        "so tool hooks are unconfirmed"), recorded, False)
+    if not recorded:
+        return (_check("WARN", name, f"{detail}; the record has no home hash, so it cannot be tied to this "
+                       "home. Next step: run one Hermes tool call, then re-run hermes-doctor"), None, False)
     return _check("OK", name, detail), recorded, False
 
 
@@ -546,11 +485,31 @@ def _delivery_checks() -> list[dict[str, str]]:
     nxt = "" if not fresh else "; next step: enable the plugin in that home, run one Hermes tool call, re-run"
     checks = _probe_checks(name, home, bad, nxt)
     key = next((c.pop("_key") for c in checks if "_key" in c), None)
-    if key is not None and recorded and home_hash(key) != recorded and live["status"] == "OK":
+    if live["status"] != "OK":
+        return checks + [live]
+    if key is not None and home_hash(key) != recorded:
         live = _check(bad, live["name"], f"{live['detail']}; Hermes now resolves home hash {home_hash(key)} "
                       f"({key}). Hermes keeps one plugin manager per home key, so tool calls that resolve "
                       "another home reach a manager without this plugin (a likely, not proven, cause)")
+    elif key is None and recorded not in {home_hash(str(p)) for p in _home_forms(home)}:
+        live = _check("WARN", live["name"], f"{live['detail']}; that hash is not the hash of {home}, so the "
+                      "call came from another home or profile and proves nothing about this one")
+    probe = next((c for c in checks if c["name"] == name), None)
+    if live["status"] == "OK" and (probe is None or probe["status"] != "INFO"):
+        why = probe["detail"] if probe else "the dispatch probe returned no result"
+        live = _check("WARN", live["name"], f"{live['detail']}; not OK because the dispatch probe failed "
+                      f"({why[:160]}), so this home's dispatch is unconfirmed")
     return checks + [live]
+
+
+def _home_forms(home: Path) -> list[Path]:
+    """The ways the bridge may have keyed this home (hermes_home_key falls back to the path)."""
+    forms = [home, home.expanduser()]
+    try:
+        forms.append(home.resolve())
+    except OSError:
+        pass
+    return forms
 
 
 def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, str]]:
@@ -568,11 +527,14 @@ def _probe_run(name: str, home: Path, bad: str, nxt: str, python: str) -> list[d
     # The environment is passed as is: Hermes must resolve its own home the way a real run does.
     env = dict(os.environ, PYTHONUTF8="1")
     try:
-        result = subprocess.run(
-            [python, "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60, env=env, creationflags=_NO_WINDOW,
-        )
+        # `python -c` puts the working folder first on sys.path: run it in an empty private
+        # folder, so a json.py in the folder the doctor was started from is never imported.
+        with tempfile.TemporaryDirectory(prefix="to-hermes-probe-") as cwd:
+            result = subprocess.run(
+                [python, "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60, env=env, creationflags=_NO_WINDOW, cwd=cwd,
+            )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return [_check("WARN", name, f"could not run the Hermes hook probe with {python}: {exc}")]
     probe = _last_json_line(result.stdout)

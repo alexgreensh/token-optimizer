@@ -4,6 +4,7 @@ import { appendFileNoFollow, writeFileNoFollow } from "./fs-utils";
 import { AgentRun } from "./models";
 import { contextWindowForModel, scoreSessionQuality } from "./quality";
 import { ContextAudit } from "./context-audit";
+import { redact } from "./redact";
 
 export interface SessionCheckpointState {
   capturedFillBands: Set<number>;
@@ -681,6 +682,15 @@ export function cleanupPolicyArtifacts(maxAgeDays: number = 7): number {
   return cleaned;
 }
 
+/** The doctor command prints these paths, and an agent may be the one reading them. */
+function shownPath(p: string): string {
+  try {
+    return redact(p);
+  } catch {
+    return "[path withheld]";
+  }
+}
+
 export function getCheckpointHealth(): CheckpointHealth {
   const issues: string[] = [];
   let sessionCount = 0;
@@ -700,7 +710,7 @@ export function getCheckpointHealth(): CheckpointHealth {
       const fullDir = path.join(root, dir);
       const safeDir = resolveSafeExistingCheckpointDir(fullDir);
       if (!safeDir) {
-        issues.push(`Skipped unsafe checkpoint directory: ${fullDir}`);
+        issues.push(`Skipped unsafe checkpoint directory: ${shownPath(fullDir)}`);
         continue;
       }
       sessionCount += 1;
@@ -708,7 +718,7 @@ export function getCheckpointHealth(): CheckpointHealth {
         const filePath = path.join(safeDir, file);
         const safeFile = resolveSafeExistingCheckpointFile(filePath, safeDir);
         if (!safeFile) {
-          issues.push(`Skipped unsafe checkpoint file: ${filePath}`);
+          issues.push(`Skipped unsafe checkpoint file: ${shownPath(filePath)}`);
           continue;
         }
         try {

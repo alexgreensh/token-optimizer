@@ -1,3 +1,5 @@
+import { redact } from "../util/redact.js";
+
 const STOP_WORDS = new Set([
   "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
   "have", "has", "had", "do", "does", "did", "will", "would", "shall",
@@ -96,11 +98,18 @@ export function findBestCheckpoint(
   for (const cp of checkpoints) {
     const score = scoreRelevance(userPrompt, cp.content);
     if (score > bestScore && score >= threshold) {
-      bestScore = score;
       // Neutralize forged sentinels / control chars before injecting.
       // The raw checkpoint body is replayed prior-conversation text and is
       // attacker-influenceable; it must not be able to break the data fence.
-      const safeContent = neutralizeRecoveredBody(safeSlice(cp.content, maxChars));
+      // Older versions stored raw text. Redact before the cut; a failure withholds this checkpoint.
+      let shown: string;
+      try {
+        shown = redact(cp.content);
+      } catch {
+        continue;
+      }
+      const safeContent = neutralizeRecoveredBody(safeSlice(shown, maxChars));
+      bestScore = score;
       best = {
         content: safeContent,
         score,

@@ -1,5 +1,6 @@
 import { tool, type ToolDefinition } from "@opencode-ai/plugin";
 import { writeDashboard } from "../dashboard/generator.js";
+import { redact } from "../util/redact.js";
 
 /**
  * Launch a browser opener fully detached from the OpenCode TUI (#199): no
@@ -87,9 +88,14 @@ export function createDashboardTool(
           output: `Dashboard written to ${outputPath} and opened in browser.\n\nShowing ${days} days of session data.`,
         };
       } catch (err) {
+        // The error may name a path.
+        let reason = "[error text withheld]";
+        try {
+          reason = redact(err instanceof Error ? err.message : String(err));
+        } catch { /* stays withheld */ }
         return {
           title: "Dashboard Error",
-          output: `Failed to generate dashboard: ${err instanceof Error ? err.message : String(err)}`,
+          output: `Failed to generate dashboard: ${reason}`,
         };
       }
     },

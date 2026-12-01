@@ -593,7 +593,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
     logDecision("block", filePath, "contextignore", sessionId);
     return {
       block: true,
-      message: `[Token Optimizer] File blocked by .contextignore: ${path.basename(filePath)}\nRemove the pattern from .contextignore if you need access.`,
+      message: `[Token Optimizer] File blocked by .contextignore: ${redact(path.basename(filePath))}\nRemove the pattern from .contextignore if you need access.`,
     };
   }
 
@@ -700,7 +700,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
           logCompressionEvent({
             feature: "delta_read",
             sessionId,
-            commandPattern: `Read:${path.basename(filePath)}`,
+            commandPattern: `Read:${redact(path.basename(filePath))}`,
             originalText: newContent,
             compressedText: delta.body,
             qualityPreserved: !delta.fallback,
@@ -711,7 +711,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
           logDecision("block", filePath, `delta_read_${delta.summary}`, sessionId);
           return {
             block: true,
-            message: `[Token Optimizer] Delta read: ${path.basename(filePath)} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
+            message: `[Token Optimizer] Delta read: ${redact(path.basename(filePath))} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
           };
         }
         // File grew past the budget — drop the memory cache entry and fall through.
@@ -788,7 +788,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
     logCompressionEvent({
       feature: "structure_map",
       sessionId,
-      commandPattern: `Read:${path.basename(filePath)}`,
+      commandPattern: `Read:${redact(path.basename(filePath))}`,
       originalText: contentForTelemetry,
       compressedText: entry.digest,
       qualityPreserved: true,
@@ -801,7 +801,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
     logDecision("block", filePath, `redundant_read_${entry.readCount}`, sessionId);
     return {
       block: true,
-      message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${path.basename(filePath)}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
+      message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${redact(path.basename(filePath))}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
     };
   }
 

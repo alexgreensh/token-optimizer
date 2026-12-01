@@ -49,12 +49,24 @@ def build(paths, limit, budget, summarize, shown_paths=None):
 _WINDOW = 6
 
 
+_PLACEHOLDER = re.compile(r"\[CREDENTIAL REDACTED: [^\]]{1,256}\]")
+
+
+def _nothing_to_hide(text):
+    """The redactor changes nothing in `text` but the label of a placeholder already
+    there. A placeholder that itself changes holds a secret and does not pass."""
+    safe = redact_for_cut(text)
+    if safe is None or any(redact_for_cut(p) != p for p in set(_PLACEHOLDER.findall(text))):
+        return False
+    return safe == text or _PLACEHOLDER.sub("[]", safe) == _PLACEHOLDER.sub("[]", text)
+
+
 def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
     """A placeholder can break the parse of redacted source. The map of the raw
     source is kept only when it is a parsed map and holds, in any letter case, no
     6-character piece and no word of what the redactor changed on a line (two values
-    on one line make one span, names between them included); otherwise the redacted
-    digest stands."""
+    on one line make one span, names between them included), and the redactor finds
+    nothing to change in it; otherwise the redacted digest stands."""
     raw_lines, safe_lines = raw_text.splitlines(), safe.splitlines()
     if len(raw_lines) != len(safe_lines):
         return fallback
@@ -71,10 +83,11 @@ def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
         removed.append(a[start:len(a) - end])
     result = summarize(path, content=raw_text)
     text = (result.replacement_text or "").casefold()
-    if not result.eligible:
+    if not result.eligible or not _nothing_to_hide(result.replacement_text):
         return fallback
     for piece in (r.casefold() for r in removed):
-        if any(word in text for word in re.findall(r"\w{3,}", piece)):
+        words = re.findall(r"\w{3,}", piece) + re.findall(r"[^\s'\"`,;()\[\]{}=:]{3,}", piece)
+        if any(word in text for word in words):
             return fallback
         if any(piece[i:i + _WINDOW] in text for i in range(max(1, len(piece) - _WINDOW + 1))):
             return fallback

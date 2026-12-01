@@ -65,3 +65,18 @@ def test_agreeing_units_are_neutral_and_say_the_range_is_not_measured():
 
 def test_counted_savings_stay_large_and_colored():
     assert GREEN in _seg(_disagree(), "st-hero")
+
+
+def test_insufficient_coverage_is_words_with_no_number_in_green():
+    """Only one unit has complete coverage: the card says it cannot tell yet,
+    keeps the available evidence in words, and shows no amount or color."""
+    s = full()
+    s["before_after"] = dict(ok_transformation(), transformation_state="insufficient_coverage",
+                             reason="insufficient_coverage", monthly_savings_usd=0.0,
+                             session_weight_pool={"work_unit": "api_call", "crosscheck": None})
+    html = story({"savings": s, "runway": runway()})
+    card = html[html.index("st-transform"):]
+    card = card[:card.index("</div>")]
+    assert "Can&rsquo;t tell yet whether your budget goes further." in card
+    assert "Only one way of counting work has complete coverage" in card
+    assert GREEN not in card and "$" not in card

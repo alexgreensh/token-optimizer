@@ -483,10 +483,12 @@ function savingsBaselineProgressHtml(ba) {
   return '<div class="card st-card st-baseline-progress"><h2 class="st-h">What the same work used to cost</h2><p class="st-lead">' + line + '</p></div>';
 }
 
-// The two work units disagree (opposite directions, or more than 10% apart): the
-// before/after is said in words. No amount, no color, no claim about the budget.
+// The two work units disagree (opposite directions, or more than 10% apart), or
+// only one has complete coverage: the before/after is said in words. No amount,
+// no color, no claim about the budget.
 function savingsUnitsDisagree(savings) {
-  return ((savings || {}).before_after || {}).transformation_state === 'methods_disagree';
+  var st = ((savings || {}).before_after || {}).transformation_state;
+  return st === 'methods_disagree' || st === 'insufficient_coverage';
 }
 function savingsDisagreeHtml(data) {
   var f = savingsStoryFmt();
@@ -508,7 +510,10 @@ function savingsDisagreeHtml(data) {
     parts.push(words(SAVINGS_UNIT[o.unit], 1 / (1 + cap / 100) - 1));
   });
   var line = parts.join(', ');
-  line = line ? line.charAt(0).toUpperCase() + line.slice(1) + '.' : 'Your two ways of counting work do not agree.';
+  var fallback = ba.transformation_state === 'insufficient_coverage'
+    ? 'Only one way of counting work has complete coverage, so there is nothing to check it against.'
+    : 'Your two ways of counting work do not agree.';
+  line = line ? line.charAt(0).toUpperCase() + line.slice(1) + '.' : fallback;
   return '<div class="card st-card st-transform"><h2 class="st-h">What the same work used to cost</h2>' +
     '<p class="st-unsure">Can&rsquo;t tell yet whether your budget goes further.</p>' +
     '<p class="st-lead">' + esc(line) + ' This is a difference between two periods, not attributed to Token Optimizer.</p>' +

@@ -117,8 +117,10 @@ def test_verdict_recomputes_ignoring_stored_flag(measure):
     paths must recompute from the raw figures: a stale or hand-edited flag
     can lie in either direction."""
     mod, _ = measure
-    assert mod._crosscheck_verdict(None) is True
-    assert mod._crosscheck_verdict({}) is True
+    # No second method means nothing corroborates a direction (finding 10).
+    assert mod._crosscheck_verdict(None) is False
+    assert mod._crosscheck_verdict({}) is False
+    assert mod._crosscheck_verdict({"transformation_usd": 100.0}) is False
     # Stale TRUE flag over disagreeing numbers -> disagree.
     assert mod._crosscheck_verdict(
         {"transformation_usd": 1000.0,
@@ -175,8 +177,9 @@ def test_divergent_units_suppress_the_headline(measure):
     assert res.get("actual_monthly_usd", 0) > 0
 
 
-def test_net_negative_takes_precedence_over_disagreement(measure):
-    """A period with no net saving reports net_negative, not methods_disagree.
+def test_disagreement_takes_precedence_over_net_negative(measure):
+    """Opposite directions are a disagreement, never a regression claim: the
+    verdict is decided before net_negative, and both signed figures stay.
 
     Same price per token in both eras (same model, same shape), 200 sessions each:
       anchor 10M tokens, 40 calls, 120 messages; now 20M, 120 calls, 120 messages.
@@ -194,12 +197,70 @@ def test_net_negative_takes_precedence_over_disagreement(measure):
         # Antigravity never prices a before/after (no billed usage): that reason comes first.
         assert res.get("reason") == "estimated_billing"
         return
-    assert res.get("reason") == "net_negative"
+    assert res.get("reason") == "methods_disagree"
+    assert res.get("transformation_state") == "methods_disagree"
+    assert "net_shortfall_usd" not in res
     pool = res["session_weight_pool"]
     actual = pool["actual_usd"]
     assert pool["transformation_usd"] == pytest.approx(-actual / 2, rel=0.01)
     assert pool["crosscheck"]["transformation_usd"] == pytest.approx(actual / 2, rel=0.01)
     assert pool["crosscheck"]["agrees"] is False
+
+
+def test_missing_second_method_headlines_nothing(measure):
+    """Messages recorded but no messages in the current era for the second unit
+    (or calls with no dated evidence): one covered method is not a verdict."""
+    mod, tmp = measure
+    _seed_divergent_units(tmp, light_msgs=0)  # calls lead; no message cross-check
+    res = mod._estimate_before_after_savings(days=30)
+    if mod.detect_runtime() == "antigravity":
+        assert res.get("reason") == "estimated_billing"
+        return
+    pool = res.get("session_weight_pool")
+    assert pool is not None and pool["work_unit"] == "api_call"
+    assert pool["crosscheck"] is None
+    assert res.get("reason") == "insufficient_coverage"
+    assert res.get("transformation_state") == "insufficient_coverage"
+    assert res.get("monthly_savings_usd") == 0.0
+    assert pool["transformation_usd"] > 0  # the evidence stays visible
+
+
+def test_incomplete_messages_cannot_supply_the_crosscheck(measure):
+    """Calls lead because messages are incomplete in the current era; the same
+    incomplete message counts must not then corroborate the call figure."""
+    mod, tmp = measure
+    _seed_divergent_units(tmp, light_msgs=120)  # proportional: would agree
+    conn = sqlite3.connect(Path(tmp) / "trends.db")
+    today = datetime.now().strftime("%Y-%m-%d")
+    conn.execute("UPDATE session_log SET message_count=0 WHERE date=? AND rowid % 2 = 0",
+                 (today,))
+    stamp_activity(conn)
+    conn.commit()
+    conn.close()
+    res = mod._estimate_before_after_savings(days=30)
+    if mod.detect_runtime() == "antigravity":
+        assert res.get("reason") == "estimated_billing"
+        return
+    pool = res.get("session_weight_pool")
+    assert pool is not None and pool["work_unit"] == "api_call"
+    assert pool["crosscheck"] is None
+    assert res.get("reason") == "insufficient_coverage"
+    assert res.get("monthly_savings_usd") == 0.0
+
+
+def test_legacy_path_without_work_unit_pool_headlines_nothing(measure, monkeypatch):
+    """No work-unit pool at all: the per-session legacy arms have no second method."""
+    mod, tmp = measure
+    _seed_divergent_units(tmp, light_msgs=120)
+    monkeypatch.setattr(mod, "_session_weight_pool_savings", lambda *a, **kw: None)
+    res = mod._estimate_before_after_savings(days=30)
+    if mod.detect_runtime() == "antigravity":
+        assert res.get("reason") == "estimated_billing"
+        return
+    assert res.get("session_weight_pool") is None
+    assert res.get("reason") == "insufficient_coverage"
+    assert res.get("monthly_savings_usd") == 0.0
+    assert res.get("transformation_pct") == 0.0
 
 
 def test_methods_disagree_keeps_estimated_pools_superseded(measure):
@@ -269,6 +330,57 @@ def test_weekly_full_value_passes_when_methods_agree(measure, monkeypatch):
     value = mod._weekly_full_savings(resets_at=now + 3 * 86400, now=now)
     assert value is not None
     assert value["saved_usd"] == pytest.approx(50.0)
+
+
+def test_weekly_full_value_needs_a_second_method(measure, monkeypatch):
+    """The weekly figure shares the rule: no cross-check, no whole-workload value."""
+    mod, _ = measure
+    monkeypatch.setattr(mod, "detect_runtime", lambda: "claude")
+    now = datetime(2026, 9, 5, tzinfo=timezone.utc).timestamp()
+    pool = dict(transformation_usd=50.0, actual_usd=100.0,
+                counterfactual_usd=150.0, now_units=10,
+                anchor_month="2026-06", crosscheck=None)
+    monkeypatch.setattr(mod, "_session_weight_pool_savings",
+                        lambda *a, **kw: pool)
+    assert mod._weekly_full_savings(resets_at=now + 3 * 86400, now=now) is None
+
+
+def test_weekly_full_value_dates_the_compared_days(measure, monkeypatch):
+    """A baseline covering the start of the week leaves fewer compared days: the
+    result names its own comparison start, separate from the subscription week."""
+    mod, _ = measure
+    monkeypatch.setattr(mod, "detect_runtime", lambda: "claude")
+    now = datetime(2026, 9, 5, 12, tzinfo=timezone.utc).timestamp()
+    pool = dict(transformation_usd=50.0, actual_usd=100.0,
+                counterfactual_usd=150.0, now_units=10,
+                anchor_month="2026-06", compared_from="2026-09-04",
+                crosscheck={"unit": "message", "transformation_usd": 52.0})
+    monkeypatch.setattr(mod, "_session_weight_pool_savings",
+                        lambda *a, **kw: pool)
+    resets = now + 3 * 86400
+    value = mod._weekly_full_savings(resets_at=resets, now=now)
+    assert value is not None
+    week_start = datetime.fromtimestamp(resets, timezone.utc) - timedelta(days=7)
+    assert value["start"] == week_start.isoformat()
+    assert value["resets_at"] == resets
+    compared = datetime.fromisoformat(value["compared_start"])
+    assert compared == datetime.fromisoformat("2026-09-04").astimezone()
+    assert compared > week_start
+    assert value["compared_end"] == value["end"]
+
+
+def test_weekly_counterfactual_never_reaches_the_dashboard(measure, monkeypatch):
+    """Finding 13 guard: the weekly card never carries the whole-workload object,
+    so the counted floor cannot be labelled as the before/after result."""
+    mod, _ = measure
+    full = {"saved_usd": 20.0, "start": "2026-09-01T00:00:00+00:00", "compared_start": "2026-09-01T00:00:00+00:00"}
+    monkeypatch.setattr(mod, "_weekly_full_savings", lambda **kw: full)
+    monkeypatch.setattr(mod, "_keepwarm_read_meters", lambda now=None: {
+        "available": True, "stale": False, "age_s": 60, "five_hour_pct": 10.0,
+        "seven_day_pct": 30.0, "seven_day_resets_at": None})
+    res = mod.runway_snapshot(days=7) or {}
+    assert res.get("weekly_full_value") is None
+    assert all(w.get("full_value") is None for w in res.get("windows") or [])
 
 
 # ------------------------------------------------------- 5. CLI rendering
@@ -370,6 +482,28 @@ def test_cli_methods_disagree_branch_shows_both_figures(
     assert "-$8,400" in out
     assert "YOUR TRANSFORMATION: ~$1,200" not in out  # no hero claim
     assert "agrees within ~10%" not in out
+
+
+def test_cli_insufficient_coverage_is_neutral_and_keeps_evidence(
+        measure, monkeypatch, capsys):
+    mod, _ = measure
+    monkeypatch.setattr(mod, "_install_date", lambda: "2026-01-01")
+    ba = {
+        "monthly_savings_usd": 0.0,
+        "reason": "insufficient_coverage",
+        "transformation_state": "insufficient_coverage",
+        "actual_monthly_usd": 120.0, "counterfactual_monthly_usd": 100.0,
+        "session_weight_pool": {"work_unit": "message", "transformation_usd": -20.0,
+                                "crosscheck": None},
+    }
+    monkeypatch.setattr(mod, "_get_merged_savings",
+                        lambda days=30: _cli_summary(ba))
+    mod.savings_report(days=30)
+    out = capsys.readouterr().out
+    assert "not headlined this period" in out
+    assert "-$20" in out
+    assert "carries more context" not in out
+    assert "carries less" not in out
 
 
 # -------------------------------------------------- 6. dashboard rendering

@@ -326,20 +326,30 @@ Transformation subagent accounting: parent activity rows use the combined parent
 - A before/after difference is a description of two periods. It is not attributed to Token
   Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
 - **A before/after figure is shown only when its two units of work agree** (messages and API calls):
-  same sign, and no more than 10% of the larger one apart. Otherwise nothing is headlined
-  (`methods_disagree`): the card says it cannot tell yet and gives both cost changes in words, the
-  weekly figure falls back to counted savings, and no color or amount stands in for it on
-  the dashboard. The CLI names both dollar figures and says neither is headlined. With no
-  second unit recorded there is nothing to compare, and the figure shows. When it shows, it is
-  neutral in color and says "range not measured", because no confidence range is computed. Units
-  other than the headline's are one sentence per card. A flat result, then no net saving, are
-  reported before this rule is applied.
+  both units have complete coverage (messages complete in both periods, dated call evidence for
+  every session), both deltas are finite, they have the same sign, and they are no more than 10% of
+  the larger one apart. Only then is any direction, saving or regression, or any percentage shown,
+  on the dashboard, in the CLI, in the weekly figure or in pilot-report. Otherwise nothing is
+  headlined: `methods_disagree` when both units are covered but do not agree, and
+  `insufficient_coverage` when only one unit (or no work-unit pool at all, the legacy per-session
+  path) is covered. The card says it cannot tell yet and gives the available cost changes in words,
+  the weekly figure falls back to counted savings, and no color or amount stands in for it on the
+  dashboard. The CLI names the available dollar figures and says none is headlined. Counted
+  savings stay in front in every case. When the figure shows, it is neutral in color and says
+  "range not measured", because no confidence range is computed. Units other than the headline's
+  are one sentence per card. Order: a flat result (both units within a small band of spend) is
+  reported first, then the agreement rule, then no net saving; so units pointing in opposite
+  directions read as a disagreement, never as a regression. The weekly result carries its own
+  compared interval (`compared_start`, `compared_end`) beside the subscription week (`start`,
+  `end`, `resets_at`).
   History: `62944086` (Oct 30) introduced the rule for every unit. `fe47122c` (Nov 29) made messages
   the leading unit and exempted them from it, so the card would show again; its message gives no
   measurement reason for the exemption, and its tests were changed to expect a headline the rule
-  would have withheld. The exemption is removed and those expectations are back (Dec 1). Messages
-  still lead when the units agree. On periods where the units disagree this takes a number away;
-  it never adds one.
+  would have withheld. The exemption is removed and those expectations are back (Dec 1). Also on
+  Dec 1, a missing or incompletely covered second unit stopped counting as agreement, and
+  disagreement is decided before no net saving (both previously documented exceptions). Messages
+  still lead when the units agree. On periods where the units disagree or only one is covered this
+  takes a number away; it never adds one.
 - Missing or invalid dates remain **incomplete coverage** and contribute no
   invented volume to a period. Lifetime session-cost queries still show retained
   estimates. Date queries sum only `on_date`; recent queries sum `in_window`, while

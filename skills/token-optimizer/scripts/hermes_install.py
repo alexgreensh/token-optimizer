@@ -89,6 +89,22 @@ _ENGINE_SCRIPTS = (
     # credential_patterns imports this at module import time (URL family split
     # under the 1,000-line ratchet); missing = import failure in the payload.
     "credential_url_patterns.py",
+    # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "bash_compress.py",
+    "checkpoint_state.py",
+    "codex_session.py",
+    "hint_paths.py",
+    "hook_io.py",
+    "hook_provenance.py",
+    "hook_runtime.py",
+    "path_privacy.py",
+    "plugin_env.py",
+    "recovery_output.py",
+    "refetch_fingerprint.py",
+    "reset_epoch.py",
+    "runtime_env.py",
+    "spawn_utils.py",
+    "structure_map.py",
 )
 
 # Plain-text locator file written into the plugin dir: one line, the absolute

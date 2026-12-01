@@ -43,6 +43,7 @@ REQUIRED_PLUGIN_FILES = (
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
+    "spawn_utils.py",  # hermes_hook_bridge imports it at load time
     # v5.11.1: the installer always writes the measure-path locator when
     # measure.py exists; its absence means a broken / payload-only install.
     "measure-path",
@@ -95,6 +96,22 @@ REQUIRED_ENGINE_SCRIPTS = (
     # credential_patterns imports this at module import time (URL family split
     # under the 1,000-line ratchet); missing = import failure in the payload.
     "credential_url_patterns.py",
+    # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "bash_compress.py",
+    "checkpoint_state.py",
+    "codex_session.py",
+    "hint_paths.py",
+    "hook_io.py",
+    "hook_provenance.py",
+    "hook_runtime.py",
+    "path_privacy.py",
+    "plugin_env.py",
+    "recovery_output.py",
+    "refetch_fingerprint.py",
+    "reset_epoch.py",
+    "runtime_env.py",
+    "spawn_utils.py",
+    "structure_map.py",
 )
 
 # Copied into the plugin dir by hermes_install; a copy older than the checkout
@@ -148,6 +165,29 @@ SKILL_INSTALL_FILES = (
     "scripts/session_store.py",
     "scripts/session_store_guard.py",
     "scripts/runtime_env.py",
+    # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "scripts/antigravity_session.py",
+    "scripts/checkpoint_state.py",
+    "scripts/codex_io.py",
+    "scripts/codex_session.py",
+    "scripts/codex_state.py",
+    "scripts/copilot_session.py",
+    "scripts/credential_patterns.py",
+    "scripts/credential_url_patterns.py",
+    "scripts/cursor_session.py",
+    "scripts/deterministic_candidates.py",
+    "scripts/hermes_session.py",
+    "scripts/hint_paths.py",
+    "scripts/hook_io.py",
+    "scripts/hook_provenance.py",
+    "scripts/hook_runtime.py",
+    "scripts/path_privacy.py",
+    "scripts/plugin_env.py",
+    "scripts/process_identity.py",
+    "scripts/reset_epoch.py",
+    "scripts/session_activity.py",
+    "scripts/spawn_utils.py",
+    "scripts/utf8_io.py",
 )
 
 

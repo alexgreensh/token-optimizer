@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 
 _HELD_KEY = "counted_held_since"
 _OVERALL_EVIDENCE_KEY = "overall_close_evidence"
@@ -25,6 +26,8 @@ def selected_rows(facade, conn):
     candidates = facade._counted_candidate_events(conn)
     orphaned = facade._counted_pricing_v5.orphaned_keys(
         stored.values(), {event[0] for event in candidates}, conn)
+    from . import counted_foreign
+    excluded.update(counted_foreign.foreign_rows(facade, stored))
     rows = [row for key, row in stored.items() if key not in excluded and key not in orphaned]
     return rows, stored, candidates, orphaned
 
@@ -288,7 +291,10 @@ def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None))
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         version = str(facade._COUNTED_PRICING_VERSION)
         with _transaction(conn):
+            from . import counted_foreign
+            restated = counted_foreign.correct_closes(facade, conn, sys.modules[__name__], now.isoformat())
             written, pending, missing = _refresh_counted(facade, conn, now.date(), now.isoformat(), version)
+            written += restated
             if since_install:
                 _refresh_overall(facade, conn, since_install, monthly, now, version, pending, missing)
     except Exception:
@@ -303,18 +309,21 @@ def _correction(date_applied, before, after, reason):
 
 
 def total(conn):
-    """Read the counted balance and latest correction in one SQLite snapshot."""
+    """Read the counted balance and latest correction batch in one SQLite snapshot."""
     try:
         usd, tokens, since, held, stamp, before, after, reason = conn.execute("""
             WITH totals AS (
-                SELECT SUM(usd) AS usd, SUM(tokens) AS tokens, MIN(NULLIF(day, '')) AS since
+                SELECT SUM(usd) AS usd, SUM(tokens) AS tokens, MIN(CASE WHEN usd != 0 OR tokens != 0 THEN NULLIF(day, '') END) AS since
                 FROM counted_day_close
             )
             SELECT usd, tokens, since, (SELECT value FROM token_optimizer_meta WHERE key = ?),
                    applied_at, from_usd, to_usd, reason_text
             FROM totals LEFT JOIN (
-                SELECT applied_at, from_usd, to_usd, reason_text
-                FROM counted_corrections ORDER BY applied_at DESC, id DESC LIMIT 1
+                SELECT last.applied_at, SUM(c.from_usd) AS from_usd, SUM(c.to_usd) AS to_usd, last.reason_text
+                FROM (SELECT applied_at, reason_code, reason_text
+                      FROM counted_corrections ORDER BY applied_at DESC, id DESC LIMIT 1) AS last
+                JOIN counted_corrections c ON c.applied_at = last.applied_at AND c.reason_code = last.reason_code
+                GROUP BY last.applied_at, last.reason_text
             ) ON 1 = 1""", (_HELD_KEY,)).fetchone()
         try:
             held_days = len(_decode_held(held))
@@ -355,9 +364,12 @@ def corrections(conn, now, *, overall=False):
         return []
 
 
-def register_correction(conn, day, to_usd, reason_code, reason_text):
-    """Explicitly restate an existing counted day, atomically with the audit row."""
-    stamp = datetime.now(timezone.utc).isoformat()
+def register_correction(conn, day, to_usd, reason_code, reason_text, *, stamp=None):
+    """Explicitly restate an existing counted day, atomically with the audit row.
+
+    Days restated together pass one ``stamp``: it marks them as one batch.
+    """
+    stamp = stamp or datetime.now(timezone.utc).isoformat()
     to_usd = float(to_usd)
     if not math.isfinite(to_usd) or not reason_code.strip() or not reason_text.strip():
         raise ValueError("a correction needs a finite amount and a reason")

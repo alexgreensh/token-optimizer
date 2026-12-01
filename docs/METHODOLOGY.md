@@ -161,7 +161,7 @@ Each key below is one line in the report. All are priced at the window's input-r
 | `uncaptured_runtime` | Compression inside sub-agent runs that is never logged as an event |
 | `behavioral_estimate` | One more loop span avoided per caught loop |
 | `mcp_cap_estimated` | Unsupported flat cap estimate, excluded from totals. |
-| `handover_rerun` | Re-work avoided by a continuity handover, from your own session cohorts |
+| `handover_rerun` | Re-work avoided by a continuity handover, from your own session cohorts. Restored and other sessions are compared within the same month (months with at least 3 of each); the signed month gaps are pooled by restored sessions and only the total is floored at zero. Weak evidence: when sessions are resampled, the 90-day estimate's interval contains zero, and a label shuffle within months cannot tell the 30- or 90-day figure from chance. It stays an estimate, and restored sessions can differ in kind from the rest |
 | `contamination_exit` | Sessions that heeded a fresh-session nudge, from your own cohorts |
 | `verbosity_steer` | Output shortened by a concise-output nudge, before an observed measurement exists |
 | `verbosity_output_estimated` | Nudged replies against matched replies in sessions TO ran in but never nudged (same position, reply count, running mean, context size), plus the later rereads of that difference until compaction. Signed; credits only a positive net, else $0 with the per-nudge figure and its 95% interval shown. Recomputed at most daily by a user-run or detached collect, never on the hook path. The booked `verbosity_steer_measured` rows are kept for reference and never credited |
@@ -467,8 +467,26 @@ A lower reading stays on hold for seven days. A completed pricing update can
 correct it immediately. A newly observed day with net costs records a debit
 correction when first booked. Each decrease records the previous value, the
 revised value and the reason. The headline shows the most recent correction
-for 14 days, and `measure.py counted-total` lists counted corrections for 90
+for 14 days, as the sum of every day restated together for the same reason, and `measure.py counted-total` lists counted corrections for 90
 days. The subtotal and the all-in balance have separate correction histories.
+
+Repeat reads found in pre-ledger Claude Code transcripts (`mk` rows) belong only
+to Claude Code's ledger. The backfill does not run under another runtime. Rows
+an earlier version wrote into another runtime's ledger stay stored but are left
+out of every count, and each day closed with them is restated once, with a
+`foreign_runtime` correction. That correction needs the stored rows. With a
+retention limit set (`TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS`, off by default),
+pruning removes those rows from another runtime's ledger, because their Claude
+sessions are not in its session log. A closed day stores only dollars and
+tokens, not their source, so a day left without rows cannot be told apart from
+the runtime's own pruned day. It keeps its closed value and is not corrected.
+
+A blocked re-fetch (`tool_archive_refetch_block`) is credited the preview the
+repeated call would have returned. It is credited the full archived size only
+when the transcript shows the host ignored the replacement. Rows logged by
+earlier versions keep the full archived size they recorded: some replayable
+rows had come back in full, so a blanket cut would remove real savings, and the
+row does not say which kind it is.
 
 ### 11.2 Apply safe savings and compact-window advice (lane B)
 The plan uses recent use, age and the user's request mix; changes require an explicit approval and have an undo receipt. A compact-window recommendation requires a 1M window, enough long sessions and positive net savings after compaction costs. An environment override blocks the recommendation.

@@ -10,25 +10,10 @@ def _find_all_jsonl_files(days=None):
     if _measure_facade._use_codex_session_adapter():
         return _measure_facade.codex_session.find_all_jsonl_files(days if days is not None else 36500)
 
-    # Hermes (cross-platform universality): Hermes sessions live in
-    # ~/.hermes/state.db and are ingested into trends.db via hermes-rollup /
-    # _collect_hermes_sessions — they are NOT stored as ~/.claude/projects
-    # JSONL. Returning [] here keeps the JSONL fallback path of
-    # _collect_trends_data() (reached by the hermes-exempted `dashboard`
-    # command when trends.db is empty) from scanning ~/.claude, and is
-    # defense-in-depth for the dispatch-blocked scan subcommands.
-    if _measure_facade._use_hermes_session_adapter():
-        return []
-    # Antigravity sessions are read from ~/.gemini via antigravity-rollup and
-    # _collect_antigravity_sessions, never ~/.claude/projects JSONL.
-    if _measure_facade._use_antigravity_session_adapter():
-        return []
-
-    # Cursor (cross-platform universality, same as Hermes): sessions
-    # live in the hook tally and are ingested via cursor-rollup, not
-    # ~/.claude/projects JSONL. Returning [] keeps the JSONL fallback path of
-    # the cursor-exempted dashboard command from scanning ~/.claude.
-    if _measure_facade._use_cursor_session_adapter():
+    # These are Claude Code's transcripts. Every other runtime keeps its sessions
+    # in its own store and loads them through its own adapter, so it gets none,
+    # an unknown runtime included.
+    if _measure_facade.detect_runtime() != "claude":
         return []
 
     projects_base = _measure_facade.CLAUDE_DIR / "projects"
@@ -4076,6 +4061,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     measurement fix such as model attribution).
     """
     _measure_facade = _compat.facade()
+    if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
+        # It may have been frozen from rows this rebuild drops; the next figure freezes it again.
+        try: (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").unlink(missing_ok=True)
+        except OSError: pass
     if _measure_facade._use_hermes_session_adapter():
         return _measure_facade._collect_hermes_sessions(days=days, quiet=quiet, rebuild=rebuild)
 

@@ -62,6 +62,7 @@ def test_budget_and_diagnostic(tmp_path, monkeypatch):
 
 
 def test_over_96mb_matches_small_metrics(m, tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     small = tmp_path / 'small.jsonl'
     big = tmp_path / 'claude/projects/project/big.jsonl'
@@ -185,6 +186,7 @@ def test_collect_refreshes_one_growing_file_three_times(m, tmp_path, monkeypatch
 
 
 def test_unparseable_record_stays_disclosed(tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     monkeypatch.setattr(stream, 'LINE_BYTES', 32)
     path = tmp_path / 'claude/projects/p/large.jsonl'
@@ -197,6 +199,7 @@ def test_unparseable_record_stays_disclosed(tmp_path, monkeypatch):
 
 
 def test_locked_index_is_disclosed_and_retried(m, tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     import sqlite3
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     monkeypatch.setattr(stream, 'LARGE_BYTES', 0)

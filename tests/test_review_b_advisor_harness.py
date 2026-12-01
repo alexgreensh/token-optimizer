@@ -187,6 +187,7 @@ def test_plain_turns_keep_aggregate_prefix(m):
 # --------------------------------------------------------------- finding 5
 
 def test_session_baseline_is_context_size_not_advisor_sum(m, monkeypatch):
+    monkeypatch.setattr(m[0], "detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     mod, root = m
     proj = root / "projects" / "-p"
     usage = {"input_tokens": 200, "cache_read_input_tokens": 800_000,

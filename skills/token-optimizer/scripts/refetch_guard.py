@@ -184,7 +184,8 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
 
 def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int) -> None:
     """Record a blocked re-fetch as a savings event — a denied duplicate is real tokens
-    saved (the model would have re-pulled the full result).
+    saved (the model would have re-pulled the preview, or the full result on a host
+    that ignored the replacement; see _measure/refetch_credit.py).
 
     Lazy import + fail-open: the common allow path never pays for the SQLite dependency,
     and a logging failure can never turn into a wedged tool call. (Headline-savings
@@ -194,7 +195,10 @@ def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_
     if saved_tokens <= 0:
         return
     try:
-        from archive_result import _log_savings_event
+        from archive_result import TRENDS_DB, CODE_CHARS_PER_TOKEN, _log_savings_event
+        from _measure.refetch_credit import credit
+        entry = resolve_snapshot_dir() / "tool-archive" / sanitize_sid(session_id) / f"{archived_id}.json"
+        saved_tokens = credit(TRENDS_DB, session_id, archived_id, entry, saved_tokens, CODE_CHARS_PER_TOKEN)
         _log_savings_event(
             "tool_archive_refetch_block",
             saved_tokens,

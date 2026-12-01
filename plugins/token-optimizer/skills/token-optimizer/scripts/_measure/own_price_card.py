@@ -81,6 +81,16 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
             "api_calls_unknown": int(api_calls_unknown or 0)}
 
 
+def own_rows_sql(facade):
+    """SQL that leaves out Claude transcripts an older version booked to another runtime.
+
+    Its finder only ever stored <claude home>/projects/<project>/<session>.jsonl; other
+    runtimes key their own rows differently. Claude Code and Codex keep every row."""
+    if getattr(facade, "detect_runtime", lambda: "claude")() in ("claude", "codex"):
+        return ""
+    return "AND REPLACE(COALESCE(jsonl_path, ''), '\\', '/') NOT LIKE '%/projects/%/%.jsonl' "
+
+
 def classes_of(metrics):
     """The arm's class token sums, or None when it was priced before they were kept."""
     try:
@@ -316,6 +326,8 @@ def anchor_step(facade, budget_seconds=None, tier=None):
     """
     path = facade.SNAPSHOT_DIR / facade._PRETOOL_ANCHOR_FILE
     try:
+        if getattr(facade, "detect_runtime", lambda: "claude")() not in ("claude", "codex"):
+            return "unavailable"  # no transcripts of its own here: an empty walk would pin a half-built anchor
         state = facade.json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         if not isinstance(state, dict) or state.get("activity_basis") != 1:
             # State written before activity dating (or surviving an archive

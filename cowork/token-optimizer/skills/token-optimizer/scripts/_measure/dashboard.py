@@ -3227,6 +3227,8 @@ def _collect_trends_from_jsonl(days=None):
     complete history before slicing, including history replayed into a new file.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade._is_foreign_runtime():
+        return None  # its sessions come from its own adapter, never Claude transcripts
     conn = _measure_facade.sqlite3.connect(":memory:")
     conn.row_factory = _measure_facade.sqlite3.Row
     try:

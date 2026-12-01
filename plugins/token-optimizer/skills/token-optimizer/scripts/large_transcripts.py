@@ -15,7 +15,10 @@ def count(claude_dir, days=30, now=None, limit=None):
         from runtime_env import detect_runtime
         from _measure.transcript_stream import pending
         paths = Path(claude_dir, "projects").glob("*/*.jsonl")
-        if detect_runtime() == 'codex':
+        runtime = detect_runtime()
+        if runtime not in ('claude', 'codex'):
+            return {"unscanned_large_sessions": 0}
+        if runtime == 'codex':
             from codex_session import session_roots
             from codex_log_index import pending
             paths = (path for root in session_roots() for path in root.rglob('*.jsonl'))

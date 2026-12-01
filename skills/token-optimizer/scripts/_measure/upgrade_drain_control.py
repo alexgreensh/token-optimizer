@@ -283,5 +283,9 @@ def counted_backfill_all(facade, conn, quiet):
                   "marker_rows_written": marker_total["rows_written"],
                   "marker_backfill_done": marker_total["done"],
                   "rows_removed_no_transcript": facade._purge_counted_without_transcripts(conn)})
-    stats["pricing_coverage"] = facade._counted_rollup_rows(facade._counted_stored_rows(conn).values(), conn)
+    from . import counted_foreign
+    stored = facade._counted_stored_rows(conn)
+    foreign = counted_foreign.foreign_rows(facade, stored)
+    stats["pricing_coverage"] = facade._counted_rollup_rows(
+        [row for key, row in stored.items() if key not in foreign], conn)
     return stats

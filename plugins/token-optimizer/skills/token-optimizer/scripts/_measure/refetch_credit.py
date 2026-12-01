@@ -1,0 +1,44 @@
+"""What a blocked re-fetch really kept out of the conversation.
+
+The archive hook would have replaced the repeated result with a preview, so the
+preview is the saving. When the transcript shows that the host ignored the
+replacement, the whole result would have come back, and it all counts.
+"""
+import json
+import sqlite3
+from pathlib import Path
+
+
+def _recorded(trends_db, session_id, tool_use_id):
+    import archive_verify
+
+    archive_verify.verify(trends_db, session_id)
+    try:
+        conn = sqlite3.connect(Path(trends_db).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    try:
+        return conn.execute(f"SELECT pointer_chars, verdict FROM {archive_verify.TABLE} "
+                            "WHERE session_id = ? AND tool_use_id = ?", (session_id, tool_use_id)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _rebuilt_chars(entry_path, tool_use_id):
+    from refetch_fingerprint import expand_command
+
+    from .mcp_archive_tripwire import structured_preview
+    response = json.loads(entry_path.read_text(encoding="utf-8"))["response"]
+    footer = "\n\n[Full result archived: saved to disk, not lost.\n" + expand_command(tool_use_id) + "\n]"
+    return len(structured_preview(response)) + len(footer)
+
+
+def credit(trends_db, session_id, tool_use_id, entry_path, full_tokens, chars_per_token):
+    """Tokens to log for one blocked re-fetch, never above the archived size."""
+    row = _recorded(trends_db, session_id, tool_use_id)
+    if row and row[1] == "full":
+        return full_tokens
+    chars = row[0] if row and row[0] else _rebuilt_chars(entry_path, tool_use_id)
+    return min(full_tokens, int(chars / chars_per_token))

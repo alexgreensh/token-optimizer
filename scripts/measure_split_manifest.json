@@ -27627,7 +27627,10 @@
     "keepwarm_auto",
     "keepwarm_rearm",
     "counted_headline",
-    "counted_closes"
+    "counted_closes",
+    "counted_foreign",
+    "refetch_credit",
+    "same_era"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

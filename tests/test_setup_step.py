@@ -433,7 +433,8 @@ def test_a_stepped_trim_is_priced_on_main_thread_calls_since_the_trim_in_the_win
     assert abs(r["usd"] - 400 * 10 * 2e-6) < 1e-12 and r["write_1h_usd"] == 0
 
 
-def test_large_transcripts_counts_only_in_window_files_over_the_cap(tmp_path):
+def test_large_transcripts_counts_only_in_window_files_over_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     import os
     import time
     import large_transcripts

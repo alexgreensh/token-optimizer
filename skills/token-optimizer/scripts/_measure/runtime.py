@@ -1191,6 +1191,9 @@ def get_session_baselines(limit=None):
     # store under ~/.gemini, not ~/.claude/projects/*.jsonl.
     if _measure_facade._use_antigravity_session_adapter():
         return []
+    # Every other runtime: the first-message counts of Claude sessions are not its own.
+    if _measure_facade.detect_runtime() != "claude":
+        return []
     projects_dir = _measure_facade.find_projects_dir()
     if not projects_dir:
         return []

@@ -757,6 +757,9 @@ def _counted_marker_backfill(conn, max_files=None,
     evidence; unavailable history retains its coverage and refresh status."""
     _measure_facade = _compat.facade()
     stats = {"files_scanned": 0, "rows_written": 0, "done": False}
+    # These are Claude Code's transcripts: no other runtime's ledger may book them.
+    if _measure_facade.detect_runtime() != "claude":
+        return {**stats, "done": True}
     try:
         _measure_facade._reprice_counted_rows_once(conn)
         stored = _measure_facade._counted_stored_rows(conn)
@@ -3055,11 +3058,11 @@ def _estimate_contamination_exit_savings(days=None):
 def _estimate_handover_rerun_savings(days=None):
     """B7: avoided rework from session-continuity handover (tier 2, cohort-grounded).
 
-    Same empirical method as B4 applied to the continuity split: sessions that
-    resumed via a restored checkpoint (a checkpoint_restore savings event) vs
-    sessions that did not. The per-session rework signal (B1 stale-read waste) is
-    compared between cohorts; a lower figure for restored sessions is the rework a
-    handover avoided. Reported in the estimated tier with cohort sizes + a
+    Sessions that resumed via a restored checkpoint (a checkpoint_restore savings
+    event) vs sessions that did not, on the per-session rework signal (B1
+    stale-read waste). The two are compared within the same month and the signed
+    month gaps are pooled, so an era is not credited (see same_era); only the
+    total is floored at zero. Reported in the estimated tier with cohort sizes + a
     confidence label, gated behind a minimum sample, never summed into realized.
     Selection bias is possible (restored sessions may differ), so it is labelled
     estimated and shown alongside its sample sizes, not as a hard number. Never raises.
@@ -3079,31 +3082,30 @@ def _estimate_handover_rerun_savings(days=None):
                 (cutoff_dt.isoformat(),),
             ).fetchall()
             sl = conn.execute(
-                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0) FROM session_log WHERE date >= ?",
+                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0), date FROM session_log WHERE date >= ?",
                 (cutoff_dt.strftime("%Y-%m-%d"),),
             ).fetchall()
         finally:
             conn.close()
         restored_ids = {r[0] for r in restored if r[0]}
         waste_by_sid = {}
-        for path, waste in sl:
+        for path, waste, date in sl:
             try:
-                waste_by_sid[_measure_facade.Path(path).stem] = int(waste or 0)
+                waste_by_sid[_measure_facade.Path(path).stem] = (str(date)[:7], int(waste or 0))
             except (TypeError, ValueError):
                 continue
         if not waste_by_sid:
             return zero
-        restored_vals = [w for s, w in waste_by_sid.items() if s in restored_ids]
-        baseline_vals = [w for s, w in waste_by_sid.items() if s not in restored_ids]
-        n_restored, n_baseline = len(restored_vals), len(baseline_vals)
-        if n_restored < _measure_facade._CONTAMINATION_COHORT_MIN or n_baseline < _measure_facade._CONTAMINATION_COHORT_MIN:
+        from . import same_era
+        total, n_restored, n_baseline = same_era.pooled(
+            waste_by_sid, restored_ids, _measure_facade._CONTAMINATION_COHORT_MIN)
+        if not n_restored:
             z = dict(zero)
-            z["restored_sessions"], z["baseline_sessions"] = n_restored, n_baseline
+            z["restored_sessions"] = sum(1 for s in waste_by_sid if s in restored_ids)
+            z["baseline_sessions"] = len(waste_by_sid) - z["restored_sessions"]
             return z
-        avg_restored = sum(restored_vals) / n_restored
-        avg_baseline = sum(baseline_vals) / n_baseline
-        delta = max(0.0, avg_baseline - avg_restored)
-        est_tokens = int(delta * n_restored)
+        est_tokens = int(max(0.0, total))
+        delta = est_tokens / n_restored
         smaller = min(n_restored, n_baseline)
         confidence = "high" if smaller >= 15 else "medium" if smaller >= 5 else "low"
         cost_per_mtok = _measure_facade._window_input_rate_per_mtok(days=days)
@@ -4302,6 +4304,7 @@ def _price_parent_window(conn, where, params, tier, include_sidechains=False):
         population = ("AND (COALESCE(is_sidechain, 0) = 0 "
                       "OR COALESCE(usage_parser_version, 0) >= ?) ")
         params = (_measure_facade._USAGE_PARSER_VERSION,) + tuple(params)
+    population += own_price_card.own_rows_sql(_measure_facade)
     rows = conn.execute(
         "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
         "cache_create_1h_tokens, cache_hit_rate, model_usage_json, all_model_usage_json, "
@@ -4337,7 +4340,7 @@ def _pinned_workload_anchor():
     _measure_facade = _compat.facade()
     try:
         path = _measure_facade.SNAPSHOT_DIR / _measure_facade._PRETOOL_ANCHOR_FILE
-        if not path.exists():
+        if _measure_facade.detect_runtime() not in ("claude", "codex") or not path.exists():
             return None
         data = _measure_facade.json.loads(path.read_text(encoding="utf-8"))
         m = data.get("metrics") if isinstance(data, dict) else None
@@ -4405,6 +4408,7 @@ def _stable_workload_anchor(before, month):
     """Keep the existing workload comparison stable during session refreshes."""
     _measure_facade = _compat.facade()
     path = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
+    runtime = _measure_facade.detect_runtime()
     try:
         if path.exists():
             frozen = _measure_facade.json.loads(path.read_text(encoding="utf-8"))
@@ -4416,6 +4420,8 @@ def _stable_workload_anchor(before, month):
             if (isinstance(metrics, dict) and str(frozen.get("month") or "") <= month
                     and frozen.get("rates") == _measure_facade._WEIGHT_POOL_FLAT_RATES
                     and frozen.get("activity_basis") == 1
+                    # Elsewhere an unstamped or foreign anchor may hold another runtime's rows.
+                    and (runtime in ("claude", "codex") or frozen.get("runtime") == runtime)
                     and all(isinstance(metrics.get(k), (int, float))
                             and _measure_facade.math.isfinite(metrics[k]) and metrics[k] >= 0
                             for k in ("sessions", "usd", "tokens", "flat_usd", "api_calls", "messages"))
@@ -4426,7 +4432,7 @@ def _stable_workload_anchor(before, month):
                 return metrics, str(frozen["month"])
         if (before and before["sessions"] >= _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
                 and before["api_calls"] > 0 and before["flat_usd"] > 0):
-            _measure_facade._write_baseline_state(path, {"month": month, "metrics": before,
+            _measure_facade._write_baseline_state(path, {"month": month, "metrics": before, "runtime": runtime,
                                         "rates": _measure_facade._WEIGHT_POOL_FLAT_RATES,
                                         "activity_basis": 1,
                                         "captured_at": _measure_facade.datetime.now().isoformat()})
@@ -4537,12 +4543,13 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
             return None
         conn = _measure_facade._init_trends_db()
         _measure_facade.ensure_activity_view(conn)
+        own_rows = own_price_card.own_rows_sql(_measure_facade)
         try:
             months = [
                 str(r[0]) for r in conn.execute(
                     "SELECT DISTINCT substr(date, 1, 7) AS ym FROM session_activity "
                     "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain, 0) = 0 "
-                    "ORDER BY ym"
+                    + own_rows + "ORDER BY ym"
                 ).fetchall() if r and r[0]
             ]
             pinned = _measure_facade._pinned_workload_anchor()
@@ -4565,7 +4572,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                 return None
             first_day = conn.execute(
                 "SELECT MIN(date) FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain, 0) = 0"
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_rows
             ).fetchone()
             first_day = str(first_day[0])[:10] if first_day and first_day[0] else None
             this_month = _measure_facade.datetime.now().strftime("%Y-%m")

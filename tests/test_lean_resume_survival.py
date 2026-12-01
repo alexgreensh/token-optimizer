@@ -83,8 +83,9 @@ def test_survival_weight_is_conditional_share_of_own_compactions():
     assert not thin.usable and thin.weight(10) is None
 
 
-def test_event_above_fixed_cap_still_carries_when_history_compacts_higher(m, tmp_path):
+def test_event_above_fixed_cap_still_carries_when_history_compacts_higher(m, tmp_path, monkeypatch):
     """The old 500K rule zeroed a 594K reload that the user's sessions routinely outlive."""
+    monkeypatch.setattr(m[0], "detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
     mod, carry = m
     _history(tmp_path, [700000] * 10 + [900000] * 10)
     _sessions(tmp_path, 600000, [20000, 120000, 250000])

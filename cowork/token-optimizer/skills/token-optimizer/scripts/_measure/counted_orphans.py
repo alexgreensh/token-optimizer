@@ -1,7 +1,7 @@
 """Locate unjoined ledger events without assigning ambiguous transcripts."""
 from collections import defaultdict
 from pathlib import Path
-from . import counted_subagents as sub, fixture_context
+from . import counted_foreign, counted_subagents as sub, fixture_context
 
 
 def _parent(path):
@@ -27,7 +27,8 @@ def group_events(facade, conn, events, resolve=True):
     normal bounded hook collection must not scan the user's entire history.
     """
     groups, direct = {}, {}
-    if not resolve:
+    if not resolve or counted_foreign.applies(facade):
+        # Another runtime's rows are never placed in Claude transcripts.
         for key, uuid, ts, tok, cost, model in events:
             groups.setdefault(uuid, []).append((key, ts, tok, cost, model))
         return groups, direct
@@ -154,6 +155,8 @@ def can_relocate(old, key, source, ts, tokens, proven):
 def window_events(facade, conn, events):
     """Reuse stored transcript identity only when its old prefix still matches."""
     import json
+    if counted_foreign.applies(facade):
+        return list(events), {}
     rows = {r[0]: r[1:] for r in conn.execute(
         'SELECT event_key, session_uuid, event_ts, tokens, pricing_detail FROM counted_reread')}
     out, paths, proofs = [], {}, {}

@@ -241,6 +241,7 @@ def test_routing_stated_and_absent(tmp_path):
 def measure(monkeypatch):
     tmp = tempfile.mkdtemp(prefix="to-provenance-test-")
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tmp)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the fixture rows are Claude's
     sys.modules.pop("measure", None)
     mod = importlib.import_module("measure")
     monkeypatch.setattr(mod, "_subagent_pool_savings", lambda **kw: {

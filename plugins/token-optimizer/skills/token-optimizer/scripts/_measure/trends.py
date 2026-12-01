@@ -607,7 +607,7 @@ def _ensure_counted_views(conn):
             archive_verify = None
         if archive_verify and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone():
             statements[0] += " AND " + archive_verify.view_filter("e")
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone():
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
         for statement in statements:
             conn.execute(statement)

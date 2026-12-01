@@ -407,7 +407,7 @@ def collect_pass(conn, m, drain, budgets, quiet=True):
     except Exception as exc: stats["archive_void_error"] = type(exc).__name__
     from . import compression_fixture_void
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))
-    try: stats["fixture_void"] = compression_fixture_void.collect(conn, m._counted_event_utc, m.CLAUDE_DIR / "projects", deadline_seconds=remaining)
+    try: stats["fixture_void"] = {} if not compression_fixture_void.applies(m) else compression_fixture_void.collect(conn, m._counted_event_utc, m.CLAUDE_DIR / "projects", deadline_seconds=remaining)
     except Exception as exc: stats["fixture_void_error"] = type(exc).__name__
     from . import lean_resume_receivers
     remaining = None if deadline is None else max(0.0, deadline - (time.monotonic() - started))

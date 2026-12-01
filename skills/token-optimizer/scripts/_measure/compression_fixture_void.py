@@ -141,6 +141,16 @@ def collect(conn, event_utc, projects_dir, deadline_seconds=None):
     return out
 
 
+def applies(facade):
+    """Verdicts come from Claude Code's transcripts, so they only judge its ledger.
+
+    Another runtime's row is never judged, and a verdict an earlier version
+    stored in that runtime's ledger is ignored.
+    """
+    from . import counted_foreign
+    return not counted_foreign.applies(facade)
+
+
 def view_filter(alias):
     """SQL clause leaving out rows judged fixture output."""
     return ("NOT EXISTS (SELECT 1 FROM main." + TABLE + " v WHERE v.event_id=" + alias

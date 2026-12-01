@@ -20,6 +20,8 @@ def ledger(tmp_path, monkeypatch):
     db = tmp_path / "trends.db"
     monkeypatch.setattr(measure, "TRENDS_DB", db)
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path)
+    # The rows below are Claude marker rows; another runtime leaves them out.
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(measure, "_init_trends_db", lambda: sqlite3.connect(db))
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(measure._SCHEMA)

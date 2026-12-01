@@ -190,7 +190,8 @@ def transformation(facade, baseline, weight_pool):
                 start = _iso(first)
                 end = _iso((first + timedelta(days=32)).replace(day=1) - timedelta(days=1))
                 state = _read_json(facade.SNAPSHOT_DIR / facade._PRETOOL_ANCHOR_FILE) or {}
-                if state.get("status") == "building":
+                own = getattr(facade, "detect_runtime", lambda: "claude")() in ("claude", "codex")
+                if own and state.get("status") == "building":
                     pending = "building"
             else:
                 anchor = "pinned_window"

@@ -32,6 +32,8 @@ def m(monkeypatch, tmp_path):
     sys.modules.pop("measure", None)
     mod = importlib.import_module("measure")
     importlib.reload(mod)
+    # The rows below are Claude rows; another runtime's are never judged.
+    monkeypatch.setattr(mod, "detect_runtime", lambda: "claude")
     mod._init_trends_db().close()
     yield mod, tmp_path / "projects"
     sys.modules.pop("measure", None)

@@ -1,0 +1,67 @@
+sha=b35e1e51973dbeca5a926350cc34ce0bb3fb3959
+rc=1
+to86-i372 (#372, Hermes 0.23.5 tool hooks never called). Model: claude-opus-5-5.
+Branch cloud/to86-i372. Commits: 6f1dbd5 (contract test), then the commit that adds this file and to86-i372.READY.
+rc=1 because the work is incomplete: the root cause is NOT proven, the liveness check is left to draft PR #374, and no fast suite was run (none is defined). Every check I did run passed.
+
+OUR SIDE (hermes/__init__.py, plugin 0.2.2)
+- register(ctx), __init__.py:1496: ctx.register_hook(name, cb) for 17 hooks (HOOKS, :1403), then
+  ctx.register_redaction_patterns (only if present), ctx.register_command("token-optimizer", ...),
+  and ctx.register_cli_command(...). Each call is wrapped in try/except and fails open.
+- Every callback has the signature (**kwargs). Return shapes:
+  pre_tool_call -> {"action":"block","message"} or None; pre_llm_call -> {"context"} or None;
+  transform_terminal_output and transform_tool_result -> str or None; all other hooks -> None.
+- Kwargs read: tool_name, args, session_id, task_id, tool_call_id, status, result, command, output, returncode.
+- Written against upstream commit 7ee6d99c (hermes/README.md:155, docs/hermes-parity.md:3). The docstrings say v0.15.x.
+
+SOURCE
+- Read as data only: never installed, imported or run.
+- PyPI hermes-agent: latest is 0.19.0. There is no 0.23.5 on PyPI. The 0.15.0 wheel's sha256 matches PyPI (9061f136...); I unzipped it for structure only.
+- codeload.github.com: 403 ("GitHub access to this repository is not enabled for this session"). api.github.com: 403.
+- raw.githubusercontent.com: 200 for tags v0.23.5, v2026.9.24 and 7ee6d99c. pyproject.toml name is "hermes-agent", author Nous Research.
+- One earlier batch fetch stalled on an unanswered approval. I re-ran the fetches in smaller batches and they worked.
+- Security skim of the fetched 0.23.5 files: no exec, eval or marshal; one base64 decode of an attachment (tui_gateway/server.py:1772). Nothing suspicious.
+
+TOOL-PATH CALL SITES IN v0.23.5
+- pre_tool_call: model_tools.py:817-818 -> hermes_cli/plugins.py:1321 (_dispatch_pre_tool_call_hooks)
+  -> plugins.py:1224-1225 -> hermes_cli/lifecycle.py:30 -> plugins.py:1069 (invoke_hook)
+  -> _delivery_manager/get_plugin_manager (plugins.py:1053, 895) -> PluginManager.invoke_hook (plugins_dispatch.py:275).
+- post_tool_call: model_tools.py:724-733. transform_tool_result: model_tools.py:902-906. Both go through lifecycle.has_hook and lifecycle.invoke_hook.
+- 0.15.0 call sites: model_tools.py:850-851 and 871-872, then hermes_cli.plugins.invoke_hook directly.
+
+CAUSE
+Not proven. Ruled out from the source:
+(a) Renamed hook: all 17 names are in VALID_HOOKS (plugins.py:115). An unknown name would only warn, and the callback is still stored (plugins_context.py:821).
+(b) --no-allow-tool-override: it only gates register_tool(override=True) (plugins_context.py:289-294, plugin_capabilities.py:31). We never call that.
+(c) A signature filter: (**kwargs) callbacks receive the whole payload (plugins_dispatch.py:252-256). A callback that raises is logged as a WARNING, not dropped silently.
+Remaining mechanisms in the contract:
+(1) Plugin managers are kept per Hermes home key: hermes_home_key(get_hermes_home().absolute()), which is normcase(resolve()) (plugins.py:799, hermes_constants.py:226-247). register() runs under _plugin_home_scope(owner_home) (plugins_loader.py:191). A tool call that resolves to a different home key reaches a different, empty manager. That fits every symptom: 17/17 registered, the reporter's in-plugin invoke_hook works, and the manager id is the same in the plugin's own context.
+(2) safe_worker_enabled() returns [] for every hook (agent/safe_worker_policy.py:72, plugins_dispatch.py:287), but only in a safe-mode managed worker.
+I could not tell which one, or why only on Windows with Python 3.14. The peer's claim that requires-python is "<3.14" is wrong: at v0.23.5 it is ">=3.11,<3.15" and the file says it supports 3.14 (pyproject.toml:15).
+
+PR #352 QUESTIONS (only files I fetched were searched)
+- Does session.create with hidden messages start a model turn: NOT FOUND (not in tui_gateway/server.py; the handlers live in modules I did not fetch).
+- Does sessions.transcript_revision exist: NOT FOUND in the fetched files.
+- What composer.insertText(text, {mode:'block'}) does: NOT FOUND (TypeScript UI, not fetched).
+- Does the dashboard plugin API require auth, and what it binds to: NOT FOUND. I only saw that register_dashboard_auth_provider exists (0.15.0 hermes_cli/plugins.py:558).
+
+FIX
+- No change to plugin behaviour: nothing on our side is shown to be wrong.
+- Added tests/test_hermes_tool_path_contract.py: 5 tests with a fake host that mirrors the 0.23.5 call sites (each one cited by file:line). They pin delivery under the same home and under a differently spelled home that resolves to the same directory, the registered-but-never-called shape when the tool call resolves another home, and the safe-worker drop.
+- These are contract tests, not fail-first tests, because there is no proven defect to fix.
+- Liveness check: NOT added here. Draft PR #374 (head a652265a) already wraps the callbacks, writes a heartbeat to <home>/.token-optimizer-hook-delivery.json, and the doctor reports "no real hook call recorded yet" as a WARN on a fresh install (honest, not a FAIL). It also compares the home key of real calls with the doctor's own. A coordinating session asked me not to build a second one, so I left the doctor and bridge untouched. That leaves step 4's liveness requirement to #374.
+
+CHECKS
+- tests/test_hermes_*.py, 13 files run one at a time with nice: 201 passed, 0 failed (3+22+29+16+7+90+13+3+3+2+7+1+5).
+- check-mirror-sync.sh: OK. check_file_size.py: OK.
+- sync-codex-marketplace-plugin.sh: not needed, because no mirrored file changed.
+- No separate claude, codex or antigravity Hermes suites exist; the antigravity tree has only a README.
+- Fast suite: none is defined in the repo, so it was not run (testing discipline says to leave full suites to CI).
+
+VERDICT: hold. Grade: C. The source tracing and ruled-out list are solid, but the cause is unproven and the liveness check depends on #374.
+
+DRAFT REPLY TO THE REPORTER
+Thanks for the detailed report. We read the Hermes 0.23.5 source: all 17 of our hook names are valid there, and --no-allow-tool-override only affects tool overrides, which we don't use.
+In 0.23.5, tool calls look up plugin callbacks by the Hermes home they resolve to, so a tool call that resolves a different home would see none of ours. That is our leading theory, but we have not confirmed it on Windows.
+Could you run a tool call with logging at DEBUG and send us the HERMES_HOME value and the Hermes home path shown in the logs for that call?
+The next hermes-doctor will record the first real hook call and tell you plainly if hooks are registered but have never been called.

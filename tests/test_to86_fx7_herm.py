@@ -189,3 +189,38 @@ def test_unswapped_database_still_reads(tmp_path):
     _state_db(home / "state.db", "main")
     assert api._session_details(home, "s1") == {"started_at": 1.0, "tool_calls": 2, "branch": "main"}
 
+
+# --- N11: the child's allowance is computed after the engine scan ---
+
+@posix_only
+def test_recovery_child_timeout_is_what_is_left_after_the_scan(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    if not api._DIR_FDS:
+        pytest.skip("recovery needs folder handles")
+    home, _ = _engine(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delitem(sys.modules, "hermes_constants", raising=False)
+    if importlib.util.find_spec("hermes_constants") is not None:
+        pytest.skip("a real hermes_constants is installed")
+    cps = home / "token-optimizer" / "checkpoints"
+    cps.mkdir(parents=True)
+    (cps / "s1-20260101-000000.md").write_text("# cp\n" + "real recovered work\n" * 20, encoding="utf-8")
+    clock = [1000.0]
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock[0])
+    real_locate = api._locate_measure
+
+    def slow_scan(h, *a, **kw):
+        clock[0] += api._RECOVERY_BUDGET_S - 1  # a cold scan on a slow disk
+        return real_locate(h, *a, **kw)
+
+    monkeypatch.setattr(api, "_locate_measure", slow_scan)
+    launches = _Launches()
+    monkeypatch.setattr(api.subprocess, "run", launches)
+    out = api._checkpoint_recovery("s1")
+    assert out["text"] is not None
+    assert [c["timeout"] for c in launches.calls] == [pytest.approx(1.0)]
+    # A scan that uses up the whole budget launches nothing.
+    launches.calls.clear()
+    monkeypatch.setattr(api, "_locate_measure", lambda h, *a, **kw: (clock.__setitem__(0, clock[0] + 60), real_locate(h, *a, **kw))[1])
+    assert api._checkpoint_recovery("s1") == {"text": None}
+    assert launches.calls == []

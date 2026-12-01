@@ -292,10 +292,14 @@ def _finite(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
-def _run_engine(home, used, window, model, texts=(), timeout=10):
+def _run_engine(home, used, window, model, texts=(), timeout=10, deadline=None):
     measure = _locate_measure(Path(home), fresh=bool(texts))
     if measure is None:
         return {}
+    if deadline is not None:  # what is left after the scan, right before launch
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            return {}
     try:
         result = subprocess.run([sys.executable, '-I', '-c', _ENGINE_PROBE, str(measure.parent), str(used), str(window), model],
                                 input=json.dumps(list(texts)), capture_output=True, text=True, timeout=timeout, check=True,
@@ -491,9 +495,9 @@ def _checkpoint_recovery(session_id):
             return {'text': None}
     if not text.strip():
         return {'text': None}
-    # One deadline for the whole request: the redaction child gets what is left and is killed past it.
-    left = deadline - time.monotonic()
-    redacted = _run_engine(str(home), 0, 0, '', (text,), timeout=left).get('texts') if left > 0 else None
+    # One deadline for the whole request: the redaction child gets what is left after
+    # the engine scan and is killed past it.
+    redacted = _run_engine(str(home), 0, 0, '', (text,), deadline=deadline).get('texts')
     return {'text': _fence_checkpoint(redacted[0]) if redacted and redacted[0].strip() else None}
 
 

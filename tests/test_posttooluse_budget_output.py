@@ -9,6 +9,7 @@ compression was already finished, archived and counted, so it must be printed.
 import json
 import os
 import sqlite3
+import subprocess
 
 import pytest
 
@@ -76,6 +77,49 @@ def test_a_finished_compression_is_printed_when_a_later_handler_eats_the_budget(
     hso = doc["hookSpecificOutput"]
     assert hso["hookEventName"] == "PostToolUse"
     assert len(hso["updatedToolOutput"]["stdout"]) < len(payload["tool_response"]["stdout"])
+
+
+def counted(m, h):
+    """Non-opportunity compression rows: what the savings headline would show."""
+    dbs = list(m.path(h.state_root).rglob("trends.db"))
+    if not dbs:
+        return []
+    con = sqlite3.connect(str(dbs[0]))
+    try:
+        return [r[0] for r in con.execute("SELECT tier FROM compression_events WHERE tier != 'opportunity'")]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        con.close()
+
+
+def run_into_a_full_pipe(command, env, cwd, payload):
+    """The host has not read what is already in the pipe, so a late answer has no room."""
+    r, w = os.pipe()
+    os.write(w, b"x")
+    proc = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload).encode(), stdout=w,
+                          stderr=subprocess.PIPE, env=env, cwd=str(cwd), timeout=90)
+    os.close(w)
+    out = b""
+    while True:
+        piece = os.read(r, 65536)
+        if not piece:
+            break
+        out += piece
+    os.close(r)
+    return proc.returncode, out, proc.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("host", ["cli", "codex_plugin"])
+def test_a_dropped_compression_is_not_counted(tmp_path, host):
+    m, h, env, home, project, command, payload = session(tmp_path, host, "context_intel.py", STUCK_IN_C)
+    for _ in range(4):      # a loaded machine may first run out inside the compression itself
+        rc, out, err = run_into_a_full_pipe(command, env, project, payload)
+        if "bash_compress_hook budget" not in err:
+            break
+    assert rc == 0 and "hook budget exceeded" in err    # the late path really ran
+    assert out == b"x"                                  # the answer was dropped ...
+    assert counted(m, h) == []                          # ... so its saving never happened
 
 
 @pytest.mark.parametrize("host", ["cli", "codex_plugin"])

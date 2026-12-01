@@ -184,24 +184,14 @@ def _measure():
 # --------------------------------------------------------------------------- #
 # Shared stdin.
 #
-# Pre-consolidation each of the six entries was its own process and the host
-# handed each one its own copy of the PostToolUse payload. One process has one
-# stdin, readable once, so the runner reads it once and hands the SAME payload
-# to every subcommand.
+# One process has one stdin, readable once, so the runner reads it once and
+# hands the SAME payload to every subcommand by patching
+# ``hook_io.read_stdin_hook_input`` BEFORE importing any hook module (covers
+# both binding styles), then re-patching each module after import.
 #
-# Mechanism: ``hook_io.read_stdin_hook_input`` is the single source every hook
-# script reads through (bash_compress_hook imports it INSIDE main(); archive_
-# result, context_intel and read_cache bind it at module import). Patching
-# hook_io BEFORE importing any of them covers both binding styles; the module
-# attribute is re-patched after each import as belt and braces in case a module
-# was already in sys.modules.
-#
-# The cap is the LARGEST of the six (archive_result's), not the smallest. Two
-# of the six read only 1 MB, and on a payload above that they used to get {}
-# and silently no-op -- read_cache.py --invalidate would skip invalidating the
-# cache for a large edit, and quality-cache would fall back to the legacy
-# GLOBAL throttle marker instead of the per-session one. Handing them the real
-# payload fixes both. That is a behaviour change, and an intended one.
+# The cap is the LARGEST of the six (archive_result's): two of them read only
+# 1 MB and silently no-oped above it (read_cache --invalidate skipped a large
+# edit, quality-cache fell back to the GLOBAL throttle marker). An intended fix.
 # --------------------------------------------------------------------------- #
 
 # archive_result._STDIN_MAX_BYTES == _ARCHIVE_MAX_SIZE (5 MB) + 262_144, the
@@ -641,6 +631,16 @@ def _subcommand_budget(name: str) -> float:
     return _entry_budget(module_name, argv, fallback)
 
 
+def _hold_savings(archive_result=None) -> None:
+    """Savings rows wait for the answer that earned them (hook_late_output)."""
+    import compression_log
+    from hook_late_output import hold
+
+    hold(compression_log, "log_compression_event", lambda a, kw: kw.get("tier") != "opportunity")
+    if archive_result is not None:  # mcp_cap is an estimate whatever is printed
+        hold(archive_result, "_log_savings_event", lambda a, kw: a[:1] == ("tool_archive",))
+
+
 def _sub_bash_compress(hook_input: dict) -> None:
     """``bash_compress_hook.py --quiet`` (entry 1, matcher ``Bash``).
 
@@ -652,6 +652,7 @@ def _sub_bash_compress(hook_input: dict) -> None:
     import bash_compress_hook  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(bash_compress_hook)
+    _hold_savings()
     bash_compress_hook.main()
 
 
@@ -663,6 +664,7 @@ def _sub_archive_result(hook_input: dict) -> None:
     import archive_result  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(archive_result)
+    _hold_savings(archive_result)
     archive_result.archive_result(quiet=True)
 
 
@@ -691,29 +693,13 @@ def _sub_read_cache_invalidate(hook_input: dict) -> None:
 def _throttle_tick_due(hook_input: dict, throttle_seconds: int = 120) -> bool:
     """Is a quality-cache refresh due? -- asked as cheaply as the install allows.
 
-    FALLBACK GATE. The primary route is ``_delegate_to_quality_cache_gate``,
-    which hands the whole subcommand to the import diet's
-    ``quality_cache_gate.py`` when that module is present. This function is what
-    runs when it is not.
-
-    The question itself costs one ``stat()`` of a marker file, but the only
-    implementation of that stat in THIS tree lives in
-    ``measure._quality_cache_tick_due``, so asking costs a 682ms cold measure
-    import to run a syscall -- which is exactly why the throttle-only entry was
-    the 798ms cold outlier of the six. A measure-free
-    ``hook_runtime.quality_cache_tick_due(throttle_seconds, filepath,
-    session_id)`` is honoured first if one ever appears, so the fallback path
-    can shed the import too without another edit here.
-
-    Deliberately NOT re-implemented here. The marker path is derived from
-    measure's ``_STATE_BASE`` / ``QUALITY_CACHE_DIR`` resolution; a second copy
-    of that logic in this file would be a second source of truth that could
-    drift from the diet's, and drift here means either a stale statusline or a
-    transcript parse on every tool call. One implementation, one seam.
-
-    Fails OPEN (returns True) so a broken gate degrades to "ask the real
-    quality_cache()", which enforces the throttle itself, rather than silently
-    freezing the statusline forever.
+    FALLBACK GATE for when ``quality_cache_gate.py`` (``_delegate_to_quality_cache_
+    gate``) is absent. The question is one ``stat()`` of a marker, but its only
+    implementation here is ``measure._quality_cache_tick_due`` (a 682ms cold
+    import). A measure-free ``hook_runtime.quality_cache_tick_due`` is honoured
+    first if one appears. Deliberately NOT re-implemented here: a second copy of
+    the marker-path logic could drift. Fails OPEN (True): ``quality_cache()``
+    enforces the throttle itself, so a broken gate never freezes the statusline.
     """
     gate = None
     try:
@@ -1059,15 +1045,19 @@ def main() -> int:
 
     # Buffer subcommand stdout, emit it once in dispatch order: here at the end, or
     # from the deadline when a later handler sits in C code no alarm can reach.
-    _stdout_bufs: list[str] = []
-    from hook_late_output import OneAnswer
+    # A handler's savings rows go with its stdout, written once that is out in full.
+    _answers: list = []  # (stdout, held rows) per handler that printed
+    from hook_late_output import OneAnswer, holding, write_rows
+    sent: list = []
 
     def _late_answer():
+        sent[:] = list(_answers)
         text = io.StringIO()
-        _emit_post_tool_use_stdout(list(_stdout_bufs), text)
+        _emit_post_tool_use_stdout([t for t, _ in sent], text)
         return text.getvalue()
 
-    answer = OneAnswer(_late_answer, _RUNNER_DEADLINE)
+    answer = OneAnswer(_late_answer, _RUNNER_DEADLINE,
+                       lambda: [write_rows(rows) for _, rows in sent])
 
     def _capture(name: str, fn, *args, **kwargs) -> None:
         budget = _runner_budget(_subcommand_budget(name))
@@ -1076,7 +1066,7 @@ def main() -> int:
             _log_skipped_compression(name, hook_input, 0.0, "budget_exhausted")
             return
         buf = io.StringIO()
-        with redirect_stdout(buf):
+        with redirect_stdout(buf), holding() as rows:
             overran = _run_safely(
                 name,
                 lambda: _run_with_handler_deadline(budget, fn, *args, **kwargs),
@@ -1085,13 +1075,19 @@ def main() -> int:
             _log_skipped_compression(name, hook_input, overran, "hook_budget")
         captured = buf.getvalue()
         if captured:
-            _stdout_bufs.append(captured)
+            _answers.append((captured, rows))
+        elif overran is None:
+            write_rows(rows)  # said nothing: no answer to wait for
 
     _runner_budget(0.0, subcommand_count_hint=len(pending))
     for name, handler in pending:
         _capture(name, handler, hook_input)
 
-    answer.on_time(_emit_post_tool_use_stdout, _stdout_bufs)
+    def _on_time():  # under the answer's lock, so ``sent`` is what went out
+        sent[:] = list(_answers)
+        _emit_post_tool_use_stdout([t for t, _ in sent])
+
+    answer.on_time(_on_time)
     _clear_runner_deadline()
     return 0
 

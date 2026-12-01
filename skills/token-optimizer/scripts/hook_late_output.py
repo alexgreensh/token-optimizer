@@ -9,6 +9,10 @@ The late write never starts unless the whole answer fits in what the pipe or
 socket can still hold, because a write cut off half way is half a JSON document.
 An answer that does not fit is dropped. LATE_S bounds the wait for an on-time
 write in progress, and the write; HookDeadline abandons the callback after 1 s.
+
+A saving is counted only for an answer the host got in full: while a handler
+runs, ``holding`` keeps the rows its writers (``hold``) would add, and
+``delivered`` writes them after the write, before the process may end.
 """
 from __future__ import annotations
 
@@ -18,8 +22,43 @@ import struct
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 LATE_S = 0.5
+_held = None  # a list while a handler runs: its savings rows wait here
+
+
+def hold(module, name, is_saving):
+    """Make ``module.name`` keep a row ``is_saving(args, kwargs)`` while held."""
+    write = getattr(module, name, None)
+    if write is None or hasattr(write, "_held_write"):
+        return
+
+    def held(*args, **kwargs):
+        rows = _held
+        if rows is None or not is_saving(args, kwargs):
+            return write(*args, **kwargs)
+        rows.append(lambda: write(*args, **kwargs))
+    held._held_write = write
+    setattr(module, name, held)
+
+
+@contextmanager
+def holding():
+    global _held
+    _held = rows = []
+    try:
+        yield rows
+    finally:
+        _held = None
+
+
+def write_rows(rows):
+    for write in rows:
+        try:
+            write()
+        except Exception:
+            pass
 
 
 def _room(fd):
@@ -81,8 +120,9 @@ class OneAnswer:
     """``render()`` returns the late answer as text; it runs on the deadline's
     thread while stdout is redirected, so it must not print."""
 
-    def __init__(self, render, deadline):
+    def __init__(self, render, deadline, delivered=None):
         self._render, self._out = render, sys.stdout
+        self._delivered = delivered or (lambda: None)
         self._lock, self._done = threading.Lock(), False
         if hasattr(deadline, "add_on_timeout"):
             deadline.add_on_timeout(self.late)
@@ -92,11 +132,12 @@ class OneAnswer:
             if self._done:
                 return
             self._done = True
-            write(*args)
             try:
+                write(*args)
                 self._out.flush()
             except (OSError, ValueError):
-                pass
+                return  # not delivered in full: nothing it saved is counted
+            self._delivered()
 
     def late(self):
         if not self._lock.acquire(timeout=LATE_S):
@@ -106,8 +147,8 @@ class OneAnswer:
                 return
             self._done = True
             text = self._render()
-            if text:
-                write_if_it_fits(self._out.fileno(), text.encode("utf-8", "replace"))
+            if text and write_if_it_fits(self._out.fileno(), text.encode("utf-8", "replace")):
+                self._delivered()
         except (OSError, ValueError):
             pass
         finally:

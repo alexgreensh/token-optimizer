@@ -30,6 +30,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R14 | **History is never deleted.** Ledger rows stay; views decide what counts. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py` |
 | R15 | **This document lists every part.** Every headline part and estimate key in the code is named below. | `test_savings_invariants.py` |
 | R16 | **The counted total never falls without a named correction.** | `test_counted_closes.py` |
+| R17 | **A saving needs its answer.** A hook compression counts only once the host got the shortened output in full. An answer dropped at the deadline counts nothing; a delivered one counts once. | `test_posttooluse_budget_output.py` |
 
 ---
 

@@ -403,6 +403,25 @@ def test_capacity_alt_uses_serge_share_and_rounds_35_percent_to_54(load_measure,
     assert "Capacity, last 30 days: +54%" in text
 
 
+def test_insufficient_coverage_names_why_there_is_no_before_after(load_measure, monkeypatch):
+    measure = load_measure()
+    _install_marker(measure)
+    week = _dashboard_payload(7, action_total=0.0, routing=0.0)
+    month = _dashboard_payload(
+        30, action_total=27.0, routing=8.0,
+        since=_since_install(measured=0.0, estimated=0.0, routing=0.0,
+                             routing_included=False),
+        transformation_state="insufficient_coverage", actual=65.0, counterfactual=100.0)
+    _wire_dashboard(measure, monkeypatch, week=week, month=month)
+
+    report = pilot_report.collect(measure)
+
+    assert report["capacity_pct"] is None
+    text = "\n".join(pilot_report.render(report))
+    assert "only one way of counting work has complete coverage" in text
+    assert "Capacity, last 30 days: +54%" in text  # the counted figure stays in front
+
+
 def test_capacity_alt_stays_empty_when_before_after_capacity_is_available(load_measure, monkeypatch):
     measure = load_measure()
     _install_marker(measure)

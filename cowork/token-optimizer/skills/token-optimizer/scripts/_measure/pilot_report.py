@@ -425,8 +425,9 @@ def collect(facade=None):
     report["capacity_basis"] = basis
     report["capacity_days"] = capacity_days
     report["capacity_units"] = unit_disclosure(data.get("before_after")) if pct is not None else {}
-    report["capacity_units_disagree"] = (
-        (data.get("before_after") or {}).get("transformation_state") == "methods_disagree")
+    state = (data.get("before_after") or {}).get("transformation_state")
+    report["capacity_units_disagree"] = state == "methods_disagree"
+    report["capacity_units_insufficient"] = state == "insufficient_coverage"
     if pct is None:
         report["capacity_alt"] = _capacity_alt(data, capacity_days)
 
@@ -489,6 +490,8 @@ def render(report):
                             alt.get("basis") or "same budget, 1/(1-s) the work"))
         if report.get("capacity_units_disagree"):
             lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
+        elif report.get("capacity_units_insufficient"):
+            lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
 
     saved = _money(report.get("saved_since_install_usd"))
     lines.append("Saved since install: %s (all-in, API-price equivalent)"

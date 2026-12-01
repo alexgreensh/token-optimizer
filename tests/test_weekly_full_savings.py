@@ -83,6 +83,10 @@ def test_full_week_uses_shared_baseline_and_real_activity(measure, monkeypatch, 
     monkeypatch.setattr(measure,'detect_runtime',lambda:'claude')
     monkeypatch.setattr(measure,'_SESSION_WEIGHT_MIN_ANCHOR_SESSIONS',2)
     monkeypatch.setattr(measure,'_AFTER_MIN_SESSIONS',1)
+    # These tests check the weekly activity pricing; their fixtures record one
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(measure,'_crosscheck_verdict',lambda pool: True)
     p=tmp_path/'weekly.jsonl'
     p.write_text(json.dumps(_turn('one','2026-09-04T00:00:00Z',input_tokens=3000)))
     monkeypatch.setattr(measure,'_find_subagent_jsonl_files',lambda p:[])
@@ -116,6 +120,10 @@ def test_weekly_full_reports_missing_transcript_coverage(measure, monkeypatch, t
     monkeypatch.setattr(measure, 'detect_runtime', lambda: 'claude')
     monkeypatch.setattr(measure, '_SESSION_WEIGHT_MIN_ANCHOR_SESSIONS', 2)
     monkeypatch.setattr(measure, '_AFTER_MIN_SESSIONS', 1)
+    # These tests check the weekly activity pricing; their fixtures record one
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(measure, '_crosscheck_verdict', lambda pool: True)
     monkeypatch.setattr(measure, '_find_subagent_jsonl_files', lambda p: [])
     c = measure._init_trends_db()
     for i in range(2):
@@ -201,8 +209,10 @@ def test_anchor_never_slides_to_a_later_month(measure, monkeypatch):
 
 
 def _pool(saving=50):
+    # A corroborated pool: the second unit agrees (same figure), as the gate requires.
     return dict(transformation_usd=saving, actual_usd=100, counterfactual_usd=100+saving,
-                now_units=10, anchor_month='2026-06')
+                now_units=10, anchor_month='2026-06',
+                crosscheck={'unit': 'message', 'transformation_usd': saving})
 
 
 def test_weekly_cache_expires_and_reset_change_invalidates(measure, monkeypatch):

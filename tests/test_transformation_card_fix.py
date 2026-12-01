@@ -213,7 +213,7 @@ def test_after_cache_hit_uses_the_same_denominator(measure):
 
 # ------------------------------------------------------- 4. net-negative is honest
 
-def test_net_negative_still_reports_the_real_arms(measure):
+def test_net_negative_still_reports_the_real_arms(measure, monkeypatch):
     """A net-negative transformation must be DISTINGUISHABLE from a genuine zero.
 
     The user seeing an empty card cannot tell "no savings" from "the math broke".
@@ -229,6 +229,10 @@ def test_net_negative_still_reports_the_real_arms(measure):
     hit = 0.90 if mod.detect_runtime() == "codex" else 0.999
     _seed(tmp, [(25_000_000, hit, 600_000, 150_000,
                  {"claude-fable-5": 1_000_000}, 12.0)] * 40)
+    # These tests check the legacy per-session arithmetic, which has no second
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(mod, "_crosscheck_verdict", lambda pool: True)
     res = mod._estimate_before_after_savings(days=30)
     assert res.get("reason") == "net_negative", f"expected net_negative, got {res.get('reason')}"
     assert res.get("transformation_state") == "net_negative", \

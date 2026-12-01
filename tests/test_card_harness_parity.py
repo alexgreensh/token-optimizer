@@ -462,6 +462,10 @@ def test_card_cowork_same_as_claude(m, monkeypatch):
     """Cowork is Claude Code in a cloud VM. It uses the same session_log
     shape (same parser, same INSERT). The card should produce the same
     result as Claude Code."""
+    # These tests check the legacy per-session arithmetic, which has no second
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(m, "_crosscheck_verdict", lambda pool: True)
     _build_claude_fixture(m, monkeypatch)
     result_claude = m._estimate_before_after_savings(days=30)
 
@@ -623,6 +627,10 @@ def test_card_codex_per_session_cost_is_correct(m, monkeypatch):
     when there is no efficiency difference between the arms.
     """
     _build_codex_fixture(m, monkeypatch)
+    # These tests check the legacy per-session arithmetic, which has no second
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(m, "_crosscheck_verdict", lambda pool: True)
     result = m._estimate_before_after_savings(days=30)
 
     # With identical baseline and current efficiency, the card should report

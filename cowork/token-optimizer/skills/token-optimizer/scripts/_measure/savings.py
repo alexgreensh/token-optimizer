@@ -4508,11 +4508,11 @@ def _crosscheck_verdict(pool):
 
     A stored `agrees` flag is payload for JSON consumers only; a stale or
     hand-edited flag must never overrule what the numbers say. No cross-check
-    means nothing to disagree with."""
+    (the second unit lacks coverage) means no corroboration, so no verdict."""
     _measure_facade = _compat.facade()
     cross = (pool or {}).get("crosscheck") or {}
     if not cross:
-        return True
+        return False
     agrees, _ = _measure_facade._crosscheck_agrees(pool.get("transformation_usd"),
                                  cross.get("transformation_usd"))
     return agrees
@@ -4523,12 +4523,10 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
 
     The frozen-anchor pool holds session volume constant across both arms by
     construction, so it can only ever express model mix and cache-hit redistribution.
-    On this user's ledger both of those are flat-to-adverse (cost per token moved
-    0.82 -> 0.73 while the quality-filtered mix got *costlier*, because today's mix
-    includes Claude Fable 5 at $10/MTok, a model that did not exist in the baseline
-    window). Meanwhile tokens per API call fell ~13% (and tokens per session 72%).
-    That is the whole transformation and the frozen-anchor pool is structurally
-    incapable of seeing it.
+    Synthetic example: both of those can be flat-to-adverse (a newer, pricier model
+    family joins the mix after the baseline) while tokens per API call fall 20% and
+    tokens per session fall 50%. That fall is the whole transformation and the
+    frozen-anchor pool is structurally incapable of seeing it.
 
     This pool measures it directly: the pinned pre-install workload (else the earliest
     COMPLETE calendar month) is the anchor, the window is the actual, both priced over every
@@ -4537,7 +4535,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
 
     The unit of work is messages (else API calls, else None) -- NOT sessions. Sessions
     are not invariant to the session-partitioning the lighter workflow itself causes
-    (same total tokens split across 3.4x more sessions), so a per-session price gap is
+    (in a synthetic example, the same total tokens split across 2x more sessions), so a per-session price gap is
     an accounting artifact, not a saving; pricing the current session count at the old
     per-session cost counts capacity gained as money saved, which is exactly the
     inflation this pool exists to avoid. `transformation_usd` answers "what would this
@@ -4649,12 +4647,12 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         if not all(_measure_facade.math.isfinite(x) for x in (before_cps, now_cps)) or before_cps <= 0:
             return None
 
-        # WORK-NORMALIZED transformation. A "session" is NOT a stable unit of work on
-        # this ledger: the workflow deliberately repartitions the same work into more,
-        # lighter sessions (889 x 16.6M tok in the anchor month -> ~3.4x sessions at
-        # ~4.7M tok now, with TOTAL tokens ~flat), so per-session cost falls ~72%
-        # mechanically even if nothing is saved. Pricing the current session COUNT at
-        # the old per-session cost (the rejected ~$32K construction) counts that
+        # WORK-NORMALIZED transformation. A "session" is NOT a stable unit of work: a
+        # workflow can repartition the same work into more, lighter sessions (synthetic
+        # example: 100 x 10M tok in the anchor month -> 200 x 5M tok now, TOTAL tokens
+        # flat), so per-session cost halves mechanically even if nothing is saved.
+        # Pricing the current session COUNT at the old per-session cost (a rejected
+        # construction) counts that
         # repartitioning -- and the capacity it bought -- as dollars saved. API calls
         # (unique requestIds, streaming-deduped; retries bill and count in both eras
         # alike) and messages (streaming-deduped, tool-result transport excluded) are
@@ -4694,7 +4692,11 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
         # decision paths recompute it from the raw figures (_crosscheck_verdict)
         # rather than trust the stored flag.
         crosscheck = None
-        if unit == "api_call" and b_msgs > 0 and n_msgs > 0:
+        # The second unit needs the same coverage the leading one would: complete
+        # messages in both eras, or dated call evidence for every session.
+        if (unit == "api_call" and b_msgs > 0 and n_msgs > 0
+                and own_price_card.messages_complete(before)
+                and own_price_card.messages_complete(now)):
             crosscheck = {"unit": "message",
                           "transformation_usd": (b_flat / b_msgs - n_flat / n_msgs) * n_msgs}
         elif unit == "message" and b_calls > 0 and n_calls > 0 and calls_complete:
@@ -4795,7 +4797,7 @@ def _weekly_full_savings(resets_at=None, now=None):
                 age = end.timestamp() - float(cached["computed_at"])
                 if (0 <= age < 60 and cached["start"] == start.isoformat()
                         and cached["anchor_stamp"] == anchor_stamp
-                        and cached.get("activity_basis") == 2 and "other_units" in cached["value"]
+                        and cached.get("activity_basis") == 3 and "compared_start" in cached["value"]
                         and cached["version"] == _measure_facade.TOKEN_OPTIMIZER_VERSION):
                     return _measure_facade._positive_full_value(cached["value"])
             except (OSError, ValueError, TypeError, KeyError):
@@ -4810,8 +4812,14 @@ def _weekly_full_savings(resets_at=None, now=None):
             # the metered one; the caller falls back to measured savings.
             return None
         saving = max(0.0, min(pool["transformation_usd"], pool["actual_usd"]))
+        # The comparison covers only the days after the baseline; the subscription
+        # week (start/end, reset) is reported separately from what was compared.
+        compared = baseline_provenance.clip_window(
+            _measure_facade, (start, end), pool.get("compared_from")) or (start, end)
         value = {"saved_usd": round(saving, 2), "start": start.isoformat(),
-                "end": end.isoformat(), "method": "full workload",
+                "end": end.isoformat(), "resets_at": float(resets_at),
+                "compared_start": compared[0].isoformat(), "compared_end": compared[1].isoformat(),
+                "method": "full workload",
                 "uncapped_usd": round(pool["transformation_usd"], 2),
                 "actual_usd": round(pool["actual_usd"], 2),
                 "counterfactual_usd": round(pool["counterfactual_usd"], 2),
@@ -4823,7 +4831,7 @@ def _weekly_full_savings(resets_at=None, now=None):
                 _measure_facade._write_baseline_state(cache_path, {
                     "computed_at": end.timestamp(), "start": start.isoformat(),
                     "anchor_stamp": anchor_path.stat().st_mtime_ns if anchor_path.exists() else None,
-                    "activity_basis": 2,
+                    "activity_basis": 3,
                     "version": _measure_facade.TOKEN_OPTIMIZER_VERSION, "value": value})
             except OSError:
                 pass
@@ -4938,11 +4946,13 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                `label` is presentational and may change),
              breakdown_caveat (str), evidence}.
     On an empty result, `reason` is one of "insufficient_history" / "net_negative" /
-    "methods_disagree" / "no_recent_sessions" / "no_mix" / "unsupported_billing" /
+    "methods_disagree" / "insufficient_coverage" / "no_recent_sessions" / "no_mix" / "unsupported_billing" /
     "estimated_billing" (None when never computed). "methods_disagree" is the
     cross-check failure: the per-API-call and per-message transformations could
     not be reconciled within 10%, so neither is headlined and both figures ride
-    on session_weight_pool for display. "unsupported_billing" is the GitHub Copilot case:
+    on session_weight_pool for display. "insufficient_coverage": no second
+    work unit with complete coverage (or no work-unit pool at all), so no
+    direction is claimed. "unsupported_billing" is the GitHub Copilot case:
     premium-request metering has no token-dollar counterfactual, so nothing is
     rendered there. "estimated_billing" is the Antigravity case: it is
     subscription/credit metered, so only the labelled list-price estimate (R8)
@@ -5482,17 +5492,20 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             return {**not_headlined,
                     "transformation_state": "flat",
                     "reason": "flat"}
+        # No direction (saving or regression) without two covered units of work
+        # that agree: same sign, within 10% of the larger. This is decided BEFORE
+        # net_negative, so opposite directions never read as a regression. The
+        # signed figures stay on session_weight_pool; counted savings stay in front.
+        if not _measure_facade._crosscheck_verdict(weight_pool):
+            # Without a work-unit pool or a covered second unit nothing was compared.
+            state = ("methods_disagree" if (weight_pool or {}).get("crosscheck")
+                     else "insufficient_coverage")
+            return {**not_headlined, "transformation_state": state, "reason": state}
         if net < 0.01:
             return {**not_headlined,
                     "net_shortfall_usd": round(net, 2),
                     "transformation_state": "net_negative",
                     "reason": "net_negative"}
-        # Whichever unit leads, the two units must agree (same sign, within 10% of
-        # the larger) or nothing is headlined; both figures stay on session_weight_pool.
-        if weight_pool and not _measure_facade._crosscheck_verdict(weight_pool):
-            return {**not_headlined,
-                    "transformation_state": "methods_disagree",
-                    "reason": "methods_disagree"}
         # Combined headline = the honest net of every pool (== combined_cf - combined_actual,
         # equivalently main_delta + subagent_delta + compression + verbosity). The per-lever
         # waterfall below decomposes exactly this quantity, so the breakdown reconciles to the
@@ -6582,6 +6595,21 @@ def savings_report(days=None, as_json=None):
               f"${ba.get('counterfactual_monthly_usd', 0):,.0f} this period at the baseline's cost "
               f"per {_unit}), so there is no whole-workload saving to headline. "
               f"The measured savings below are real and counted.")
+        pilot_report.print_other_units(ba)
+    elif ba.get("reason") == "insufficient_coverage":
+        # Only one unit of work (or none) has complete coverage: no second method
+        # to corroborate, so no direction. The available evidence stays in view.
+        wp = ba.get("session_weight_pool") or {}
+        print()
+        print("  YOUR TRANSFORMATION: not headlined this period")
+        print("    Can't tell yet whether your budget goes further: only one way of "
+              "counting work has complete coverage, so there is nothing to check it against.")
+        if wp:
+            print(f"    Available evidence ({pilot_report.unit_name(wp.get('work_unit'))}s only): "
+                  f"{_measure_facade._signed_usd(float(wp.get('transformation_usd', 0.0) or 0.0))} this period "
+                  f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs "
+                  f"${ba.get('counterfactual_monthly_usd', 0):,.0f} at the baseline's cost per unit), not headlined.")
+        print("    The measured savings below are real and counted.")
         pilot_report.print_other_units(ba)
     elif ba.get("reason") == "flat":
         print()

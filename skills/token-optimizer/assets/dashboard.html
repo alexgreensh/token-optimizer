@@ -4266,8 +4266,8 @@ var DB = (function() {
           ? 'Estimated additional cost at API prices for the same work at your baseline\u2019s cost per unit of work. A difference between two periods, not attributed to Token Optimizer. Your plan may cover some or all of that usage.'
           : 'Only the savings counted one event at a time, at API prices. This is a floor, not the whole saving. A whole-week estimate appears when your work measures consistently against your baseline; this window it did not.';
         if (w.full_value && w.full_value.coverage && w.full_value.coverage.priced_sessions < w.full_value.coverage.total_sessions && Number(w.full_value.saved_usd) >= savedUsd) usdExplainer += ' Based on ' + Number(w.full_value.coverage.priced_sessions) + ' of ' + Number(w.full_value.coverage.total_sessions) + ' sessions; missing sessions are not estimated.';
-        if (w.full_value && w.full_value.start) {
-          usdExplainer += ' Since ' + esc(new Date(w.full_value.start).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'})) + '.';
+        if (w.full_value && (w.full_value.compared_start || w.full_value.start)) {
+          usdExplainer += ' Since ' + esc(new Date(w.full_value.compared_start || w.full_value.start).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'})) + '.';
         }
         return '<div style="background:rgba(255,255,255,.02);border:1px solid var(--c-border);border-radius:8px;padding:var(--s-3);">' +
           '<div class="label" style="display:block;margin-bottom:var(--s-3);">' + name + '</div>' +
@@ -4310,7 +4310,7 @@ var DB = (function() {
         rwCards += '<div style="padding:var(--s-3);border:1px solid var(--c-border);border-radius:8px;">' +
           '<div class="label">Weekly savings</div><div style="font-size:22px;color:var(--c-text-main);">&asymp;' +
           rwMoney(standaloneWeek.saved_usd) + ' less than at your baseline this week (API prices), range not measured</div>' + (typeof savingsOtherUnits === 'function' ? savingsOtherUnits(standaloneWeek.other_units) : '') +
-          '<p>A difference between two periods, not attributed to Token Optimizer. Full workload estimate' + (standaloneWeek.coverage && standaloneWeek.coverage.priced_sessions < standaloneWeek.coverage.total_sessions ? ' based on ' + Number(standaloneWeek.coverage.priced_sessions) + ' of ' + Number(standaloneWeek.coverage.total_sessions) + ' sessions, missing sessions are not estimated,' : '') + ' since ' + esc(new Date(standaloneWeek.start).toLocaleString()) +
+          '<p>A difference between two periods, not attributed to Token Optimizer. Full workload estimate' + (standaloneWeek.coverage && standaloneWeek.coverage.priced_sessions < standaloneWeek.coverage.total_sessions ? ' based on ' + Number(standaloneWeek.coverage.priced_sessions) + ' of ' + Number(standaloneWeek.coverage.total_sessions) + ' sessions, missing sessions are not estimated,' : '') + ' since ' + esc(new Date(standaloneWeek.compared_start || standaloneWeek.start).toLocaleString()) +
           '. Your weekly limit reading is unavailable.</p></div>';
       }
       // USD-per-window headline: the dollar figure reuses the metered

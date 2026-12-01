@@ -137,6 +137,10 @@ def measure(monkeypatch):
     importlib.reload(mod)
     monkeypatch.setattr(mod, "_subagent_pool_savings",
                         lambda **kw: dict(_ZERO_SUB_POOL))
+    # These tests check the legacy per-session arithmetic, which has no second
+    # unit of work. They assume a corroborating second method so the arithmetic
+    # is reachable; the gate itself is tested in test_crosscheck_verdict.py.
+    monkeypatch.setattr(mod, "_crosscheck_verdict", lambda pool: True)
     yield mod, tmp
     if "measure" in sys.modules:
         del sys.modules["measure"]

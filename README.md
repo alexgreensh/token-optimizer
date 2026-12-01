@@ -470,7 +470,7 @@ python3 measure.py compression-stats --days 30
 
 ## The Session Database
 
-Everything Token Optimizer does is backed by two local SQLite databases. Nothing leaves your machine. Zero network calls.
+Everything Token Optimizer measures lives in two local SQLite databases on your machine. It sends no telemetry.
 
 <p align="center">
   <img src="skills/token-optimizer/assets/session-database-flow.svg" alt="Session database flow: tool calls compressed, archived, logged to SQLite, retrievable" width="900">
@@ -761,14 +761,14 @@ No. Token Optimizer never touches content already in your context. It works on n
 <details>
 <summary><b>📡 Does it send any data anywhere?</b></summary>
 
-No analytics, no telemetry endpoint, no product data leaves your machine. Measurement events are local SQLite rows you own. Zero network calls.
+No analytics, no telemetry endpoint, no product data leaves your machine. Measurement events are local SQLite rows you own. Keep-warm pings, when on, are ordinary requests your host sends to its model provider.
 
 </details>
 
 <details>
 <summary><b>⚠️ Can it hurt my session?</b></summary>
 
-No. All hooks are non-blocking with fail-open design. If a Token Optimizer script errors, your command runs normally.
+No. Hooks fail open: if a Token Optimizer script errors, your command runs normally. One substitution is by design: a repeat read of an unchanged file can return a structural summary instead of the full file. Turn that off with `TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow`.
 
 </details>
 

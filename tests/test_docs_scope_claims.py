@@ -12,3 +12,11 @@ def test_n15_leak_check_matches_r7():
     leak = METHOD.split('**Leak check.**')[1].split('5. **')[0]
     assert 'transcript-proven' in leak and 'synthetic' in leak
     assert 'or benchmark sessions in' not in leak
+
+
+def test_n16_network_and_hook_promises_are_scoped():
+    assert 'Zero network calls' not in README
+    assert 'All hooks are non-blocking' not in README
+    assert 'keep-warm' in README.split('Does it send any data anywhere?')[1].split('</details>')[0].lower()
+    hurt = README.split('Can it hurt my session?')[1].split('</details>')[0]
+    assert 'repeat read' in hurt and 'TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow' in hurt

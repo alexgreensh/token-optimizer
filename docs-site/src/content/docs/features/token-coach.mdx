@@ -96,7 +96,7 @@ TOKEN_OPTIMIZER_RUNTIME=codex python3 measure.py coach --json
 
 ## Risk rating
 
-None. The coach reads your setup and history and prints advice. It applies no fixes, issues no model calls on its own, and changes no files. Acting on its recommendations is your choice, and the one spending recommendation it makes, Keep-Warm, shows a notice before it ever pings and stays inside a daily dollar limit.
+None. The coach reads your setup and history and prints advice. It applies no fixes, issues no model calls on its own, and changes no files. Acting on its recommendations is your choice, and the one spending recommendation it makes, Keep-Warm, shows a notice before it ever pings and checks a daily dollar limit before each ping. One unusually long reply can pass that limit once, after which pings stop for the day.
 
 ## Related environment variables
 

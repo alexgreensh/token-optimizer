@@ -304,6 +304,12 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         # Only a proven subscription with fresh meters pays no dollars. Everyone else must afford a miss.
         dollars = (five_hour_pct is None or week_pct is None
                    or keepwarm_budget.bills_dollars(facade, facade.os.environ if env is None else env, cwd))
+        out['dollars'] = bool(dollars)
+        try:
+            if keepwarm_budget.overrun(rows, now, out['dollars']):
+                return stop('cap-overrun')
+        except (KeyError, ValueError, TypeError):
+            return stop('accounting-unavailable')
         out['reserve_usd'] = keepwarm_budget.worst_case(facade, max(context_tokens, worst_tokens or 0), model) if dollars else ping
         if not math.isfinite(out['reserve_usd']) or out['reserve_usd'] <= 0 or max(ping, out['reserve_usd']) > out['day_usd_left']:
             return stop('cap-money')
@@ -564,7 +570,7 @@ def main(facade, args):
                   'Raise it: measure.py keepwarm-decide set budget 1')
         else:
             print('Automatic keep-warm is on, in session and headless. Each ping spends plan limits or API credits '
-                  f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing never more than ${limit:.2f} a day). '
+                  f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing: ${limit:.2f} a day, checked before each ping; one unusually long reply can pass it once, then pings stop for the day). '
                   'Turn it off: measure.py keepwarm-decide set off')
     elif len(args) == 3 and args[:2] == ['set', 'budget']:
         return keepwarm_budget.set_limit(facade, args[2])

@@ -257,8 +257,8 @@ def ready_install(m, monkeypatch):
     conn = facade._init_trends_db()
     conn.close()
     history(facade, stamp=now, at_risk=30, returned=30)
-    # This install bills dollars, and a miss reserves the longest answer too: 126,000 x $6/M
-    # + 1,000 x $3/M + 128,000 x $15/M = $2.679. Its owner raised the daily limit to fit one.
+    # This install bills dollars, and a miss reserves a 4,096-token reply too: 126,000 x $6/M
+    # + 1,000 x $3/M + 4,096 x $15/M = $0.82044. Its owner saved a $3 daily limit.
     facade._write_config_flag('keepwarm_daily_usd', 3.0)
     monkeypatch.setattr(facade, '_keepwarm_resolve_claude_bin', lambda: '/fixture/claude')
     monkeypatch.setattr(facade, '_keepwarm_extract_cwd', lambda path: str(tmp))

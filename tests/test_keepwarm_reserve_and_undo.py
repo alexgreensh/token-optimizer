@@ -1,4 +1,4 @@
-"""A keep-warm reservation holds until a real receipt, covers the answer, and undo restores the exact choice."""
+"""A keep-warm reservation holds until a real receipt, covers a realistic reply, and undo restores the exact choice."""
 import json
 import subprocess
 from types import SimpleNamespace
@@ -49,10 +49,12 @@ def test_an_ordinary_subscription_ping_is_still_sent_at_the_one_dollar_default(f
     assert budget.spent(fresh.f, rows, fresh.now + 60) == pytest.approx(.05)
 
 
-def test_a_paid_ping_that_cannot_afford_the_longest_answer_is_skipped_at_one_dollar(fresh, monkeypatch):
+def test_a_paid_ping_that_cannot_afford_its_reservation_is_skipped_at_one_dollar(fresh, monkeypatch):
     told(fresh.f)
     api_key(fresh.f, monkeypatch)
-    result = fire(fresh, lambda *a: pytest.fail('a paid ping that may cost $2.679 went out at $1'))
+    # $0.20 spent leaves $0.80, below the $0.82044 reservation.
+    fresh.f._keepwarm_ledger_path().write_text(json.dumps(ping(1, fresh.now, .2)) + '\n', encoding='utf-8')
+    result = fire(fresh, lambda *a: pytest.fail('a paid ping that reserves $0.82044 went out with $0.80 left'))
     assert result == {'fired': False, 'reason': 'cap-money'}
     assert budget.worst_case(fresh.f, TOKENS, MODEL) == pytest.approx(WORST)
 
@@ -69,7 +71,7 @@ def test_the_host_budget_is_the_reservation_never_a_fixed_floor(fresh, monkeypat
         return SimpleNamespace(returncode=0, stdout=json.dumps({'total_cost_usd': .05, 'usage': {
             'cache_read_input_tokens': TOKENS, 'cache_creation_input_tokens': 0}}))
     assert fire(fresh, runner)['fired'] is True
-    # $3.00 - $0.30 leaves $2.70; the reservation is $2.679, so that is the host's limit.
+    # $3.00 - $0.30 leaves $2.70; the reservation is $0.82044, above the $0.723 rewrite, so that is the host's limit.
     assert budget_of(seen[0]) == pytest.approx(WORST)
 
 
@@ -92,7 +94,6 @@ def test_the_host_budget_never_exceeds_what_is_left(fresh):
 @pytest.mark.parametrize('outcome', ['timeout', 'no price', 'zero price', 'not json'])
 def test_without_a_receipt_the_whole_reservation_holds_for_the_day(fresh, monkeypatch, outcome):
     told(fresh.f)
-    raise_limit(fresh.f)
     api_key(fresh.f, monkeypatch)
 
     def runner(argv, cwd, env, timeout):
@@ -110,8 +111,8 @@ def test_without_a_receipt_the_whole_reservation_holds_for_the_day(fresh, monkey
     assert 'cost_usd' not in rows[-1] and rows[-1]['fallback_cost_usd'] == pytest.approx(FALLBACK)
     for later in (60, 3600, auto.DAY - 1):
         assert budget.spent(fresh.f, rows, fresh.now + later) == pytest.approx(WORST)
-    # Another eligible session finds no released headroom: $3 - $2.679 cannot hold a second miss.
-    assert budget.left(fresh.f, rows, fresh.now + 60) == pytest.approx(RAISED - WORST)
+    # Another eligible session finds no released headroom: $1 - $0.82044 cannot hold a second miss.
+    assert budget.left(fresh.f, rows, fresh.now + 60) == pytest.approx(budget.DEFAULT_DAILY_USD - WORST)
     assert budget.left(fresh.f, rows, fresh.now + 60) < WORST
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JCode installer: a settings save during the swap is never lost (H11), payload
+"""JCode installer: config.toml always holds complete old or new bytes and a\nsave racing the install is never lost (H11), payload
 files are replaced or removed only when their digest proves they are ours (H19),
 and the saved interpreter passes the full executed-chain check (N9).
 
@@ -9,6 +9,7 @@ Run: python3 -m pytest tests/test_jcode_install_conflicts.py -v
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from pathlib import Path
@@ -76,23 +77,21 @@ def test_settings_saved_during_the_swap_are_not_lost(tmp_home, monkeypatch, dir_
 
 
 @posix_only
-def test_settings_created_after_the_move_aside_are_kept(tmp_home, monkeypatch):
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_settings_saved_by_rename_before_the_comparison_are_kept(tmp_home, monkeypatch, dir_fd):
+    """Replaces the H11 move-aside test: a save that renames a new file over
+    config.toml after the backup and before the comparison is kept, untouched,
+    and the refusal leaves no backup of ours behind."""
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
     original = b"[ui]\ntheme = 'dark'\n"
     newer = b"[ui]\ntheme = 'newer'\n"
     home = _profile(tmp_home, original.decode())
-    real_read = state.read_file
-
-    def read_then_editor_recreates(h, target, **kw):
-        got = real_read(h, target, **kw)
-        if "backups" in str(target):
-            (home / "config.toml").write_bytes(newer)
-        return got
-
-    monkeypatch.setattr(state, "read_file", read_then_editor_recreates)
-    with pytest.raises(RuntimeError, match="was created while this ran"):
+    _before_compare(monkeypatch, lambda: _save_by_rename(home, newer))
+    with pytest.raises(RuntimeError, match="changed while this ran"):
         inst.install(home=home)
     assert (home / "config.toml").read_bytes() == newer
-    assert [p.read_bytes() for p in (state.data_dir(home) / "backups").iterdir()] == [original]
+    assert _backups(home) == []
+    assert _strays(home) == []
 
 
 @posix_only
@@ -191,3 +190,229 @@ def test_chain_check_still_accepts_a_clean_dotdot(tmp_path):
     (safe / "bin").mkdir(parents=True)
     _fake_python(safe)
     assert py_trust.py_link_chain_reason(str(safe / "bin") + "/../python3") is None
+
+
+# --- H11: config.toml is complete, old or new, at every instant ---------------
+
+OLD = b"[ui]\ntheme = 'dark'\n"
+
+
+def _backups(home: Path) -> list:
+    d = state.data_dir(home) / "backups"
+    return sorted(p.read_bytes() for p in d.iterdir()) if d.exists() else []
+
+
+def _strays(home: Path) -> list:
+    return [p.name for p in home.iterdir() if p.name.endswith(".tmp")]
+
+
+def _save_by_rename(home: Path, data: bytes) -> None:
+    side = home / "editor-save.partial"
+    side.write_bytes(data)
+    os.rename(side, home / "config.toml")  # os.rename is not patched below
+
+
+def _save_in_place(home: Path, data: bytes) -> None:
+    with open(home / "config.toml", "r+b") as fh:
+        fh.truncate(0)
+        fh.write(data)
+
+
+def _before_compare(monkeypatch, action) -> None:
+    """Run ``action`` once, right before the installer's last read of
+    config.toml (the comparison just ahead of the replace)."""
+    real_read = state.read_file
+    done = []
+
+    def read(h, target, **kw):
+        if (not done and Path(target).name == "config.toml"
+                and sys._getframe(1).f_code.co_name == "replace_if_unchanged"):
+            done.append(1)
+            action()
+        return real_read(h, target, **kw)
+
+    monkeypatch.setattr(state, "read_file", read)
+
+
+def _during_apply(monkeypatch):
+    """A flag that is true only while _apply runs (config writing phase)."""
+    flag = []
+    real_apply = inst._apply
+
+    def apply(*a, **kw):
+        flag.append(1)
+        try:
+            return real_apply(*a, **kw)
+        finally:
+            flag.clear()
+
+    monkeypatch.setattr(inst, "_apply", apply)
+    return flag
+
+
+def _assert_old_or_new(home: Path, *, allow_new: bool) -> bytes:
+    data = (home / "config.toml").read_bytes()
+    if data != OLD:
+        assert allow_new and "turn_end" in inst._toml_loads(data.decode())["hooks"], data
+    return data
+
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("exc", [PermissionError(errno.EPERM, "Operation not permitted"),
+                                 OSError(errno.ENOTSUP, "Operation not supported")],
+                         ids=["EPERM", "ENOTSUP"])
+def test_no_hard_links_backs_up_from_the_planned_bytes(tmp_home, monkeypatch, dir_fd, exc):
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    home = _profile(tmp_home, OLD.decode())
+
+    def no_link(*a, **kw):
+        raise exc
+
+    monkeypatch.setattr(os, "link", no_link)
+    r = inst.install(home=home)
+    data = _assert_old_or_new(home, allow_new=True)
+    assert data != OLD
+    assert Path(r["backup"]).read_bytes() == OLD
+    assert _strays(home) == []
+
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_replace_failing_leaves_the_old_file(tmp_home, monkeypatch, dir_fd):
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    home = _profile(tmp_home, OLD.decode())
+    real_replace = os.replace
+
+    def replace(src, dst, *a, **kw):
+        if str(dst).endswith("config.toml"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_replace(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(OSError):
+        inst.install(home=home)
+    assert (home / "config.toml").read_bytes() == OLD
+    assert _strays(home) == []
+    assert _backups(home) == []
+
+
+_STEPS = ["open", "write", "fsync", "link", "backup-write", "compare", "replace"]
+
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("step", _STEPS)
+def test_fault_at_each_step_leaves_the_old_file(tmp_home, monkeypatch, dir_fd, step):
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    home = _profile(tmp_home, OLD.decode())
+    flag = _during_apply(monkeypatch)
+    boom = OSError(errno.EIO, f"injected at {step}")
+
+    def fault(name, when=lambda *a, **kw: True):
+        real = getattr(os, name)
+
+        def wrapped(*a, **kw):
+            if flag and when(*a, **kw):
+                raise boom
+            return real(*a, **kw)
+
+        monkeypatch.setattr(os, name, wrapped)
+
+    if step == "open":
+        fault("open", lambda path, *a, **kw: str(path).endswith(".tmp"))
+    elif step in ("write", "fsync", "link", "replace"):
+        fault({"write": "write", "fsync": "fsync", "link": "link", "replace": "replace"}[step])
+    elif step == "backup-write":
+        monkeypatch.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(
+            PermissionError(errno.EPERM, "no links")))
+        fault("open", lambda path, *a, **kw: os.path.basename(str(path)).startswith("config.toml."))
+    elif step == "compare":
+        _before_compare(monkeypatch, lambda: (_ for _ in ()).throw(boom))
+    with pytest.raises(OSError):
+        inst.install(home=home)
+    assert (home / "config.toml").read_bytes() == OLD
+    assert _strays(home) == []
+    assert _backups(home) == []
+
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("links", [True, False])
+def test_config_is_complete_at_every_instant(tmp_home, monkeypatch, dir_fd, links):
+    """A kill can land between any two file-system calls: probe config.toml
+    before and after each one while the config is being written."""
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    home = _profile(tmp_home, OLD.decode())
+    flag = _during_apply(monkeypatch)
+    seen = []
+    busy = []
+
+    def probe():
+        if flag and not busy:
+            busy.append(1)
+            try:
+                seen.append(_assert_old_or_new(home, allow_new=True))
+            finally:
+                busy.clear()
+
+    if not links:
+        monkeypatch.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(
+            OSError(errno.ENOTSUP, "no links")))
+    for name in ("open", "write", "fsync", "close", "link", "replace", "rename", "unlink",
+                 "mkdir", "fchmod", "chmod"):
+        real = getattr(os, name)
+
+        def wrapped(*a, _real=real, **kw):
+            probe()
+            try:
+                return _real(*a, **kw)
+            finally:
+                probe()
+
+        monkeypatch.setattr(os, name, wrapped)
+    inst.install(home=home)
+    assert seen and seen[0] == OLD and seen[-1] != OLD
+    _assert_old_or_new(home, allow_new=True)
+
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("links", [True, False])
+def test_settings_saved_in_place_before_the_comparison_are_kept(tmp_home, monkeypatch, dir_fd,
+                                                                 links):
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    newer = b"[ui]\ntheme = 'saved-in-place'\n"
+    home = _profile(tmp_home, OLD.decode())
+    if not links:
+        monkeypatch.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(
+            PermissionError(errno.EPERM, "no links")))
+    _before_compare(monkeypatch, lambda: _save_in_place(home, newer))
+    with pytest.raises(RuntimeError, match="changed while this ran"):
+        inst.install(home=home)
+    assert (home / "config.toml").read_bytes() == newer
+    assert _backups(home) == []
+    assert _strays(home) == []
+
+
+@posix_only
+def test_backup_is_a_link_so_an_in_place_save_reaches_it(tmp_home, monkeypatch):
+    home = _profile(tmp_home, OLD.decode())
+    newer = b"[ui]\ntheme = 'saved-in-place'\n"
+    real_link = os.link
+    names = []
+
+    def link(src, dst, *a, **kw):
+        out = real_link(src, dst, *a, **kw)
+        if os.path.basename(str(src)) == "config.toml":
+            names.append(dst)
+            _save_in_place(home, newer)  # after the backup, before the comparison
+            backup = state.data_dir(home) / "backups" / os.path.basename(str(dst))
+            assert backup.read_bytes() == newer  # the in-place save reached it
+        return out
+
+    monkeypatch.setattr(os, "link", link)
+    with pytest.raises(RuntimeError, match="changed while this ran"):
+        inst.install(home=home)
+    assert names and (home / "config.toml").read_bytes() == newer
+    assert _backups(home) == []

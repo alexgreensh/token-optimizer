@@ -44,7 +44,7 @@ SQLite database containing per-session aggregates: token counts, model usage, co
 SQLite databases with file read records, content hashes, token estimates, and cached file content (up to 50KB per file). **Cached content is credential-redacted before storage** using 23 pattern types (AWS keys, API tokens, URL query/fragment auth params, etc.).
 
 - **Path:** `<plugin-data>/data/session-store/<session-id>.db`
-- **Retention:** Auto-deleted after 48 hours
+- **Retention:** Expires after 48 hours without use, configurable via `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (1 to 720). Expired stores are removed when the read cache of all sessions is cleared (`measure.py read-cache-clear`); `measure.py purge` removes all of them
 - **Sensitive content:** Cached source code content (credential-redacted). Activity log with tool call summaries.
 
 ### Checkpoints

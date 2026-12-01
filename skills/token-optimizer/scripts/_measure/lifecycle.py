@@ -3766,7 +3766,7 @@ def _show_v5_welcome():
     print("  - Checkpoint snapshots with truncated conversation context")
     print("  - Quality score cache")
     print("  - Tool output archives (auto-deleted after 24h)")
-    print("  - Per-session file read cache (auto-deleted after 48h)")
+    print("  - Per-session file read cache (expires after 48h; read-cache-clear removes expired ones)")
     print()
     print("No data is transmitted externally. Zero network calls. Zero telemetry.")
     print("Run 'measure.py consent --show' to check consent status.")

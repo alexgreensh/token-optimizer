@@ -280,6 +280,7 @@ def _has_pin_tip(measure):
 
 def test_pin_tip_shown_without_a_router(measure, monkeypatch):
     monkeypatch.delenv("TOKEN_OPTIMIZER_SKIP_MODEL_PIN_HINT", raising=False)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")  # the tip is Claude-only
     monkeypatch.setattr(measure, "_resolve_settings_value", lambda k, d=None: {} if k == "enabledPlugins" else d)
     assert _has_pin_tip(measure)
 
@@ -287,6 +288,7 @@ def test_pin_tip_shown_without_a_router(measure, monkeypatch):
 def test_pin_tip_hidden_when_router_plugin_enabled(measure, monkeypatch):
     monkeypatch.delenv("TOKEN_OPTIMIZER_SKIP_MODEL_PIN_HINT", raising=False)
     plugins = {"claude-model-router-hook@some-market": True}
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")  # the tip is Claude-only
     monkeypatch.setattr(measure, "_resolve_settings_value", lambda k, d=None: plugins if k == "enabledPlugins" else d)
     assert not _has_pin_tip(measure)
     plan, _ = measure.generate_auto_recommendations(_PINNED, trends=_OPUS_TRENDS)
@@ -295,6 +297,7 @@ def test_pin_tip_hidden_when_router_plugin_enabled(measure, monkeypatch):
 
 def test_pin_tip_hidden_by_env_opt_out(measure, monkeypatch):
     monkeypatch.setenv("TOKEN_OPTIMIZER_SKIP_MODEL_PIN_HINT", "1")
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")  # the tip is Claude-only
     monkeypatch.setattr(measure, "_resolve_settings_value", lambda k, d=None: {} if k == "enabledPlugins" else d)
     assert not _has_pin_tip(measure)
 
@@ -302,6 +305,7 @@ def test_pin_tip_hidden_by_env_opt_out(measure, monkeypatch):
 def test_disabled_router_plugin_does_not_hide_tip(measure, monkeypatch):
     monkeypatch.delenv("TOKEN_OPTIMIZER_SKIP_MODEL_PIN_HINT", raising=False)
     plugins = {"claude-model-router-hook@some-market": False}
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")  # the tip is Claude-only
     monkeypatch.setattr(measure, "_resolve_settings_value", lambda k, d=None: plugins if k == "enabledPlugins" else d)
     assert _has_pin_tip(measure)
 

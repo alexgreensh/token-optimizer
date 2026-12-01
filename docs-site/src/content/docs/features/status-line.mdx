@@ -21,7 +21,7 @@ Saved $53/30d · 1.2M kept out ↗ | Drag:context fill | compacted 1× | 2h14m |
 
 The savings headline uses the shared savings calculation: the last 30 days from $60 with tokens kept out of context when positive, otherwise a tokens-only figure from one million tokens, and nothing below those floors. The display also supports a $20 weekly floor, but the current calculation does not supply a weekly figure. It is read from the status-bar cache that `measure.py status-bar` writes, so the status line never spawns Python to get it, and in terminals with hyperlink support it is a clickable link to the dashboard's Savings page. The usage-limit fragments (the 5-hour window with its reset time, and the week) appear on Pro/Max accounts once the first API response of the session reports them, colored by pressure.
 
-When the terminal reports its width (Claude Code v2.1.153+), each row's segments reflow onto as many physical lines as the width allows instead of being clipped. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` collapses the whole thing to a single line: the first row, with the savings headline appended.
+When the terminal reports its width (Claude Code v2.1.153+), each row's segments reflow onto as many physical lines as the width allows instead of being clipped. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` collapses the whole thing to a single line: the first row, with the savings headline appended, plus the prompt cache when it is cold or has under 5 minutes left.
 
 The fill bar is color-banded so a glance tells you the state: green under 50%, yellow to 70%, orange to 80%, and red above 80%. The quality grade runs from S (90+) down to F, and carries the same value-color so a low grade reads as a warning. A `~` prefix on the grade means the cached score is older than five minutes and may not be live.
 
@@ -107,7 +107,7 @@ Automatically. The fill bar updates on every status-line render. The quality gra
 
 | Setting | Default | Notes |
 |---|---|---|
-| Layout | two rows | Row 1: model, effort, project, branch, fill + quality grade. Row 2: savings headline, resumable mark, drag, warnings, compacts, duration, agents, limits |
+| Layout | two rows | Row 1: model, effort, project, branch, fill + quality grade. Row 2: savings headline, resumable mark, drag, warnings, compacts, duration, agents, prompt cache expiry, limits |
 | Fill color bands | under 50 green, under 70 yellow, under 80 orange, 80+ red | On the used percentage |
 | Quality grades | S 90+, A 80+, B 70+, C 55+, D 40+, F below | Same score as quality scoring |
 | Staleness mark | `~` after 5 minutes | Cache older than the guard window |
@@ -146,7 +146,7 @@ The 30-day savings figure is counted once for the whole machine, not once per se
 
 ## Related environment variables
 
-The status line is installed and removed by the `setup-quality-bar` command and the `quality_bar_disabled` config key, both defined in the [configuration reference](/reference/configuration/). One environment variable shapes it directly: `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` forces the single-line layout described above.
+The status line is installed and removed by the `setup-quality-bar` command and the `quality_bar_disabled` config key, both defined in the [configuration reference](/reference/configuration/). Three environment variables shape it directly: `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` forces the single-line layout described above, `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0` hides the savings headline in both layouts, and `TOKEN_OPTIMIZER_STATUS_CACHE=0` hides the prompt cache expiry. The expiry shows minutes left only when your `statusLine` sets a `refreshInterval` of 60 or less; otherwise it shows the clock time the cache expires, because the line does not redraw while you are idle.
 
 ## Platform availability
 

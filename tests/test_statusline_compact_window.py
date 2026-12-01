@@ -75,6 +75,13 @@ def _payload(tokens=200_000, window=1_000_000, model="claude-opus-5-5", host_pct
     return p
 
 
+def _pin_claude(measure, monkeypatch):
+    """Parity is Claude vs Claude: only Claude Code runs statusline.js, and on Codex the
+    Python resolver deliberately ignores Claude's autocompact settings (issue #276)."""
+    # detect_runtime is cached per process, so the variable alone would come too late.
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
+
+
 def _pct_shown(out):
     m = re.search(r"[█░]{10} (\d+)%", out)
     assert m, out
@@ -142,10 +149,11 @@ def test_pct_override_cannot_raise(tmp_path):
     ({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "40"}, {}, "claude-opus-4-6", 200_000),
     ({}, {"autoCompactWindow": 150_000}, "claude-opus-4-6", 200_000),
 ])
-def test_js_matches_python_resolver(tmp_path, env, settings, model, window):
+def test_js_matches_python_resolver(tmp_path, monkeypatch, env, settings, model, window):
     """Parity: the JS bar divides by exactly the Python resolver's answer
     whenever the resolver reports a real user override below the window."""
     import measure
+    _pin_claude(measure, monkeypatch)
     py = measure._resolve_compact_window(model, env=env, settings=settings)
     tokens = 90_000
     out, _ = _run(tmp_path, _payload(tokens=tokens, window=window, model=model),
@@ -153,6 +161,23 @@ def test_js_matches_python_resolver(tmp_path, env, settings, model, window):
     denom = py["tokens"] if (py["user_override"] and py["tokens"] < window) else window
     expected = min(100, int(tokens / denom * 100 + 0.5))  # JS Math.round: half up
     assert _pct_shown(out) == expected
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex", "antigravity"])
+def test_js_bar_ignores_the_runtime_variable(tmp_path, runtime):
+    out, _ = _run(tmp_path, _payload(tokens=90_000),
+                  env_extra={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000", "TOKEN_OPTIMIZER_RUNTIME": runtime})
+    assert _pct_shown(out) == 23  # 90,000 / 400,000 = 22.5%, rounded half up
+
+
+def test_codex_resolver_ignores_claude_compact_settings(monkeypatch):
+    import codex_models
+    import measure
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
+    monkeypatch.setattr(codex_models, "effective_window", lambda model: 475_000)
+    got = measure._resolve_compact_window("gpt-6.1-sol", env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "40"},
+                                          settings={"autoCompactWindow": 300_000})
+    assert (got["tokens"], got["user_override"]) == (475_000, False)
 
 
 def test_prompt_cache_object_is_bridged_to_a_sidecar(tmp_path):
@@ -231,8 +256,9 @@ def test_pct_override_accepts_a_float(tmp_path):
     ({}, {"autoCompactWindow": 300_000,
           "modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}}),
 ])
-def test_js_matches_python_resolver_host_cases(tmp_path, env, settings):
+def test_js_matches_python_resolver_host_cases(tmp_path, monkeypatch, env, settings):
     import measure
+    _pin_claude(measure, monkeypatch)
     py = measure._resolve_compact_window("claude-opus-5-5", env=env, settings=settings)
     tokens = 90_000
     out, _ = _run(tmp_path, _payload(tokens=tokens), settings=settings, env_extra=env)

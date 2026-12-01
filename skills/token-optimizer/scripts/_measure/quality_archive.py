@@ -3761,6 +3761,7 @@ def _security_report(as_json=None):
         except (ValueError, OSError):
             pass
 
+    import session_store_guard
     report = {
         "report_version": 1,
         "generated_at": _measure_facade.datetime.now().isoformat(),
@@ -3774,7 +3775,7 @@ def _security_report(as_json=None):
             "quality_cache_days": _measure_facade._QUALITY_CACHE_RETENTION_DAYS if _measure_facade._QUALITY_CACHE_RETENTION_DAYS > 0 else "unlimited",
             "archive_hours": _measure_facade._ARCHIVE_RETENTION_HOURS,
             "trends_days": _measure_facade._TRENDS_RETENTION_DAYS if _measure_facade._TRENDS_RETENTION_DAYS > 0 else "unlimited",
-            "session_store_hours": 48,
+            "session_store_hours": session_store_guard.retention_hours(),
             "checkpoint_event_max": _measure_facade._CHECKPOINT_EVENT_MAX,
         },
         "credential_scanning": {"pattern_count": cred_count, "types": cred_types, "custom": cred_custom},

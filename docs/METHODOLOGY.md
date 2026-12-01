@@ -523,3 +523,16 @@ action is hidden when the safe plan already contains a cold or keep-warm item.
 The status bar shows only a firm action worth at least $5 per month, and pauses
 it for 30 days after seven days unless its value doubles. The command changes no
 settings; decline and restore only update the optimizer's own data directory.
+
+### 11.6 The printed list and its total
+
+`measure.py next` prints the section 11.5 values, the individual items of the safe plan, and the priced settings in the
+daily usage recommendations record (complete, 30-day window, at most 7 days old). It prices nothing
+itself. Every line is an estimate of future spend avoided and none of it enters a savings total.
+
+Printed lines sort by value; `--json` keeps the `actions` list of section 11.5 and adds this one as `changes`. The total is the highest-value set of lines in which no two can claim the same
+dollars. Lines left out name the line they overlap. Unpriced lines are listed last and add nothing.
+Overlapping pools (`change_list.OVERLAPS`): skill archives and the skill list; setup trims, earlier
+compaction, cold fresh starts and keep-warm (all priced on carried context); routing with targeted
+edits and stale re-reads (all priced on the same fresh input and output). When the safe plan's items
+do not add up to its total, the plan is one line that overlaps every carried-context pool.

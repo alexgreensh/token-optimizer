@@ -27620,6 +27620,7 @@
     "local_adapt",
     "poc_commands",
     "next_actions",
+    "change_list",
     "apply_safe",
     "autocompact_advice",
     "cold_guard",

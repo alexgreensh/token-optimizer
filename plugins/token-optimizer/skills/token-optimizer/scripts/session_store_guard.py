@@ -1,6 +1,7 @@
 """Coordinate session-store connections with age-based cleanup."""
 import errno
 import os
+import re
 import sqlite3
 import time
 
@@ -8,6 +9,19 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+
+
+DEFAULT_RETENTION_HOURS = 48
+MAX_RETENTION_HOURS = 720
+
+
+def retention_hours():
+    """TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS, clamped to 1..720; 48 when it is not a whole number."""
+    raw = os.environ.get("TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS", "").strip()
+    # ASCII digits only: int() alone also takes "1_0" and other scripts' digits.
+    if not re.fullmatch(r"[+-]?[0-9]{1,18}", raw):
+        return DEFAULT_RETENTION_HOURS
+    return max(1, min(MAX_RETENTION_HOURS, int(raw)))
 
 
 def _open_guard(db_path):

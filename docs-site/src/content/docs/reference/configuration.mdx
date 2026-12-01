@@ -172,9 +172,10 @@ Dashboard ports are fixed per runtime: 24842 (Claude Code), 24843 (Codex), 24844
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES` | 1000 | Maximum files across tool archives; oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES` | 104857600 | Maximum aggregate tool-archive bytes (100 MiB); oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS` | 7 | Days to keep quality-cache snapshots; `0` means unlimited |
+| `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` | 48 | Age in hours at which a per-session file cache expires, from 1 to 720. Out-of-range whole numbers are clamped; anything else means 48. A longer window keeps cached source code and tool output (credential-redacted) on disk longer |
 | `TOKEN_OPTIMIZER_ORPHAN_RETENTION_DAYS` | 30 | Minimum inactivity age for orphan plugin-data reclamation (hard floor: 7 days) |
 
-Per-session file caches are auto-deleted after 48 hours and are not configurable. See [Your data and privacy](/reference/data-and-privacy/) for the full storage map.
+Expired per-session file caches are removed when the read cache of all sessions is cleared (`measure.py read-cache-clear`). `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` is separate and covers the archived results that `expand` retrieves. See [Your data and privacy](/reference/data-and-privacy/) for the full storage map.
 
 ## Desktop and terminal display
 
@@ -183,7 +184,8 @@ Per-session file caches are auto-deleted after 48 hours and are not configurable
 | `TOKEN_OPTIMIZER_STATUS_BAR` | enabled | Set to `0` to hide the desktop bar |
 | `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE` | enabled | Set to `0` to stop Clawd animation |
 | `TOKEN_OPTIMIZER_STATUS_BAR_CARDS` | enabled | Set to `0` to turn off the hover cards on the desktop band's marks. The Clean up, Start fresh and Keep warm buttons live on those cards, so they are not reachable from the band while this is `0` |
-| `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS` | enabled | Set to `0` to hide the green savings chip on the desktop band, in both sizes. The dashboard and the savings figures are unchanged |
+| `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS` | enabled | Set to `0` to hide the green savings chip on the desktop band and the terminal status line, in both sizes. The dashboard and the savings figures are unchanged |
+| `TOKEN_OPTIMIZER_STATUS_CACHE` | enabled | Set to `0` to hide the prompt-cache expiry on the terminal status line |
 | `TOKEN_OPTIMIZER_STATUS_BAR_SIZE` | full | `slim` selects an initial single-line desktop band and a slim terminal status line. A saved desktop size choice wins over this initial default |
 | `TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT` | locale | `24h` or `12h` forces the clock used for limit renewal times in the desktop band |
 

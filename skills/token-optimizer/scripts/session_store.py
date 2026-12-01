@@ -48,7 +48,7 @@ MAX_DB_SIZE_BYTES = 50 * 1024 * 1024  # 50MB cap
 # archives cannot fill the 50MB session DB and pause every later write.
 MAX_TOOL_OUTPUT_INDEX_BYTES = 256 * 1024
 _INDEX_TRUNCATED_MARKER = "\n[... index truncated ...]\n"
-CLEANUP_AGE_HOURS = 48
+CLEANUP_AGE_HOURS = session_store_guard.DEFAULT_RETENTION_HOURS
 
 # v2: added tool_outputs lineage columns + the FTS5 archive index, and
 # converted that index to an external-content mirror of tool_outputs. The bump
@@ -1004,6 +1004,6 @@ def context_reset_at(session_id: str, snapshot_dir: Optional[Path] = None) -> fl
         return 0.0
 
 
-def cleanup_old_stores(max_age_hours: int = CLEANUP_AGE_HOURS) -> int:
-    """Delete session store DBs older than max_age_hours. Returns count deleted."""
-    return session_store_guard.prune_old_stores(SESSION_STORE_DIR, time.time() - max_age_hours * 3600)
+def cleanup_old_stores(max_age_hours: Optional[int] = None) -> int:
+    """Delete store DBs older than max_age_hours (default: retention_hours()). Returns count deleted."""
+    return session_store_guard.prune_old_stores(SESSION_STORE_DIR, time.time() - (session_store_guard.retention_hours() if max_age_hours is None else max_age_hours) * 3600)

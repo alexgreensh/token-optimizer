@@ -176,7 +176,7 @@ def _report(summary, as_of, plan, pool):
     if kinds.intersection(('unused_skill', 'duplicate_skill')):
         overlap.append('skill_list')
     return {'schema': 1, 'as_of': as_of, 'candidates': candidates,
-            'overlap': overlap, 'has_plan_items': bool(items)}
+            'overlap': overlap, 'has_plan_items': bool(items), 'items': items}
 
 
 def _result(facade, report, show_all):
@@ -306,7 +306,8 @@ def _refresh_worker(facade, args):
         return _refresh(facade)
 
 
-def _foreground_result(facade, show_all):
+def _foreground_report(facade):
+    """(report, complete): the stored report, or what the caches hold until it exists."""
     directory = Path(facade.SNAPSHOT_DIR)
     report = _read(directory / REPORT_NAME)
     complete = report.get('schema') == 1 and isinstance(report.get('candidates'), list)
@@ -319,14 +320,26 @@ def _foreground_result(facade, show_all):
             summary.pop('cache_drop', None)
         stamps = [stamp for stamp in (as_of, plan_as_of) if stamp]
         report = _report(summary, min(stamps, default=None), plan, summary.get('cache_drop'))
-    result = _result(facade, report, show_all)
-    result['preparing'] = not complete
-    if result['as_of']:
-        result['cached'] = True
+    return report, complete
+
+
+def _refresh_quietly(facade):
     try:
         _start_refresh(facade)
     except OSError:
         pass
+
+
+def _foreground_result(facade, show_all):
+    report, complete = _foreground_report(facade)
+    result = _result(facade, report, show_all)
+    result['preparing'] = not complete
+    # Imported here: change_list reads this module's report helpers.
+    changes = _call('change_list', 'build', facade, report)
+    result['changes'] = changes if isinstance(changes, dict) else None
+    if result['as_of']:
+        result['cached'] = True
+    _refresh_quietly(facade)
     return result
 
 
@@ -359,8 +372,12 @@ def main(facade, args):
         print('as of {}'.format(result['as_of']))
     if result['preparing']:
         print('The full list is being prepared. Run /token-optimizer:next again shortly.')
-    if not result['actions'] and not result['preparing']:
+    listed = result['changes'] and result['changes']['lines']
+    if not result['actions'] and not listed and not result['preparing']:
         print('Nothing to do right now. You are set.')
+    elif listed:
+        from . import change_list
+        print('\n'.join(change_list.render(result['changes'])))
     elif result['actions']:
         print("Do next. Worth per month on your own last 30 days, after each action's own costs:")
         for n, action in enumerate(result['actions'], 1):

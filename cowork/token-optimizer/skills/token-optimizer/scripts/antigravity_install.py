@@ -146,7 +146,7 @@ def _is_windows() -> bool:
 def _hooks_config(bridge_path: Path) -> dict:
     """hooks.json per the Antigravity hooks contract (builtin agy-customizations
     docs): a JSON object keyed by hook NAME; PreToolUse uses a matcher group,
-    PreInvocation/Stop are flat handler lists."""
+    SessionStart/PreInvocation/Stop are flat handler lists."""
     py = _resolve_safe_python()
 
     def cmd(event: str, timeout: int) -> dict:
@@ -162,6 +162,7 @@ def _hooks_config(bridge_path: Path) -> dict:
         }
 
     hooks = {
+        "SessionStart": [cmd("session-start", PRE_TIMEOUT_SEC)],
         "PreInvocation": [cmd("pre-invocation", PRE_TIMEOUT_SEC)],
         "Stop": [cmd("stop", STOP_TIMEOUT_SEC)],
     }
@@ -203,6 +204,7 @@ def _write_consent(home: Path) -> None:
     except (OSError, json.JSONDecodeError, ValueError):
         cfg = {}
     cfg[CONSENT_KEY] = True
+    cfg["antigravity_session_start_hook_installed"] = True
     try:
         config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:

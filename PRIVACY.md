@@ -90,7 +90,10 @@ The Google Antigravity adapter keeps its own minimal state under
   recent session (model, token totals, and — title/workspace permitting — a
   200-character topic and workspace path). Titles and workspace paths originate
   from Antigravity's own summaries and are filtered to printable characters
-  before this file is written.
+  before this file is written. The topic and the path stay on disk: the hook
+  sends the model only fixed text, the model id (strict allowlist) and the
+  token counts, and uses the path only to check that the new session is in the
+  same folder.
 
 The installed plugin payload lives at `~/.gemini/config/plugins/token-optimizer/`
 and is removed by `antigravity-uninstall`.

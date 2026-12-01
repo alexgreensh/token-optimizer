@@ -111,6 +111,11 @@ def test_subfolder_of_restored_project_still_matches(ab, tmp_path):
 # --- PreInvocation fallback + invocationNum 0 (finding + Neon) --------------
 
 CID = "0f0e-11aa"
+# to86-p366c: restore text is fixed; the file's own lines never pass through.
+_FIXED_RESTORE = (
+    "[Token Optimizer] A previous Antigravity session was recorded in this same workspace folder.\n"
+    "Token Optimizer has no command that loads that session's content, so none is included here."
+)
 
 
 def _restored(out) -> bool:
@@ -122,7 +127,7 @@ def test_fallback_restores_on_first_invocation_including_zero(ab, tmp_path, num)
     proj = tmp_path / "proj"
     _setup(tmp_path, proj)
     out = ab.handle_pre_invocation({"invocationNum": num, "conversationId": CID, "cwd": str(proj)})
-    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}]}
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": _FIXED_RESTORE}}]}
 
 
 def test_fallback_injects_once_per_conversation(ab, tmp_path):

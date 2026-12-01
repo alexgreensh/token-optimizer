@@ -94,6 +94,14 @@ def test_pre_tool_use_skips_missing_or_malformed_tool_call(ab):
     assert ab.handle_pre_tool_use({"toolCall": {"name": "run_command", "args": None}}) == {}
 
 
+# The restore never echoes file text (to86-p366c); a file with no model line
+# yields only the fixed text.
+_FIXED_RESTORE = (
+    "[Token Optimizer] A previous Antigravity session was recorded in this same workspace folder.\n"
+    "Token Optimizer has no command that loads that session's content, so none is included here."
+)
+
+
 # ---------------------------------------------------------------------------
 # SessionStart
 # ---------------------------------------------------------------------------
@@ -106,7 +114,7 @@ def test_session_start_restore_uses_system_message(ab, tmp_path):
     out = ab.handle_session_start({"cwd": str(proj)})
     assert out == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"hello world\n\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 
@@ -157,7 +165,7 @@ def test_main_dispatches_session_start(ab, monkeypatch, capsys, tmp_path):
     assert ab.main(["session-start"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 
@@ -227,7 +235,7 @@ def test_pre_invocation_one_restores_for_installations_without_session_start_hoo
     out = ab.handle_pre_invocation({"invocationNum": 1, "cwd": str(proj)})
     assert out == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 

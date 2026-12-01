@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 from urllib.parse import unquote, urlsplit
 
 try:
@@ -127,7 +128,32 @@ def _emit(obj: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _restore_message(home: Path) -> str | None:
+# What the restore may put in front of the model (to86-p366c). The file holds
+# a conversation title and a folder path; both are free text a hostile title or
+# repo name controls, and injectSteps.systemMessage reaches the model at system
+# level. So the injected text is built ONLY from fixed strings, integers, one
+# boolean, and a model id matched by this allowlist. Nothing read from the file
+# is passed through as text; the working dir is read only to gate the restore.
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._:/-]{1,80}", re.ASCII)
+_COUNT = r"([0-9]{1,3}(?:,[0-9]{3}){0,6}|[0-9]{1,20})"
+_MODEL_LINE_RE = re.compile(
+    r"- Model: ([A-Za-z0-9._:/-]{1,80}); " + _COUNT + r" in / " + _COUNT + r" out tokens",
+    re.ASCII,
+)
+_WORKING_DIR_PREFIX = "- Working dir:"
+_INCOMPLETE_LINE = "- NOTE: that session ended without a clean shutdown (crash/kill)."
+
+_RESTORE_HEADER = (
+    "[Token Optimizer] A previous Antigravity session was recorded in this "
+    "same workspace folder."
+)
+_RESTORE_NO_LOADER = (
+    "Token Optimizer has no command that loads that session's content, so "
+    "none is included here."
+)
+
+
+def _read_restore_text(home: Path) -> str | None:
     restore_path = _to_dir(home) / "restore-context.md"
     try:
         if (
@@ -138,11 +164,70 @@ def _restore_message(home: Path) -> str | None:
         content = restore_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    return content or None
+
+
+def _parse_restore(content: str) -> dict:
+    """Parse the restore file as untrusted input into typed fields.
+
+    Known fields only; every other line (header, ``- Topic:``, anything an
+    attacker appended) is ignored. ``working_dir`` is used to gate the
+    restore and is never emitted. ``model`` passes only the strict allowlist;
+    the counts are ints; ``incomplete`` is True only for the exact NOTE line
+    the writer produces.
+    """
+    rec: dict = {
+        "working_dir": None,
+        "model": None,
+        "tokens_in": None,
+        "tokens_out": None,
+        "incomplete": False,
+    }
+    for line in str(content or "").splitlines():
+        if rec["working_dir"] is None and line.startswith(_WORKING_DIR_PREFIX):
+            wd = _clean_field(line[len(_WORKING_DIR_PREFIX):])
+            rec["working_dir"] = wd or None
+            continue
+        if rec["model"] is None:
+            m = _MODEL_LINE_RE.fullmatch(line.rstrip("\r"))
+            if m and _MODEL_ID_RE.fullmatch(m.group(1)):
+                rec["model"] = m.group(1)
+                rec["tokens_in"] = int(m.group(2).replace(",", ""))
+                rec["tokens_out"] = int(m.group(3).replace(",", ""))
+                continue
+        if line.rstrip("\r") == _INCOMPLETE_LINE:
+            rec["incomplete"] = True
+    return rec
+
+
+def _restore_text_from_record(rec: dict) -> str:
+    """Fixed text plus allowlisted values only. Never echoes file text."""
+    lines = [_RESTORE_HEADER]
+    model = rec.get("model")
+    tin, tout = rec.get("tokens_in"), rec.get("tokens_out")
+    if (
+        isinstance(model, str)
+        and _MODEL_ID_RE.fullmatch(model)
+        and type(tin) is int
+        and type(tout) is int
+    ):
+        lines.append(f"- Model: {model}")
+        lines.append(f"- Tokens: {int(tin)} in / {int(tout)} out")
+    if rec.get("incomplete") is True:
+        lines.append("- That session ended without a clean shutdown.")
+    lines.append(_RESTORE_NO_LOADER)
+    return "\n".join(lines)
+
+
+def _restore_reply(home: Path, payload: dict) -> dict:
+    """The restore injection for this payload, or ``{}`` (fail closed)."""
+    content = _read_restore_text(home)
     if not content:
-        return None
-    # Defense-in-depth: re-clean every line (printable, single-line, capped).
-    cleaned = "\n".join(_clean_field(line) for line in content.splitlines())
-    return cleaned.strip() or None
+        return {}
+    rec = _parse_restore(content)
+    if not _workspace_matches(rec.get("working_dir"), payload):
+        return {}
+    return _inject_system_message(_restore_text_from_record(rec))
 
 
 def _inject_system_message(message: str) -> dict:
@@ -203,6 +288,12 @@ def _broad_dirs() -> set[Path]:
     return out
 
 
+def _is_broad_dir(path: PurePath, broad: set) -> bool:
+    """A filesystem root (posix ``/``, a Windows drive, a UNC share root:
+    any path that is its own parent) or a listed broad dir such as $HOME."""
+    return path == path.parent or path in broad
+
+
 def _restore_matches_workspace(message: str, payload: dict) -> bool:
     """Fail closed: only inject restore context when the workspace matches.
 
@@ -210,13 +301,13 @@ def _restore_matches_workspace(message: str, payload: dict) -> bool:
     the restored one (the agent was opened in a subfolder of the previous
     project). The reverse is NOT a match: a session opened in ``$HOME`` or
     ``/`` must not receive the continuity of every project beneath it, and a
-    restore recorded at ``$HOME`` or ``/`` only matches exactly.
+    restore recorded at ``$HOME`` or a filesystem root only matches exactly.
     """
-    restore_wd = None
-    for line in message.splitlines():
-        if line.startswith("- Working dir:"):
-            restore_wd = _norm_workspace_path(line[len("- Working dir:") :].strip())
-            break
+    return _workspace_matches(_parse_restore(message).get("working_dir"), payload)
+
+
+def _workspace_matches(raw_wd, payload: dict) -> bool:
+    restore_wd = _norm_workspace_path(raw_wd) if isinstance(raw_wd, str) else None
     if restore_wd is None:
         return False
 
@@ -237,7 +328,7 @@ def _restore_matches_workspace(message: str, payload: dict) -> bool:
     if not candidates:
         return False
 
-    restore_is_broad = restore_wd in _broad_dirs()
+    restore_is_broad = _is_broad_dir(restore_wd, _broad_dirs())
     for cand in candidates:
         if restore_wd == cand:
             return True
@@ -256,10 +347,7 @@ def handle_session_start(payload: dict) -> dict:
         from runtime_env import antigravity_home
     except Exception:
         return {}
-    message = _restore_message(antigravity_home())
-    if not message or not _restore_matches_workspace(message, payload):
-        return {}
-    return _inject_system_message(message)
+    return _restore_reply(antigravity_home(), payload)
 
 
 def _session_start_hook_installed(home: Path) -> bool:
@@ -422,15 +510,15 @@ def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
     # always carry conversationId, so that path is legacy/synthetic only.
     if has_id and _nudge_already_sent(home, conversation_id, "restore"):
         return {}
-    message = _restore_message(home)
-    if not message or not _restore_matches_workspace(message, payload):
+    reply = _restore_reply(home, payload)
+    if not reply:
         return {}
     if has_id:
         try:
             _record_nudge(home, conversation_id, "restore")
         except OSError:
             return {}  # cannot record: do not risk a repeat injection
-    return _inject_system_message(message)
+    return reply
 
 
 def handle_pre_invocation(payload: dict) -> dict:

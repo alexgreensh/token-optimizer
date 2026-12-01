@@ -17,6 +17,11 @@ PASS_BYTES = 64 * 1024 * 1024
 LINE_BYTES = 16 * 1024 * 1024
 PASS_SECONDS = 1.0
 LARGE_BYTES = 96 * 1024 * 1024
+# A record is parsed in one uninterruptible step. Past the first record of a
+# pass, one this large starts only when a conservative parse rate says it ends
+# before the deadline; otherwise it opens the next pass instead.
+DEFER_BYTES = 64 * 1024
+PARSE_BYTES_PER_SECOND = 32 * 1024 * 1024
 VERSION = 2
 
 
@@ -108,7 +113,7 @@ def records(filepath, seconds=None, raw=False):
             deadline = time.monotonic() + budget
             progressed = False
             while handle.tell() < stop and (time.monotonic() < deadline or (budget > 0 and not progressed)):
-                progressed = True
+                first, progressed = not progressed, True
                 start = handle.tell()
                 line = handle.readline(LINE_BYTES + 1)
                 if not line:
@@ -123,6 +128,10 @@ def records(filepath, seconds=None, raw=False):
                         break
                     skipped += 1
                 elif not line.endswith(b'\n'):
+                    handle.seek(start)
+                    break
+                elif (not first and len(line) > DEFER_BYTES
+                      and time.monotonic() + len(line) / PARSE_BYTES_PER_SECOND > deadline):
                     handle.seek(start)
                     break
                 else:

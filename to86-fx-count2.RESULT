@@ -1,0 +1,22 @@
+sha=ffaa8c6563a93069abac11266a9346ef804a4a65
+rc=1
+model: claude-opus-5-5. Fix head: 56368d4 (on cloud/to86-fx-count2). Grade: B+ (fix complete and tested; two codex suites red, red on base too).
+
+Finding 1 [HIGH] MESSAGES_VERSION/MESSAGES_SQL blanks before/after: REAL at base (session_activity.py:10-12 zeroed every unstamped row on both sides). FIXED, not as the reviewer proposed:
+- Baseline side keeps stored counts: session_activity.py BASELINE_MESSAGES_SQL; ledger_window_units uses it; own_price_card.messages_sql(baseline); _price_parent_window(baseline=True) at savings.py (fresh_anchor, ledger month anchor) and install_baseline.workload_anchor. Gone transcripts lose nothing: the ledger row and its count stay.
+- lend_messages no longer swaps a complete frozen baseline for an incomplete one (own_price_card.py lend_messages).
+- Current side: MESSAGES_SQL unchanged (unstamped = missing). New sessions._stamp_unshared_message_rows runs once per ledger (schema_migrations 'messages_unshared_v1'), on the first collect after upgrade and before the no-transcripts early return. It stamps every row (usage_parser_version current) whose owner shares no request_hash with another owner in usage_request_claims. Exact because netting (_claim_state/_net_of_counted) only drops a reply when another owner holds a claim on it, and claims hold every shareable request a row has. Dead owners count as shared, the cautious side.
+- Shared rows: re-parse is already newest transcript first (files sorted by mtime, descending), so current-window rows go before older ones. A file's mtime is never before its last activity day, so every in-window file comes before any older file. Caps unchanged.
+Passes (worst case, every row shares a copy, 150/pass count cap): 1,500 in window <=10 passes; 6,000 <=40. The parse-time deadline can only add passes. Unshared rows: 0 passes.
+Dark period: light ledger (a few hundred sessions, few copies) recovers on the first collect after upgrade. Heavy ledger: copy share up to 40 passes, and the gate stays live once under 5% of window tokens. Shared rows whose transcript is gone stay missing until they leave the 30-day current window, so 30 days at most. The baseline is never dark from this.
+Direction proof: tests/test_message_count_direction.py (by hand: baseline 10 vs 12 msgs, $100, now $60/10 gives 66.7% -> 38.9%, saving $40 -> $23.33; 12 current msgs gives $60. Swept for 0-39 extra baseline messages).
+
+Tests (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME pinned to temp; one file at a time, niced):
+claude: 17 files, 276 passed, 0 failed.
+codex (TO_TEST_RUNTIME=codex): 17 files, 271 passed, 5 failed. Failures: test_transformation_undercount x3 (short_session_pool), test_baseline_savings x2 (now_reacts_to_model_mix, opus_heavy_baseline). The same 5 fail with the base ffaa8c6 sources, so they predate this change, but they are red.
+New/changed tests fail without the fix: recount 3/4 (unshared-gone, shared-gone, mixed), direction 1/4 (lend guard). The other direction tests are arithmetic proofs and pass either way. The newest-first test also passes on base, since that order already held.
+scripts/check-mirror-sync.sh rc=0. scripts/mutations: 71 historical misses on both base and head; no new ones.
+
+Not proven: real-ledger pass counts and dark period (no real data used); the claims-completeness premise for rows written by older usage parsers (those rows are excluded from the stamp and wait for re-parse); fx-gate interaction (sister branch not merged here). Edited files sessions.py and savings.py were already over 1,000 lines; +~45 lines.
+Not run, by rule: test_hermes_desktop_bar_install, hermes/desktop/tests, test_payload_load_time_imports.
+Refused command: one 'sleep 240; cat' was blocked by the harness; not reshaped, I waited on notifications instead.

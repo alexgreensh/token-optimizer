@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -450,7 +451,8 @@ def _delivery_checks() -> list[dict[str, str]]:
     if not (plugin_dir / "__init__.py").is_file():
         return []  # the plugin-dir check already reports this
     python = _hermes_python()
-    env = dict(os.environ, HERMES_HOME=str(home), PYTHONUTF8="1")
+    # The environment is passed as is: Hermes must resolve its own home the way a real run does.
+    env = dict(os.environ, PYTHONUTF8="1")
     try:
         result = subprocess.run(
             [python, "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
@@ -468,6 +470,14 @@ def _delivery_checks() -> list[dict[str, str]]:
         return [_check("WARN", name, f"Hermes dispatch probe failed: {probe.get('detail', '')}")]
     key = probe.get("home_key", "?")
     checks: list[dict[str, str]] = []
+    try:
+        mine = os.path.normcase(str(home.resolve()))
+    except OSError:
+        mine = os.path.normcase(str(home))
+    if key != "?" and os.path.normcase(str(key)) != mine:
+        checks.append(_check("WARN", "Hermes home",
+                             f"Hermes resolves its home to {key} but this doctor inspected {mine}; "
+                             "set HERMES_HOME to the one Hermes runs with and re-run"))
     if not probe.get("token_optimizer_callbacks") and probe.get("token_optimizer_uncounted"):
         return [_check("WARN", name,
                        "the installed plugin predates delivery counters, so hook delivery cannot be tested; "
@@ -489,15 +499,23 @@ def _delivery_checks() -> list[dict[str, str]]:
         checks.append(_check("WARN", "Hook delivery (live)",
                              "no real hook call recorded yet; run a Hermes session with a tool call, then re-run"))
     else:
-        calls = {k: int(v.get("calls", 0)) for k, v in hooks.items() if isinstance(v, dict)}
-        detail = (f"last real session ran under home {beat.get('home_key', '?')}, "
+        def _num(value: Any, cast: Any) -> Any:
+            try:
+                return cast(value or 0)
+            except (TypeError, ValueError, OverflowError):
+                return cast(0)
+
+        calls = {str(k): _num(v.get("calls"), int) for k, v in hooks.items() if isinstance(v, dict)}
+        last = max((_num(v.get("last"), float) for v in hooks.values() if isinstance(v, dict)), default=0.0)
+        age = f"{max(0, int((time.time() - last) // 60))} min ago" if last else "unknown time"
+        detail = (f"last real hook call {age}, under home {beat.get('home_key', '?')}, "
                   f"python {beat.get('python', '?')}, " + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
         if "pre_tool_call" not in calls:
             checks.append(_check("WARN", "Hook delivery (live)",
                                  f"{detail}; no pre_tool_call from a real session yet, so tool hooks are unconfirmed"))
         elif beat.get("home_key") and beat.get("home_key") != key:
             checks.append(_check("FAIL", "Hook delivery (live)",
-                                 f"{detail}; the doctor's home is {key}: Hermes runs hooks under a different home"))
+                                 f"{detail}; Hermes now resolves {key}: it runs hooks under a different home than the doctor's probe"))
         else:
             checks.append(_check("OK", "Hook delivery (live)", detail))
     return checks

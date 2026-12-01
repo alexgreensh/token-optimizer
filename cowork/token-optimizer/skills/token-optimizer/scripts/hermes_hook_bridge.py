@@ -499,7 +499,7 @@ def to_claude_payload(
 # register() succeeding says nothing about whether the host later calls the
 # callbacks. Each registered hook is wrapped so the process counts its own calls
 # and leaves a small heartbeat in the active Hermes home; hermes_doctor reads
-# both and drives one real dispatch through the host. DELIVERY_PROBE_TOOL is the
+# both and drives one real invoke_hook call through the host. DELIVERY_PROBE_TOOL is the
 # doctor's synthetic tool name: counted in-process, never written to the file.
 
 DELIVERY_PROBE_TOOL = "token_optimizer_doctor_probe"
@@ -535,9 +535,15 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             key = str(home)
         payload = {"pid": os.getpid(), "python": sys.version.split()[0], "home": str(home),
                    "home_key": key, "hooks": snapshot}
-        tmp = home / (DELIVERY_FILE + ".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, home / DELIVERY_FILE)
+        tmp = home / "{}.{}.tmp".format(DELIVERY_FILE, os.getpid())
+        try:
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, home / DELIVERY_FILE)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
     except Exception as exc:
         logger.debug("[token-optimizer] delivery note failed: %s", exc)
 

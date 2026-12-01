@@ -3859,7 +3859,7 @@ def _status_bar_compactions(path, session_id=None):
                     continue
                 if isinstance(row, dict) and row.get("type") == "system" and row.get("subtype") == "compact_boundary":
                     count += 1
-        if memo is not None:
+        if memo is not None and _measure_facade.os.environ.get("TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY") != "1":
             try:
                 # Never written backwards: a slower reader that ended earlier leaves a newer memo alone.
                 try:

@@ -2,6 +2,11 @@
 import time
 
 
+def read_only(facade):
+    """A viewer that only polls (the Hermes bar) writes no cache file."""
+    return facade.os.environ.get('TOKEN_OPTIMIZER_STATUS_BAR_READ_ONLY') == '1'
+
+
 def atomic_write(facade, path, data):
     tmp = path.with_name('.' + path.name + '.' + facade.os.urandom(16).hex() + '.tmp')
     try:
@@ -151,7 +156,8 @@ def seed_legacy(facade, session_id):
         data = max(candidates, key=lambda item: item['computed_at'])
         data.update(stale=True, last_attempt=0, failures=0, refresh_failed=False)
         try:
-            atomic_write(facade, facade._status_bar_cache_path(session_id), data)
+            if not read_only(facade):
+                atomic_write(facade, facade._status_bar_cache_path(session_id), data)
         except OSError:
             pass
         return data
@@ -168,6 +174,8 @@ def _session_path(facade, session_id):
 
 
 def _save_session(facade, session_id, values):
+    if read_only(facade):
+        return
     try:
         path = _session_path(facade, session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,7 +213,8 @@ def for_session(facade, session_id, savings):
         _save_session(facade, session_id, values)
         try:
             stamp = facade.time.time() - _SESSION_REUSE_S + _SESSION_RETRY_S
-            facade.os.utime(path, (stamp, stamp))
+            if not read_only(facade):
+                facade.os.utime(path, (stamp, stamp))
         except OSError:
             pass
     return {**savings, **values}

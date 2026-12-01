@@ -52,7 +52,7 @@ def test_codex_memory_row():
     assert out.split('|') == ['1 token / 1 thread', '9 tokens / 2 threads', '9 tokens / 1+ threads (partial: scan cap reached)']
 
 
-def test_every_dashboard_script_parses():
+def test_every_dashboard_script_parses(tmp_path):
     src = tr.TEMPLATE.read_text(encoding='utf-8')
     scripts = [m for m in re.findall(r'<script(?![^>]*\bsrc=)([^>]*)>(.*?)</script>', src, re.S)
                if 'json' not in m[0]] + [('', p.read_text(encoding='utf-8')) for p in ASSETS.glob('*.js')]
@@ -60,4 +60,7 @@ def test_every_dashboard_script_parses():
     for _attrs, body in scripts:
         # Placeholders the generator fills are not JavaScript yet.
         body = re.sub(r'(?m)^\s*/\*__[A-Z_]+__\*/\s*$', '', body)
-        tr._node("new Function(JSON.parse(process.argv[2]).s); process.stdout.write('ok');", {'s': body})
+        # By file: Linux caps one argument at 128 KB, Windows the whole line at 32 KB.
+        (tmp_path / 's.js').write_text(body, encoding='utf-8')
+        tr._node("new Function(require('fs').readFileSync(JSON.parse(process.argv[2]).p, 'utf8')); "
+                 "process.stdout.write('ok');", {'p': str(tmp_path / 's.js')})

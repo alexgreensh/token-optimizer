@@ -19,6 +19,7 @@ import { trackLargeOutputEvent, LARGE_OUTPUT_THRESHOLD } from "./activity/intel.
 import { generateCompactionContext } from "./compaction/dynamic-instructions.js";
 import { captureCheckpoint, pruneCheckpoints } from "./compaction/checkpoint.js";
 import { restoreCheckpoint } from "./continuity/restore.js";
+import { redactForCut } from "./util/redact.js";
 import { checkQualityNudge } from "./nudges/quality-nudge.js";
 import { checkFreshSessionNudge } from "./nudges/fresh-session-nudge.js";
 import { checkVerbositySteer, verbositySteerSavingsEstimate } from "./nudges/verbosity-steer.js";
@@ -464,7 +465,11 @@ export const TokenOptimizerPlugin: Plugin = async (
           state.currentModel = input.model.modelID;
         }
 
-        const text = extractMessageText(output);
+        // Redacted before the cap: a secret straddling it would be kept as a prefix
+        // no pattern matches, and these messages feed the checkpoint topic summary.
+        // A failed redaction keeps nothing.
+        const raw = extractMessageText(output);
+        const text = raw ? (redactForCut(raw, 1000) ?? "") : "";
         if (text) {
           state.recentUserMessages.push(text.slice(0, 1000));
           while (state.recentUserMessages.length > MAX_RECENT_MESSAGES) {

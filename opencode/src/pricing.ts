@@ -422,29 +422,97 @@ function knownCardKey(modelKey: string): string | null {
   return Object.prototype.hasOwnProperty.call(DEFAULT_PRICING, key) ? key : null;
 }
 
-/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
-export function datedCard(key: string, asOf?: string | null): ModelPricing | null {
+const STAMP = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
+
+/** Date.UTC of a YYYY-MM-DD prefix that names a real calendar day, else null. */
+function calendarDay(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y < 1) return null;  // as Python's date: year 1 to 9999
+  const back = new Date(0);
+  // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear keeps the year as written.
+  back.setUTCFullYear(y, mo - 1, d);
+  return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d ? back.getTime() : null;
+}
+
+/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day.
+ * Same grammar as openclaw/src/pricing.ts and dated_cards.utc_day in Python
+ * (tests/fixtures/utc_day_stamps.json), never Date.parse or a ten-character slice. */
+export function utcDay(asOf: Date | string | null | undefined): string | null {
+  if (asOf instanceof Date) return isNaN(asOf.getTime()) ? null : asOf.toISOString().slice(0, 10);
+  if (typeof asOf !== "string") return null;
+  const day = calendarDay(asOf);
+  if (day === null) return null;
+  if (!(asOf.length > 10 && /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(asOf.slice(10)))) return new Date(day).toISOString().slice(0, 10);
+  const m = STAMP.exec(asOf);
+  if (!m) return null;
+  const [hour, minute, second, offH, offM] = [Number(m[4]), Number(m[5] ?? 0), Number(m[6] ?? 0), Number(m[9] ?? 0), Number(m[10] ?? 0)];
+  if (hour > 23 || minute > 59 || second > 59 || offH > 23 || offM > 59) return null;
+  const offset = (offH * 60 + offM) * (m[8] === "-" ? -1 : 1);
+  const out = new Date(day + ((hour * 60 + minute - offset) * 60 + second) * 1000);
+  return isNaN(out.getTime()) || out.getUTCFullYear() < 1 || out.getUTCFullYear() > 9999 ? null : out.toISOString().slice(0, 10);
+}
+
+/** The card on which a request's own token mix costs least; the first on a tie. */
+function cheapestCard(cards: ModelPricing[], cost: (card: ModelPricing) => number): ModelPricing {
+  let best = cards[0], bestCost = cost(cards[0]);
+  for (const card of cards.slice(1)) {
+    const value = cost(card);
+    if (value < bestCost) { best = card; bestCost = value; }
+  }
+  return best;
+}
+
+/** A card for an unknown day when the token mix is unknown too: every rate, and every gap
+ * between two prompt-token rates, at most what it is on any card (as openclaw's floorCard). */
+function floorCard(cards: ModelPricing[]): ModelPricing {
+  if (cards.length === 1) return cards[0];
+  const fields = (Object.keys(cards[0]) as (keyof ModelPricing)[]).filter((f) => cards.every((c) => typeof c[f] === "number")).sort();
+  const rate = (c: ModelPricing, f: keyof ModelPricing) => c[f] as number;
+  const low = Object.fromEntries(fields.map((f) => [f, Math.min(...cards.map((c) => rate(c, f)))])) as Record<string, number>;
+  let scale = 1;
+  const prompt = fields.filter((f) => f !== "output");
+  for (const f of prompt) for (const g of prompt) {
+    const gap = low[f] - low[g];
+    if (gap > 0) scale = Math.min(scale, Math.max(0, Math.min(...cards.map((c) => rate(c, f) - rate(c, g)))) / gap);
+  }
+  const real = cards.find((c) => fields.every((f) => rate(c, f) === low[f]));
+  if (real && scale === 1) return real;
+  return Object.fromEntries(fields.map((f) => [f, low[f] * scale])) as unknown as ModelPricing;
+}
+
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
+ * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the card its own
+ * token mix (`cost`) is cheapest on, or with no mix the floor card. */
+export function datedCard(key: string, asOf?: Date | string | null, cost?: (card: ModelPricing) => number): ModelPricing | null {
   if (!Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key)) return null;
-  const day = (asOf || process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10);
-  return GENERATED_DATED_PRICING[key].find((step) => day < step.before)?.card ?? null;
+  const steps = GENERATED_DATED_PRICING[key];
+  const day = asOf === undefined
+    ? (process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10) : utcDay(asOf);
+  if (day === null) {
+    const cards = [...steps.map((s) => s.card), DEFAULT_PRICING[key]];
+    return cost ? cheapestCard(cards, cost) : floorCard(cards);
+  }
+  return steps.find((step) => day < step.before)?.card ?? null;
 }
 
 export const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
 
-/** Rate for a past saving: the card of the day it happened. With no usable day, the cheaper of the dated cards. */
+/** Rate for a past saving: the card of its UTC day. With no usable day, the card this event's own
+ * tokens (all of one class) cost least on. */
 export function savedEventRate(modelKey: string, klass: "input" | "output" | "cacheRead" | "cacheWrite", when?: string | null): { rate: number | null; basis?: string } {
   const key = knownCardKey(modelKey);
   if (key === null || !Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key)) return { rate: knownModelRate(modelKey, klass) };
-  const at = Date.parse(when ?? "");
-  if (Number.isFinite(at)) return { rate: knownModelRate(modelKey, klass, new Date(at).toISOString()) };
-  const cards = [DEFAULT_PRICING[key], ...GENERATED_DATED_PRICING[key].map((step) => step.card)];
-  return { rate: Math.min(...cards.map((card) => card[klass])), basis: UNKNOWN_DAY_BASIS };
+  const rate = knownModelRate(modelKey, klass, when ?? null);
+  return utcDay(when) === null ? { rate, basis: UNKNOWN_DAY_BASIS } : { rate };
 }
 
-/** Return a documented rate only when the model has a known price card. */
+/** Return a documented rate only when the model has a known price card. `asOf` undefined is now;
+ * a past stamp is priced on its UTC day, and one with no usable day on the cheaper card for this class. */
 export function knownModelRate(modelKey: string, klass: "input" | "output" | "cacheRead" | "cacheWrite", asOf?: string | null): number | null {
   const key = knownCardKey(modelKey);
-  return key === null ? null : (datedCard(key, asOf) ?? DEFAULT_PRICING[key])[klass];
+  return key === null ? null : (datedCard(key, asOf, (card) => card[klass]) ?? DEFAULT_PRICING[key])[klass];
 }
 
 /** Documented rate at the model's reference card (see referenceCardKey), or null when the model has no card. */

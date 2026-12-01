@@ -1,5 +1,5 @@
 {
-  "_comment": "Invented request stamps and the UTC billing day each names (null: no day). Read by tests/test_utc_day_parity.py on every Python it finds and, through node, by openclaw's utcDay.",
+  "_comment": "Invented request stamps and the UTC billing day each names (null: no day). Read by tests/test_utc_day_parity.py on every Python it finds, through node, by openclaw's utcDay, and by opencode/src/utc-day.test.ts under bun.",
   "stamps": [
     ["2026-11-30", "2026-11-30"],
     ["2026-11-30T23:59:59", "2026-11-30"],

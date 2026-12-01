@@ -80,7 +80,7 @@
     <text font-family="'SF Mono','Fira Code','Cascadia Code','Consolas',monospace" font-size="14" xml:space="preserve"><tspan x="44" y="376" fill="#a6e3a1">&#x2713; </tspan><tspan fill="#cdd6f4">Cache watched              </tspan><tspan fill="#a6adc8">warns before a costly cold restart</tspan></text>
   </g>
   <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.5603;0.5706;0.6294;0.6426;1" dur="34s" repeatCount="indefinite"/>
-    <text x="28" y="432" fill="#a6e3a1" font-family="'SF Mono','Fira Code','Cascadia Code','Consolas',monospace" font-size="14" font-weight="bold" xml:space="preserve">No commands to remember. Every saving is cache-safe and measured.</text>
+    <text x="28" y="432" fill="#a6e3a1" font-family="'SF Mono','Fira Code','Cascadia Code','Consolas',monospace" font-size="14" font-weight="bold" xml:space="preserve">No commands to remember. Cache-safe. Measured or labeled estimate.</text>
   </g>
   <g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.6941;0.7044;0.9765;0.9897;1" dur="34s" repeatCount="indefinite"/>
     <text x="28" y="160" fill="#cdd6f4" font-family="'SF Mono','Fira Code','Cascadia Code','Consolas',monospace" font-size="14" font-weight="bold" xml:space="preserve">30-DAY SAVINGS: ONE REAL MONTH</text>

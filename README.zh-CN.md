@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="减少上下文浪费">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="在压缩中存活">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="每个会话节省真实美元">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="节省金额以 API 等值显示">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="实时仪表盘">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="实时上下文质量评分">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="测试通过">
@@ -51,7 +51,7 @@
 
 Token Optimizer 砍掉你的 AI 编程助手浪费的 token，让你的工作在会话和压缩(compaction)之间存活，并在实时仪表盘上展示每一美元去了哪里。**大部分自动运行。你安装它，运行一次审计，剩下的交给 hook。**
 
-**为什么不直接用 Headroom 或 RTK?** 它们压缩命令输出，只覆盖你上下文的 15-25%。Token Optimizer 覆盖这部分加上另外 75%:臃肿的配置、未使用的 skill、陈旧的记忆、压缩损失、模型误路由、行为浪费。每一项节省都对缓存安全且经过测量。仪表盘在每个会话后自动更新。
+**为什么不直接用 Headroom 或 RTK?** 它们压缩命令输出，只覆盖你上下文的 15-25%。Token Optimizer 覆盖这部分加上另外 75%:臃肿的配置、未使用的 skill、陈旧的记忆、压缩损失、模型误路由、行为浪费。节省对缓存安全，按符合条件的会话以 API 等值美元计算；在包月套餐上，这是额度而不是退款。部分行是估算值，并会标明。仪表盘在每个会话后自动更新。
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>

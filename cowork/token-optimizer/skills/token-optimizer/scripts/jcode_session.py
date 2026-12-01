@@ -28,7 +28,7 @@ Rules this module keeps:
 - No dollar figure: jcode records no price, and this adapter does not guess one.
 
 CLI:
-    python3 jcode_session.py summary [--days N] [--json]
+    python3 jcode_session.py summary [--days N] [--json] [--home DIR]
 """
 
 from __future__ import annotations
@@ -202,10 +202,10 @@ def _fmt(n) -> str:
     return f"{n:,}"
 
 
-def render(sessions, ledger, days) -> str:
+def render(sessions, ledger, days, home: Path | None = None) -> str:
     t = totals(sessions)
     lines = [f"JCode usage (last {days} days) — jcode's own token fields, no estimates, no prices", ""]
-    lines.append(f"Session store ({state.sessions_dir()}):")
+    lines.append(f"Session store ({state.sessions_dir(home)}):")
     lines.append(f"  sessions: {t['sessions']} ({t['sessions_with_usage']} with provider usage)")
     lines.append(f"  provider requests: {_fmt(t['requests'])}")
     lines.append(f"  input tokens (as each provider reports them): {_fmt(t['input_tokens'])}")
@@ -214,7 +214,7 @@ def render(sessions, ledger, days) -> str:
         lines.append(f"  {label} tokens: {_fmt(t[key])} "
                      f"(reported on {_fmt(t[key + '_requests'])} of {_fmt(t['requests'])} requests)")
     lines.append("")
-    lines.append(f"turn_end hook ledger ({state.data_dir() / state.LEDGER_NAME}):")
+    lines.append(f"turn_end hook ledger ({state.data_dir(home) / state.LEDGER_NAME}):")
     if not ledger["turns"]:
         lines.append("  no turns recorded yet (install hooks: python3 jcode_install.py install)")
     else:
@@ -232,15 +232,17 @@ def main(argv=None) -> int:
     parser.add_argument("action", choices=("summary",))
     parser.add_argument("--days", type=int, default=30)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--home", type=Path, default=None, help="jcode home (default: $JCODE_HOME or ~/.jcode)")
     args = parser.parse_args(argv)
     days = max(1, args.days)
-    sessions = collect(days=days)
-    ledger = state.summarize_ledger(state.ledger_rows(), since_ts=time.time() - days * 86400)
+    home = args.home
+    sessions = collect(home, days=days)
+    ledger = state.summarize_ledger(state.ledger_rows(home), since_ts=time.time() - days * 86400)
     if args.json:
         print(json.dumps({"days": days, "session_store": totals(sessions), "sessions": sessions,
                           "turn_ledger": ledger}, indent=2, sort_keys=True))
     else:
-        print(render(sessions, ledger, days))
+        print(render(sessions, ledger, days, home))
     return 0
 
 

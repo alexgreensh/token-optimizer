@@ -83,11 +83,39 @@ def _resolve_safe_python() -> str:
             candidates.append(found)
     for cand in candidates:
         if py_path_is_trusted(cand):
-            return os.path.realpath(cand)
+            return _prefer_pythonw(os.path.realpath(cand), trusted=py_path_is_trusted)
     raise RuntimeError(
         "no trusted python interpreter found for the JCode hook; set TOKEN_OPTIMIZER_PYTHON "
         "to an absolute python3 path and re-run. Candidates: "
         + "; ".join(f"{c}: {py_trust_reason(c)}" for c in candidates))
+
+
+def _prefer_pythonw(python: str, *, windows: bool | None = None, in_venv: bool | None = None,
+                    trusted=None) -> str:
+    """On Windows, use a trusted sibling ``pythonw.exe`` so a hook never flashes
+    a console. Safe because the hook needs no stdout: jcode spawns observers
+    with stdin/stdout/stderr null (hooks.rs ``dispatch_observer``) and the
+    bridge prints nothing. Skipped in a venv (its pythonw is a launcher stub
+    that re-resolves the base interpreter) and for the WindowsApps alias."""
+    windows = (os.name == "nt") if windows is None else windows
+    in_venv = (sys.prefix != getattr(sys, "base_prefix", sys.prefix)) if in_venv is None else in_venv
+    if not windows or in_venv:
+        return python
+    norm = python.replace("\\", "/")
+    if "/windowsapps/" in norm.lower():
+        return python
+    head, _sep, name = norm.rpartition("/")
+    if name.lower() != "python.exe":
+        return python
+    if not head:
+        return python
+    # Same directory, original separator kept (norm only swapped slashes).
+    sibling = python[: len(head) + 1] + "pythonw.exe"
+    if trusted is None:
+        from py_trust import py_path_is_trusted as trusted
+    if os.path.isfile(sibling) and trusted(sibling):
+        return sibling
+    return python
 
 
 def hook_command(python: str, bridge: Path, event: str) -> str:
@@ -282,10 +310,18 @@ def _read_config(path: Path) -> tuple[str, int]:
         raise RuntimeError(f"cannot read {path}: {exc}") from exc
 
 
-def _apply(home: Path, command_for, dry_run: bool) -> dict:
+def _plan(home: Path, command_for) -> dict:
+    """Validate and plan the config edit. Writes nothing; raises on any doubt."""
     cfg = state.config_path(home)
     text, mode = _read_config(cfg)
     new_text, wanted = plan_config(text, command_for)
+    return {"cfg": cfg, "text": text, "mode": mode, "new_text": new_text, "wanted": wanted}
+
+
+def _apply(home: Path, command_for, dry_run: bool, plan: dict | None = None) -> dict:
+    plan = plan if plan is not None else _plan(home, command_for)
+    cfg, text, mode = plan["cfg"], plan["text"], plan["mode"]
+    new_text, wanted = plan["new_text"], plan["wanted"]
     changed = new_text != text
     backup = None
     if changed and not dry_run:
@@ -305,13 +341,18 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
     python = _resolve_safe_python()
     plugin = state.plugin_dir(home)
     bridge = plugin / BRIDGE_NAME
+    command_for = lambda e: hook_command(python, bridge, e)  # noqa: E731
     if dry_run:
-        result = _apply(home, lambda e: hook_command(python, bridge, e), True)
+        result = _apply(home, command_for, True)
     else:
+        # Validate and plan the config edit before touching disk, so a refused
+        # config leaves no orphaned plugin/ payload behind.
+        _plan(home, command_for)
         with _lock(home):
+            plan = _plan(home, command_for)  # re-read under the lock
             for name in PAYLOAD_MODULES:
                 _atomic_write(plugin / name, (_SCRIPT_DIR / name).read_bytes(), 0o644)
-            result = _apply(home, lambda e: hook_command(python, bridge, e), False)
+            result = _apply(home, command_for, False, plan)
     result.update({"dry_run": dry_run, "copied": list(PAYLOAD_MODULES), "plugin_dir": str(plugin)})
     return result
 

@@ -83,7 +83,7 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
                              "set in this shell; jcode started from here runs no hooks", level="warn"))
 
     rows = state.ledger_rows(home)
-    turns = [r for r in rows if r.get("event") == "turn_end" and isinstance(r.get("ts"), (int, float))]
+    turns = [r for r in rows if r.get("event") == "turn_end" and state.valid_ts(r.get("ts"))]
     if turns:
         last = max(r["ts"] for r in turns)
         with_usage = sum(1 for r in turns if isinstance(r.get("usage"), dict))

@@ -281,6 +281,8 @@ def test_install_refuses_unsafe_configs_without_writing(home, text):
     with pytest.raises(RuntimeError):
         inst.install(home=home)
     assert cfg.read_text() == text
+    # Review fix 1: a refused install leaves no orphaned payload behind.
+    assert not state.plugin_dir(home).exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlink semantics")
@@ -323,3 +325,67 @@ def test_doctor_before_and_after_install(home):
     assert by["env JCODE_HOOK_TURN_END"]["status"] == "warn"
     assert by["turn_end ledger"]["status"] == "pass"
     assert not any(c["status"] == "fail" for c in checks)
+
+
+# --- review fixes (a5bc385) ----------------------------------------------
+
+@pytest.mark.skipif(os.name != "posix", reason="needs symlink creation")
+def test_append_jsonl_refuses_symlink_without_o_nofollow(tmp_path, monkeypatch):
+    """Windows has no O_NOFOLLOW; the ledger must still never write through a link."""
+    target = tmp_path / "victim.txt"
+    target.write_text("keep\n")
+    link = tmp_path / "turns.jsonl"
+    link.symlink_to(target)
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    assert state.append_jsonl(link, {"a": 1}) is False
+    assert target.read_text() == "keep\n"
+
+
+@pytest.mark.parametrize("ts", [True, False, float("nan"), float("inf"), float("-inf")])
+def test_ledger_summary_rejects_bool_and_non_finite_ts(ts):
+    row = state.turn_record(_env("turn_end_anthropic.json"))
+    row["ts"] = ts
+    assert state.summarize_ledger([row])["turns"] == 0
+
+
+def test_summary_cli_honours_home(tmp_path, home, capsys):
+    other = tmp_path / "other-jcode"
+    (other / "sessions").mkdir(parents=True)
+    for p in (FIX / "sessions").iterdir():
+        (other / "sessions" / p.name).write_bytes(p.read_bytes())
+    state.append_jsonl(state.data_dir(other) / state.LEDGER_NAME,
+                       state.turn_record(_env("turn_end_anthropic.json")))
+    assert sess.main(["summary", "--json", "--days", "100000", "--home", str(other)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["session_store"]["requests"] == 3
+    assert data["turn_ledger"]["turns"] == 1
+    assert sess.main(["summary", "--home", str(other)]) == 0
+    assert str(other) in capsys.readouterr().out
+
+
+def _fake_windows_python(dirpath, with_pythonw=True):
+    dirpath.mkdir(parents=True, exist_ok=True)
+    (dirpath / "python.exe").write_bytes(b"")
+    if with_pythonw:
+        (dirpath / "pythonw.exe").write_bytes(b"")
+    return str(dirpath / "python.exe")
+
+
+def test_windows_prefers_trusted_sibling_pythonw(tmp_path):
+    py = _fake_windows_python(tmp_path / "Python313")
+    trusted = lambda p: True  # noqa: E731
+    got = inst._prefer_pythonw(py, windows=True, in_venv=False, trusted=trusted)
+    assert Path(got).name == "pythonw.exe"
+    # No console window needed: the observer's stdout is never read by jcode,
+    # and the bridge prints nothing.
+    assert "print(" not in (SCRIPTS / "jcode_hook_bridge.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["posix", "venv", "windowsapps", "untrusted", "missing"])
+def test_pythonw_is_not_used_when_unsafe_or_unavailable(tmp_path, case):
+    sub = "WindowsApps" if case == "windowsapps" else "Python313"
+    py = _fake_windows_python(tmp_path / sub, with_pythonw=case != "missing")
+    got = inst._prefer_pythonw(
+        py, windows=case != "posix", in_venv=case == "venv",
+        trusted=(lambda p: not p.endswith("pythonw.exe")) if case == "untrusted" else (lambda p: True))
+    assert got == py

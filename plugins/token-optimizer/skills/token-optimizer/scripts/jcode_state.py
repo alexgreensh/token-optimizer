@@ -26,6 +26,7 @@ in ``~/.claude``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -110,6 +111,11 @@ def parse_count(value):
     return None
 
 
+def valid_ts(ts) -> bool:
+    """A real epoch number: not a bool, not NaN or infinity."""
+    return not isinstance(ts, bool) and isinstance(ts, (int, float)) and math.isfinite(ts)
+
+
 def turn_record(env, payload=None, now=None) -> dict:
     """Build one ledger row from a ``turn_end`` hook environment.
 
@@ -159,8 +165,12 @@ def turn_record(env, payload=None, now=None) -> dict:
 def append_jsonl(path: Path, row: dict) -> bool:
     """Append one JSON line with a single write. Never raises."""
     try:
+        # O_NOFOLLOW does not exist on Windows; refuse a link explicitly so the
+        # ledger never writes through one there either.
+        if path.is_symlink():
+            return False
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = (json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")
+        line =(json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(path), flags, 0o600)
         try:
@@ -225,7 +235,7 @@ def summarize_ledger(rows, since_ts=None) -> dict:
         if row.get("event") != "turn_end":
             continue
         ts = row.get("ts")
-        if not isinstance(ts, (int, float)):
+        if not valid_ts(ts):
             continue
         if since_ts is not None and ts < since_ts:
             continue

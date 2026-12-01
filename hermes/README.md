@@ -99,6 +99,10 @@ Saved output can also be read with the command printed under it, for example:
 python3 /path/to/token-optimizer/skills/token-optimizer/scripts/measure.py --runtime hermes expand 8616734fdb056ab2
 ```
 
+## Desktop Bar (Experimental)
+
+An optional, read-only bar above the Hermes Desktop composer: quality, context, cache and savings for the session you are viewing. It is off unless you install it with `hermes-install --enable --desktop-bar` and turn it on in Hermes Desktop. See `desktop/README.md` in this folder of the repository.
+
 ## Turning Features Off
 
 Each feature has its own switch. Set it to `0` in the environment Hermes runs in:

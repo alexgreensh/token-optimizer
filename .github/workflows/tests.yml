@@ -232,8 +232,8 @@ jobs:
         run: python -m unittest discover -s hermes/desktop/tests -p 'test_*.py' -v
       - name: Test desktop bar behavior
         run: |
-          node --check hermes/desktop/desktop-plugins/token-optimizer-bar/plugin.js
-          node --experimental-vm-modules hermes/desktop/tests/renderer-integration.cjs
+          node --check hermes/desktop/token-optimizer-bar/desktop/plugin.js
+          node hermes/desktop/tests/renderer-integration.cjs
 
   # Every bug that has shipped before is re-introduced into a throwaway copy
   # and the guard tests must fail on it. A guard that passes on broken code is

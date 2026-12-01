@@ -26,13 +26,17 @@ def _find_all_jsonl_files(days=None):
             continue
         for jf in project_dir.glob("*.jsonl"):
             try:
-                mtime = jf.stat().st_mtime
-                if mtime >= cutoff:
-                    results.append((jf, mtime, project_dir.name))
+                st = jf.stat()
+                if st.st_mtime >= cutoff:
+                    results.append((jf, st.st_mtime, project_dir.name, st.st_size))
             except OSError:
                 continue
-    results.sort(key=lambda x: ((_measure_facade := _compat.facade()), x[1])[1], reverse=True)
-    return results
+    # Newest first. Copies of one session can share an mtime (a copy that kept
+    # it, or a coarse clock tick on Windows), and the first one collected bills
+    # their shared requests, so a tie never falls to listing order: the larger
+    # copy (a resumed one holds its parent's history) goes first, then the path.
+    results.sort(key=lambda x: (x[1], x[3], str(x[0])), reverse=True)
+    return [r[:3] for r in results]
 
 
 def _find_subagent_jsonl_files(session_jsonl_path):

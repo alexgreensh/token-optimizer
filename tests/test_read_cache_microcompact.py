@@ -28,12 +28,18 @@ def rc(tmp_path, monkeypatch):
     monkeypatch.setenv("TOKEN_OPTIMIZER_READ_MODE", "active")
     monkeypatch.setenv("TOKEN_OPTIMIZER_V5_DELTA", "1")
     sys.path.insert(0, str(SCRIPTS))
-    for mod_name in ("compact_markers", "read_cache", "session_store"):
+    purged = ("compact_markers", "read_cache", "session_store")
+    # Put the original modules back afterwards: a later file that imported
+    # session_store at module level would otherwise patch a different module
+    # object than the code under test imports.
+    saved = {name: sys.modules[name] for name in purged if name in sys.modules}
+    for mod_name in purged:
         sys.modules.pop(mod_name, None)
     mod = importlib.import_module("read_cache")
     yield mod
-    for mod_name in ("compact_markers", "read_cache", "session_store"):
+    for mod_name in purged:
         sys.modules.pop(mod_name, None)
+    sys.modules.update(saved)
 
 
 def _sample_file(tmp_path, name="module.py"):

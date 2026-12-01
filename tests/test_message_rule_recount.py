@@ -138,3 +138,25 @@ def test_mixed_ledger_counts_the_unshared_row_and_waits_on_the_copies(tmp_path, 
     state = {r[0]: r[2] for r in _state(measure)}
     assert state == {str(a): None, str(b): None, str(solo): session_activity.MESSAGES_VERSION}
     assert {r[0]: r[1] for r in _state(measure)} == {r[0]: r[1] for r in fresh}
+
+
+def test_copies_with_one_mtime_count_the_same_in_any_listing_order(tmp_path, monkeypatch):
+    # A copy that kept its mtime, or a coarse clock tick on Windows, ties the two
+    # copies; the copy collected first bills the shared reply, so which one that
+    # is must not follow the order the folder happens to list them in.
+    import pathlib
+    real_glob = pathlib.Path.glob
+    seen = []
+    for reverse in (False, True):
+        root = tmp_path / ("reversed" if reverse else "listed")
+        monkeypatch.setattr(pathlib.Path, "glob", lambda self, pattern, *a, _r=reverse, **k:
+                            iter(sorted(real_glob(self, pattern, *a, **k), reverse=_r)))
+        measure = _load(root, monkeypatch)
+        when = _noon()
+        for path in _copies(root, when):
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        measure.collect_sessions(days=30, quiet=True)
+        day = when.strftime("%Y-%m-%d")
+        seen.append(tuple((p["messages"], p["tokens"]) for p in
+                          (_priced(measure, day), _priced(measure, day, baseline=True))))
+    assert seen[0] == seen[1]

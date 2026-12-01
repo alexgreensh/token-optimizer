@@ -175,6 +175,25 @@ def test_the_worker_process_sees_only_the_fixture_home(guard, monkeypatch, tmp_p
     assert json.loads(seen.read_text()) == [str(tmp_path), str(tmp_path), str(tmp_path / "claude")]
 
 
+def test_windows_worker_ignores_planted_modules_and_keeps_utf8(guard, monkeypatch, tmp_path):
+    """-I ignores PYTHONPATH (a planted json.py) and the PYTHONUTF8 that hooks/run.py
+    sets, so UTF-8 mode has to be asked for on the command line."""
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    ran = tmp_path / "planted-ran"
+    (planted / "json.py").write_text(f"open({str(ran)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(planted))
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10) is True
+    assert not ran.exists()
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, sys\n"
+        "json.load(sys.stdin)\n"
+        "print(json.dumps(sys.flags.isolated == 1 and sys.flags.utf8_mode == 1))\n"))
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10) is True
+
+
 def test_windows_guard_rejects_a_late_decision(guard, monkeypatch, capsys):
     runner, _, cold_guard, _, _, marker, calls = guard
     times = iter((10.0, 13.0))

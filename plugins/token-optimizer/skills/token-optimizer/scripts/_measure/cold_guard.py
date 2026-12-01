@@ -123,7 +123,7 @@ class _Worker:
 
         try:
             child = subprocess.Popen(
-                [sys.executable, "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
+                [sys.executable, "-I", "-X", "utf8", "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8",
             )

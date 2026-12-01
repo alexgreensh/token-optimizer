@@ -40,6 +40,7 @@ _FENCE_CLOSE = '[/RECOVERED DATA]'
 _FENCED_BODY_MAX_BYTES = 60000
 _CHECKPOINT_MAX_BYTES = 65536
 _CONTEXT_LIMIT = 100_000_000
+_APP_SCHEMES = ('app', 'file')
 
 # Run in a child as ``python -I -c _ENGINE_PROBE <scripts dir> <used> <max> <model>``,
 # with a JSON list of texts on stdin. Quality is the Hermes dashboard's own scorer
@@ -119,7 +120,8 @@ def _local_caller(request):
     ``ctx.rest`` from its main process with no Origin. This guard holds even if
     Hermes is bound to a network address: a non-loopback client, any http(s)
     page that is not on loopback, and ``Origin: null`` (a sandboxed page) are
-    refused. Non-web schemes (app://, file://) are an app shell, not a page.
+    refused. Only app:// and file:// pass as an app shell; browser extensions
+    and unknown schemes are refused.
     """
     client = getattr(request, 'client', None)
     if request is None or client is None or not _is_loopback(getattr(client, 'host', None)):
@@ -131,14 +133,21 @@ def _local_caller(request):
     parts = urlsplit(origin)
     if parts.scheme in ('http', 'https'):
         return _is_loopback(parts.hostname)
-    return parts.scheme not in ('', 'null') and origin != 'null'
+    return parts.scheme in _APP_SCHEMES
+
+
+def _only_ours(path):
+    """A regular file, not a link; on POSIX also owned by this user and writable by no one else."""
+    info = os.lstat(path)
+    getuid = getattr(os, 'getuid', None)
+    return stat.S_ISREG(info.st_mode) and (getuid is None or not (info.st_mode & 0o022 or info.st_uid != getuid()))
 
 
 def _locate_measure(home):
     """The engine's measure.py, from the locator our Hermes installer writes.
 
     The locator decides which script runs, so it must be a regular file (not a
-    link) naming an absolute, unlinked measure.py. On POSIX it must also be
+    link) naming an absolute, unlinked measure.py. On POSIX both must also be
     owned by this user and writable by no one else. Windows has no getuid and
     reports 0o100666 for any writable file, so the bits prove nothing there:
     the file is protected by the NTFS ACL of the user's own profile folder,
@@ -146,16 +155,14 @@ def _locate_measure(home):
     """
     locator = home / 'plugins' / 'token-optimizer' / 'measure-path'
     try:
-        info = os.lstat(locator)
-        getuid = getattr(os, 'getuid', None)
-        if not stat.S_ISREG(info.st_mode) or (getuid is not None and (info.st_mode & 0o022 or info.st_uid != getuid())):
+        if not _only_ours(locator):
             return None
         measure = Path(locator.read_text(encoding='utf-8').strip())
-        if not measure.is_absolute() or measure.is_symlink():
+        if not measure.is_absolute() or not _only_ours(measure):
             return None
     except (OSError, ValueError):
         return None
-    return measure if measure.name == 'measure.py' and measure.is_file() else None
+    return measure if measure.name == 'measure.py' else None
 
 
 def _engine_env(home):

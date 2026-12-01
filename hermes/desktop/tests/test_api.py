@@ -93,7 +93,9 @@ class StatusTests(unittest.TestCase):
         self.assertIn('PRIVATE CHECKPOINT', api.checkpoint_recovery({'session_id': 'wanted'}, LOCAL)['text'])
         for request in (_request(host='192.168.1.20'), _request(host='10.0.0.5'), _request(host=None),
                         _request(origin='https://evil.example'), _request(origin='http://attacker.test:8080'),
-                        _request(origin='null'), _request(origin=' null '), _request(origin=''), None):
+                        _request(origin='null'), _request(origin=' null '), _request(origin=''),
+                        _request(origin='chrome-extension://abcdef'), _request(origin='moz-extension://abcdef'),
+                        _request(origin='safari-web-extension://abcdef'), _request(origin='custom://x'), None):
             for handler in (api.checkpoint_recovery, api.status):
                 self.assertEqual(handler({'session_id': 'wanted'}, request), {'error': 'forbidden'}, (handler.__name__, request))
         for origin in ('http://127.0.0.1:9119', 'http://localhost:5173', 'http://[::1]:9119', 'app://hermes', 'file://'):
@@ -204,6 +206,32 @@ class StatusTests(unittest.TestCase):
         self._install_engine()
         api._engine_probe.cache_clear()
         self.assertIsNotNone(api.status({}, LOCAL)['dashboard_port'])
+
+    def test_located_script_must_be_owned_and_writable_by_this_user_only(self):
+        script = self.home / 'measure.py'
+        script.write_text('')
+        self._install_engine(script)
+        os.chmod(script, 0o600)
+        self.assertEqual(api._locate_measure(self.home), script)
+        for mode in (0o620, 0o602, 0o666):
+            os.chmod(script, mode)
+            self.assertIsNone(api._locate_measure(self.home), oct(mode))
+        os.chmod(script, 0o600)
+        # Same file, another owner: only the script's lstat reports a different uid.
+        real = os.lstat
+
+        def other_owner(path, *args, **kwargs):
+            info = real(path, *args, **kwargs)
+            if str(path) != str(script):
+                return info
+            return types.SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+
+        api.os.lstat = other_owner
+        try:
+            self.assertIsNone(api._locate_measure(self.home), 'another owner is refused')
+        finally:
+            api.os.lstat = real
+        self.assertEqual(api._locate_measure(self.home), script)
 
     def test_locator_mode_bits_are_checked_only_where_they_mean_something(self):
         # Windows reports 0o100666 for any writable file and has no os.getuid;

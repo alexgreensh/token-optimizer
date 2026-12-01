@@ -3587,13 +3587,49 @@ def _parsed_net_of_ledger(parsed, ledger):
     return _measure_facade._parsed_with_requests(parsed, net)
 
 
+def _stamp_unshared_message_rows(conn):
+    """Once: stamp rows counted before the replay rule that share no request
+    with any other session. Netting only drops a reply another owner also
+    claims (see _claim_state), and the claims table keeps every shareable
+    request a row holds, so such a row's stored count already follows the rule,
+    transcript or not. Rows that do share one wait for a re-parse. Returns the
+    number stamped."""
+    _measure_facade = _compat.facade()
+    from session_activity import MESSAGES_VERSION
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)")
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE name='messages_unshared_v1'").fetchone():
+            return 0
+        rows = conn.execute(
+            "SELECT rowid, jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
+            "AND usage_parser_version >= ? AND COALESCE(messages_version, 0) < ?",
+            (_measure_facade._USAGE_PARSER_VERSION, MESSAGES_VERSION)).fetchall()
+        shared = {r[0] for r in conn.execute(
+            "SELECT DISTINCT owner_hash FROM usage_request_claims WHERE request_hash IN "
+            "(SELECT request_hash FROM usage_request_claims GROUP BY request_hash "
+            "HAVING COUNT(DISTINCT owner_hash) > 1)")} if rows else set()
+        ids = [(MESSAGES_VERSION, rid) for rid, path in rows
+               if _measure_facade._stable_hash63(_measure_facade._usage_owner_id(path)) not in shared]
+        if ids and upgrade_drain_control.session_write(
+                conn, "UPDATE session_log SET messages_version = ? WHERE rowid = ?", ids, many=True) is None:
+            return 0
+        conn.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES ('messages_unshared_v1')")
+        conn.commit()
+        return len(ids)
+    except _measure_facade.sqlite3.Error:
+        return 0
+
+
 def _stale_usage_row_paths(conn):
     """Transcript paths of stored rows written before the current usage
     attribution or message rule. Collect re-parses them from their transcript,
-    within its per-pass caps, so a row that over-counted repeated requests or
-    replayed replies corrects itself; a row whose transcript is gone is never
-    visited and keeps its stored numbers (its messages then count as missing)."""
+    within its per-pass caps and newest transcript first, so a row that
+    over-counted repeated requests or replayed replies corrects itself; a row
+    whose transcript is gone is never visited and keeps its stored numbers (on
+    the current side its messages then count as missing unless it shares no
+    request with another session; see _stamp_unshared_message_rows)."""
     _measure_facade = _compat.facade()
+    _stamp_unshared_message_rows(conn)
     try:
         stale = {str(r[0]) for r in conn.execute(
             "SELECT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
@@ -4138,6 +4174,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         conn.execute("DELETE FROM compression_events")
         conn.execute("DELETE FROM counted_reread")
         conn.commit()
+    _stamp_unshared_message_rows(conn)  # needs no transcript, so before the early return
     files = _measure_facade._find_all_jsonl_files(None)
     if not files:
         if not quiet:

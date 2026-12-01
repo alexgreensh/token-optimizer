@@ -4284,7 +4284,7 @@ def _baseline_progress():
         return None
 
 
-def _price_parent_window(conn, where, params, tier, include_sidechains=False):
+def _price_parent_window(conn, where, params, tier, include_sidechains=False, baseline=False):
     """Sum USD over every session matching `where`, at each session's own mix
     AND at one constant rate card, plus the work-unit counts (api_calls, messages).
 
@@ -4293,6 +4293,9 @@ def _price_parent_window(conn, where, params, tier, include_sidechains=False):
     parser are admitted: their stored usage is net of requests already claimed by
     a parent (and vice versa), so parent+sidechain rows partition billed work
     instead of double counting it.
+
+    `baseline` marks a pre-install window: stored message counts stand there
+    (see own_price_card.messages_sql).
 
     Deliberately does NOT apply _SESSION_QUALITY_FILTER. That filter
     (`input_tokens >= 1000 AND duration_minutes >= 1.0`) exists to keep a per-session
@@ -4317,7 +4320,7 @@ def _price_parent_window(conn, where, params, tier, include_sidechains=False):
     rows = conn.execute(
         "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
         "cache_create_1h_tokens, cache_hit_rate, model_usage_json, all_model_usage_json, "
-        "COALESCE(api_calls, 0), " + own_price_card.messages_sql() + ", model_usage_breakdown_json "
+        "COALESCE(api_calls, 0), " + own_price_card.messages_sql(baseline) + ", model_usage_breakdown_json "
         "FROM session_activity WHERE input_tokens IS NOT NULL "
         + population + where, params
     ).fetchall()
@@ -4572,7 +4575,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                 if window:
                     fresh_anchor = _measure_facade._price_parent_window(
                         conn, "AND date BETWEEN ? AND ?", (window[0], window[1]), tier,
-                        include_sidechains=True)
+                        include_sidechains=True, baseline=True)
                     own_price_card.lend_classes(pinned["metrics"], fresh_anchor)
             if pinned and _measure_facade._pretool_window():
                 own_price_card.lend_messages(pinned["metrics"], conn, _measure_facade._pretool_window(),
@@ -4603,7 +4606,7 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
                     return None
                 before = _measure_facade._price_parent_window(
                     conn, "AND date LIKE ?", (anchor_month + "%",), tier,
-                    include_sidechains=True)
+                    include_sidechains=True, baseline=True)
                 before, anchor_month = _measure_facade._stable_workload_anchor(before, anchor_month)
             # A baseline that reaches into the current window would be compared with
             # itself; the current arm starts the day after the baseline ends.

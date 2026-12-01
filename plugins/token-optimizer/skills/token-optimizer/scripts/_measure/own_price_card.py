@@ -85,11 +85,12 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
             "api_calls_unknown": int(api_calls_unknown or 0)}
 
 
-def messages_sql():
-    """Per-row message count, missing (0) where the stored count predates the
-    current message rule (see session_activity.MESSAGES_VERSION)."""
-    from session_activity import MESSAGES_SQL
-    return MESSAGES_SQL
+def messages_sql(baseline=False):
+    """Per-row message count. Current side: missing (0) where the stored count
+    predates the current message rule (see session_activity.MESSAGES_VERSION).
+    Baseline side: the stored count, which can only understate a saving."""
+    from session_activity import BASELINE_MESSAGES_SQL, MESSAGES_SQL
+    return BASELINE_MESSAGES_SQL if baseline else MESSAGES_SQL
 
 
 def own_rows_sql(facade):
@@ -125,6 +126,9 @@ def lend_messages(frozen, conn, window, parser_version):
         old = float(frozen["tokens"])
         if frozen.get("messages_basis") == MESSAGES_BASIS or messages <= 0 or old <= 0 or abs(tokens - old) > _REBUILD_TOLERANCE * old:
             return False
+        if "sessions" in frozen and messages_complete(frozen) and not messages_complete(
+                dict(frozen, messages=messages, unmessaged_tokens=unmessaged)):
+            return False  # never trade a complete baseline for a dark one
         frozen["messages"] = messages
         frozen["unmessaged_tokens"] = unmessaged
         return True

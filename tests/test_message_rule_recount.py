@@ -1,5 +1,9 @@
-"""A message-rule change re-counts stored rows a few at a time; rows it cannot
-re-count stay out of the message evidence instead of corroborating it."""
+"""A message-rule change re-counts stored rows a few at a time. A row that
+shares no request with another session already follows the rule and counts at
+once; a row that shares one counts as missing on the current side until it is
+re-counted, and keeps its stored count on the baseline side."""
+import os
+
 from test_usage_counted_once import SID_A, SID_B, _chunk, _load, _noon, _projects, _write
 
 
@@ -12,56 +16,125 @@ def _state(measure):
         conn.close()
 
 
-def _as_an_older_version_left_them(measure):
-    # Same parser version, same mtime, but counted before the replay rule: an
-    # inflated count and no message stamp.
+def _as_an_older_version_left_them(measure, inflate=0):
+    # Same parser version, same mtime, but counted before the replay rule: no
+    # message stamp and no record of the one-time unshared stamp. `inflate`
+    # adds the replayed replies an old count of a copy held.
     conn = measure._init_trends_db()
-    conn.execute("UPDATE session_log SET messages_version = NULL, message_count = message_count + 7, "
-                 "daily_metrics_json = NULL")
+    conn.execute("UPDATE session_log SET messages_version = NULL, message_count = message_count + ?, "
+                 "daily_metrics_json = NULL", (inflate,))
+    conn.execute("DELETE FROM schema_migrations WHERE name = 'messages_unshared_v1'")
     conn.commit()
     conn.close()
 
 
-def test_rows_counted_under_the_older_rule_are_recounted_in_bounded_passes(tmp_path, monkeypatch):
+def _priced(measure, day, baseline=False):
+    conn = measure._init_trends_db()
+    try:
+        return measure._price_parent_window(conn, "AND date = ?", (day,), "anthropic", baseline=baseline)
+    finally:
+        conn.close()
+
+
+def _copies(tmp_path, when):
+    """SID_B resumed SID_A: it repeats SID_A's reply m1 and adds its own m2."""
+    a = _projects(tmp_path) / "-repo" / f"{SID_A}.jsonl"
+    b = _projects(tmp_path) / "-repo" / f"{SID_B}.jsonl"
+    _write(a, [_chunk(when, mid="m1")])
+    _write(b, [_chunk(when, mid="m1"), _chunk(when, mid="m2")])
+    return a, b
+
+
+def test_shared_rows_are_recounted_newest_first_in_bounded_passes(tmp_path, monkeypatch):
     measure = _load(tmp_path, monkeypatch)
     import session_activity
     when = _noon()
-    for sid, mid in ((SID_A, "m1"), (SID_B, "m2")):
-        _write(_projects(tmp_path) / "-repo" / f"{sid}.jsonl", [_chunk(when, mid=mid)])
+    a, b = _copies(tmp_path, when)
+    os.utime(a, (1_000_000_000, 1_000_000_000))
     measure.collect_sessions(days=30, quiet=True)
     fresh = _state(measure)
     assert [r[2] for r in fresh] == [session_activity.MESSAGES_VERSION] * 2
-    _as_an_older_version_left_them(measure)
+    _as_an_older_version_left_them(measure, inflate=7)
 
     monkeypatch.setattr(measure, "_COLLECT_MAX_PER_RUN", 1)
     measure.collect_sessions(days=30, quiet=True)
-    assert sum(1 for r in _state(measure) if r[2] is None) == 1   # one per pass, the rest waits
+    state = {r[0]: r[2] for r in _state(measure)}
+    assert state == {str(a): None, str(b): session_activity.MESSAGES_VERSION}  # newest transcript first
     measure.collect_sessions(days=30, quiet=True)
     assert _state(measure) == fresh                               # same counts as a fresh install
 
 
-def test_an_unrecountable_row_counts_its_messages_as_missing(tmp_path, monkeypatch):
+def test_unshared_rows_count_at_once_even_with_the_transcript_gone(tmp_path, monkeypatch):
     measure = _load(tmp_path, monkeypatch)
     import session_activity
     when = _noon()
-    path = _projects(tmp_path) / "-repo" / f"{SID_A}.jsonl"
-    _write(path, [_chunk(when, mid="m1")])
+    paths = []
+    for sid, mid in ((SID_A, "m1"), (SID_B, "m2")):
+        paths.append(_projects(tmp_path) / "-repo" / f"{sid}.jsonl")
+        _write(paths[-1], [_chunk(when, mid=mid)])
     measure.collect_sessions(days=30, quiet=True)
     day = when.strftime("%Y-%m-%d")
-    conn = measure._init_trends_db()
-    before = session_activity.ledger_window_units(conn, day, day, measure._USAGE_PARSER_VERSION)
-    priced = measure._price_parent_window(conn, "AND date = ?", (day,), "anthropic")
-    conn.close()
-    assert before[0] == 2 and before[2] == 0 and priced["messages"] == 2
-
+    fresh, priced = _state(measure), _priced(measure, day)
     _as_an_older_version_left_them(measure)
-    path.unlink()                                  # transcript gone: never re-counted
+    assert _priced(measure, day)["messages"] == 0                 # the upgrade gap the stamp closes
+    for p in paths:
+        p.unlink()                                                # nothing left to re-parse
+    monkeypatch.setattr(measure, "_COLLECT_MAX_PER_RUN", 1)
     measure.collect_sessions(days=30, quiet=True)
-    conn = measure._init_trends_db()
-    after = session_activity.ledger_window_units(conn, day, day, measure._USAGE_PARSER_VERSION)
-    priced = measure._price_parent_window(conn, "AND date = ?", (day,), "anthropic")
-    conn.close()
-    assert after[0] == 0 and after[2] == after[1] > 0
-    assert priced["messages"] == 0 and priced["unmessaged_tokens"] == priced["tokens"] > 0
+    assert _state(measure) == fresh
+    assert [r[2] for r in _state(measure)] == [session_activity.MESSAGES_VERSION] * 2
+    assert _priced(measure, day)["messages"] == priced["messages"] > 0
+
+
+def test_a_shared_row_with_its_transcript_gone(tmp_path, monkeypatch):
+    measure = _load(tmp_path, monkeypatch)
+    import session_activity
     from _measure import own_price_card
-    assert not own_price_card.messages_complete(priced)
+    when = _noon()
+    a, b = _copies(tmp_path, when)
+    measure.collect_sessions(days=30, quiet=True)
+    day = when.strftime("%Y-%m-%d")
+    fresh_now = _priced(measure, day)
+    _as_an_older_version_left_them(measure, inflate=7)
+    stored = sum(r[1] for r in _state(measure))
+    a.unlink()
+    b.unlink()                                     # transcripts gone: never re-counted
+    for _ in range(3):
+        measure.collect_sessions(days=30, quiet=True)
+    assert [r[2] for r in _state(measure)] == [None, None]
+
+    # CURRENT side: a replay may have inflated it, so its messages are missing.
+    now = _priced(measure, day)
+    assert now["messages"] == 0 and now["unmessaged_tokens"] == now["tokens"] > 0
+    assert not own_price_card.messages_complete(now)
+    # BASELINE side: the stored count stands, never lost, never zeroed.
+    # (Only the copy that bills the shared reply has a priced row; the other
+    # bills nothing that day and is left out, as on a fresh install.)
+    base = _priced(measure, day, baseline=True)
+    assert base["messages"] == fresh_now["messages"] + 7 and stored > base["messages"]
+    assert own_price_card.messages_complete(base)
+    conn = measure._init_trends_db()
+    try:
+        units = session_activity.ledger_window_units(conn, day, day, measure._USAGE_PARSER_VERSION)
+    finally:
+        conn.close()
+    assert units[0] == base["messages"] and units[2] == 0
+
+
+def test_mixed_ledger_counts_the_unshared_row_and_waits_on_the_copies(tmp_path, monkeypatch):
+    measure = _load(tmp_path, monkeypatch)
+    import session_activity
+    when = _noon()
+    a, b = _copies(tmp_path, when)
+    solo = _projects(tmp_path) / "-repo" / "cccccccc-2222-4333-8444-555555555553.jsonl"
+    _write(solo, [_chunk(when, mid="m9")])
+    measure.collect_sessions(days=30, quiet=True)
+    fresh = _state(measure)
+    _as_an_older_version_left_them(measure)
+    monkeypatch.setattr(measure, "_parse_session_jsonl", lambda *a, **k: None)  # no re-parse this pass
+    monkeypatch.setattr(measure, "_COLLECT_MAX_PER_RUN", 0)
+    stale = measure._stale_usage_row_paths(measure._init_trends_db())
+    assert stale == {str(a), str(b)}
+    state = {r[0]: r[2] for r in _state(measure)}
+    assert state == {str(a): None, str(b): None, str(solo): session_activity.MESSAGES_VERSION}
+    assert {r[0]: r[1] for r in _state(measure)} == {r[0]: r[1] for r in fresh}

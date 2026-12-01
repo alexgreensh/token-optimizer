@@ -142,7 +142,8 @@ def _cached_plan(path, now):
     try:
         stamp = datetime.fromisoformat(cached['computed_at'])
         age = (now - stamp).total_seconds()
-        if 0 <= age < 3600 and isinstance(cached['plan'], dict):
+        # A plan without its item list is an older record: its total cannot be split by overlap.
+        if 0 <= age < 3600 and isinstance(cached['plan'], dict) and isinstance(cached['plan'].get('items'), list):
             return cached['plan'], stamp.isoformat()
     except (KeyError, TypeError, ValueError):
         pass
@@ -152,8 +153,10 @@ def _cached_plan(path, now):
 def _report(summary, as_of, plan, pool):
     plan = plan if isinstance(plan, dict) else {}
     items = plan.get('items') if isinstance(plan.get('items'), list) else []
-    kinds = {item.get('kind') or str(item.get('id', '')).split(':')[0]
-             for item in items if isinstance(item, dict)}
+    # A malformed kind drops that item only; the rest of the plan still shows.
+    items = [item for item in items if isinstance(item, dict)
+             and (item.get('kind') is None or isinstance(item['kind'], str))]
+    kinds = {item.get('kind') or str(item.get('id', '')).split(':')[0] for item in items}
     pool = pool if isinstance(pool, dict) else {}
     listing = summary.get('skill_listing_budget') or {}
     listing = listing if isinstance(listing, dict) else {}
@@ -310,7 +313,9 @@ def _foreground_report(facade):
     """(report, complete): the stored report, or what the caches hold until it exists."""
     directory = Path(facade.SNAPSHOT_DIR)
     report = _read(directory / REPORT_NAME)
-    complete = report.get('schema') == 1 and isinstance(report.get('candidates'), list)
+    # Reports stored before their item list was kept are rebuilt like a missing one.
+    complete = (report.get('schema') == 1 and isinstance(report.get('candidates'), list)
+                and isinstance(report.get('items'), list))
     if not complete:
         summary, as_of = _cached_summary(facade)
         plan, plan_as_of = _cached_plan(directory / PLAN_NAME, _now())

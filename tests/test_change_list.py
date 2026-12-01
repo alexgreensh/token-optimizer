@@ -66,7 +66,9 @@ def test_total_never_adds_two_overlapping_lines(tmp_path):
 def test_plan_without_matching_items_is_one_line(tmp_path, items, total):
     result = change_list.build(facade(tmp_path), report(items, apply_safe=total, cold_fresh=30), NOW)
     assert ids(result) == ['apply_safe', 'cold_fresh']
-    assert result['total_usd_month'] == 40  # the plan may hold the same cold dollars
+    # Without item evidence the plan total may add overlapping changes: shown, never counted.
+    assert [line['in_total'] for line in result['lines']] == [False, True]
+    assert result['total_usd_month'] == 30
 
 
 def test_reports_written_before_items_were_stored(tmp_path):
@@ -185,10 +187,60 @@ def test_next_lists_record_only_changes_instead_of_nothing_to_do(tmp_path, capsy
     [dict(item('unused_skill', 25.0), label=['x'])],
 ])
 def test_unknown_plan_kind_keeps_the_whole_plan_as_one_line(tmp_path, items):
-    # Every case sums to 25 (25; 10 + 15; 25 + unpriced; 25 for the rest): no dollar may vanish.
+    # Every case sums to 25 (25; 10 + 15; 25 + unpriced; 25 for the rest): the amount stays visible,
+    # but a total the items cannot back is left out of the combined figure.
     result = change_list.build(facade(tmp_path), report(items, apply_safe=25.0), NOW)
     assert [(line['id'], line['usd_month']) for line in result['lines']] == [('apply_safe', 25.0)]
-    assert result['total_usd_month'] == 25.0
+    assert result['total_usd_month'] == 0
+    assert result['lines'][0]['in_total'] is False
+    assert change_list.render(result)[-1].endswith('(not in the total)')
+
+
+def test_older_cached_report_never_counts_an_opaque_plan_sum(tmp_path):
+    # An older schema-1 report: an $8 window change and a $5 skill trim stored only as one $13 total.
+    old = report(apply_safe=13.0, writes=2.0)
+    del old['items']
+    old['has_plan_items'] = True
+    (tmp_path / next_actions.REPORT_NAME).write_text(json.dumps(old))
+    f = facade(tmp_path)
+    with patch.object(next_actions, '_cached_summary', return_value=({}, None)):
+        rebuilt, complete = next_actions._foreground_report(f)
+    assert complete is False and rebuilt['items'] == []
+    result = change_list.build(f, old, NOW)
+    assert result['total_usd_month'] == 2.0
+    assert {line['id']: line['in_total'] for line in result['lines']} == {'apply_safe': False, 'writes': True}
+
+
+def test_cached_plan_without_items_is_not_used(tmp_path):
+    stamp = next_actions._now()
+    path = tmp_path / next_actions.PLAN_NAME
+    path.write_text(json.dumps({'computed_at': stamp.isoformat(), 'plan': {'total_net_usd_month': 13.0}}))
+    assert next_actions._cached_plan(path, stamp) == (None, None)
+    path.write_text(json.dumps({'computed_at': stamp.isoformat(),
+                                'plan': {'items': [item('unused_skill', 5)], 'total_net_usd_month': 5}}))
+    assert next_actions._cached_plan(path, stamp)[0]['items'] == [item('unused_skill', 5)]
+
+
+@pytest.mark.parametrize('kind', [['unused_skill'], {'a': 1}, 7])
+def test_malformed_cached_kind_drops_only_that_item(tmp_path, kind):
+    plan = {'items': [dict(item('unused_skill', 5, 'bad'), kind=kind), item('unused_mcp', 4)],
+            'total_net_usd_month': 9}
+    rebuilt = next_actions._report({}, None, plan, {})
+    assert [i['id'] for i in rebuilt['items']] == ['unused_mcp:x']
+    # The remaining item no longer backs the plan total, so the plan is shown but not counted.
+    result = change_list.build(facade(tmp_path), rebuilt, NOW)
+    assert ids(result) == ['apply_safe'] and result['total_usd_month'] == 0
+
+
+def test_malformed_cached_kind_keeps_the_foreground_view(tmp_path):
+    stamp = next_actions._now()
+    (tmp_path / next_actions.PLAN_NAME).write_text(json.dumps({'computed_at': stamp.isoformat(), 'plan': {
+        'items': [dict(item('unused_skill', 5), kind=['unused_skill']), item('unused_mcp', 4)],
+        'total_net_usd_month': 4}}))
+    with patch.object(next_actions, '_cached_summary', return_value=({}, None)):
+        rebuilt, complete = next_actions._foreground_report(facade(tmp_path))
+    assert complete is False and [i['id'] for i in rebuilt['items']] == ['unused_mcp:x']
+    assert ids(change_list.build(facade(tmp_path), rebuilt, NOW)) == ['unused_mcp:x']
 
 
 @pytest.mark.parametrize('items', [7, 'text', {'a': 1}])

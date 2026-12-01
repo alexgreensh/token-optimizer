@@ -1,11 +1,12 @@
-"""F7: the read-cache first-read ledger markers key on the REDACTED path.
+"""F7: the read-cache first-read ledger markers key on a DIGEST of the path.
 
 ``shadow_fr:<path>`` / ``active_fr:<path>`` were stored as sqlite meta keys with
 the raw path, while the same function already redacted the path for its
 ``tool_outputs`` row: a path segment shaped like a credential (a URL-ish
 checkout dir, a token in a cache folder name) landed on disk through the key.
-The key is now built from the redacted path on write AND on lookup, so the
-edit-after-read follow-up still resolves.
+The key is now a sha256 of the path, built the same way on write AND on
+lookup, so the edit-after-read follow-up still resolves and two paths that
+redact alike no longer share one marker.
 
 Secrets are assembled at runtime (push protection scans test files).
 Run: python3 -m pytest tests/test_read_cache_marker_key_redaction.py -v
@@ -107,9 +108,28 @@ def test_shadow_followup_still_resolves_through_the_redacted_key(tmp_path):
     assert len(followups) == 1, _compression_events(tmp_path, SESSION)
 
 
-def test_ordinary_path_marker_key_is_unchanged(tmp_path):
+def test_ordinary_path_marker_key_is_the_path_digest(tmp_path):
+    import hashlib
     (tmp_path / "plain").mkdir()
     f = _json_file(tmp_path / "plain" / "data.json")
     assert _read(tmp_path, f).returncode == 0
     keys = [k for k in _meta_keys(tmp_path) if k.startswith("shadow_fr:")]
-    assert keys == [f"shadow_fr:{f.resolve()}"], keys
+    digest = hashlib.sha256(str(f.resolve()).encode("utf-8")).hexdigest()
+    assert keys == [f"shadow_fr:sha256:{digest}"], keys
+
+
+def test_paths_that_redact_alike_keep_separate_markers(tmp_path):
+    """Two checkout dirs differing only in a credential-shaped name redacted to
+    one key, so an edit of one file resolved the other file's marker."""
+    other = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    files = []
+    for name in (SECRET_DIR, other):
+        (tmp_path / name).mkdir()
+        files.append(_json_file(tmp_path / name / "data.json"))
+        assert _read(tmp_path, files[-1]).returncode == 0
+    shadow = [k for k in _meta_keys(tmp_path) if k.startswith("shadow_fr:")]
+    assert len(set(shadow)) == 2, shadow
+    assert _edit(tmp_path, files[0]).returncode == 0
+    followups = [e for e in _compression_events(tmp_path, SESSION)
+                 if e["detail"] == "shadow first-read followed by edit"]
+    assert len(followups) == 1, followups

@@ -145,9 +145,15 @@ def _store_path(sid: str) -> Path:
 
 
 def _file_key(file_path: str) -> str:
-    if len(file_path) <= 1024:
-        return file_path
+    # A digest, never the path: a path can embed a credential and this key is
+    # persisted. Older raw-path keys are dropped on load (a miss, a full read).
     return "sha256:" + hashlib.sha256(file_path.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _is_legacy_key(key) -> bool:
+    """``<agent>:<raw path>`` from before keys were digests."""
+    head, sep, tail = str(key).partition(":")
+    return bool(sep) and not tail.startswith("sha256:")
 
 
 def clear_session_reads(sid):
@@ -199,7 +205,11 @@ def _load_store(sid: str) -> dict:
             return {}
         data = json.loads(path.read_text(encoding="utf-8"))
         epoch = _epoch(sid)
-        return data if isinstance(data, dict) and data.get("epoch", "") == epoch else {"epoch": epoch}
+        if not isinstance(data, dict) or data.get("epoch", "") != epoch:
+            return {"epoch": epoch}
+        if isinstance(data.get("files"), dict):
+            data["files"] = {k: v for k, v in data["files"].items() if not _is_legacy_key(k)}
+        return data
     except FileNotFoundError:
         return {"epoch": _epoch(sid)}
     except (OSError, ValueError):
@@ -257,6 +267,9 @@ def _save_store(sid: str, store: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
+_REDACT_MARGIN = 6000  # chars redacted past the 2,000-char structure-map cut
+
+
 def _redact_for_storage(text: str) -> str | None:
     """Redact file text before it reaches the persisted fingerprint store.
 
@@ -309,10 +322,16 @@ def _structure_message(file_path: str) -> str | None:
         summary = summarize_code_file(file_path)
         if summary is None or not getattr(summary, "eligible", False) or not getattr(summary, "replacement_text", ""):
             return None
-        text = summary.replacement_text
+        # Redact the whole map BEFORE the cut: a secret straddling the cut
+        # would no longer match its pattern. Input bounded with a margin, as
+        # context_intel does; no redactor means no map.
+        text = _redact_for_storage(summary.replacement_text[:2000 + _REDACT_MARGIN])
+        if not text:
+            return None
         if len(text) > 2000:
             text = text[:2000] + "\n[truncated: structure map exceeds budget]"
-            summary.replacement_text = text
+        import dataclasses  # frozen result: the old in-place set raised for big maps
+        summary = dataclasses.replace(summary, replacement_text=text)
         saved = max(1, len(text) // 4)
         msg = read_cache._build_structure_message(file_path, summary, saved)
         from credential_patterns import redact_credentials

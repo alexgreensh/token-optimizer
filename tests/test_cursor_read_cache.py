@@ -375,7 +375,7 @@ def test_locked_store_preserves_concurrent_read_updates(env):
         list(pool.map(read, targets))
     files = rc._load_store("conv-1")["files"]
     expected_paths = {os.path.normcase(os.path.realpath(str(target))) for target in targets}
-    assert all(any(k.endswith(path) for k in files) for path in expected_paths)
+    assert all(any(k.endswith(rc._file_key(path)) for k in files) for path in expected_paths)
 
 
 def test_unconfirmed_first_read_is_never_denied(env):

@@ -121,6 +121,20 @@ def _capture_compact_checkpoint(fields, home, locate_measure_py=None):
                 pass
 
 
+def _redact(text):
+    """Credential-redacted ``text``, or None (fail closed: no redactor, no text).
+
+    Restore reads cover files written by older versions too, so the whole body
+    is redacted here, BEFORE any cut (a cut secret no longer matches its pattern).
+    """
+    try:
+        from credential_patterns import redact_credentials
+        redacted = redact_credentials(text)
+        return redacted if isinstance(redacted, str) else None
+    except Exception:
+        return None
+
+
 def _read_checkpoint_bounded(path_str, home):
     """Read a checkpoint for restore injection, byte-bounded. Never raises.
 
@@ -144,7 +158,7 @@ def _read_checkpoint_bounded(path_str, home):
         text = resolved.read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
         return None
-    body = text.strip()
+    body = _redact(text.strip())  # input already bounded to 16 KB above
     if not body:
         return None
     prefix = (
@@ -208,6 +222,6 @@ def restore_for_workspace(fields, root, to_dir, sessions_dir, load_tally, active
         ended = float(stamp[len("<!-- source-end: "):-4])
         if not 0 <= now - ended <= _RESTORE_MAX_AGE:
             return None
-        return text.strip() or None
+        return _redact(text.strip()) or None
     except (OSError, ValueError, OverflowError):
         return None

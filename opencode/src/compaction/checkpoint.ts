@@ -84,7 +84,9 @@ export function captureCheckpoint(
     }
   }
 
-  const safeSessionId = sanitizeSessionId(sessionId);
+  // Redacted before use: the sanitizer strips punctuation, not secrets.
+  const safeSessionId = redact(sanitizeSessionId(sessionId));
+  const safeTrigger = redact(trigger);
   // This content is later injected into a system prompt, so neutralize anything
   // that isn't plausibly part of a file path. Drop punctuation an attacker would
   // use to smuggle instructions, collapse whitespace, and cap length.
@@ -102,7 +104,7 @@ export function captureCheckpoint(
   const safeTopicSummary = redact(topicSummary);
 
   const lines: string[] = [
-    `# Checkpoint: ${trigger}`,
+    `# Checkpoint: ${safeTrigger}`,
     `Session: ${safeSessionId}`,
     `Mode: ${mode}`,
     `Quality: ${qualityScore !== null ? Math.round(qualityScore) : "N/A"}/100`,
@@ -133,8 +135,8 @@ export function captureCheckpoint(
     `INSERT INTO checkpoints (session_id, trigger, mode, quality_score, fill_pct, active_files, decisions, content, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      sessionId,
-      trigger,
+      redact(sessionId),
+      safeTrigger,
       mode,
       qualityScore,
       fillPct,

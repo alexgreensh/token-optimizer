@@ -330,7 +330,7 @@ The keys below cover the primary feature controls, not every internal cache, tim
 | daemon consent | Bookmarkable-URL preference | `daemon-consent --set` |
 | `pricing_tier` | Active pricing tier | `pricing-tier <tier>` |
 | `keepwarm_auto`, `keepwarm_consent` | Your choice about automatic Keep-Warm. No choice is on, after the notice | `keepwarm-decide set`, `keepwarm-disable` |
-| `keepwarm_daily_usd` | Dollars of automatic Keep-Warm per 24 hours on API billing, checked before each ping with its reservation included; an in-flight reply can run past it, after which automatic pings pause for 24 hours. Default 1, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
+| `keepwarm_daily_usd` | One rolling 24-hour budget in API-equivalent dollars for automatic Keep-Warm pings, checked before each ping with its reservation included. On a subscription this is plan use, not cash spent, and earlier plan use in that 24 hours counts after a switch to API billing. An in-flight reply can run past it, after which automatic pings pause for 24 hours. Default 1, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
 | `keepwarm_notice_usd` | Set after the Keep-Warm line was shown to you | session start |
 
 ## Host settings Token Optimizer reads

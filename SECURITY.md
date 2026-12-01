@@ -4,7 +4,7 @@ Token Optimizer is a local-first developer tool that optimizes AI coding assista
 
 ## Architecture Overview
 
-Token Optimizer **runs on your machine** and has no server (see PRIVACY.md for its network use). It runs as a set of Python hook scripts invoked by the host platform (Claude Code, Codex, OpenCode, Hermes) during normal tool call lifecycle events.
+Token Optimizer **runs on your machine** and has no hosted service; the dashboard is a local listener, and LAN access is off unless you turn it on (see PRIVACY.md for its network use). It runs as a set of Python hook scripts invoked by the host platform (Claude Code, Codex, OpenCode, Hermes) during normal tool call lifecycle events.
 
 - **No telemetry.** No analytics, no crash reporting, no phone-home. Keep-warm pings, when on, are ordinary requests the host sends to its model provider.
 - **Zero runtime dependencies.** Pure Python stdlib. No pip packages, no node_modules, no native binaries.

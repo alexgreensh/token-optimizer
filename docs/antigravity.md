@@ -73,16 +73,59 @@ persisted. See `PRIVACY.md`.
 | Model + duration + tool-call counts | 🟢 green | |
 | Context fill + quality grade | 🟢 green | 3-signal subset, like Hermes/Copilot |
 | Trends DB + dashboard (port 24847) | 🟢 green | `platform=antigravity`, keyed per surface |
-| Continuity restore | 🟢 green | `PreInvocation #1` injects a capped, R22-filtered summary |
+| Continuity restore | 🟡 partial | `SessionStart` injection was observed in CLI `agy 1.5.18`; desktop app and IDE are not live-validated. Restore is injected only when its working dir matches the payload `cwd`/`workspacePaths` (fail-closed) |
 | Bash output compression | 🟢 green (macOS/Linux) | `PreToolUse` `run_command` rewrite, wrapper re-validates its argv (R13a). Not registered on native Windows. Existing Windows installs keep the registration until `antigravity-install` is run again |
 | Stop-time rollup | 🟢 green | detached, 60s budget, lease-debounced |
 | Doctor / install / uninstall | 🟢 green | |
 | Context-growth nudges | 🟡 partial | derived from the live conversation's last decoded generation, not hook payload |
 | Crash recovery | 🟡 partial | killed/incomplete sessions flagged honestly; no in-flight tally needed (gen rows persist) |
 | Compaction steering | 🔴 red | no `PreCompact` hook event |
-| Read-interception (Delta / Structure Map) | 🔴 red | no PostToolUse output rewrite; `PreToolUse` overwrite can only change what is read |
+| Read-interception (Delta / Structure Map) | 🟡 experimental | CLI `PreToolUse` redirected `read_file.Path` to a labeled summary in a disposable probe; no production read hook or automatic fallback is implemented, and `PostToolUse` cannot rewrite output |
 | Status line | 🔴 red | Antigravity owns its status-line data model; no hook surface |
 | Keep-warm | 🔴 red | no cache-TTL ping surface |
+
+## Live validation and experiment report (2026-11-27)
+
+This report records a Windows workstation experiment. It does **not** establish
+parity with Claude Code, and the synthetic results below are not sufficient to
+approve a general-purpose optimization. The CLI was the only surface exercised
+live.
+
+### Environment and scope
+
+| Surface | Version observed | Live status | Notes |
+|---|---|---|---|
+| `agy` CLI | `1.5.18` | **Confirmed** | Full hook lifecycle and 5-rep balanced multi-file experiments run |
+| Antigravity desktop app | `2.32.2.0` (`44.9.1` wrapper) | **Blocked** | Installed, no headless CLI or non-disruptive targetable window; hooks not exercised live |
+| Antigravity VS Code / IDE | `google.google-antigravity 1.13.0` / IDE `2.5.5` | **Blocked** | Installed, no headless automation hook probe without disrupting active user IDE session |
+
+The Token Optimizer plugin was absent from the global Antigravity plugin
+directory and was **not installed** during these experiments. No global
+permissions or settings were changed. Headless command-permission failures
+were left in place; `--dangerously-skip-permissions` was not used.
+
+### CLI hook contract observed
+
+The probes persisted event names, payload field names, tool names, argument
+field names, invocation indices, and error presence only. They did not persist
+prompt text, tool argument values, or tool output. Common lifecycle payload
+fields observed: `hookEventName`, `cwd`, `modelName`, `lastUserInput`,
+`transcriptPath`, `workspacePaths`, `artifactDirectoryPath`, and
+`conversationId`.
+
+Source reference: Antigravity built-in customization guide (`agy-customizations/docs/hooks.md`), `agy changelog` (`1.5.18`), and live CLI probes.
+
+| Event | Additional observed fields | Response/result observed | Status & limits |
+|---|---|---|---|
+| `SessionStart` | None beyond common fields | `injectSteps.systemMessage` reached the model in live CLI runs | **Confirmed** on CLI; desktop/IDE **not confirmed**. Bridge now gates restore by matching `- Working dir:` against `cwd`/`workspacePaths` |
+| `PreInvocation` | `invocationNum` (`0`, `1`, ...), `initialNumSteps` | Single or multiple plain `injectSteps.systemMessage` entries reached the model on `invocationNum=0` (alone and combined with `SessionStart`) | **Confirmed** on CLI; **doc caveat:** adding `metadata.user_markdown` inside `systemMessage` suppressed the `systemMessage` text from reaching the model on `agy 1.5.18` (contrary to `hooks.md`) |
+| `PostInvocation` | `invocationNum`, `initialNumSteps` | `{}` accepted for invocations `0` and `1` | **Confirmed** on CLI; no post-result rewrite observed |
+| `PreToolUse` | `stepIdx`, `toolCall` (`name`, `args`) | `{"decision":"ask","overwrite":{"Path":"..."}}` redirected reads | **Confirmed** on CLI. Tool names in **historical** DBs differ (`antigravity-cli`/`antigravity` use `read_file`/`edit_file`/`write_file`/`run_command`; legacy `antigravity-ide` rows show `view_file`/`replace_file_content`/`grep_search`/`list_dir`, which do not confirm current IDE extension behavior) |
+| `PostToolUse` | `stepIdx`, `toolCall`, `error` | `{}` accepted after reads (including redirected reads) | **Confirmed** on CLI; result rewriting **unsupported** |
+| `Stop` | `continuationActive`, `executionNum`, `fullyIdle`, `terminationReason`, `error` | `{}` accepted (`NO_TOOL_CALL`, `fullyIdle=true`, `executionNum=0`) | **Confirmed** on CLI; post-completion only |
+
+The adapter currently registers `PreToolUse` only for `run_command`; read-file
+redirection was **not** added to the shipped bridge.
 
 ## Configuration
 

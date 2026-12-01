@@ -84,7 +84,7 @@ def _toml_loads(text: str) -> dict:
 
 def _resolve_safe_python() -> str:
     """An absolute python that passes py_trust; never a bare ``python3``."""
-    from py_trust import py_path_is_trusted, py_trust_reason
+    from py_trust import py_exec_trust_reason
 
     candidates = []
     override = os.environ.get("TOKEN_OPTIMIZER_PYTHON", "").strip()
@@ -96,13 +96,16 @@ def _resolve_safe_python() -> str:
         found = shutil.which(name)
         if found:
             candidates.append(found)
+    # The resolved path is what the hook runs, so every folder on its way
+    # (not only the last one) must pass the owner and write rules.
     for cand in candidates:
-        if py_path_is_trusted(cand):
-            return _prefer_pythonw(os.path.realpath(cand), trusted=py_path_is_trusted)
+        if py_exec_trust_reason(os.path.realpath(cand)) is None:
+            return _prefer_pythonw(os.path.realpath(cand),
+                                   trusted=lambda c: py_exec_trust_reason(c) is None)
     raise RuntimeError(
         "no trusted python interpreter found for the JCode hook; set TOKEN_OPTIMIZER_PYTHON "
         "to an absolute python3 path and re-run. Candidates: "
-        + "; ".join(f"{c}: {py_trust_reason(c)}" for c in candidates))
+        + "; ".join(f"{c}: {py_exec_trust_reason(os.path.realpath(c))}" for c in candidates))
 
 
 def _prefer_pythonw(python: str, *, windows: bool | None = None, in_venv: bool | None = None,
@@ -127,7 +130,8 @@ def _prefer_pythonw(python: str, *, windows: bool | None = None, in_venv: bool |
     # Same directory, original separator kept (norm only swapped slashes).
     sibling = python[: len(head) + 1] + "pythonw.exe"
     if trusted is None:
-        from py_trust import py_path_is_trusted as trusted
+        from py_trust import py_exec_trust_reason
+        trusted = lambda c: py_exec_trust_reason(c) is None  # noqa: E731
     if os.path.isfile(sibling) and trusted(sibling):
         return sibling
     return python

@@ -1,3 +1,3 @@
 sha=b35e1e51973dbeca5a926350cc34ce0bb3fb3959
 rc=1
-INTERIM: full fast suite still running (52%, no failures yet). Fixes at 9057d3c. Verdict: mergeable after fixes (fixes applied); NOT YET merged-ready while PR is a draft and Hermes host APIs are unverified end to end.
+Full fast suite exit 1: 15 failed, 6 errors. 20 of them fail identically on the base b35e1e5; test_zz_worktree_immutable failed only because files were committed mid-run and passes alone. Lane fixes end at dc476ac; the report is in the tip commit body. Verdict HOLD: Hermes host contract unverified.

@@ -97,6 +97,7 @@ _ENGINE_SCRIPTS = (
     "hint_paths.py",
     "hook_io.py",
     "hook_provenance.py",
+    "shipped_hook_templates.py",
     "hook_runtime.py",
     "path_privacy.py",
     "plugin_env.py",

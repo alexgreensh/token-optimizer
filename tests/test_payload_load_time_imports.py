@@ -14,6 +14,8 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"
 PREFIX = "skills/token-optimizer/scripts/"
 PACKAGE = "_MEASURE_PACKAGE_FILES"
+# Calls that load a file by its path instead of importing it by name.
+BY_PATH = {"spec_from_file_location", "SourceFileLoader", "run_path"}
 
 # list -> other lists of the same file that ship or are checked with it
 LISTS = {
@@ -90,21 +92,35 @@ def _load_time(rel, guarded=False):
     package = rel.split("/")[0] if "/" in rel else ""
     found = set()
 
-    def walk(body, inside):
+    def by_path(node):
+        """Files loaded by path in one statement, not inside a function it defines."""
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in BY_PATH:
+            names = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            found.update(rel for rel in map(_script, names) if rel)
+        for child in ast.iter_child_nodes(node):
+            by_path(child)
+
+    def walk(body, inside, caught=False):
         for node in body:
+            if not isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While, ast.ClassDef)):
+                # A by-path load in an except handler is the last resort: nothing catches it there.
+                if not caught or guarded:
+                    by_path(node)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 if not inside or guarded:
                     found.update(_targets(node, package))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
-                walk(node.orelse, inside)
+                walk(node.orelse, inside, caught)
             else:
                 for field in ("body", "orelse", "finalbody"):
-                    caught = inside or (field == "body" and bool(getattr(node, "handlers", None)))
-                    walk(getattr(node, field, None) or [], caught)
+                    tried = field == "body" and bool(getattr(node, "handlers", None))
+                    walk(getattr(node, field, None) or [], inside or tried, caught or tried)
                 for handler in getattr(node, "handlers", None) or []:
-                    walk(handler.body, True)
+                    walk(handler.body, True, caught)
 
     walk(ast.parse((SCRIPTS / rel).read_text(encoding="utf-8")).body, False)
     return found
@@ -157,3 +173,9 @@ def test_walker_sees_a_missing_module():
     """The instrument: drop one module from a real list and it must be named."""
     files = _files("cursor_install", "_PAYLOAD_MODULES")
     assert "session_store.py needs path_privacy.py" in _missing(files - {"path_privacy.py"})
+
+
+def test_walker_sees_a_file_loaded_by_path_in_a_fallback():
+    """hook_provenance falls back to loading its templates by path when the import fails."""
+    files = _files("cursor_install", "_PAYLOAD_MODULES")
+    assert "hook_provenance.py needs shipped_hook_templates.py" in _missing(files - {"shipped_hook_templates.py"})

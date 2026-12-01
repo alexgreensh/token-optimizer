@@ -255,14 +255,18 @@ def _own_runtime_choice(plugin_root: Path | None):
         runtime = runtime_env.detect_runtime()
         if runtime == "claude":  # an unknown name in the variable
             return None
-        from plugin_env import resolve_plugin_data_dir
+        from plugin_env import _registered_plugin_data_dirs, resolve_plugin_data_dir
         data = resolve_plugin_data_dir()
         folder = data / "config" if data else runtime_env.runtime_home_for(runtime) / "token-optimizer"
         path = folder / "config.json"
         if path.is_symlink() or not path.is_file():
             return None
         choice = json.loads(path.read_text(encoding="utf-8"))
-        return bool(choice["enterprise_consent_shown"])
+        if not choice["enterprise_consent_shown"]:
+            return False
+        # A folder found by name alone may be another plugin's: it can opt out,
+        # never grant over an opt-out recorded elsewhere.
+        return True if data is None or data in _registered_plugin_data_dirs() else None
     except Exception:
         return None
 

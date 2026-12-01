@@ -153,6 +153,18 @@ def test_without_a_choice_of_its_own_an_opt_out_on_claude_still_gates(tmp_path, 
     assert box.gates() == OFF
 
 
+@pytest.mark.parametrize("registered", [False, True])
+def test_only_a_registered_plugin_folder_can_grant_over_an_opt_out(tmp_path, registered):
+    """The resolver's last resort is any token-optimizer-* folder, a foreign one included."""
+    box = Box(tmp_path, "codex")
+    plugins = box.home / ".codex" / "plugins"
+    box.put(plugins / "data" / "token-optimizer-market" / "config" / "config.json", **{KEY: True})
+    box.put(box.config("claude"), **{KEY: False})
+    if registered:
+        box.put(plugins / "installed_plugins.json", plugins={"token-optimizer@market": []})
+    assert box.gates() == (ON if registered else OFF)
+
+
 def test_a_damaged_own_file_leaves_the_gate_as_it_was(tmp_path):
     box = Box(tmp_path, "codex")
     box.put(box.config())  # makes the folder

@@ -4446,8 +4446,8 @@ def _stable_workload_anchor(before, month):
                     _measure_facade._write_baseline_state(path, frozen)
                 return metrics, str(frozen["month"])
         if (before and before["sessions"] >= _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
-                and before["api_calls"] > 0 and before["flat_usd"] > 0):
-            own_price_card.park_foreign(_measure_facade, path)
+                and before["api_calls"] > 0 and before["flat_usd"] > 0
+                and own_price_card.park_foreign(_measure_facade, path)):
             _measure_facade._write_baseline_state(path, {"month": month, "metrics": before, "runtime": runtime,
                                         "rates": _measure_facade._WEIGHT_POOL_FLAT_RATES,
                                         "activity_basis": 1,

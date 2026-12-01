@@ -2,7 +2,6 @@
 from datetime import datetime, timedelta
 import json
 import math
-import shutil
 
 from . import _compat, baseline_provenance, own_price_card, run_memo
 
@@ -37,7 +36,9 @@ def drop_leaked(f):
     try:
         if not _counted_leaked_rows(f, json.loads(path.read_text(encoding='utf-8'))):
             return False
-        path.replace(path.with_name('baseline_state.leaked.json'))
+        if not own_price_card.keep_copy(path, 'leaked'):
+            return False
+        path.unlink()
         return True
     except (OSError, ValueError):
         return False
@@ -169,10 +170,10 @@ def get(freeze=True):
         try:
             prior = old if isinstance(old, dict) else foreign
             if isinstance(prior, dict):
-                own_price_card.park_foreign(f, path)
-                backup = path.with_name('baseline_state.v%s.json' % prior.get('version', 'unknown'))
-                if not backup.exists():
-                    shutil.copy2(path, backup)
+                tag = ''.join(c for c in 'v%s' % prior.get('version', 'unknown') if c.isalnum() or c in '-_')[:32]
+                # Without a verified copy the file on disk stays; the figure is used unfrozen.
+                if not (own_price_card.park_foreign(f, path) and own_price_card.keep_copy(path, tag)):
+                    return state
             state['captured_at'] = datetime.now().isoformat()
             state['source'] = 'frozen_from_history'
             f._write_baseline_state(path, state)

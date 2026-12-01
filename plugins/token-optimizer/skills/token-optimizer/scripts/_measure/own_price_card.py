@@ -14,6 +14,7 @@ card stays in use and is named as such on the page.
 """
 
 import json
+import os
 import sqlite3
 
 from . import like_for_like, run_memo
@@ -425,7 +426,8 @@ def anchor_step(facade, budget_seconds=None, tier=None):
                      "label": f"your earliest tracked month ({start} to {end})",
                      "pinned_at": facade.datetime.now().isoformat()}
         state["runtime"] = getattr(facade, "detect_runtime", lambda: "claude")()
-        park_foreign(facade, path)
+        if not park_foreign(facade, path):
+            return "error"
         facade._write_baseline_state(path, state)
         return state["status"]
     except Exception:
@@ -505,18 +507,47 @@ def _compare_rows(facade, conn, state):
     return all(abs(a - b) <= max(1.0, _REBUILD_TOLERANCE * b) for a, b in zip(now, old)) or None
 
 
+def keep_copy(path, tag):
+    """True when the bytes of `path` are verified in a file of their own beside it, "<stem>.<tag>"
+    or, when that holds something else, "<stem>.<tag>.2" and on. Follows no link, replaces nothing."""
+    data = path.read_bytes()
+    for n in range(1, 100):
+        keep = path.with_name("%s.%s%s%s" % (path.stem, tag, "" if n == 1 else ".%d" % n, path.suffix))
+        try:
+            fd = os.open(str(keep), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        except FileExistsError:
+            if not keep.is_symlink() and keep.is_file() and keep.read_bytes() == data:
+                return path.read_bytes() == data
+            continue
+        done = False
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            done = keep.read_bytes() == data
+        finally:
+            if not done:
+                keep.unlink()
+        return done and path.read_bytes() == data
+    return False
+
+
 def park_foreign(facade, path):
-    """Before a baseline file is replaced, copy one stamped by another runtime
-    beside it (never over an earlier copy), so its owner's figures are kept."""
+    """Before a baseline file is replaced, keep a copy of one this runtime cannot claim.
+
+    True when the file may be replaced: nothing needs keeping, or its copy is verified."""
     try:
-        state = facade.json.loads(path.read_text(encoding="utf-8"))
+        try:
+            state = facade.json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return True
+        except ValueError:
+            state = None
         stamp = state.get("runtime") if isinstance(state, dict) else None
-        if stamp is None or stamp == getattr(facade, "detect_runtime", lambda: "claude")():
-            return
-        safe = "".join(c for c in str(stamp) if c.isalnum() or c in "-_")[:32] or "unknown"
-        keep = path.with_name("%s.%s%s" % (path.stem, safe, path.suffix))
-        if not keep.exists() and not keep.is_symlink():  # a dangling link would be written through
-            import shutil
-            shutil.copy2(path, keep)
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
+        if stamp == getattr(facade, "detect_runtime", lambda: "claude")() or stamp is None and owner_ok(facade, state):
+            return True
+        safe = "".join(c for c in str(stamp or "unstamped") if c.isalnum() or c in "-_")[:32] or "unknown"
+        return keep_copy(path, safe)
+    except (OSError, TypeError, AttributeError):
+        return False

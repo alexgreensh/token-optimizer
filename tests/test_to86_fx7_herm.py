@@ -129,3 +129,63 @@ def test_engine_tree_is_rechecked_before_each_launch_with_private_text(tmp_path,
     assert api._run_engine(str(home), 0, 0, "", ("secret two",)) == {}
     assert len(launches.calls) == 1
 
+
+# --- H18: legacy single-profile fallback only when hermes_constants is absent ---
+
+def test_profile_module_without_the_resolver_is_unavailable(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch-profile"))
+    monkeypatch.setitem(sys.modules, "hermes_constants", types.ModuleType("hermes_constants"))
+    assert api._home() is None
+
+
+def test_profile_module_that_fails_inside_is_unavailable(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch-profile"))
+    mod_dir = tmp_path / "mods"
+    mod_dir.mkdir()
+    (mod_dir / "hermes_constants.py").write_text("import a_dependency_that_is_missing_to86\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(mod_dir))
+    monkeypatch.delitem(sys.modules, "hermes_constants", raising=False)
+    assert api._home() is None
+
+
+def test_absent_profile_module_keeps_the_single_profile_home(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "only-profile"))
+    monkeypatch.delitem(sys.modules, "hermes_constants", raising=False)
+    if importlib.util.find_spec("hermes_constants") is not None:
+        pytest.skip("a real hermes_constants is installed")
+    assert api._home() == tmp_path / "only-profile"
+
+
+def _state_db(path, branch):
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE sessions (id TEXT, started_at REAL, tool_call_count INT, git_branch TEXT)")
+        db.execute("INSERT INTO sessions VALUES ('s1', 1.0, 2, ?)", (branch,))
+
+
+def test_database_swapped_after_the_check_is_not_read(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    home = tmp_path / "hermes"
+    home.mkdir()
+    _state_db(home / "state.db", "branch-of-this-profile")
+    _state_db(tmp_path / "other.db", "branch-of-another-profile")
+    real_connect = api.sqlite3.connect
+
+    def swap_then_connect(*a, **kw):
+        os.replace(tmp_path / "other.db", home / "state.db")
+        return real_connect(*a, **kw)
+
+    monkeypatch.setattr(api.sqlite3, "connect", swap_then_connect)
+    details = api._session_details(home, "s1")
+    assert details is None or details["branch"] == "branch-of-this-profile"
+
+
+def test_unswapped_database_still_reads(tmp_path):
+    api = _load_plugin_api()
+    home = tmp_path / "hermes"
+    home.mkdir()
+    _state_db(home / "state.db", "main")
+    assert api._session_details(home, "s1") == {"started_at": 1.0, "tool_calls": 2, "branch": "main"}
+

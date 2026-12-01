@@ -1,0 +1,66 @@
+sha=c7760be7982f4f20a887196d77bcb8a972a46181
+rc=0
+to86-fx2-win: fix commit 169f464 on cloud/to86-fx2-win (this RESULT/READY commit follows it). Model: claude-opus-5-5.
+
+FINDINGS (base c7760be line numbers; skills/token-optimizer/scripts/jcode_state.py unless noted)
+1. Round-trip test, plugin_dir survives uninstall (4 jobs, every Python): PRODUCT FAULT.
+   remove_files:447-449 returned left_in_place whenever HAS_DIR_FD is False, which is always the case on
+   Windows (HAS_DIR_FD:124 needs os.name == "posix"). So every Windows uninstall removed the hooks but left
+   all of our payload in <home>/token-optimizer/plugin. It could never take the user's files, because it
+   deleted nothing. Fix (now 458, 504-560): a Windows-only pinned branch. It creates a randomly named pin
+   file inside plugin/ and keeps it open, because Windows refuses to rename a folder (or any folder above
+   it) while a file inside it is open. It re-checks the chain, then removes only PAYLOAD_MODULES and their
+   __pycache__ .pyc by name, re-checking containment before each unlink and skipping links and non-regular
+   files. User files are kept, and the folder is removed only if it is empty. Removing the pin can only
+   ever remove our own random-named file. A POSIX build without dir_fd still leaves the files in place
+   (existing test unchanged).
+2. read_session requests 2 != 3 (3 jobs) and 3. events empty (3 jobs): ONE CAUSE, and it is in the read,
+   not the write. On Windows, os.set_blocking exists only from Python 3.12, and it works only on pipes
+   (SetNamedPipeHandleState), so on a regular file it raises. read_jsonl without a home (base 660-663)
+   turned that OSError into ok=False and returned [], silently. That dropped the whole journal
+   (snapshot-only 2 requests) and every events.jsonl row. 3.11 has no os.set_blocking on Windows, which is
+   why 3 jobs failed, not 4. CRLF was ruled out: the reader strips \r\n, and the 3.11 job passed with a
+   CRLF-checked-out journal. The writes were not dropped: handle() returned True and the ledger, read
+   through the home path (open_regular, which already swallowed this error), had its row. Fix: new
+   _restore_blocking (398) calls set_blocking only when O_NONBLOCK was actually in the flags (Windows has
+   none) and tolerates failure. It is used by both readers (389, 748).
+4. Same causes elsewhere: append_jsonl (base 571) opened without O_BINARY. A Windows text-mode fd makes the
+   CRT rewrite "\n" as "\r\n", and it can split one row over several writes. Fixed at 656. The no-home
+   append/read used Path.is_symlink, which misses junctions and WSL links; they now use is_link_stat
+   (673, 737). No other jcode file opens files outside these helpers; the remaining os.open calls are POSIX
+   dir_fd branches or already pass O_BINARY. .gitattributes: *.jsonl eol=lf (the journal fixture had no eol
+   attribute).
+5. test_hook_skip_log overrun row: STARVED RUNNER, not user loss. The warm-up wrote to a different snapshot
+   dir, so the measured run created trends.db and its schema inside the 0.2 s best-effort deadline.
+   Measured here: cold write 16 ms, warm 2 ms. A user's trends.db exists after its first write, and the
+   most a user could lose is one opportunity row (never a saving, never output). The test now warms the
+   same snapshot dir (up to 3 setup runs, each still asserting exit 0, budget stderr and untouched stdout)
+   and requires the measured run to add exactly one new row through the real hook chain. CODEX_HOME and
+   TOKEN_OPTIMIZER_PLUGIN_DATA are now pinned to temp in that subprocess env.
+
+TESTS (fail-first: the 7 new behavioral tests are red on base c7760be and green on 169f464; the CRLF test
+passes on both and is a guard)
+ tests/test_jcode_adapter.py: test_events_read_back_where_set_blocking_rejects_files,
+   test_journal_is_read_where_set_blocking_rejects_files, test_crlf_session_files_read_like_lf[2],
+   test_append_jsonl_opens_binary_so_windows_writes_one_lf_row, test_no_home_jsonl_refuses_a_junction,
+   test_windows_uninstall_round_trip_removes_the_plugin_folder (the original round-trip test on the
+   Windows branch), test_windows_uninstall_removes_only_our_files
+ tests/test_jcode_containment.py: test_windows_pinned_removal_refuses_a_folder_swapped_after_the_check
+ Ran, niced, one file at a time (HOME/CLAUDE_CONFIG_DIR/CODEX_HOME/TOKEN_OPTIMIZER_PLUGIN_DATA in temp):
+ test_jcode_adapter 53 passed, test_jcode_containment 33 passed, test_jcode_install_ownership 11 passed,
+ test_jcode_summary_privacy 2 passed, test_jcode_summary_window 8 passed, test_hook_skip_log 19 passed.
+ scripts/check-mirror-sync.sh: OK (plugins + cowork mirrors regenerated in the same commit).
+ The excluded tests (test_payload_load_time_imports, test_hermes_desktop_bar_install, hermes/desktop/tests)
+ were not run.
+
+NOT PROVEN (needs pytest-windows CI)
+ - That Windows 3.12+ os.set_blocking raises on a regular file. This comes from the CPython source
+   (_Py_set_blocking -> SetNamedPipeHandleState) and was faked here.
+ - That an open pin file blocks renaming plugin/ and its parents on NTFS. The fake swap test shows that,
+   without the pin, the re-check refuses. The pin's own protection is Windows-only.
+ - The real-Windows round trip: plugin folder gone after uninstall on 3.11-3.14.
+ - test_hook_skip_log still runs under the product's real 0.2 s deadline. Only the one-time setup cost was
+   moved out of the measured run, so an extremely starved runner can still time out on a single insert.
+
+GRADE: B+. The root causes are identified from code with matching job counts, the fixes are minimal and
+covered by tests, and the Windows-specific behaviour is faked, not executed.

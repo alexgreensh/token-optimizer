@@ -52,8 +52,10 @@ section 1 are enforced by tests; a rule without a test is a wish.
   so. Days are not one clock: Python savings read the local day of the stored
   time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
   near midnight can land on either side of a step. Forward-looking figures use the
-  current card. Window comparisons price both sides on one card. Keep-warm value and
-  ping cost still read the current card.
+  current card. Window comparisons price both sides on one card. Keep-warm does not use
+  the day it happened: an estimated ping cost and a warm return's value are read at the card in
+  force when the row is written, and the stored figure is kept. A ping's reported cost is used when
+  there is one. A ping row without a cost is priced at the card in force when it is read.
 
 ---
 
@@ -62,7 +64,8 @@ section 1 are enforced by tests; a rule without a test is a wish.
 Built by `_action_savings_components` for a window of N days (30 by default). Shown in
 the CLI and dashboard under `Last 30 days` for the default window. The dashboard
 shows its period routing estimate in the fold and includes it in the displayed
-period amount. The legacy status headline uses the action total.
+period amount. The legacy 30-day status headline is the action total plus realized
+routing, when routing is positive.
 
 ### 3.1 Logged actions (measured)
 
@@ -299,8 +302,9 @@ Transformation subagent accounting: parent activity rows use the combined parent
   when both eras have complete call evidence ; a lower bound is never priced as measured.
 - The headline unit is **messages** when both eras recorded them (at least one per session,
   at most 5% of tokens on message-less days: `messages_complete`), else API calls. The API-call
-  figure is always shown next to it; the output-token one is shown when it differs by more than
-  10% or in sign (dashboard cards, weekly figure, pilot-report; the CLI prints every unit: `other_units`). Messages are counted
+  figure is always shown next to it; on the capacity cards and in pilot-report the output-token one is
+  shown when it differs by more than 10% or in sign. The weekly figure, the card for units that
+  disagree and the CLI list every unit (`other_units`). Messages are counted
   for work billed there: a row-day with no usage adds no messages, calls or sessions, in both
   periods. Most such rows are resume, fork or teleport copies of requests another transcript
   already counted, but a real prompt with no billed reply, a failed billing parse or a model that
@@ -324,7 +328,8 @@ Transformation subagent accounting: parent activity rows use the combined parent
 - **A before/after figure is shown only when its two units of work agree** (messages and API calls):
   same sign, and no more than 10% of the larger one apart. Otherwise nothing is headlined
   (`methods_disagree`): the card says it cannot tell yet and gives both cost changes in words, the
-  weekly figure falls back to counted savings, and no color or amount stands in for it. With no
+  weekly figure falls back to counted savings, and no color or amount stands in for it on
+  the dashboard. The CLI names both dollar figures and says neither is headlined. With no
   second unit recorded there is nothing to compare, and the figure shows. When it shows, it is
   neutral in color and says "range not measured", because no confidence range is computed. Units
   other than the headline's are one sentence per card. A flat result, then no net saving, are

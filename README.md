@@ -53,7 +53,7 @@ Token Optimizer cuts the tokens your AI coding assistant wastes, keeps your work
 
 **Why not just use Headroom or RTK?** They compress command output, which covers 15-25% of your context. Token Optimizer covers that plus the other 75%: bloated configs, unused skills, stale memory, compaction loss, model misrouting, behavioral waste. Every saving is cache-safe and measured. The dashboard updates after every session, automatically.
 
-Works on the AI coding tools below, with a [Devin output-filter beta](https://github.com/alexgreensh/token-optimizer/blob/main/devin/README.md) (manual skill, or `install.sh --devin --auto` for automatic compression):
+Works on the AI coding tools below, with a [Devin output-filter beta](https://github.com/alexgreensh/token-optimizer/blob/main/devin/README.md) (manual skill, or `install.sh --devin --auto` for automatic compression) and a [JCode beta](https://github.com/alexgreensh/token-optimizer/blob/main/jcode/README.md) (token accounting only: no compression, dollars or dashboard yet):
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>
@@ -292,7 +292,7 @@ These ten rows are the ones where Token Optimizer is the only 🟢 in the row: w
 | Zero baseline context overhead | 🟢 External process, no context injection | 🔴 Injects instructions | 🟢 Shell-level only | 🟢 Shell-level only | 🔴 MCP server overhead | 🟢 Native |
 | Zero runtime dependencies | 🟢 Pure stdlib (Python/TypeScript) | 🟡 Python + Rust + optional model | 🟢 Single Rust binary | 🟢 Single binary | 🟡 SQLite adapter required | 🟢 N/A |
 | Zero telemetry | 🟢 Nothing leaves the machine | 🟡 `HEADROOM_TELEMETRY` opt-in, off by default | 🟡 Opt-in | 🔴 Collects commands invoked, command arguments, exit codes, duration, CI attributes, IP | 🟡 Varies | 🟢 |
-| Multi-platform | 🟢 Claude Code, VS Code, Codex, OpenClaw, OpenCode, Hermes, Copilot, Cursor, Antigravity; Cowork experimental (unverified on a live build) | 🟢 Claude Code, Cursor, Codex, Aider, Copilot | 🟢 15 integrations | 🟡 Cursor, Claude Code, Copilot, Codex CLI | 🟢 17 integrations | 🔴 Claude Code only |
+| Multi-platform | 🟢 Claude Code, VS Code, Codex, OpenClaw, OpenCode, Hermes, Copilot, Cursor, Antigravity; JCode beta (token accounting only); Cowork experimental (unverified on a live build) | 🟢 Claude Code, Cursor, Codex, Aider, Copilot | 🟢 15 integrations | 🟡 Cursor, Claude Code, Copilot, Codex CLI | 🟢 17 integrations | 🔴 Claude Code only |
 | Per-task model and effort advice | 🟢 `route` sizes the task before you spend | — | — | — | — | — |
 | Keep-Warm (cache TTL refresh) | 🟢 On inside a daily dollar limit, after a notice; manual desktop refresh | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | End-to-end task-outcome benchmark | 🟡 Controlled A/B on 7 real tasks (output tokens) + measured real-session with/without savings; pass-rate study not yet run | — | — | 🟢 Vendor reports Terminal-Bench 2.0 with the same pass rate and ~12% lower cost | — | N/A |
@@ -632,15 +632,16 @@ python3 measure.py setup-quality-bar --uninstall
 
 Using the Claude desktop app? The status bar comes with the Token Optimizer plugin: once it is installed, the bar appears above your prompt. Nothing extra to install.
 
-It needs Claude Code 2.1.287 or newer and Anthropic's mods feature. Anthropic can switch mods off remotely; if that happens nothing breaks, the bar just doesn't appear. The terminal keeps its existing status line. VS Code is not supported. To hide it, add `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` to the `env` block of `~/.claude/settings.json`; `"TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE": "0"` keeps Clawd still.
+It needs Claude Code 2.1.287 or newer and Anthropic's mods feature. Anthropic can switch mods off remotely; if that happens nothing breaks, the bar just doesn't appear. The terminal keeps its existing status line. VS Code is not supported. To hide it, add `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` to the `env` block of `~/.claude/settings.json`; `"TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE": "0"` keeps Clawd still, and `"TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS": "0"` hides the green savings chip in both sizes of the bar and in the terminal status line (the dashboard and the savings figures are unchanged).
 
 - **One sentence, one button**: the most urgent thing about your session, with at most one button to act on it.
 - **Five marks**: quality grade, context fill, cache countdown, 5-hour limit and weekly limit, each with its label. Hover any mark for a card with the detail.
-- **The arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when there are any), when the last checkpoint was saved (any kind, or a relevant one from an earlier session), and how many tokens Token Optimizer saved you in the last 30 days, the same total the dashboard shows. The last thing on that line is a **Full dashboard** link that regenerates the dashboard and opens it in your browser.
+- **The arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when there are any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session).
+- **The green savings chip** shows what you have saved since install, when there is a figure to show and nothing on the bar needs your attention. Press it, or **Dashboard ↗** after the marks, to open the dashboard.
 - **Clawd acts out the session**: thinking, reading, typing, subagents, waiting for your permission, writing, compacting, done, stopped, API error, cold cache, napping.
 - **Clean up**: compacts with Token Optimizer's guidance.
 - **Start fresh**: asks for a second click, then saves a checkpoint, clears, and hands the checkpoint to your first message.
-- **Keep warm**: a manual, one-click cache refresh. It is offered only while the cache is still warm, never runs on its own, and uses a small amount of your usage. Afterwards it tells you how many tokens it re-read from the cache.
+- **Keep warm**: a manual, one-click cache refresh. It is offered only while the cache is still warm, the button never presses itself, and it uses a small amount of your usage. [Automatic keep-warm](#keep-warm) is a separate feature. Afterwards it tells you how many tokens it re-read from the cache.
 - **Two sizes**: the `–` button beside the arrow shrinks the band to one line (tiny Clawd, the marks, and whatever needs attention) and `+` brings it back. The arrow still unfolds the details row under it. The choice is remembered across sessions and restarts; `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` sets the starting size and makes the terminal status line print one line too.
 - **Cache expiry in the terminal**: the status line shows when the prompt cache expires (`cache until 3:42p`, or minutes left when your `statusLine` sets a `refreshInterval` of 60 or less). `TOKEN_OPTIMIZER_STATUS_CACHE=0` hides it.
 
@@ -694,7 +695,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 ### Keep-Warm
 
-Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it never spends more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. It pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
+Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it never spends more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. Unless you turned it on yourself, it pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
 
 ```bash
 python3 measure.py keepwarm-decide set off        # turn off any time

@@ -46,6 +46,14 @@ section 1 are enforced by tests; a rule without a test is a wish.
 - **One-shot removals** (a tool result archived, a command output compressed) are priced
   at the billed class the next call shows. When no billed class is on record, they use
   the input rate as a stated minimum.
+- **Dated price steps.** When a provider lists a new price from a date, past usage and
+  past savings are read at the card of the day they happened, so a later price change
+  never moves them. With no usable day the cheaper card applies and the price basis says
+  so. Days are not one clock: Python savings read the local day of the stored
+  time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
+  near midnight can land on either side of a step. Forward-looking figures use the
+  current card. Window comparisons price both sides on one card. Keep-warm value and
+  ping cost still read the current card.
 
 ---
 

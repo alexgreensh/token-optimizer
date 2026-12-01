@@ -211,11 +211,11 @@ def _resolver(m):
     return resolve
 
 
-def _card_for(m, model, prompt_tokens, tier_data, fallback_key):
+def _card_for(m, model, prompt_tokens, tier_data, fallback_key, when):
     card = None
     try:
         if model:
-            card = m._counted_exact_card(model, tier_data, prompt_tokens)
+            card = m._counted_exact_card(model, tier_data, prompt_tokens, when)
     except Exception:
         card = None
     if card is None and fallback_key:
@@ -271,8 +271,8 @@ def _score_event(row, m, tier_data):
     out["stopped_by"] = stopped_by or "eof"
     fallback_key = row.get("model")
     cost = 0.0
-    for _dt, model, ctx in turns:
-        card = _card_for(m, model, ctx, tier_data, fallback_key)
+    for dt, model, ctx in turns:
+        card = _card_for(m, model, ctx, tier_data, fallback_key, dt)
         cost += avoided * _cache_read_rate(card) / 1_000_000.0
     out["turns"] = len(turns)
     out["carry_tokens"] = avoided * len(turns)
@@ -466,10 +466,10 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         return result
     from _measure import counted_pricing_v5
     key = counted_pricing_v5.resume_rate_key(row.get('detail'))
-    old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2]) if old_latest and old_latest[1] else None
+    old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2], ev) if old_latest and old_latest[1] else None
     if not key or not old_card or not isinstance(old_card.get(key), (int, float)):
         return result
-    cards = [m._counted_exact_card(model, tier_data, ctx) if model else None for _dt, model, ctx in turns]
+    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx in turns]
     if any(not card or not isinstance(card.get('cache_read'), (int, float)) for card in cards):
         return result
     try:

@@ -157,7 +157,7 @@ def _analyze_subagent_costs(session_jsonl_path, tier=None):
         chr_val = parsed.get("cache_hit_rate", 0)
         cache_read = _measure_facade._safe_int(total_input * chr_val)
         cost = _measure_facade._get_model_cost(dom_model, max(0, total_input - cache_read),
-                               parsed["total_output_tokens"], cache_read, 0, tier=tier)
+                               parsed["total_output_tokens"], cache_read, 0, tier=tier, as_of=parsed.get("first_ts"))
 
         agent_type = _measure_facade._extract_agent_type(sf)
         norm_model = _measure_facade._normalize_model_name(dom_model) or dom_model
@@ -248,7 +248,7 @@ def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
                         model = _measure_facade._record_model(msg)
                         cost = _measure_facade._price_usage_parts(
                             _measure_facade._billed_usage_parts(usage, model, tier=tier),
-                            tier=tier, per_request=True, ttl_split=False)
+                            tier=tier, per_request=True, ttl_split=False, as_of=record.get("timestamp"))
                         pending_prompt["tokens_in"] = inp + cr + cc
                         pending_prompt["tokens_out"] = out
                         pending_prompt["fresh_input"] = inp
@@ -990,6 +990,7 @@ def parse_session_turns(filepath):
                 turn.get("output_tokens", 0),
                 turn.get("cache_read", 0),
                 turn.get("cache_creation", 0),
+                as_of=turn.get("timestamp"),
             )
             turn["cost_usd"] = round(cost, 6)
             turn["cost_source"] = "openai_api_pricing" if cost > 0 else "unavailable"
@@ -1070,7 +1071,7 @@ def parse_session_turns(filepath):
                     except (ValueError, TypeError):
                         pass
                 parts = _measure_facade._billed_usage_parts(usage, model, tier=tier)
-                cost = _measure_facade._price_usage_parts(parts, tier=tier, per_request=True)
+                cost = _measure_facade._price_usage_parts(parts, tier=tier, per_request=True, as_of=ts_str)
 
                 turn = {
                     "turn_index": turn_index,
@@ -1130,7 +1131,7 @@ def parse_session_turns(filepath):
                                 old_model = part_model
                             merged_parts[index] = (old_model, old_buckets)
                     prior_turn["cost_usd"] = round(_measure_facade._price_usage_parts(
-                        merged_parts, tier=tier, per_request=True), 6)
+                        merged_parts, tier=tier, per_request=True, as_of=prior_turn.get("timestamp")), 6)
                     continue
                 turns.append(turn)
                 if req_key:
@@ -3013,7 +3014,7 @@ def _price_antigravity_session(session):
     breakdown = session.get("model_usage_breakdown") or {}
     session["cost_usd"] = sum(
         _measure_facade._get_model_cost(model, part.get("fresh_input", 0), part.get("output", 0),
-                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")))
+                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")), as_of=session.get("first_ts"))
         for model, parts in breakdown.items() for part in (parts.get("requests") or [parts])
     )
     if any(not _measure_facade._is_priced_model(model) for model in breakdown):
@@ -4680,16 +4681,17 @@ def _price_session_row(sr, pricing_tier):
     # Main-thread cost from the stored session breakdown. Used as-is for rows
     # without per-day data (non-JSONL adapters, transcript gone).
     split = bool(cache_create_1h or cache_create_5m)
-    session_cost = _measure_facade._cost_from_model_breakdown(mb, tier=pricing_tier,
+    row_day = sr["date"] if "date" in sr.keys() else None
+    session_cost = _measure_facade._cost_from_model_breakdown(mb, tier=pricing_tier, as_of=row_day,
                                                cache_create_1h=cache_create_1h if split else None,
                                                cache_create_5m=cache_create_5m if split else None)
     if session_cost == 0.0:
         # Use the stored 1h/5m split when available; fall back to 5m-only rate otherwise.
         if split:
             session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total,
-                                           tier=pricing_tier, cache_create_1h=cache_create_1h, cache_create_5m=cache_create_5m)
+                                           tier=pricing_tier, cache_create_1h=cache_create_1h, cache_create_5m=cache_create_5m, as_of=row_day)
         else:
-            session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total, tier=pricing_tier)
+            session_cost = _measure_facade._get_model_cost(dom_model, uncached_est, out_total, cache_read_est, cache_create_total, tier=pricing_tier, as_of=row_day)
     if session_cost == 0.0 and session_priced_tokens == 0 and session_unpriced_tokens == 0 and (inp_total or out_total):
         session_unpriced_tokens = inp_total + out_total
 
@@ -4706,7 +4708,7 @@ def _price_session_row(sr, pricing_tier):
             _measure_facade._merge_daily_usage(by_day.setdefault(day, {}), {"_": day_mb})
         for day in sorted(by_day):
             day_mb = by_day[day].get("_", {})
-            day_cost = _measure_facade._cost_from_model_breakdown(day_mb, tier=pricing_tier)
+            day_cost = _measure_facade._cost_from_model_breakdown(day_mb, tier=pricing_tier, as_of=day)
             day_priced, day_unpriced = _measure_facade._session_price_buckets(day_mb, pricing_tier)
             day_in = sum(
                 int(p.get("fresh_input") or 0) + int(p.get("cache_read") or 0) + int(p.get("cache_create") or 0)
@@ -4714,8 +4716,8 @@ def _price_session_row(sr, pricing_tier):
             day_out = sum(int(p.get("output") or 0) for p in day_mb.values() if isinstance(p, dict))
             slices.append([day, day_cost, day_priced, day_unpriced, day_in, day_out])
         total_cost = sum(
-                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier)
-                for models in du.values() if isinstance(models, dict))
+                _measure_facade._cost_from_model_breakdown(models, tier=pricing_tier, as_of=day if day in valid_days else row_day)
+                for day, models in du.items() if isinstance(models, dict))
     else:
         total_cost = session_cost
         slices = []  # A lifetime estimate has no dated-window placement.

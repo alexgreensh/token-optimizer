@@ -50,6 +50,7 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 _TOKEN_OPTIMIZER_SCRIPT_DIR = _SCRIPT_DIR.parent.parent / "token-optimizer" / "scripts"
 if _TOKEN_OPTIMIZER_SCRIPT_DIR.exists():
     sys.path.insert(0, str(_TOKEN_OPTIMIZER_SCRIPT_DIR))
+import dated_prices  # noqa: E402
 from shared import (  # noqa: E402 — must follow sys.path.insert above
     HOME,
     CLAUDE_DIR,
@@ -453,7 +454,7 @@ def _pricing_key(model_id: str) -> str:
 
 def calculate_cost(tokens: "TokenBreakdown", model: str,
                    cache_write_1h: int = 0, cache_write_5m: int = 0,
-                   per_request: bool = False) -> float:
+                   per_request: bool = False, as_of=None) -> float:
     """Calculate USD cost for a token breakdown at given model rates.
 
     ``per_request=True`` says ``tokens`` is ONE API request: a model with an
@@ -467,7 +468,7 @@ def calculate_cost(tokens: "TokenBreakdown", model: str,
     unavailable (both 0) the full tokens.cache_write uses the 5m rate.
     """
     pricing = _load_pricing()
-    rates = pricing.get(model)
+    rates = pricing.get(model) if model in _pricing_override_keys else dated_prices.card_for(_BUNDLED_PRICES_PATH, model, as_of) or pricing.get(model)
     if not rates:
         return 0.0
     if (per_request and model not in _pricing_override_keys
@@ -862,10 +863,8 @@ class ClaudeCodeAdapter(BaseAdapter):
             exact_cost += calculate_cost(
                 TokenBreakdown(input=inp_tok, output=out_tok, cache_read=cr, cache_write=cc),
                 _pricing_key(model_id),
-                cache_write_1h=cc_1h,
-                cache_write_5m=cc_5m,
-                per_request=True,
-            )
+                cache_write_1h=cc_1h, cache_write_5m=cc_5m,
+                per_request=True, as_of=usage.get("ts"))
 
         def flush_current_usage() -> None:
             nonlocal current_req_key, current_usage
@@ -935,7 +934,7 @@ class ClaudeCodeAdapter(BaseAdapter):
                         "cache_write": cc,
                         "cache_write_1h": cc_1h,
                         "cache_write_5m": cc_5m,
-                        "model": model_id,
+                        "model": model_id, "ts": ts,
                     }
                     if not req_id:
                         flush_current_usage()
@@ -1007,7 +1006,7 @@ class ClaudeCodeAdapter(BaseAdapter):
 
         cost = calculate_cost(tokens, _pricing_key(dominant_model_raw),
                               cache_write_1h=total_cache_create_1h,
-                              cache_write_5m=total_cache_create_5m)
+                              cache_write_5m=total_cache_create_5m, as_of=first_ts)
         if exact_cost > 0:
             cost = exact_cost
 
@@ -1178,7 +1177,7 @@ class CodexAdapter(BaseAdapter):
             timestamp=first_ts or datetime.fromtimestamp(filepath.stat().st_mtime, timezone.utc),
             duration_seconds=float(parsed.get("duration_minutes") or 0) * 60,
             tokens=tokens,
-            cost_usd=calculate_cost(tokens, _pricing_key(str(dominant_model_raw))),
+            cost_usd=calculate_cost(tokens, _pricing_key(str(dominant_model_raw)), as_of=first_ts),
             model=model,
             context_window_size=int(parsed.get("model_context_window") or 200_000),
             run_type="manual",
@@ -1402,7 +1401,7 @@ class HermesAdapter(BaseAdapter):
         # fake $0. A recorded value (incl. $0) is authoritative; only a
         # genuinely absent/garbage cost falls back to our table.
         db_cost = _recorded_cost(g("actual_cost_usd", None), g("estimated_cost_usd", None))
-        cost = db_cost if db_cost is not None else calculate_cost(tokens, _pricing_key(model_raw) if model_raw else model)
+        cost = db_cost if db_cost is not None else calculate_cost(tokens, _pricing_key(model_raw) if model_raw else model, as_of=self._to_dt(g("started_at", None)))
 
         started = self._to_dt(g("started_at", None))
         ended = self._to_dt(g("ended_at", None))

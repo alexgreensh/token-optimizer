@@ -137,7 +137,7 @@ def measure(before_rows, after_rows, change_ts, component, estimate, card_fn, ta
             prompt = cr + cc + int(usage.get("input_tokens") or 0)
             if min(cr, cc, one_hour, five_min, prompt) < 0:
                 raise ValueError("negative usage")
-            card = card_fn(message.get("model"), prompt)
+            card = getattr(card_fn, "on_day", lambda m, p, _day: card_fn(m, p))(message.get("model"), prompt, ts)
         except (TypeError, ValueError, OverflowError):
             result["unpriced_calls"] += 1
             continue

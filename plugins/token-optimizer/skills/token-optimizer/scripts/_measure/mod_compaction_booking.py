@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 import re
 
+from . import dated_cards
+
 _ID = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
 _USAGE = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
 
@@ -73,7 +75,8 @@ def _record_verified(facade, event):
             return {'ok': False, 'reason': 'cost-unavailable'}
         expected = facade._get_model_cost(model, usage['input_tokens'], usage['output_tokens'],
             usage['cache_read_input_tokens'], creation, cache_create_1h=creation if ttl == '1h' else 0,
-            cache_create_5m=creation if ttl == '5m' else 0, per_request=True)
+            cache_create_5m=creation if ttl == '5m' else 0, per_request=True,
+            as_of=dated_cards.pricing_day(facade, model, timestamp))
         if not math.isfinite(expected) or abs(cost - expected) > max(0.00001, expected * 0.01):
             return {'ok': False, 'reason': 'cost-mismatch'}
         conn = facade._init_trends_db()
@@ -238,7 +241,7 @@ def adjust_score(facade, action, ttl, turns, event_time, tokens, tier_data, orig
     if first >= len(turns):
         return score
     turn = turns[first]
-    card = facade._counted_exact_card(turn[1], tier_data, turn[2] if len(turn) > 2 else None)
+    card = facade._counted_exact_card(turn[1], tier_data, turn[2] if len(turn) > 2 else None, turn[0])
     for key in ('oneshot_unpriced_credit_tokens', 'oneshot_unpriced_debit_tokens', 'priced_oneshot_events',
                 'oneshot_class_events', 'oneshot_floor_events', 'oneshot_floor_tokens'):
         score[key] = 0

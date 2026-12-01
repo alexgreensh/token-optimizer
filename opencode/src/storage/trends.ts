@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { knownModelRate } from "../pricing.js";
+import { knownModelRate, savedEventRate } from "../pricing.js";
 import { aggregateModelUsage, type ModelTokenBuckets } from "../usage.js";
 
 const TRENDS_SCHEMA = `
@@ -68,13 +68,19 @@ function savingsEventClass(value: unknown): SavingsEventClass | undefined {
   return typeof value === "string" && SAVINGS_EVENT_CLASSES.has(value) ? value as SavingsEventClass : undefined;
 }
 
-function sessionRate(model: string | null, encoded: string | null, klass: SavingsEventClass): { rate: number; coverage: number } {
+function sessionRate(model: string | null, encoded: string | null, klass: SavingsEventClass, asOf?: string | null): { rate: number; coverage: number; basis?: string } {
+  let basis: string | undefined;
+  const dated = (name: string) => {
+    const r = savedEventRate(name, klass, asOf);
+    basis ??= r.basis;
+    return r.rate;
+  };
   try {
     const buckets = JSON.parse(encoded ?? "null") as ModelTokenBuckets | null;
     let weighted = 0, total = 0;
     if (buckets && typeof buckets === "object") {
       for (const [name, bucket] of Object.entries(buckets)) {
-        const rate = knownModelRate(name, klass);
+        const rate = dated(name);
         const tokens = Math.max(0, Number(bucket?.[klass]) || 0);
         if (Number.isFinite(tokens)) { weighted += tokens * (rate ?? 0); total += tokens; }
       }
@@ -83,13 +89,13 @@ function sessionRate(model: string | null, encoded: string | null, klass: Saving
           const tokens = Math.max(0, Number(bucket?.[klass]) || 0);
           return sum + (Number.isFinite(tokens) && knownModelRate(name, klass) !== null ? tokens : 0);
         }, 0);
-        return { rate: weighted / total, coverage: known / total };
+        return { rate: weighted / total, coverage: known / total, ...(basis ? { basis } : {}) };
       }
       if (Object.keys(buckets).length > 0) return { rate: 0, coverage: 0 };
     }
   } catch { /* old or invalid bucket data uses the recorded session model */ }
-  const rate = knownModelRate(model ?? "", klass);
-  return { rate: rate ?? 0, coverage: rate === null ? 0 : 1 };
+  const rate = dated(model ?? "");
+  return { rate: rate ?? 0, coverage: rate === null ? 0 : 1, ...(basis ? { basis } : {}) };
 }
 
 export interface SessionTrendData {
@@ -285,18 +291,20 @@ export class TrendsStore {
     unpricedEvents: number;
     inputRateFloorTokens: number;
     inputRateFloorUsd: number;
+    priceBasis?: string;
   } {
     try {
       const db = this.connect();
       const cutoff = new Date(now - days * 86_400_000).toISOString();
       const rows = db
         .query(
-          `SELECT e.event_type, e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, s.model AS session_model, s.model_token_buckets
+          `SELECT e.event_type, e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, e.timestamp, s.model AS session_model, s.model_token_buckets
            FROM counted_savings_events e LEFT JOIN session_log s ON s.session_id = e.session_id
            WHERE e.timestamp >= ?`,
         )
-        .all(cutoff) as Array<{ event_type: string; tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; session_model: string | null; model_token_buckets: string | null }>;
+        .all(cutoff) as Array<{ event_type: string; tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; timestamp?: string | null; session_model: string | null; model_token_buckets: string | null }>;
 
+      let priceBasis: string | undefined;
       const byCategory = new Map<string, { events: number; tokens: number; cost: number; unpricedTokens: number; unpricedEvents: number; floorTokens: number; floorUsd: number }>();
       for (const r of rows) {
         const item = byCategory.get(r.event_type) ?? { events: 0, tokens: 0, cost: 0, unpricedTokens: 0, unpricedEvents: 0, floorTokens: 0, floorUsd: 0 };
@@ -304,7 +312,8 @@ export class TrendsStore {
         // input rate is an honest floor (disclosed via the floor totals).
         const klass = savingsEventClass(r.token_class) ?? "input";
         const unknown = !r.model || knownModelRate(r.model, klass) === null;
-        const rate = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass) : { rate: 0, coverage: 1 };
+        const rate: ReturnType<typeof sessionRate> = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass, r.timestamp) : { rate: 0, coverage: 1 };
+        priceBasis ??= rate.basis;
         item.events++;
         const tokens = r.tokens_saved ?? 0;
         const cost = unknown ? tokens * rate.rate : (r.cost_saved_usd ?? 0);
@@ -366,7 +375,7 @@ export class TrendsStore {
         floorTokens += v.floorTokens;
         floorUsd += v.floorUsd;
       }
-      return { totalTokensSaved, totalCostSavedUsd, totalEvents, archivePricedNetUsd, unpricedTokens, unpricedEvents, inputRateFloorTokens: floorTokens, inputRateFloorUsd: floorUsd };
+      return { totalTokensSaved, totalCostSavedUsd, totalEvents, archivePricedNetUsd, unpricedTokens, unpricedEvents, inputRateFloorTokens: floorTokens, inputRateFloorUsd: floorUsd, ...(priceBasis ? { priceBasis } : {}) };
     } catch {
       return { totalTokensSaved: 0, totalCostSavedUsd: 0, totalEvents: 0, archivePricedNetUsd: null, unpricedTokens: 0, unpricedEvents: 0, inputRateFloorTokens: 0, inputRateFloorUsd: 0 };
     }
@@ -385,27 +394,28 @@ export class TrendsStore {
     return this.getVerbositySavingsDetail(days, now).costUsd;
   }
 
-  getVerbositySavingsDetail(days: number = 30, now: number = Date.now()): { costUsd: number; unpricedTokens: number; unpricedEvents: number } {
+  getVerbositySavingsDetail(days: number = 30, now: number = Date.now()): { costUsd: number; unpricedTokens: number; unpricedEvents: number; priceBasis?: string } {
     try {
       const db = this.connect();
       const cutoff = new Date(now - days * 86_400_000).toISOString();
       const rows = db
         .query(
-          `SELECT e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, s.model AS session_model, s.model_token_buckets
+          `SELECT e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, e.timestamp, s.model AS session_model, s.model_token_buckets
            FROM counted_savings_events e LEFT JOIN session_log s ON s.session_id = e.session_id
            WHERE e.timestamp >= ? AND e.event_type = 'verbosity_steer'`,
         )
-        .all(cutoff) as Array<{ tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; session_model: string | null; model_token_buckets: string | null }>;
-      let costUsd = 0, unpricedTokens = 0, unpricedEvents = 0;
+        .all(cutoff) as Array<{ tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; timestamp?: string | null; session_model: string | null; model_token_buckets: string | null }>;
+      let costUsd = 0, unpricedTokens = 0, unpricedEvents = 0, priceBasis: string | undefined;
       for (const r of rows) {
         const klass = savingsEventClass(r.token_class) ?? "output";
         const unknown = !r.model || knownModelRate(r.model, klass) === null;
-        const rate = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass) : { rate: 0, coverage: 1 };
+        const rate: ReturnType<typeof sessionRate> = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass, r.timestamp) : { rate: 0, coverage: 1 };
+        priceBasis ??= rate.basis;
         costUsd += unknown ? (r.tokens_saved ?? 0) * rate.rate : (r.cost_saved_usd ?? 0);
         unpricedTokens += Math.abs(r.tokens_saved ?? 0) * (1 - rate.coverage);
         if (rate.coverage < 1 && r.tokens_saved !== 0) unpricedEvents++;
       }
-      return { costUsd: Math.max(0, costUsd), unpricedTokens, unpricedEvents };
+      return { costUsd: Math.max(0, costUsd), unpricedTokens, unpricedEvents, ...(priceBasis ? { priceBasis } : {}) };
     } catch {
       return { costUsd: 0, unpricedTokens: 0, unpricedEvents: 0 };
     }
@@ -430,6 +440,7 @@ export class TrendsStore {
     byType: Record<string, { tokens: number; cost: number; events: number }>;
     unpricedTokens: number;
     unpricedEvents: number;
+    priceBasis?: string;
   } {
     const empty = { totalTokensSaved: 0, totalCostSavedUsd: 0, totalEvents: 0, byType: {} as Record<string, { tokens: number; cost: number; events: number }>, unpricedTokens: 0, unpricedEvents: 0 };
     try {
@@ -437,18 +448,19 @@ export class TrendsStore {
       const cutoff = new Date(now - days * 86_400_000).toISOString();
       const rows = db
         .query(
-          `SELECT e.event_type, e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, s.model AS session_model, s.model_token_buckets
+          `SELECT e.event_type, e.tokens_saved, e.cost_saved_usd, e.model, e.token_class, e.timestamp, s.model AS session_model, s.model_token_buckets
            FROM counted_savings_events e LEFT JOIN session_log s ON s.session_id = e.session_id
            WHERE e.timestamp >= ? AND e.event_type IN ('checkpoint_restore', 'resume_lean', 'hint_followed')`,
         )
-        .all(cutoff) as Array<{ event_type: string; tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; session_model: string | null; model_token_buckets: string | null }>;
+        .all(cutoff) as Array<{ event_type: string; tokens_saved: number; cost_saved_usd: number; model: string | null; token_class: string | null; timestamp?: string | null; session_model: string | null; model_token_buckets: string | null }>;
       const byType: Record<string, { tokens: number; cost: number; events: number }> = {};
-      let unpricedTokens = 0, unpricedEvents = 0;
+      let unpricedTokens = 0, unpricedEvents = 0, priceBasis: string | undefined;
       for (const r of rows) {
         const item = byType[r.event_type] ?? { tokens: 0, cost: 0, events: 0 };
         const klass = savingsEventClass(r.token_class) ?? "input";
         const unknown = !r.model || knownModelRate(r.model, klass) === null;
-        const rate = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass) : { rate: 0, coverage: 1 };
+        const rate: ReturnType<typeof sessionRate> = unknown ? sessionRate(r.session_model, r.model_token_buckets, klass, r.timestamp) : { rate: 0, coverage: 1 };
+        priceBasis ??= rate.basis;
         item.events++;
         item.tokens += r.tokens_saved ?? 0;
         item.cost += unknown ? (r.tokens_saved ?? 0) * rate.rate : (r.cost_saved_usd ?? 0);
@@ -462,7 +474,7 @@ export class TrendsStore {
         totalCostSavedUsd += v.cost;
         totalEvents += v.events;
       }
-      return { totalTokensSaved, totalCostSavedUsd, totalEvents, byType, unpricedTokens, unpricedEvents };
+      return { totalTokensSaved, totalCostSavedUsd, totalEvents, byType, unpricedTokens, unpricedEvents, ...(priceBasis ? { priceBasis } : {}) };
     } catch {
       return empty;
     }

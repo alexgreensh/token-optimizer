@@ -17,7 +17,7 @@ def extra_work(facade, conn, days, summary, estimated_only=False):
                     continue
                 for model, usage in models.items():
                     if facade._is_priced_model(model):
-                        actual += facade._get_model_cost(model, int(usage.get('fresh_input') or 0), int(usage.get('output') or 0), int(usage.get('cache_read') or 0), int(usage.get('cache_create') or 0))
+                        actual += facade._get_model_cost(model, int(usage.get('fresh_input') or 0), int(usage.get('output') or 0), int(usage.get('cache_read') or 0), int(usage.get('cache_create') or 0), as_of=day)
         except (TypeError, ValueError, AttributeError):
             continue
     if actual <= 0:

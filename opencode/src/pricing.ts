@@ -15,7 +15,7 @@
  * per-token cost across the mix; unpriced models fall back to a proxy rate.
  */
 
-import { GENERATED_PRICING } from "./prices.generated.js";
+import { GENERATED_DATED_PRICING, GENERATED_PRICING } from "./prices.generated.js";
 
 export interface ModelPricing {
   input: number;
@@ -422,10 +422,29 @@ function knownCardKey(modelKey: string): string | null {
   return Object.prototype.hasOwnProperty.call(DEFAULT_PRICING, key) ? key : null;
 }
 
-/** Return a documented rate only when the model has a known price card. */
-export function knownModelRate(modelKey: string, klass: "input" | "output" | "cacheRead" | "cacheWrite"): number | null {
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+export function datedCard(key: string, asOf?: string | null): ModelPricing | null {
+  if (!Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key)) return null;
+  const day = (asOf || process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10);
+  return GENERATED_DATED_PRICING[key].find((step) => day < step.before)?.card ?? null;
+}
+
+export const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
+
+/** Rate for a past saving: the card of the day it happened. With no usable day, the cheaper of the dated cards. */
+export function savedEventRate(modelKey: string, klass: "input" | "output" | "cacheRead" | "cacheWrite", when?: string | null): { rate: number | null; basis?: string } {
   const key = knownCardKey(modelKey);
-  return key === null ? null : DEFAULT_PRICING[key][klass];
+  if (key === null || !Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key)) return { rate: knownModelRate(modelKey, klass) };
+  const at = Date.parse(when ?? "");
+  if (Number.isFinite(at)) return { rate: knownModelRate(modelKey, klass, new Date(at).toISOString()) };
+  const cards = [DEFAULT_PRICING[key], ...GENERATED_DATED_PRICING[key].map((step) => step.card)];
+  return { rate: Math.min(...cards.map((card) => card[klass])), basis: UNKNOWN_DAY_BASIS };
+}
+
+/** Return a documented rate only when the model has a known price card. */
+export function knownModelRate(modelKey: string, klass: "input" | "output" | "cacheRead" | "cacheWrite", asOf?: string | null): number | null {
+  const key = knownCardKey(modelKey);
+  return key === null ? null : (datedCard(key, asOf) ?? DEFAULT_PRICING[key])[klass];
 }
 
 /** Documented rate at the model's reference card (see referenceCardKey), or null when the model has no card. */

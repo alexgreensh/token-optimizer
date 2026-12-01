@@ -66,8 +66,18 @@ CLAUDE_FAMILY_REPRESENTATIVE = {
 # rates, so old transcripts still price correctly. A live source always wins.
 RETIRED_CLAUDE_CARDS = {
     "opus_3": {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75, "cache_write_1h": 30.0},
+    # Retired 2026-02-19 (platform.claude.com/docs/en/about-claude/model-deprecations).
+    "haiku_3_5": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0, "cache_write_1h": 1.6},
     "haiku_3": {"input": 0.25, "output": 1.25, "cache_read": 0.03, "cache_write": 0.3, "cache_write_1h": 0.5},
 }
+# Models whose feed rates are not on the provider's official page yet. Held out
+# of the table until a human verifies them, so the daily run cannot ship them.
+# gemini-omni-1.2-flash: no cached rate on the official page (checked 2026-12-01).
+HELD_MODELS = {"gemini": {"gemini-omni-1.2-flash"}}
+# Prices that step on a date, so usage before it keeps the old card. Both models
+# are listed at 2/10/0.1 "through November 30, 2026" (ai.google.dev pricing).
+DATED_CARDS = {key: [{"before": "2026-12-01", "card": {"input": 2.0, "output": 10.0, "cache_read": 0.1}}]
+               for key in ("gemini-4-argon", "gemini-4-carbon")}
 CLAUDE_ID_RE = re.compile(r"^claude-(fable|mythos|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?$")
 OPENAI_EXCLUDE_RE = re.compile(
     r"audio|realtime|transcribe|tts|image|search|container|computer-use|^ft:|embedding|moderation|dall-e|whisper")
@@ -298,9 +308,22 @@ def build(feed: dict, official_md: str | None) -> tuple[dict, list[str]]:
         "openai_long_context": dict(sorted(openai_lc.items())),
         "gemini": dict(sorted(gemini.items())),
         "gemini_long_context": dict(sorted(gemini_lc.items())),
+        "dated": DATED_CARDS,
     }
+    notes += drop_held(doc)
     notes += drop_bad_cards(doc)
     return doc, notes
+
+
+def drop_held(doc: dict) -> list[str]:
+    """Drop held models from their section and from every long-context tier of it."""
+    notes = []
+    for section, names in HELD_MODELS.items():
+        for key in [k for k in doc if k == section or k.startswith(f"{section}_long_context")]:
+            for name in sorted(names & set(doc[key])):
+                del doc[key][name]
+                notes.append(f"held {key}.{name}: not verified against the official page")
+    return notes
 
 
 def drop_bad_cards(doc: dict) -> list[str]:
@@ -326,13 +349,13 @@ def validate(doc: dict) -> list[str]:
             errors.append(f"section {section} has fewer than 3 models; refusing to ship a gutted table")
     for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
         for key, card in (doc.get(section) or {}).items():
-            if not re.match(r"^[a-z0-9][a-z0-9._-]{0,63}$", key):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", key):
                 errors.append(f"{section}.{key}: unsafe key")
             for field in ("input", "output"):
                 if field not in card:
                     errors.append(f"{section}.{key}: missing {field}")
             for field, value in card.items():
-                if not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= MAX_RATE:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= MAX_RATE:
                     errors.append(f"{section}.{key}.{field}={value!r} out of range")
     for family in CLAUDE_FAMILY_REPRESENTATIVE:
         if family not in doc["anthropic"]:
@@ -417,7 +440,13 @@ def render_ts(doc: dict) -> str:
         "(input + cache reads + cache writes).\n"
         "export const GENERATED_ANTHROPIC_LONG_CONTEXT_PRICING: Record<string, ModelPricing> = {\n"
         f"{table(('anthropic_long_context',))}\n"
-        "};\n"
+        "};\n\n"
+        "// Cards in force before a dated price step, by usage day (UTC).\n"
+        "export const GENERATED_DATED_PRICING: Record<string, { before: string; card: ModelPricing }[]> = {\n"
+        + "".join(f"  {json.dumps(k)}: [" + ", ".join(
+            f"{{ before: {json.dumps(s['before'])}, card: {per_token(s['card'])} }}" for s in steps) + "],\n"
+            for k, steps in doc["dated"].items())
+        + "};\n"
     )
 
 

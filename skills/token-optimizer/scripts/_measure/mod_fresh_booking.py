@@ -39,7 +39,7 @@ def record(facade, event):
         cutoff = datetime.fromtimestamp(stamp, timezone.utc).replace(tzinfo=None)
         prior_turns = sum(1 for turn in turns if turn[0] <= cutoff) if usable else None
         tier = facade.PRICING_TIERS[facade._load_pricing_tier()]
-        card = facade._counted_exact_card(model, tier, tokens) if model and tokens else None
+        card = facade._counted_exact_card(model, tier, tokens, cutoff) if model and tokens else None
         conn = facade._init_trends_db()
         try:
             conn.execute('CREATE TABLE IF NOT EXISTS mod_fresh_receipts '

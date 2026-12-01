@@ -16,6 +16,8 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import dated_cards
+
 
 LABEL = "Cold-session guard"
 ESTIMATE_KEY = "cold_guard_estimated"
@@ -210,10 +212,10 @@ def _transcript(facade, hook_input, session_id):
     return None
 
 
-def _price_card(facade, model, context):
+def _price_card(facade, model, context, when):
     tiers = facade.PRICING_TIERS
     tier = tiers.get(facade._load_pricing_tier(), tiers["anthropic"])
-    return facade._counted_exact_card(model, tier, prompt_tokens=context) or {}
+    return facade._counted_exact_card(model, tier, prompt_tokens=context, as_of=when) or {}
 
 
 def _write_key(ttl):
@@ -229,7 +231,7 @@ def texts(facade, context, model, idle, ttl):
     minutes = int(idle // 60)
     hours, minutes = divmod(minutes, 60)
     size = f"{context / 1000:,.0f}K tokens at write price"
-    rate = _rate(_price_card(facade, model, context), _write_key(ttl))
+    rate = _rate(_price_card(facade, model, context, dated_cards.today(facade)), _write_key(ttl))
     if rate is not None:
         size += f", about ${context * rate / 1_000_000:,.2f} at API rates"
     cold = f"cache went cold (idle {hours}h {minutes}m)."
@@ -561,13 +563,13 @@ def _net_estimate(facade, block):
     handover = block.get("handover")
     if handover is None or handover["write_unknown"]:
         return None
-    old = _price_card(facade, block["model"], block["context"])
+    old = _price_card(facade, block["model"], block["context"], block["told_at"])
     old_write = _rate(old, _write_key(block["ttl"]))
     old_read = _rate(old, "cache_read")
     if old_write is None or old_read is None:
         return None
     gross = block["context"] * (old_write - old_read)
-    recipient = _price_card(facade, handover["model"], handover["context"])
+    recipient = _price_card(facade, handover["model"], handover["context"], block["told_at"])
     cost = 0.0
     for ttl in ("1h", "5m"):
         tokens = handover[f"write_{ttl}"]

@@ -1,7 +1,7 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
 import session_activity
-from . import _compat, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -123,8 +123,8 @@ def _counted_media_net_tokens(results, used, ev_dt, detail):
     return (net, "media_image_net") if net > 0 else (0, "media_image_net")
 
 
-def _counted_exact_card(model, tier_data, prompt_tokens=None):
-    """Resolve a supported id or dated/provider alias, never a nearby family."""
+def _counted_exact_card(model, tier_data, prompt_tokens=None, as_of=None):
+    """Resolve a supported id or dated/provider alias, never a nearby family; a dated card by `as_of` (dated_cards)."""
     _measure_facade = _compat.facade()
     if not isinstance(model, str) or not model:
         return None
@@ -139,7 +139,7 @@ def _counted_exact_card(model, tier_data, prompt_tokens=None):
                 return None
             if prompt_tokens > threshold:
                 return long_table[key]
-        return table[key]
+        return dated_cards.card_on(_measure_facade, key, table[key], as_of)
     for table, long_table, threshold in (
             (_measure_facade.OPENAI_MODEL_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_PRICING, _measure_facade.OPENAI_LONG_CONTEXT_INPUT_THRESHOLD),
             (_measure_facade.GEMINI_MODEL_PRICING, _measure_facade.GEMINI_LONG_CONTEXT_PRICING, _measure_facade.GEMINI_LONG_CONTEXT_INPUT_THRESHOLD)):
@@ -279,7 +279,7 @@ def _counted_score_detail(turns, compacts, ev_dt, tokens, tier_data, oneshot_flo
         out["observed"] = True
         kind = "oneshot" if i == first else "reread"
         card = _measure_facade._counted_exact_card(turns[i][1], tier_data,
-                                   turns[i][2] if len(turns[i]) > 2 else None)
+                                   turns[i][2] if len(turns[i]) > 2 else None, turns[i][0])
         basis = None
         if kind == "oneshot":
             cache_class = turns[i][3] if len(turns[i]) > 3 else None
@@ -927,7 +927,7 @@ def _counted_backfill_all(conn, quiet=None):
     return upgrade_drain_control.counted_backfill_all(_compat.facade(), conn, quiet)
 
 
-def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=None):
+def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=None, day=None):
     """[(cache_read_tokens, usd_per_mtok or None)] for one stored session.
 
     `rate_key` picks the card rate (cache_read by default, input for the
@@ -938,7 +938,7 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
     request, has no rate here and its share stays unpriced. None when the
     session has no usable per-model record."""
     _measure_facade = _compat.facade()
-    memo_key = (session_uuid, rate_key)
+    memo_key = (session_uuid, rate_key, day)
     if memo_key in memo:
         return memo[memo_key]
     mix = None
@@ -950,8 +950,10 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
     except (_measure_facade.sqlite3.Error, TypeError, ValueError):
         breakdown = None
     if isinstance(breakdown, dict):
+        if day is None and any(dated_cards.steps(_measure_facade, name) for name in breakdown):
+            memo["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
         mix = _measure_facade._counted_pricing_v5.session_cache_mix_terms(
-            breakdown, lambda model: _measure_facade._counted_exact_card(model, tier_data), rate_key)
+            breakdown, lambda model: _measure_facade._counted_exact_card(model, tier_data, None, day), rate_key)
     memo[memo_key] = mix
     return mix
 
@@ -993,10 +995,11 @@ def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
                 out[key] += detail[key]
         else:
             out["legacy_unverified_events"] += 1
-            mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data, mix_memo)
+            day = dated_cards.ledger_day(row)
+            mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data, mix_memo, day=day)
                    if conn is not None and rereads else None)
             input_mix = (_measure_facade._counted_session_cache_mix(conn, row.get("session_uuid"), tier_data,
-                                                    mix_memo, rate_key="input")
+                                                    mix_memo, rate_key="input", day=day)
                          if conn is not None and tokens else None)
             for kind, amount, terms in (("oneshot", tokens, input_mix), ("reread", rereads, mix)):
                 if terms:
@@ -1016,6 +1019,7 @@ def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
                 or (row["source"] == "mk" and not current)):
             out["estimated_magnitude_events"] += 1
         out["refresh_incomplete_events"] += bool(detail.get("refresh_incomplete"))
+    if mix_memo.get("price_basis"): out["price_basis"] = mix_memo["price_basis"]
     if for_close:
         # Persist the unrounded daily amount. The lifetime sum rounds once.
         out["total_usd"] = out["oneshot_usd"] + out["reread_usd"]
@@ -1363,7 +1367,7 @@ def _get_savings_summary(days=None, since=None):
                 conn, cutoff, unpriced_out=unpriced_reprice); reprice_deltas.pop("nudge_followed", None); reprice_deltas.pop("autocompact_window_estimated", None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
-                                                lambda model: _measure_facade._counted_exact_card(model, tier_data))
+                                                lambda model, day: _measure_facade._counted_exact_card(model, tier_data, None, day))
         finally:
             conn.close()
 
@@ -1613,11 +1617,10 @@ def _session_cost_components(priced, row, tier):
     dominant-model estimate). Returns (models, tokens, cost_parts)."""
     _measure_facade = _compat.facade()
     buckets = {}
+    row_day = row["date"] if "date" in row.keys() else None
     if priced["has_daily"]:
-        for day_mb in priced["daily_usage"].values():
-            if isinstance(day_mb, dict):
-                _measure_facade._merge_daily_usage(buckets, {"_": day_mb})
-        buckets = buckets.get("_", {})
+        valid = frozenset(_measure_facade._activity_days(priced["daily_usage"]))
+        dated = [(day if day in valid else row_day, mb) for day, mb in priced["daily_usage"].items() if isinstance(mb, dict)]
     elif priced["breakdown"]:
         buckets = {m: p for m, p in priced["breakdown"].items() if isinstance(p, dict)}
     else:
@@ -1631,8 +1634,10 @@ def _session_cost_components(priced, row, tier):
             "output": int(row["output_tokens"] or 0)}}
     tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     parts = {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
-    models = []
-    for model, p in buckets.items():
+    if not priced["has_daily"]:
+        dated = [(row_day, buckets)]
+    by_model = {}
+    for day, model, p in [(d, m, p) for d, mb in dated for m, p in mb.items() if isinstance(p, dict)]:
         fi = int(p.get("fresh_input") or 0)
         out = int(p.get("output") or 0)
         cr = int(p.get("cache_read") or 0)
@@ -1640,17 +1645,19 @@ def _session_cost_components(priced, row, tier):
         has_split = "cache_create_1h" in p or "cache_create_5m" in p
         c1 = int(p.get("cache_create_1h") or 0) if has_split else None
         c5 = int(p.get("cache_create_5m") or 0) if has_split else None
-        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier)
-        c_out = _measure_facade._get_model_cost(model, 0, out, 0, 0, tier=tier)
-        c_cr = _measure_facade._get_model_cost(model, 0, 0, cr, 0, tier=tier)
-        c_cw = _measure_facade._get_model_cost(model, 0, 0, 0, cc, tier=tier, cache_create_1h=c1, cache_create_5m=c5)
+        c_in = _measure_facade._get_model_cost(model, fi, 0, 0, 0, tier=tier, as_of=day)
+        c_out = _measure_facade._get_model_cost(model, 0, out, 0, 0, tier=tier, as_of=day)
+        c_cr = _measure_facade._get_model_cost(model, 0, 0, cr, 0, tier=tier, as_of=day)
+        c_cw = _measure_facade._get_model_cost(model, 0, 0, 0, cc, tier=tier, cache_create_1h=c1, cache_create_5m=c5, as_of=day)
         for k, v in (("input", fi), ("output", out), ("cache_read", cr), ("cache_write", cc)):
             tokens[k] += v
         for k, v in (("input", c_in), ("output", c_out), ("cache_read", c_cr), ("cache_write", c_cw)):
             parts[k] += v
-        models.append({"model": model, "priced": _measure_facade._is_priced_model(model, tier=tier),
-                       "tokens": fi + out + cr + cc,
-                       "cost_usd": round(c_in + c_out + c_cr + c_cw, 4)})
+        entry = by_model.setdefault(model, [0, 0.0])
+        entry[0] += fi + out + cr + cc
+        entry[1] += c_in + c_out + c_cr + c_cw
+    models = [{"model": m, "priced": _measure_facade._is_priced_model(m, tier=tier), "tokens": t, "cost_usd": round(c, 4)}
+              for m, (t, c) in by_model.items()]
     models.sort(key=lambda m: ((_measure_facade := _compat.facade()), (-m["cost_usd"], -m["tokens"]))[1])
     return models, tokens, parts
 
@@ -3272,10 +3279,13 @@ def _estimate_output_waste(days=None):
         tokens_saved = avoidable * _measure_facade._AVOIDABLE_WRITE_OUTPUT_TOKENS
         # Output rate for the active model (output is ~5x input).
         try:
-            output_rate = _measure_facade._get_model_cost(_measure_facade._resolve_session_model(), 0, 1_000_000)
+            model = _measure_facade._resolve_session_model()
+            basis = {"price_basis": dated_cards.UNKNOWN_DAY_BASIS} if dated_cards.steps(_measure_facade, model) else {}
+            output_rate = _measure_facade._get_model_cost(model, 0, 1_000_000, as_of=dated_cards.pricing_day(_measure_facade, model, None))
         except Exception:
-            output_rate = 25.0
+            output_rate, basis = 25.0, {}
         return {
+            **basis,
             "writes": writes,
             "edits": edits,
             "avoidable_writes": avoidable,

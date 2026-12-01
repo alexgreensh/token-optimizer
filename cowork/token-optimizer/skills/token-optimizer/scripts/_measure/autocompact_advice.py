@@ -25,8 +25,8 @@ def estimate_compaction(facade, event, prior, later, cohort_turns):
         return None
     turns = later[:min(10, int(cohort_turns))]
     try:
-        card = limit_units._resolve_card(facade, prior['model'], per_request=True, full_input=before)
-        next_card = limit_units._resolve_card(facade, turns[0]['model'], per_request=True, full_input=after)
+        card = limit_units._resolve_card(facade, prior['model'], per_request=True, full_input=before, as_of=event['stamp'])
+        next_card = limit_units._resolve_card(facade, turns[0]['model'], per_request=True, full_input=after, as_of=turns[0].get('stamp', event['stamp']))
         if not card or not next_card:
             return None
         lifetime = 3600 if int(prior.get('cache_creation_1h') or 0) else 300
@@ -46,7 +46,7 @@ def estimate_compaction(facade, event, prior, later, cohort_turns):
         tokens = 0
         for turn in turns:
             actual = min(before - after, max(0, int(turn.get('cache_read') or 0)))
-            turn_card = limit_units._resolve_card(facade, turn['model'], per_request=True, full_input=int(turn.get('context') or before))
+            turn_card = limit_units._resolve_card(facade, turn['model'], per_request=True, full_input=int(turn.get('context') or before), as_of=turn.get('stamp', event['stamp']))
             if not turn_card or not turn_card.get('input') or turn_card.get('cache_read') is None:
                 return None
             value = actual * turn_card['cache_read'] / 1000000

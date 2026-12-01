@@ -100,7 +100,8 @@ def measure_step(sessions, trim_epoch, closed_epoch=None, other_trim_epochs=(), 
         rate = None
         if rate_fn is not None:
             try:
-                rate = rate_fn(s.get("model"))
+                on_day = getattr(rate_fn, "on_day", None)
+                rate = on_day(s.get("model"), s["ts_epoch"]) if on_day else rate_fn(s.get("model"))
             except Exception:
                 rate = None
         calls += n
@@ -214,6 +215,11 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
             def rate_fn(model):
                 card = card_fn(model, 0)
                 return float(card["cache_read"]) / 1e6 if card else None
+            if hasattr(card_fn, "on_day"):
+                def on_day(model, when):
+                    card = card_fn.on_day(model, 0, when)
+                    return float(card["cache_read"]) / 1e6 if card else None
+                rate_fn.on_day = on_day
         return summarize(measure_all(sessions, trims, rate_fn), keep_carried)
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         return {"available": False, "why": "ledger unreadable"}

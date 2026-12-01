@@ -156,7 +156,7 @@ def resume_exact_rate(breakdown_json, family, rate_key, exact_card):
 _RESUME_ROWS_SQL = (
     "SELECT s.tokens_saved, s.cost_saved_usd, s.model, s.detail, "
     "  (SELECT l.model_usage_breakdown_json FROM session_log l "
-    "   WHERE l.session_uuid = s.session_uuid ORDER BY l.id DESC LIMIT 1) "
+    "   WHERE l.session_uuid = s.session_uuid ORDER BY l.id DESC LIMIT 1), s.timestamp "
     "FROM {table} s WHERE s.event_type = 'resume_lean' AND s.timestamp >= ?")
 
 
@@ -166,7 +166,8 @@ def resume_lean_reprice(conn, table, cutoff, exact_card):
     Returns {"delta_usd", "repriced_events", "unresolved_events", "tokens"}.
     The stored rows are never changed: the delta is applied to the estimated
     resume_lean entry at read time. A row whose session or model card cannot be
-    resolved keeps its stored price and is counted as unresolved.
+    resolved keeps its stored price and is counted as unresolved. `exact_card`
+    takes (model, event timestamp).
     """
     out = {"delta_usd": 0.0, "repriced_events": 0, "unresolved_events": 0, "tokens": 0}
     try:
@@ -176,7 +177,7 @@ def resume_lean_reprice(conn, table, cutoff, exact_card):
         rows = conn.execute(_RESUME_ROWS_SQL.format(table=table), (cutoff,)).fetchall()
     except Exception:
         return out
-    for tokens, cost, family, detail, breakdown in rows:
+    for tokens, cost, family, detail, breakdown, day in rows:
         try:
             tokens = int(tokens or 0)
             cost = float(cost or 0.0)
@@ -184,7 +185,8 @@ def resume_lean_reprice(conn, table, cutoff, exact_card):
             continue
         if tokens <= 0:
             continue
-        rate, _model = resume_exact_rate(breakdown, family, resume_rate_key(detail), exact_card)
+        rate, _model = resume_exact_rate(breakdown, family, resume_rate_key(detail),
+                                         lambda model, day=day: exact_card(model, day))
         if rate is None:
             out["unresolved_events"] += 1
             continue

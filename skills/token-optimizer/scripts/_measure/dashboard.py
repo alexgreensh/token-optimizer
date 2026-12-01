@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health, capacity_gain
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health, capacity_gain
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -3595,6 +3595,9 @@ def _realized_savings_buckets(conn, cutoff, session_uuid=None, by_day=None):
         conn, [r[6] for r in ce_rows
                if not _measure_facade._compression_known_model(r[5])],
         [r[7] for r in ce_rows if not _measure_facade._compression_known_model(r[5])])
+    ce_dated_usd = dated_cards.grouped_usd(
+        _measure_facade, conn, _measure_facade._counted_table(conn, "compression_events"), cutoff,
+        [(r[0], r[1], *r[5:8]) for r in ce_rows], ce_session_rates, bucket_day=bool(by_day))
     deltas, _rt, _ut = _measure_facade._session_model_reprice(
         conn, cutoff, session_uuid=session_uuid, by_day=True)
 
@@ -3619,7 +3622,7 @@ def _realized_savings_buckets(conn, cutoff, session_uuid=None, by_day=None):
         entry["events"] += cnt or 0
         entry["tokens_saved"] += tokens_saved
         entry["cost_saved_usd"] = round(
-            entry["cost_saved_usd"] + round(tokens_saved * rate / 1_000_000, 6), 6)
+            entry["cost_saved_usd"] + round(ce_dated_usd.get((bucket, feature, model, s_uuid, sid), tokens_saved * rate / 1_000_000), 6), 6)
 
     out = {}
     for bucket in set(se_by_bucket) | set(ce_by_bucket):

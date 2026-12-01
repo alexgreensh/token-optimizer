@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, project_md_walk
+from . import _compat, dated_cards, project_md_walk
 
 
 def _read_codex_config() -> dict:
@@ -4777,16 +4777,19 @@ def _deterministic_candidates_data(days=None, budget_s=None,
             return _measure_facade.deterministic_candidates.run(runtime, [], lambda *a: ((_measure_facade := _compat.facade()), 0.0)[1], days=days)
         tier = _measure_facade._load_pricing_tier()
 
-        def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m):
+        def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m, when=None):
             _measure_facade = _compat.facade()
             if not model or model == "unknown":
                 return None
+            day = dated_cards.pricing_day(_measure_facade, model, when)
             if runtime == "codex":
-                return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier)
+                return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier, as_of=day)
             if cc_1h or cc_5m:
                 return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier,
-                                       cache_create_1h=cc_1h, cache_create_5m=cc_5m)
-            return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier)
+                                       cache_create_1h=cc_1h, cache_create_5m=cc_5m, as_of=day)
+            return _measure_facade._get_model_cost(model, fresh, out, cache_read, cache_create, tier=tier, as_of=day)
+        # deterministic_candidates passes the turn's time when the price asks for it.
+        price.unknown_day = lambda model, when: dated_cards.UNKNOWN_DAY_BASIS if dated_cards.unknown_day(_compat.facade(), model, when) else None
 
         files = [(_measure_facade.Path(jf), mt) for jf, mt, _proj in _measure_facade._find_all_jsonl_files(days=days)
                  if _measure_facade._sidechain_path_reason(jf) is None]
@@ -5660,7 +5663,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         # 0 instead of raising ValueError/OverflowError and killing the coach.
         cache_read = _measure_facade._safe_int(total_input * chr_val)
         session_cost = _measure_facade._get_model_cost(dom_model, max(0, total_input - cache_read),
-                                        parsed["total_output_tokens"], cache_read, 0, tier=tier)
+                                        parsed["total_output_tokens"], cache_read, 0, tier=tier, as_of=parsed.get("first_ts"))
         total_session_cost += session_cost
 
         sub_costs = _measure_facade._analyze_subagent_costs(str(jf), tier=tier)

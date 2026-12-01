@@ -22,7 +22,7 @@ interface UsageBucket {
   cacheWrite: number;
   cacheWrite1h: number;
   cacheWrite5m: number;
-  model: string;
+  model: string; at: Date | null; // at: usage time, for dated price steps
 }
 
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
@@ -431,7 +431,7 @@ export function parseSession(
             cacheWrite,
             cacheWrite1h,
             cacheWrite5m,
-            model: modelId,
+            model: modelId, at: lastTs,
           });
         } else {
           previous.input = Math.max(previous.input, inputForCost);
@@ -489,7 +489,7 @@ export function parseSession(
       {
         cacheWrite1hTokens: usage.cacheWrite1h,
         cacheWrite5mTokens: usage.cacheWrite5m,
-      }
+      }, usage.at
     );
     if (callCost > 0) pricedUsageSeen = true;
     exactCostUsd += callCost;
@@ -535,7 +535,7 @@ export function parseSession(
     : calculateCost(tokens, dominantModelRaw || model, openclawDir, {
         cacheWrite1hTokens: totalCacheWrite1h,
         cacheWrite5mTokens: totalCacheWrite5m,
-      });
+      }, firstTs);
 
   const topic = firstUserText ? extractTopic(firstUserText) : undefined;
 
@@ -628,7 +628,7 @@ export function scanAllSessions(
           run.costUsd = calculateCost(run.tokens, run.model, openclawDir, {
             cacheWrite1hTokens: run.cacheWrite1hTokens ?? 0,
             cacheWrite5mTokens: run.cacheWrite5mTokens ?? 0,
-          });
+          }, run.timestamp);
         }
       }
 
@@ -853,7 +853,7 @@ function parseSessionTurnsFromLines(
     const costUsd = calculateCost(tokens, modelRaw || model, openclawDir, {
       cacheWrite1hTokens: cacheWrite1h,
       cacheWrite5mTokens: cacheWrite5m,
-    });
+    }, nextAssistant.timestamp ?? current.timestamp);
 
     turns.push({
       turnIndex: turnIndex++,

@@ -1,9 +1,9 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dated_cards
 
 
-def _input_and_cached_read_rates(model):
+def _input_and_cached_read_rates(model, as_of=None):
     """Return (input_rate, cached_read_rate) per-MTok for OpenAI/Gemini/code review
     automatic-discount models, or None if the model isn't a priced non-Claude one.
 
@@ -14,11 +14,11 @@ def _input_and_cached_read_rates(model):
     _measure_facade = _compat.facade()
     key = _measure_facade._normalize_openai_model_name(model)
     if key:
-        r = _measure_facade.OPENAI_MODEL_PRICING[key]
+        r = dated_cards.card_on(_measure_facade, key, _measure_facade.OPENAI_MODEL_PRICING[key], as_of)
         return r["input"], r.get("cache_read", r["input"])
     key = _measure_facade._normalize_gemini_model_name(model)
     if key:
-        r = _measure_facade.GEMINI_MODEL_PRICING[key]
+        r = dated_cards.card_on(_measure_facade, key, _measure_facade.GEMINI_MODEL_PRICING[key], as_of)
         return r["input"], r.get("cache_read", r["input"])
     value = _measure_facade._strip_provider_prefixes(model) if model else ""
     if value.startswith("deepseek"):
@@ -4947,14 +4947,15 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
 
         tier = _measure_facade._load_pricing_tier()
 
-        def _price(model, tokens):
+        def _price(model, tokens, when):
             _measure_facade = _compat.facade()
             mdl = model if _measure_facade._is_priced_model(model, tier) else _measure_facade._default_model_for_runtime()
+            day = dated_cards.pricing_day(_measure_facade, mdl, when)
             write_5m = _measure_facade._get_model_cost(mdl, 0, 0, 0, int(tokens), tier=tier,
-                                       cache_create_1h=0, cache_create_5m=int(tokens))
-            read = _measure_facade._get_model_cost(mdl, 0, 0, int(tokens), 0, tier=tier)
+                                       cache_create_1h=0, cache_create_5m=int(tokens), as_of=day)
+            read = _measure_facade._get_model_cost(mdl, 0, 0, int(tokens), 0, tier=tier, as_of=day)
             write_1h = _measure_facade._get_model_cost(mdl, 0, 0, 0, int(tokens), tier=tier,
-                                       cache_create_1h=int(tokens), cache_create_5m=0)
+                                       cache_create_1h=int(tokens), cache_create_5m=0, as_of=day)
             return write_5m, read, write_1h
 
         # 1. Collect spawns (one sidechain transcript = one spawn) into groups.
@@ -5046,13 +5047,13 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
                     if cc5 > 0:
                         writes_5m += 1
                         tokens_5m += cc5
-                        w5, rd, w1 = _price(r["model"], cc5)
+                        w5, rd, w1 = _price(r["model"], cc5, ts)
                         extra_usd += w1 - w5
                         if in_gap:
                             credited = min(cc5, shared) if is_first else cc5
                             if credited > 0:
                                 would_reads += 1
-                                cw5, crd, _cw1 = _price(r["model"], credited)
+                                cw5, crd, _cw1 = _price(r["model"], credited, ts)
                                 savings_usd += cw5 - crd
                                 if is_first:
                                     across_tokens += credited
@@ -5061,12 +5062,12 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
                     if cc1 > 0:
                         writes_1h += 1
                         tokens_1h += cc1
-                        w5, rd, w1 = _price(r["model"], cc1)
+                        w5, rd, w1 = _price(r["model"], cc1, ts)
                         extra_usd += w1 - w5
                     if regime_1h and cr > 0 and in_gap:
                         realized_reads += 1
                         realized_tokens += cr
-                        w5, rd, _w1 = _price(r["model"], cr)
+                        w5, rd, _w1 = _price(r["model"], cr, ts)
                         savings_usd += w5 - rd
                 if cc5 > 0 or cc1 > 0:
                     last_write_regime = "1h" if cc1 > 0 else "5m"

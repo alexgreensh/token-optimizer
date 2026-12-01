@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control
+from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control
 
 
 def _classify_jsonl_is_sidechain(filepath, max_lines=None):
@@ -1492,7 +1492,7 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
         output_class = _measure_facade._EVENT_RATE_CLASS.get(event_type) == "output"
         if _measure_facade.detect_runtime() == 'codex':
             normalized = model or _measure_facade._resolve_session_model(session_id)
-            rates = _measure_facade._input_and_cached_read_rates(normalized)
+            rates = _measure_facade._input_and_cached_read_rates(normalized, dated_cards.today(_measure_facade))
             if cost_per_mtok is None:
                 if output_class:
                     out_rate = _measure_facade._get_model_cost(normalized, 0, 1) * 1e6 if rates else 0.0
@@ -1643,7 +1643,7 @@ def _compression_row_rate(model, fallback_rate, tier_data):
     _measure_facade = _compat.facade()
     if not _measure_facade._compression_known_model(model):
         return 0.0
-    return _measure_facade._get_model_cost(model, 1, 0) * 1_000_000
+    return _measure_facade._get_model_cost(model, 1, 0, as_of=dated_cards.pricing_day(_measure_facade, model, None)) * 1_000_000
 
 
 def _compression_session_rates(conn, session_uuids, session_ids=None):
@@ -1719,7 +1719,7 @@ def _compression_mix_input_terms(*blobs):
                 weights.append((name, weight))
         total = sum(weight for _, weight in weights)
         if total:
-            return [(weight / total, _measure_facade._get_model_cost(name, 1, 0) * 1_000_000)
+            return [(weight / total, dated_cards.rate(_measure_facade, name, lambda day, name=name: _measure_facade._get_model_cost(name, 1, 0, as_of=day) * 1_000_000))
                     for name, weight in weights if _measure_facade._compression_known_model(name)]
     return []
 
@@ -1782,6 +1782,9 @@ def _get_compression_summary(days=None, since=None):
                 conn, [r[8] for r in rows
                        if not _measure_facade._compression_known_model(r[7])],
                 [r[9] for r in rows if not _measure_facade._compression_known_model(r[7])])
+            dated_usd = dated_cards.grouped_usd(
+                _measure_facade, conn, _measure_facade._counted_table(conn, "compression_events"), cutoff,
+                [(None, r[0], *r[7:10]) for r in rows], session_rates)
         finally:
             conn.close()
 
@@ -1803,7 +1806,7 @@ def _get_compression_summary(days=None, since=None):
             key = s_uuid if s_uuid in session_rates else ("session_id", sid)
             rate, priced_share = _measure_facade._compression_rate_coverage(model, key, session_rates, fallback_rate, tier_data)
             tokens_saved = orig - comp
-            cost_saved = 0.0 if feature in ("mod_clean", "mod_clean_first") else round(tokens_saved * rate / 1_000_000, 6)
+            cost_saved = 0.0 if feature in ("mod_clean", "mod_clean_first") else round(dated_usd.get((None, feature, model, s_uuid, sid), tokens_saved * rate / 1_000_000), 6)
             # Gross credits and debits are kept apart (summed per event in SQL), so
             # an unknown-model expansion is disclosed rather than netted away.
             uncovered = max(0.0, 1.0 - priced_share)
@@ -1843,6 +1846,8 @@ def _get_compression_summary(days=None, since=None):
             total_compressed += comp
             total_events += cnt
 
+        for feature in dated_usd.get("unknown", ()):
+            by_feature[feature]["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
         overall_ratio = round(1.0 - total_compressed / max(total_original, 1), 4)
         tokens_saved = total_original - total_compressed
         for entry in by_feature.values():

@@ -61,7 +61,7 @@ export function logSavingsEvent(
     const eventDir = path.join(root, "token-optimizer");
     const session = loadSavingsSessions(root).get(sessionId) ?? (pricing?.model ? {model: pricing.model} : undefined);
     const tokenClass = savingsEventClass(pricing?.tokenClass);
-    const priced = priceSavingsEvent(tokensSaved, eventType, session, root, tokenClass);
+    const priced = priceSavingsEvent(tokensSaved, eventType, session, root, tokenClass, new Date().toISOString());
     const row = JSON.stringify({
       timestamp: new Date().toISOString(),
       event_type: eventType,

@@ -259,6 +259,7 @@ def _compute_cost_fallback(
     output_tokens: int,
     cache_read: int = 0,
     cache_write: int = 0,
+    as_of: Any = None,
 ) -> float:
     """Compute USD cost via TO's pricing as a fallback when Hermes has no cost.
 
@@ -275,6 +276,7 @@ def _compute_cost_fallback(
             output_tokens,
             cache_read=cache_read,
             cache_create=cache_write,
+            **({"as_of": as_of} if as_of else {}),
         )
     except Exception as exc:
         logger.debug("[hermes_session] pricing fallback error for %r: %s", model, exc)
@@ -407,7 +409,7 @@ def normalize_session(row: dict[str, Any], *, context_tokens: int | None = None)
         used_cost_source = "unknown"
 
     if cost_usd is None:
-        cost_usd = _compute_cost_fallback(model, input_tokens, output_tokens, cache_read, cache_write)
+        cost_usd = _compute_cost_fallback(model, input_tokens, output_tokens, cache_read, cache_write, as_of=_parse_ts(row.get("started_at")))
         used_cost_source = "to_pricing_fallback"
 
     # Model family for downstream model_usage breakdown.

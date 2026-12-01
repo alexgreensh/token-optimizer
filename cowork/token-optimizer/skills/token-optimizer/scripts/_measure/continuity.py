@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, checkpoint_direction, checkpoint_retention, upgrade_drain_control, pt_resume_cues
+from . import _compat, dated_cards, transcript_stream, checkpoint_direction, checkpoint_retention, upgrade_drain_control, pt_resume_cues
 
 
 def _iter_tail_lines(filepath, tail_lines, chunk_size=None):
@@ -3801,7 +3801,7 @@ def _log_resume_lean_savings(target_session_id, lean_block, receiver_session_id=
             try:
                 per_mtok = _measure_facade._counted_pricing_v5.resume_lean_log_rate(
                     conn, sid_safe, model_norm, rate_key,
-                    lambda m: ((_measure_facade := _compat.facade()), _measure_facade._counted_exact_card(m, tier_data))[1]) or per_mtok
+                    lambda m: ((_measure_facade := _compat.facade()), _measure_facade._counted_exact_card(m, tier_data, None, dated_cards.today(_measure_facade)))[1]) or per_mtok
             finally:
                 conn.close()
         except Exception:

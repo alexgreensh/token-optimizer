@@ -5,6 +5,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+def _as_of(facade, model, stamp):
+    """Usage day for a model whose list price steps on a date; nothing for any other."""
+    if not getattr(facade, 'DATED_PRICES', None):
+        return {}
+    from . import dated_cards
+    day = dated_cards.pricing_day(facade, model, stamp)
+    return {'as_of': day} if day else {}
+
+
+def _basis(facade, model, stamp):
+    """Said in the booked row when a request without a usable time took the cheaper card."""
+    if not getattr(facade, 'DATED_PRICES', None):
+        return ''
+    from . import dated_cards
+    return '; ' + dated_cards.UNKNOWN_DAY_BASIS if dated_cards.unknown_day(facade, model, stamp) else ''
+
+
 def _diagnostic(facade, exc):
     """Keep a bounded, path-free diagnostic without breaking collection."""
     try:
@@ -104,7 +121,7 @@ def _requests(rows):
             continue
         if ident not in seen and _context(message) > 0:
             seen.add(ident)
-            requests.append(message)
+            requests.append(dict(message, timestamp=row.get('timestamp')))
             if len(requests) == 50:
                 break
     return requests
@@ -145,7 +162,7 @@ def classify(rows, emitted, new_rows=None):
             if ident is _MISSING:
                 continue
             if ident not in seen and _context(message) > 0:
-                seen.add(ident); following.append(message)
+                seen.add(ident); following.append(dict(message, timestamp=row.get('timestamp')))
                 if len(following) == 50:
                     break
     if action is not None:
@@ -319,6 +336,7 @@ def resolve(facade, conn=None):
                     event_id = current[1]
                     cost = 0.0
                     tokens = 0
+                    basis = ''
                     duplicate = (sid, action) in claimed
                     if action:
                         claimed.add((sid, action))
@@ -328,8 +346,9 @@ def resolve(facade, conn=None):
                         for message in requests:
                             model = message.get('model')
                             if facade._is_priced_model(model):
-                                cost += facade._get_model_cost(model, 0, 0, delta, 0)
+                                cost += facade._get_model_cost(model, 0, 0, delta, 0, **_as_of(facade, model, message.get('timestamp')))
                                 tokens += delta
+                                basis = basis or _basis(facade, model, message.get('timestamp'))
                         # Existing compaction credits take precedence for the same action.
                         try:
                             for table, kind in (('compression_events', 'feature'), ('savings_events', 'event_type')):
@@ -341,7 +360,7 @@ def resolve(facade, conn=None):
                             continue
                     if cost > 0:
                         cur = conn.execute('INSERT INTO savings_events(timestamp,event_type,tokens_saved,cost_saved_usd,session_id,session_uuid,detail,model,unjoinable) VALUES(?,?,?,?,?,?,?,?,?)',
-                                           (datetime.fromtimestamp(_epoch(action)).isoformat(), 'nudge_followed', tokens, cost, sid, sid, 'nudge_id=' + str(ident), None, 0))
+                                           (datetime.fromtimestamp(_epoch(action)).isoformat(), 'nudge_followed', tokens, cost, sid, sid, 'nudge_id=' + str(ident) + basis, None, 0))
                         event_id = cur.lastrowid
                     conn.execute('UPDATE nudge_events SET status=?,action_ts=?,savings_event_id=? WHERE id=?', (status, action, event_id, ident))
                 except (OSError, ValueError, TypeError, KeyError) as exc:

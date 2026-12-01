@@ -3,6 +3,7 @@ import * as path from "path";
 import { TokenBreakdown } from "./models";
 import {
   GENERATED_ANTHROPIC_LONG_CONTEXT_PRICING,
+  GENERATED_DATED_PRICING,
   GENERATED_GEMINI_LONG_CONTEXT_PRICING,
   GENERATED_OPENAI_LONG_CONTEXT_PRICING,
   GENERATED_PRICING,
@@ -594,6 +595,14 @@ export function simulateModelSwitch(
   };
 }
 
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+export function datedCard(key: string, asOf?: Date | string | null): ModelPricing | null {
+  if (!Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key)) return null;
+  const fallback = process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString();
+  const day = (asOf instanceof Date ? asOf.toISOString() : asOf || fallback).slice(0, 10);
+  return GENERATED_DATED_PRICING[key].find((step) => day < step.before)?.card ?? null;
+}
+
 /** Calculate USD cost. Uses user config pricing if available, then defaults.
  *
  * For Claude models pass cacheWriteSplit to apply
@@ -606,7 +615,8 @@ export function calculateCost(
   tokens: TokenBreakdown,
   model: string,
   openclawDir?: string,
-  cacheWriteSplit?: CacheWriteSplit
+  cacheWriteSplit?: CacheWriteSplit,
+  asOf?: Date | string | null
 ): number {
   const pricing = getPricing(openclawDir);
   // Own properties only: a model id like "__proto__" must not resolve to
@@ -629,7 +639,7 @@ export function calculateCost(
     && requestInputTokens > longThreshold
     && Object.prototype.hasOwnProperty.call(longTable, pricingKey)
     ? longTable[pricingKey]
-    : baseRates;
+    : baseRates === DEFAULT_PRICING[pricingKey] ? datedCard(pricingKey, asOf) ?? baseRates : baseRates;
   const multiplier = tierMultiplier(loadPricingTier(openclawDir), pricingKey);
 
   let cacheWriteCost: number;

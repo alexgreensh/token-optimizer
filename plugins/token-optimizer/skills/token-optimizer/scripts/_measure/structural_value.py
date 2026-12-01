@@ -24,7 +24,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from . import _compat, structural_dedupe as dedupe
+from . import _compat, dated_cards, structural_dedupe as dedupe
 
 
 def _hash63(text):
@@ -155,6 +155,8 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
                   if t.get("closed_epoch") is not None else None)
         for t in live
     }
+    # The forward run-rate uses the current card; a past request its own day's.
+    card_at = (None if projected else getattr(card_fn, 'on_day', None)) or (lambda model, prompt, _day: card_fn(model, prompt))
     scope_cache = {}
     price_cache = {}
     for owner, day, model, calls, cr, cc, cc_1h, cc_5m, inp in rows:
@@ -163,7 +165,7 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
             unmatched += 1
             continue
         project, start, foreign = sess
-        card = card_fn(model, (cr or 0) + (cc or 0) + (inp or 0))
+        card = card_at(model, (cr or 0) + (cc or 0) + (inp or 0), day)
         cache_read = float(card.get("cache_read", 0) or 0) if card is not None else None
         n = dedupe.request_weight(calls)
         if not n:
@@ -226,16 +228,20 @@ def card_resolver(f=None):
     limit = int(getattr(f, "ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD", 200_000) or 200_000)
     cache = {}
 
-    def card(model, prompt_tokens):
+    def on_day(model, prompt_tokens, day):
         """Exact card for the model at this request's prompt size (long-context
-        cards apply above the threshold); None for an unpriced model."""
-        key = (model, int(prompt_tokens or 0) > limit)
+        cards apply above the threshold) on that day; None for an unpriced model."""
+        key = (model, int(prompt_tokens or 0) > limit, day)
         if key not in cache:
             try:
-                cache[key] = f._counted_exact_card(model, tier_data, prompt_tokens=int(prompt_tokens or 0))
+                cache[key] = f._counted_exact_card(model, tier_data, prompt_tokens=int(prompt_tokens or 0), as_of=day)
             except Exception:
                 cache[key] = None
         return cache[key]
+
+    def card(model, prompt_tokens):
+        return on_day(model, prompt_tokens, dated_cards.today(f))
+    card.on_day = on_day
     return card
 
 

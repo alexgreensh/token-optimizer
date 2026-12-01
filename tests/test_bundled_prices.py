@@ -424,9 +424,12 @@ def test_fleet_prices_claude_3_era_ids_as_their_own_model():
     assert fleet._pricing_key("claude-3-5-haiku-20241022") == "haiku-3-5"
 
 
-def test_transcript_turns_apply_the_haiku_5_5_tier_per_request(tmp_path):
+def test_transcript_turns_apply_the_haiku_5_5_tier_per_request(tmp_path, monkeypatch):
     """The one place a request's own prompt length is known: each API call in
     the transcript pays the tier for ITS prompt, not for the session total."""
+    # A Claude transcript: pin the runtime, or a TO_TEST_RUNTIME=codex run hands it
+    # to the Codex parser.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
     import json
     base = measure.PRICING_TIERS["anthropic"]["claude_models"]["haiku_5_5"]
     lc = measure.PRICING_TIERS["anthropic"]["claude_models_lc"]["haiku_5_5"]
@@ -464,3 +467,52 @@ def test_bare_haiku_alias_prices_and_windows_agree():
     assert cards["haiku"]["input"] == cards["haiku_4_5"]["input"]
     assert measure._claude_price_key("claude-haiku-5-5", cards) == "haiku_5_5"
     assert measure._claude_model_window("claude-haiku-5-5") == 1_000_000
+
+
+def test_held_models_never_reach_the_table():
+    """A model whose rates are not on the official page must not ship unattended."""
+    feed = dict(FEED)
+    feed["gemini/gemini-omni-1.2-flash"] = {
+        "litellm_provider": "gemini", "mode": "chat",
+        "input_cost_per_token": 1.5e-6, "output_cost_per_token": 9e-6}
+    doc, notes = refresh_prices.build(feed, OFFICIAL_MD)
+    assert "gemini-omni-1.2-flash" not in doc["gemini"]
+    assert any("held gemini.gemini-omni-1.2-flash" in n for n in notes)
+
+
+@pytest.mark.parametrize("section", ["anthropic", "openai", "gemini"])
+def test_a_held_model_loses_every_long_context_tier(section, monkeypatch):
+    """A held model must not ship through its long-context card (Neon finding 3)."""
+    card = {"input": 1.0, "output": 2.0, "cache_read": 0.1}
+    doc = {section: {"m": dict(card), "keep": dict(card)}, f"{section}_long_context": {"m": dict(card), "keep": dict(card)},
+           f"{section}_long_context_500k": {"m": dict(card)}, "dated": {}, "gemini_x" if section != "gemini" else "openai_x": {"m": 1}}
+    monkeypatch.setattr(refresh_prices, "HELD_MODELS", {section: {"m"}})
+    notes = refresh_prices.drop_held(doc)
+    assert doc[section] == {"keep": card} and doc[f"{section}_long_context"] == {"keep": card}
+    assert doc[f"{section}_long_context_500k"] == {}
+    assert len(notes) == 3 and all("held" in n for n in notes)
+
+
+def test_build_drops_a_held_models_above_200k_card():
+    feed = {**FEED, "gemini/gemini-omni-1.2-flash": {
+        "litellm_provider": "gemini", "mode": "chat",
+        "input_cost_per_token": 1.5e-6, "output_cost_per_token": 9e-6, "cache_read_input_token_cost": 1.5e-7,
+        "input_cost_per_token_above_200k_tokens": 3e-6, "output_cost_per_token_above_200k_tokens": 1.8e-5,
+        "cache_read_input_token_cost_above_200k_tokens": 3e-7}}
+    doc, _ = refresh_prices.build(feed, OFFICIAL_MD)
+    assert "gemini-omni-1.2-flash" not in json.dumps(doc)
+
+
+def test_price_workflow_tests_every_slice_and_never_ends_in_silence():
+    """A 40 minute serial run was cancelled before its PR step for 26 days, unseen."""
+    text = (REPO / ".github" / "workflows" / "refresh-prices.yml").read_text(encoding="utf-8")
+    tests_yml = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    assert "TO_TEST_SHARD: ${{ matrix.shard }}/8" in text and "TO_TEST_SHARD: ${{ matrix.shard }}/8" in tests_yml
+    assert "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in text
+    glob = "--ignore-glob='tests/test_measure_split_lane*.py'"
+    assert glob in text and glob in tests_yml
+    publish = text.split("\n  publish:", 1)[1]
+    assert "needs: [refresh, pytest, native, dist]" in publish and "if: always()" in publish
+    assert "needs.pytest.result == 'success' && needs.native.result == 'success' && needs.dist.result == 'success'" in publish
+    assert "Fail the run when tests did not pass" in publish
+    assert "--rebase" not in publish  # never release a combination nobody tested

@@ -375,7 +375,7 @@ def verbosity_study(conn, start_utc, end_utc, tier_data, path_for, deadline=None
         return walks[uuid]
 
     def card(turn):
-        return facade._counted_exact_card(turn[1], tier_data, turn[2]) or {}
+        return facade._counted_exact_card(turn[1], tier_data, turn[2], turn[0]) or {}
 
     # Local-naive timestamps: prefilter two days early, then convert each one.
     loose = (start_utc - facade.timedelta(days=2)).isoformat()

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -55,8 +56,10 @@ def net_delta_reread_tokens(rows):
     return out
 
 
-def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
-    """Return the exact rate card dict for *model*, or None if unknown (R9/R10)."""
+def _resolve_card(facade, model, tier=None, per_request=False, full_input=0, as_of=None):
+    """Return the exact rate card dict for *model*, or None if unknown (R9/R10).
+
+    `as_of` is the moment a past request ran; without it the current card applies."""
     if not model:
         return None
     if tier is None:
@@ -71,6 +74,9 @@ def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
         key = norm_fn(model)
         if key:
             rates = pricing[key]
+            if as_of is not None:
+                from . import dated_cards
+                rates = dated_cards.card_on(facade, key, rates, as_of)
             if per_request and full_input > lc_threshold and key in lc_pricing:
                 rates = lc_pricing[key]
             return rates
@@ -89,9 +95,9 @@ def _resolve_card(facade, model, tier=None, per_request=False, full_input=0):
     return rates
 
 
-def model_card_ratios(facade, model, tier=None, per_request=False, full_input=0):
+def model_card_ratios(facade, model, tier=None, per_request=False, full_input=0, as_of=None):
     """Return input-normalized class multipliers from the exact model card, or None."""
-    rates = _resolve_card(facade, model, tier=tier, per_request=per_request, full_input=full_input)
+    rates = _resolve_card(facade, model, tier=tier, per_request=per_request, full_input=full_input, as_of=as_of)
     if not rates:
         return None
     inp = float(rates.get("input") or 0.0)
@@ -243,7 +249,7 @@ def log_expand_round_trip(facade, session_id, tool_use_id, feature="tool_archive
         cr_tokens, model = int(req[0] or 0), str(req[1] or "")
         if cr_tokens <= 0:
             return {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": 0.0}
-        ratios = model_card_ratios(facade, model)
+        ratios = model_card_ratios(facade, model, as_of=expand_ts or time.time())
         cost_usd = 0.0
         if ratios is not None:
             cost_usd = cr_tokens * ratios["cache_read_rate_per_m"] / 1e6

@@ -16,6 +16,7 @@ export const GENERATED_PRICING: Record<string, ModelPricing> = {
   "haiku-5-5": { input: 0.1 / 1e6, output: 0.5 / 1e6, cacheRead: 0.01 / 1e6, cacheWrite: 0.125 / 1e6, cacheWrite1h: 0.2 / 1e6 },
   "mythos-5": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 1.0 / 1e6, cacheWrite: 12.5 / 1e6, cacheWrite1h: 20.0 / 1e6 },
   "mythos-5-1": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 0.25 / 1e6, cacheWrite: 12.5 / 1e6, cacheWrite1h: 20.0 / 1e6 },
+  "mythos-5-2": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 10.0 / 1e6, cacheWrite1h: 16.0 / 1e6 },
   "opus": { input: 5.0 / 1e6, output: 25.0 / 1e6, cacheRead: 0.5 / 1e6, cacheWrite: 6.25 / 1e6, cacheWrite1h: 10.0 / 1e6 },
   "opus-3": { input: 15.0 / 1e6, output: 75.0 / 1e6, cacheRead: 1.5 / 1e6, cacheWrite: 18.75 / 1e6, cacheWrite1h: 30.0 / 1e6 },
   "opus-4": { input: 15.0 / 1e6, output: 75.0 / 1e6, cacheRead: 1.5 / 1e6, cacheWrite: 18.75 / 1e6, cacheWrite1h: 30.0 / 1e6 },
@@ -75,12 +76,20 @@ export const GENERATED_PRICING: Record<string, ModelPricing> = {
   "gpt-5.6-sol": { input: 4.0 / 1e6, output: 20.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 5.0 / 1e6 },
   "gpt-5.6-terra": { input: 2.0 / 1e6, output: 12.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 2.5 / 1e6 },
   "gpt-6-astra": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 1.0 / 1e6, cacheWrite: 12.5 / 1e6 },
+  "gpt-6-astra-healthcare": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 1.0 / 1e6, cacheWrite: 0 / 1e6 },
   "gpt-6-astra-law": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 1.0 / 1e6, cacheWrite: 0 / 1e6 },
+  "gpt-6-cyber": { input: 20.0 / 1e6, output: 100.0 / 1e6, cacheRead: 2.0 / 1e6, cacheWrite: 25.0 / 1e6 },
   "gpt-6-luna": { input: 0.1 / 1e6, output: 0.5 / 1e6, cacheRead: 0.01 / 1e6, cacheWrite: 0.125 / 1e6 },
-  "gpt-6-rosalind": { input: 15.0 / 1e6, output: 75.0 / 1e6, cacheRead: 1.5 / 1e6, cacheWrite: 18.75 / 1e6 },
+  "gpt-6-rosalind": { input: 10.0 / 1e6, output: 50.0 / 1e6, cacheRead: 1.0 / 1e6, cacheWrite: 12.5 / 1e6 },
   "gpt-6-sol": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 2.5 / 1e6 },
   "gpt-6.1-sol": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
+  "gpt-6.1-sol-healthcare": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 0 / 1e6 },
   "gpt-6.1-terra": { input: 1.0 / 1e6, output: 5.0 / 1e6, cacheRead: 0.05 / 1e6, cacheWrite: 1.25 / 1e6 },
+  "gpt-6.2-astra": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
+  "gpt-6.2-astra-healthcare": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
+  "gpt-6.2-astra-law": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
+  "gpt-6.2-sol": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
+  "gpt-6.2-sol-healthcare": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
   "o1": { input: 15.0 / 1e6, output: 60.0 / 1e6, cacheRead: 7.5 / 1e6, cacheWrite: 0 / 1e6 },
   "o1-pro": { input: 150.0 / 1e6, output: 600.0 / 1e6, cacheRead: 150.0 / 1e6, cacheWrite: 0 / 1e6 },
   "o3": { input: 2.0 / 1e6, output: 8.0 / 1e6, cacheRead: 0.5 / 1e6, cacheWrite: 0 / 1e6 },
@@ -100,7 +109,10 @@ export const GENERATED_PRICING: Record<string, ModelPricing> = {
   "gemini-3.6-flash": { input: 0.75 / 1e6, output: 3.75 / 1e6, cacheRead: 0.075 / 1e6, cacheWrite: 0 / 1e6 },
   "gemini-3.7-flash": { input: 0.75 / 1e6, output: 3.75 / 1e6, cacheRead: 0.075 / 1e6, cacheWrite: 0 / 1e6 },
   "gemini-3.8-flash": { input: 0.75 / 1e6, output: 3.75 / 1e6, cacheRead: 0.075 / 1e6, cacheWrite: 0 / 1e6 },
-  "gemini-4-argon": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 0 / 1e6 },
+  "gemini-4-argon": { input: 4.0 / 1e6, output: 20.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 0 / 1e6 },
+  "gemini-4-carbon": { input: 4.0 / 1e6, output: 20.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 0 / 1e6 },
+  "gemini-4-hydrogen": { input: 1.5 / 1e6, output: 7.5 / 1e6, cacheRead: 0.075 / 1e6, cacheWrite: 0 / 1e6 },
+  "gemini-4-neon": { input: 3.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.15 / 1e6, cacheWrite: 0 / 1e6 },
   "gemini-flash-latest": { input: 0.75 / 1e6, output: 3.75 / 1e6, cacheRead: 0.075 / 1e6, cacheWrite: 0 / 1e6 },
   "gemini-flash-lite-latest": { input: 0.3 / 1e6, output: 2.5 / 1e6, cacheRead: 0.03 / 1e6, cacheWrite: 0 / 1e6 },
   "gemini-gemma-2-27b-it": { input: 0.35 / 1e6, output: 1.05 / 1e6, cacheRead: 0.035 / 1e6, cacheWrite: 0 / 1e6 },
@@ -124,11 +136,20 @@ export const GENERATED_OPENAI_LONG_CONTEXT_PRICING: Record<string, ModelPricing>
   "gpt-5.6-sol": { input: 8.0 / 1e6, output: 30.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 10.0 / 1e6 },
   "gpt-5.6-terra": { input: 4.0 / 1e6, output: 18.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 5.0 / 1e6 },
   "gpt-6-astra": { input: 20.0 / 1e6, output: 75.0 / 1e6, cacheRead: 2.0 / 1e6, cacheWrite: 25.0 / 1e6 },
+  "gpt-6-astra-healthcare": { input: 20.0 / 1e6, output: 75.0 / 1e6, cacheRead: 2.0 / 1e6, cacheWrite: 0 / 1e6 },
+  "gpt-6-astra-law": { input: 20.0 / 1e6, output: 75.0 / 1e6, cacheRead: 2.0 / 1e6, cacheWrite: 0 / 1e6 },
+  "gpt-6-cyber": { input: 40.0 / 1e6, output: 150.0 / 1e6, cacheRead: 4.0 / 1e6, cacheWrite: 0 / 1e6 },
   "gpt-6-luna": { input: 0.2 / 1e6, output: 0.75 / 1e6, cacheRead: 0.02 / 1e6, cacheWrite: 0.25 / 1e6 },
-  "gpt-6-rosalind": { input: 30.0 / 1e6, output: 112.5 / 1e6, cacheRead: 3.0 / 1e6, cacheWrite: 37.5 / 1e6 },
+  "gpt-6-rosalind": { input: 20.0 / 1e6, output: 75.0 / 1e6, cacheRead: 2.0 / 1e6, cacheWrite: 25.0 / 1e6 },
   "gpt-6-sol": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 5.0 / 1e6 },
   "gpt-6.1-sol": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 5.0 / 1e6 },
+  "gpt-6.1-sol-healthcare": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 0 / 1e6 },
   "gpt-6.1-terra": { input: 2.0 / 1e6, output: 7.5 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
+  "gpt-6.2-astra": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
+  "gpt-6.2-astra-healthcare": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
+  "gpt-6.2-astra-law": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
+  "gpt-6.2-sol": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 5.0 / 1e6 },
+  "gpt-6.2-sol-healthcare": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 5.0 / 1e6 },
 };
 
 // Above 200,000 input tokens per request.
@@ -142,4 +163,10 @@ export const GENERATED_GEMINI_LONG_CONTEXT_PRICING: Record<string, ModelPricing>
 // Above 100,000 prompt tokens per request (input + cache reads + cache writes).
 export const GENERATED_ANTHROPIC_LONG_CONTEXT_PRICING: Record<string, ModelPricing> = {
   "haiku-5-5": { input: 0.5 / 1e6, output: 2.5 / 1e6, cacheRead: 0.05 / 1e6, cacheWrite: 0.625 / 1e6, cacheWrite1h: 1.0 / 1e6 },
+};
+
+// Cards in force before a dated price step, by usage day (UTC).
+export const GENERATED_DATED_PRICING: Record<string, { before: string; card: ModelPricing }[]> = {
+  "gemini-4-argon": [{ before: "2026-12-01", card: { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 0 / 1e6 } }],
+  "gemini-4-carbon": [{ before: "2026-12-01", card: { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 0 / 1e6 } }],
 };

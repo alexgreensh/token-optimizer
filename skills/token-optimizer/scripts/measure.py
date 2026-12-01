@@ -593,7 +593,7 @@ _FALLBACK_CLAUDE_MODELS = {
     # Fable 5.1 / Mythos 5.1: cache reads are 0.025x input ($0.25), not 0.1x.
     "fable_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0}, "fable_5_2": {"input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0, "cache_write_1h": 16.0},
     "mythos_5": {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_write": 12.5, "cache_write_1h": 20.0},
-    "mythos_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0},
+    "mythos_5_1": {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write": 12.5, "cache_write_1h": 20.0}, "mythos_5_2": {"input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0, "cache_write_1h": 16.0},
     # Opus 5.5 is $4/$20 with 0.05x cache reads; Opus 4.5+ is $5/$25; Opus <=4.1 is $15/$75.
     "opus_5_5": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0},
     "opus":   {"input": 5.0,  "output": 25.0, "cache_read": 0.5,  "cache_write": 6.25,  "cache_write_1h": 10.0},
@@ -803,7 +803,7 @@ _clean_price_cards = _measure_compat.bind(_measure_providers['pricing']._clean_p
 
 
 _PROMO_MANAGED_OPENAI_KEYS = frozenset({"gpt-5.6-sol"})
-
+DATED_PRICES = {}  # model -> [{"before": day, "card": rates}], from prices.json "dated"
 
 _apply_bundled_prices = _measure_compat.bind(_measure_providers['pricing']._apply_bundled_prices, __name__, defaults=(None,))
 
@@ -964,7 +964,7 @@ _pricing_tier_label = _measure_compat.bind(_measure_providers['pricing']._pricin
 _save_pricing_tier = _measure_compat.bind(_measure_providers['pricing']._save_pricing_tier, __name__)
 
 
-_get_model_cost = _measure_compat.bind(_measure_providers['pricing']._get_model_cost, __name__, defaults=(0, 0, None, None, None, False,))
+_get_model_cost = _measure_compat.bind(_measure_providers['pricing']._get_model_cost, __name__, defaults=(0, 0, None, None, None, False, None,))
 
 
 _is_priced_model = _measure_compat.bind(_measure_providers['pricing']._is_priced_model, __name__, defaults=(None,))
@@ -1005,7 +1005,7 @@ _resolve_session_model = _measure_compat.bind(_measure_providers['pricing']._res
 _simulate_model_switch = _measure_compat.bind(_measure_providers['pricing']._simulate_model_switch, __name__, defaults=("sonnet",))
 
 
-_cost_from_model_breakdown = _measure_compat.bind(_measure_providers['pricing']._cost_from_model_breakdown, __name__, defaults=(None, None, None,))
+_cost_from_model_breakdown = _measure_compat.bind(_measure_providers['pricing']._cost_from_model_breakdown, __name__, defaults=(None, None, None, None,))
 
 
 _fmt_context_window = _measure_compat.bind(_measure_providers['runtime']._fmt_context_window, __name__)
@@ -1050,7 +1050,7 @@ _usage_buckets = _measure_compat.bind(_measure_providers['runtime']._usage_bucke
 _billed_usage_parts = _measure_compat.bind(_measure_providers['runtime']._billed_usage_parts, __name__, defaults=(None,))
 
 
-_price_usage_parts = _measure_compat.bind(_measure_providers['runtime']._price_usage_parts, __name__, defaults=(None, False, True,))
+_price_usage_parts = _measure_compat.bind(_measure_providers['runtime']._price_usage_parts, __name__, defaults=(None, False, True, None,))
 
 
 _turn_prefix_cached = _measure_compat.bind(_measure_providers['runtime']._turn_prefix_cached, __name__)
@@ -2398,7 +2398,7 @@ _CACHE_COLLAPSE_THRESHOLD_RATIO = 0.10
 _CACHE_COLLAPSE_PROMPT_COMPARABLE_FRACTION = 0.5  # next prompt >= 50% of prev prompt
 
 
-_input_and_cached_read_rates = _measure_compat.bind(_measure_providers['cache_policy']._input_and_cached_read_rates, __name__)
+_input_and_cached_read_rates = _measure_compat.bind(_measure_providers['cache_policy']._input_and_cached_read_rates, __name__, defaults=(None,))
 
 
 _claude_rates_for_model = _measure_compat.bind(_measure_providers['cache_policy']._claude_rates_for_model, __name__)
@@ -3628,7 +3628,7 @@ _counted_media_results = _measure_compat.bind(_measure_providers['savings']._cou
 _counted_media_net_tokens = _measure_compat.bind(_measure_providers['savings']._counted_media_net_tokens, __name__)
 
 
-_counted_exact_card = _measure_compat.bind(_measure_providers['savings']._counted_exact_card, __name__, defaults=(None,))
+_counted_exact_card = _measure_compat.bind(_measure_providers['savings']._counted_exact_card, __name__, defaults=(None, None))
 
 
 _COUNTED_COVERAGE_KEYS = (
@@ -3706,7 +3706,7 @@ _purge_counted_without_transcripts = _measure_compat.bind(_measure_providers['sa
 _counted_backfill_all = _measure_compat.bind(_measure_providers['savings']._counted_backfill_all, __name__, defaults=(True,))
 
 
-_counted_session_cache_mix = _measure_compat.bind(_measure_providers['savings']._counted_session_cache_mix, __name__, defaults=("cache_read",))
+_counted_session_cache_mix = _measure_compat.bind(_measure_providers['savings']._counted_session_cache_mix, __name__, defaults=("cache_read", None))
 
 
 _counted_rollup_rows = _measure_compat.bind(_measure_providers['savings']._counted_rollup_rows, __name__, defaults=(None, None))
@@ -7051,10 +7051,10 @@ _friendly_model = _measure_compat.bind(_measure_providers['pricing']._friendly_m
 _mix_label = _measure_compat.bind(_measure_providers['pricing']._mix_label, __name__)
 
 
-_model_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_rate_per_mtok, __name__)
+_model_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_rate_per_mtok, __name__, defaults=(None,))
 
 
-_model_output_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_output_rate_per_mtok, __name__)
+_model_output_rate_per_mtok = _measure_compat.bind(_measure_providers['pricing']._model_output_rate_per_mtok, __name__, defaults=(None,))
 
 
 _session_output_fraction = _measure_compat.bind(_measure_providers['pricing']._session_output_fraction, __name__, defaults=(30,))
@@ -7080,7 +7080,7 @@ _routing_card_exact = _measure_compat.bind(_measure_providers['pricing']._routin
 _routing_model_status = _measure_compat.bind(_measure_providers['pricing']._routing_model_status, __name__)
 
 
-_routing_class_rates = _measure_compat.bind(_measure_providers['pricing']._routing_class_rates, __name__)
+_routing_class_rates = _measure_compat.bind(_measure_providers['pricing']._routing_class_rates, __name__, defaults=(None,))
 
 
 _GENERATION_KEY_RE = re.compile(r"^(opus|sonnet|haiku|fable)_(\d+)(?:_(\d+))?$")

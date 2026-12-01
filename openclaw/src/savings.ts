@@ -662,7 +662,7 @@ export interface SavingsEventsSummary {
   categories: SavingsEventCategory[];
   totalTokensSaved: number;
   totalCostSavedUsd: number;
-  totalCount: number; verbosityOutputEstimated?: { basis: "not_measured"; events: number };
+  totalCount: number; priceBasis?: string; verbosityOutputEstimated?: { basis: "not_measured"; events: number };
   unpricedTokens?: number;
   unpricedEvents?: number;
   archivePricedNetUsd?: number | null;
@@ -705,7 +705,7 @@ export function readSavingsEventsByCategory(
 
   const root = openclawDir ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? "", ".openclaw");
   const sessionEvidence = loadSavingsSessions(root);
-  let unpricedTokens = 0, unpricedEvents = 0, verbosityEvents = 0;
+  let unpricedTokens = 0, unpricedEvents = 0, verbosityEvents = 0, priceBasis: string | undefined;
 
   const byType = new Map<
     string,
@@ -746,10 +746,10 @@ export function readSavingsEventsByCategory(
       const storedBuckets = row.model_token_buckets && typeof row.model_token_buckets === "object" ? row.model_token_buckets as Record<string, {input?: number; output?: number; cacheRead?: number; cacheWrite?: number}> : undefined;
       const evidence = storedBuckets ? {model: typeof row.model === "string" ? row.model : undefined, modelTokenBuckets: storedBuckets} : session ?? (typeof row.model === "string" ? {model: row.model} : undefined);
       const storedClass = savingsEventClass(row.token_class);
-      const inferred = priceSavingsEvent(tokens, et, evidence, root, storedClass);
+      const inferred = priceSavingsEvent(tokens, et, evidence, root, storedClass, row.timestamp);
       const canReprice = row.pricing_status === "partial_or_unavailable" && Math.abs(row.unpriced_tokens as number) === Math.abs(tokens) && row.cost_saved_usd === 0 && !!evidence;
       const storedCost = typeof row.cost_saved_usd === "number" && Number.isFinite(row.cost_saved_usd) && !canReprice;
-      const cost = storedCost ? (row.cost_saved_usd as number) : inferred.cost;
+      const cost = storedCost ? (row.cost_saved_usd as number) : (priceBasis ??= inferred.priceBasis, inferred.cost);
       const uncovered = canReprice ? inferred.unpricedTokens : typeof row.unpriced_tokens === "number" && Number.isFinite(row.unpriced_tokens)
         ? Math.abs(row.unpriced_tokens) : (typeof row.cost_saved_usd === "number" && (row.cost_saved_usd !== 0 || row.pricing_status === "priced") ? 0 : inferred.unpricedTokens);
       unpricedTokens += uncovered;
@@ -803,7 +803,7 @@ export function readSavingsEventsByCategory(
     floorUsd += Math.min(netCost, Math.max(0, archive.floorUsd - (reexpand?.floorUsd ?? 0)));
     floorTokens += Math.min(netTokens, Math.max(0, archive.floorTokens - (reexpand?.floorTokens ?? 0)));
   }
-  return { categories, totalTokensSaved, totalCostSavedUsd, totalCount, unpricedTokens, unpricedEvents, archivePricedNetUsd, inputRateFloorTokens: floorTokens, inputRateFloorUsd: floorUsd, verbosityOutputEstimated: { basis: "not_measured", events: verbosityEvents } };
+  return { categories, totalTokensSaved, totalCostSavedUsd, totalCount, unpricedTokens, unpricedEvents, archivePricedNetUsd, inputRateFloorTokens: floorTokens, inputRateFloorUsd: floorUsd, verbosityOutputEstimated: { basis: "not_measured", events: verbosityEvents }, ...(priceBasis ? { priceBasis } : {}) };
 }
 
 /**

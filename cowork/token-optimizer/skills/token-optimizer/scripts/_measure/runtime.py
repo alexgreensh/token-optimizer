@@ -905,7 +905,7 @@ def _billed_usage_parts(usage, model, tier=None):
     return [(model, executor)] + advisors
 
 
-def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None):
+def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None, as_of=None):
     """USD for _billed_usage_parts output; cache writes priced by TTL split."""
     _measure_facade = _compat.facade()
     total = 0.0
@@ -913,10 +913,10 @@ def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None):
         if ttl_split and (b["cc_1h"] or b["cc_5m"]):
             total += _measure_facade._get_model_cost(part_model, b["inp"], b["out"], b["cr"], b["cc"],
                                      tier=tier, cache_create_1h=b["cc_1h"],
-                                     cache_create_5m=b["cc_5m"], per_request=per_request)
+                                     cache_create_5m=b["cc_5m"], per_request=per_request, as_of=as_of)
         else:
             total += _measure_facade._get_model_cost(part_model, b["inp"], b["out"], b["cr"], b["cc"],
-                                     tier=tier, per_request=per_request)
+                                     tier=tier, per_request=per_request, as_of=as_of)
     return total
 
 

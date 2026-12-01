@@ -1,11 +1,12 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
 from . import _compat
+from . import dated_cards
 from . import model_families
 
 
 def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_create=None, tier=None,
-                    cache_create_1h=None, cache_create_5m=None, per_request=None):
+                    cache_create_1h=None, cache_create_5m=None, per_request=None, as_of=None):
     """Calculate USD cost for a given model and token counts using the active pricing tier.
 
     Returns cost in USD. OpenAI/Codex and Gemini models use provider-specific
@@ -21,6 +22,10 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
     model with a prompt-length card (Haiku 5.5 over 100K) pay it: the tier is
     decided per request, so a session total, a per-day sum or a 1M-token rate
     probe must be priced on the base card or it reads ~5x too high.
+
+    as_of is the usage day (YYYY-MM-DD). A list price that stepped on a date
+    (prices.json "dated") is then read at the card in force that day. Without it
+    the pricing clock decides, as for the Sonnet 5 and gpt-5.6-sol switches.
     """
     _measure_facade = _compat.facade()
     if tier is None:
@@ -38,6 +43,12 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
             rates = pricing[key]
             if full_input > lc_threshold and key in lc_pricing:
                 rates = lc_pricing[key]
+            else:
+                day = str(as_of or _measure_facade._pricing_as_of())[:10]
+                for step in _measure_facade.DATED_PRICES.get(key, ()):
+                    if day < step["before"]:
+                        rates = step["card"]
+                        break
             return (
                 input_tokens * rates["input"] / 1e6
                 + output_tokens * rates["output"] / 1e6
@@ -235,6 +246,16 @@ def _apply_bundled_prices(path=None):
             card.setdefault("cache_read", card["input"])
             card.pop("cache_write_1h", None)
             table[key] = card
+    dated = doc.get("dated")
+    for key, steps in (dated if isinstance(dated, dict) else {}).items():
+        cards = []
+        for step in steps if isinstance(steps, list) else []:
+            card = _measure_facade._clean_price_cards({key: step.get("card")}).get(key) if isinstance(step, dict) else None
+            if card and isinstance(step.get("before"), str):
+                card.setdefault("cache_read", card["input"])
+                cards.append({"before": step["before"], "card": card})
+        if cards:
+            _measure_facade.DATED_PRICES[key] = sorted(cards, key=lambda c: c["before"])
     _measure_facade.BUNDLED_PRICES_STATUS.update(loaded=True, generated_at=doc.get("generated_at"))
     return True
 
@@ -549,19 +570,20 @@ def _simulate_model_switch(session_data, target_model=None):
     }
 
 
-def _cost_from_model_breakdown(model_usage_breakdown, tier=None, cache_create_1h=None, cache_create_5m=None):
+def _cost_from_model_breakdown(model_usage_breakdown, tier=None, cache_create_1h=None, cache_create_5m=None, as_of=None):
     """Calculate exact known cost from per-model token buckets."""
     _measure_facade = _compat.facade()
     if not isinstance(model_usage_breakdown, dict):
         return 0.0
     total = 0.0
+    dated = {"as_of": as_of} if as_of else {}
     for model, parts in model_usage_breakdown.items():
         if not isinstance(parts, dict):
             continue
         # Long-context pricing applies per request, never to a session sum.
         requests = parts.get('requests')
         if isinstance(requests, list) and requests:
-            total += sum(_measure_facade._cost_from_model_breakdown({model: request}, tier=tier)
+            total += sum(_measure_facade._cost_from_model_breakdown({model: request}, tier=tier, **dated)
                          for request in requests if isinstance(request, dict))
             # Bucket totals include deltas from records that were never
             # appended to requests (e.g. a cache-read-only turn with zero
@@ -576,7 +598,7 @@ def _cost_from_model_breakdown(model_usage_breakdown, tier=None, cache_create_1h
                             'cache_create', 'cache_create_1h', 'cache_create_5m')
             }
             if any(remainder.values()):
-                total += _measure_facade._cost_from_model_breakdown({model: remainder}, tier=tier)
+                total += _measure_facade._cost_from_model_breakdown({model: remainder}, tier=tier, **dated)
             continue
         part_1h = parts.get("cache_create_1h")
         part_5m = parts.get("cache_create_5m")
@@ -592,6 +614,7 @@ def _cost_from_model_breakdown(model_usage_breakdown, tier=None, cache_create_1h
             tier=tier,
             cache_create_1h=part_1h,
             cache_create_5m=part_5m,
+            **dated,
         )
     return total
 
@@ -938,7 +961,7 @@ def _detect_automatic_collapse(turns, profile, dominant_model=None, detail_out=N
                     # W2: turns may omit `model` (e.g. a tool-result-only turn);
                     # fall back to the session's dominant model for rate lookup
                     # so the rate is found instead of the pair being dropped.
-                    rr = _measure_facade._input_and_cached_read_rates(turn.get("model") or dominant_model)
+                    rr = _measure_facade._input_and_cached_read_rates(turn.get("model") or dominant_model, turn.get("timestamp"))
                     if rr is not None:
                         input_rate, cached_rate = rr
                         premium = lost * (input_rate - cached_rate) / 1e6
@@ -1099,10 +1122,11 @@ def _session_mix_class_terms(rate_class, *model_usage_blobs):
     terms = []
     priced = 0.0
     for key, val in weights.items():
-        rates = _measure_facade._routing_class_rates(key)
-        rate = (rates or {}).get(rate_class)
+        rate = (_measure_facade._routing_class_rates(key) or {}).get(rate_class)
         if rate:
-            terms.append((val / total, float(rate)))
+            if dated_cards.steps(_measure_facade, key):  # the event's day picks the card
+                rate = dated_cards.rate(_measure_facade, key, lambda day, k=key: float(_measure_facade._routing_class_rates(k, day)[rate_class]))
+            terms.append((val / total, rate if isinstance(rate, dated_cards.Rate) else float(rate)))
             priced += val
     return terms, max(0.0, 1.0 - priced / total)
 
@@ -1192,9 +1216,13 @@ def _session_model_reprice(conn, cutoff, session_uuid=None, by_day=None, unprice
             "model" in se_cols,
         )]
         rows = conn.execute(reprice_sql, tuple(params)).fetchall()
+        rows = dated_cards.split_days(_measure_facade, conn, rows, _measure_facade._REPRICE_SQL[(
+            _measure_facade._counted_table(conn, "savings_events"), "model_usage_json" in sl_cols,
+            "all_model_usage_json" in sl_cols, True, session_uuid is not None, "model" in se_cols)], tuple(params))
     except (_measure_facade.sqlite3.Error, TypeError, ValueError):
         return {}, 0, 0
-    for day, event_type, tok, cost, mu_json, amu_json, row_model in rows:
+    for stamp, event_type, tok, cost, mu_json, amu_json, row_model in rows:
+        day = stamp[:10] if by_day and stamp else stamp
         if event_type in _measure_facade._REPRICE_SKIP_EVENT_TYPES:
             continue  # non-input-rate class; keep the event-time price verbatim
         try:
@@ -1221,7 +1249,7 @@ def _session_model_reprice(conn, cutoff, session_uuid=None, by_day=None, unprice
         terms, unpriced_share = mix
         # The priced share is charged at each model's own card; the unpriced share
         # is charged nothing. The delta moves the stored cost to that total.
-        new_cost = sum(sh * rate for sh, rate in terms) * tok / 1_000_000.0
+        new_cost = dated_cards.blended(terms, stamp) * tok / 1_000_000.0
         delta = new_cost - float(cost or 0.0)
         if unpriced_out is not None and unpriced_share > 0:
             unpriced_out["tokens"] = unpriced_out.get("tokens", 0) + tok * unpriced_share
@@ -1305,7 +1333,7 @@ def _mix_label(shares):
     return f"{round(share * 100)}% {_measure_facade._friendly_model(top)}"
 
 
-def _model_rate_per_mtok(model):
+def _model_rate_per_mtok(model, as_of=None):
     """Conservative $/MTok proxy for a model: its input rate.
 
     model_daily.total_tokens mixes input/cache/output, so this UNDERSTATES true
@@ -1314,16 +1342,16 @@ def _model_rate_per_mtok(model):
     """
     _measure_facade = _compat.facade()
     try:
-        return _measure_facade._get_model_cost(model, 1_000_000, 0)  # input-only -> $/MTok input
+        return _measure_facade._get_model_cost(model, 1_000_000, 0, as_of=dated_cards.pricing_day(_measure_facade, model, as_of))  # input-only -> $/MTok input
     except Exception:
         return 0.0
 
 
-def _model_output_rate_per_mtok(model):
+def _model_output_rate_per_mtok(model, as_of=None):
     """$/MTok OUTPUT rate for a model (e.g. Opus $25 vs Sonnet $5). 0.0 if unpriced."""
     _measure_facade = _compat.facade()
     try:
-        return _measure_facade._get_model_cost(model, 0, 1_000_000)  # output-only -> $/MTok output
+        return _measure_facade._get_model_cost(model, 0, 1_000_000, as_of=dated_cards.pricing_day(_measure_facade, model, as_of))  # output-only -> $/MTok output
     except Exception:
         return 0.0
 
@@ -1440,7 +1468,7 @@ def _routing_model_status(model):
     return "unpriced"
 
 
-def _routing_class_rates(model):
+def _routing_class_rates(model, as_of=None):
     """$/MTok per token class for one model id, from its own generation card.
 
     Probes _get_model_cost so every provider and generation card
@@ -1459,11 +1487,11 @@ def _routing_class_rates(model):
     try:
         m = 1
         rates = {
-            "fresh_input": _measure_facade._get_model_cost(probe, m, 0),
-            "output": _measure_facade._get_model_cost(probe, 0, m),
-            "cache_read": _measure_facade._get_model_cost(probe, 0, 0, m),
-            "cache_create_5m": _measure_facade._get_model_cost(probe, 0, 0, 0, m, cache_create_1h=0, cache_create_5m=m),
-            "cache_create_1h": _measure_facade._get_model_cost(probe, 0, 0, 0, m, cache_create_1h=m, cache_create_5m=0),
+            "fresh_input": _measure_facade._get_model_cost(probe, m, 0, as_of=as_of),
+            "output": _measure_facade._get_model_cost(probe, 0, m, as_of=as_of),
+            "cache_read": _measure_facade._get_model_cost(probe, 0, 0, m, as_of=as_of),
+            "cache_create_5m": _measure_facade._get_model_cost(probe, 0, 0, 0, m, cache_create_1h=0, cache_create_5m=m, as_of=as_of),
+            "cache_create_1h": _measure_facade._get_model_cost(probe, 0, 0, 0, m, cache_create_1h=m, cache_create_5m=0, as_of=as_of),
         }
         rates = {key: value * 1_000_000 for key, value in rates.items()}
     except Exception:

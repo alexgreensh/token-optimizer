@@ -65,9 +65,6 @@ except Exception:  # pragma: no cover - fail-open if shared estimator missing
 _ARCHIVE_THRESHOLD = 4096       # chars: only archive results >= this size
 _ARCHIVE_PREVIEW_SIZE = 1500    # chars: preview included in replacement output
 _ARCHIVE_MAX_SIZE = 5_242_880   # 5MB: truncate responses beyond this
-# Read this far past the cap when redacting, so a secret that straddles the cap
-# is whole when the redactor sees it (the cut is applied after redaction).
-_ARCHIVE_CAP_REDACT_OVERSHOOT = 4096
 _STDIN_MAX_BYTES = _ARCHIVE_MAX_SIZE + 262_144  # 5MB response plus JSON overhead
 _ARCHIVE_RETENTION_HOURS_DEFAULT = 24
 _ARCHIVE_RETENTION_MAX_FILES_DEFAULT = 1000
@@ -1483,20 +1480,6 @@ def archive_result(quiet: bool = False) -> None:
     now = datetime.now(timezone.utc)
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
 
-    if truncated:
-        # Redact a window that reaches past the cap BEFORE cutting at it: a
-        # secret straddling the cap is otherwise a prefix no pattern
-        # recognises. If the redactor refuses, nothing is kept; the
-        # redaction below then raises the same way and skips the write.
-        try:
-            import path_privacy
-            tool_response = path_privacy.redact_for_cut(tool_response, _ARCHIVE_MAX_SIZE + _ARCHIVE_CAP_REDACT_OVERSHOOT, redact=_redact_credentials, strict=True)[:_ARCHIVE_MAX_SIZE]
-        except Exception:
-            tool_response = ""
-        tool_response += (
-            f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]"
-        )
-
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
     token_est = int(char_count / CODE_CHARS_PER_TOKEN)
 
@@ -1536,16 +1519,24 @@ def archive_result(quiet: bool = False) -> None:
             meta["tool_use_id_raw"] = "<untrusted>"
 
     # Redact credential patterns before writing to disk.
-    # Performed on the (possibly truncated) response so no plaintext secrets
-    # ever reach the archive file, even transiently.
+    # Performed on the WHOLE response (stdin bounds it), so no secret can straddle
+    # the 5MB cut made after it. With nothing left to recover, leave the host
+    # result in place: no archive, no replacement, no savings credit.
     try:
         safe_response = _redact_credentials(tool_response)
+        if not safe_response.strip():
+            return
+        if truncated:
+            safe_response = tool_response = (
+                safe_response[:_ARCHIVE_MAX_SIZE] + f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]")
     except Exception as exc:
         # A configured-but-broken custom pattern file means redaction cannot
         # be trusted to cover the user's own secret shapes — fail CLOSED: skip
         # the archive write entirely and let the output pass through in memory.
         if RedactionConfigError is None or not isinstance(exc, RedactionConfigError):
-            raise
+            if not truncated:
+                raise
+            return
         if not quiet:
             print(f"[Tool Archive] {exc}; result not archived.", file=sys.stderr)
         if pop_redaction_warning is not None:

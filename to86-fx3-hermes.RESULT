@@ -1,0 +1,3 @@
+sha=c46ee01ebe8277bbe09be3ae74c187188cadaf2b
+rc=1
+Head fix commit 0e47afb: install_bar refuses an existing non-empty token-optimizer-bar folder with no ownership record before any write (dry run included), naming the folder and saying to move or remove it by hand; empty and owned folders still install; the package folder is checked and written through one held handle (_walk_from); uninstall of an unrecorded folder says it may come from an earlier version and can be removed by hand. Mirrors (cowork/, plugins/) synced. Tests added in tests/test_hermes_bar_owned_files.py: NOT RUN (task forbids running them or anything that imports the bar; CI runs them). rc=1 because no check was run, not because a check failed. Only py_compile syntax check was done.

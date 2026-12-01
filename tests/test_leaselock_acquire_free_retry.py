@@ -147,3 +147,34 @@ def test_acquire_still_respects_the_deadline_under_real_contention(tmp_path):
         )
     finally:
         holder.release()
+
+
+def test_acquire_never_sleeps_a_negative_length_when_the_deadline_passes_between_reads(tmp_path, monkeypatch):
+    """Windows 3.14 CI: "sleep length must be non-negative". acquire() checked
+    ``monotonic() >= stop`` and then read the clock AGAIN for the sleep length;
+    a tick between the two reads (Windows' clock moves in ~15.6 ms steps) made
+    the length negative and sleep() raised. A fake clock that advances on every
+    read replays that interleaving deterministically."""
+    holder = LeaseLock(tmp_path / ".held.lease", acquire_timeout=0.0)
+    assert holder.acquire() is True
+    try:
+        reads = iter([0.0, 0.006, 0.012, 0.018, 0.024, 0.030])
+        slept = []
+
+        def sleep(seconds):
+            if seconds < 0:
+                raise ValueError("sleep length must be non-negative")
+            slept.append(seconds)
+
+        fake = type("FakeTime", (), {
+            "time": staticmethod(time.time),
+            "monotonic": staticmethod(lambda: next(reads)),
+            "sleep": staticmethod(sleep),
+        })
+        monkeypatch.setattr(hook_runtime, "time", fake)
+        contender = LeaseLock(tmp_path / ".held.lease", acquire_timeout=0.01)
+        assert contender.acquire() is False
+        assert all(s >= 0 for s in slept)
+    finally:
+        monkeypatch.undo()
+        holder.release()

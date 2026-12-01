@@ -21,7 +21,7 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="creating links needs pr
 
 @pytest.fixture()
 def hermes(tmp_path, monkeypatch):
-    for name in ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+    for name in ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "TOKEN_OPTIMIZER_PLUGIN_DATA"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(name, str(tmp_path / name))
     root = tmp_path / "hermes"
@@ -45,8 +45,9 @@ def test_a_linked_destination_folder_is_refused_and_nothing_outside_is_written(h
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "plugin.js").write_text("KEEP", encoding="utf-8")
+    bar.install_bar(ROOT, hermes)  # owned, so only the link stops the next install
     target = _installed(hermes)
-    target.mkdir()
+    shutil.rmtree(target / "desktop")
     (target / "desktop").symlink_to(outside)
     with pytest.raises(ValueError, match="link"):
         bar.install_bar(ROOT, hermes)
@@ -127,3 +128,69 @@ def test_uninstall_refuses_a_linked_package_folder_even_when_unowned(hermes, tmp
     with pytest.raises(ValueError, match="link"):
         bar.uninstall_bar(hermes)
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "user data"
+
+
+def _tree(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_non_empty_folder_without_a_record_is_refused_before_any_write(hermes, dry_run):
+    target = _installed(hermes)
+    (target / "desktop").mkdir(parents=True)
+    (target / "plugin.yaml").write_text("name: someone-elses-bar\n", encoding="utf-8")
+    (target / "desktop" / "plugin.js").write_text("// invented local build", encoding="utf-8")
+    before = _tree(hermes)
+    with pytest.raises(ValueError) as err:
+        bar.install_bar(ROOT, hermes, dry_run=dry_run)
+    message = str(err.value)
+    assert str(target) in message
+    assert "ownership record" in message and "by hand" in message and "--desktop-bar" in message
+    assert _tree(hermes) == before  # no package file and no ownership record written
+    assert bar._read_record(hermes) == {}
+
+
+def test_an_empty_existing_folder_still_installs(hermes):
+    _installed(hermes).mkdir()
+    assert bar.install_bar(ROOT, hermes, dry_run=True)["bar_action"] == "would-install"
+    assert bar.install_bar(ROOT, hermes)["bar_action"] == "installed"
+    assert set(bar._read_record(hermes)) == set(bar.BAR_FILES)
+
+
+def test_a_folder_we_own_reinstalls_over_its_own_files(hermes):
+    bar.install_bar(ROOT, hermes)
+    (_installed(hermes) / "desktop" / "plugin.js").write_text("// stale", encoding="utf-8")
+    assert bar.install_bar(ROOT, hermes, dry_run=True)["bar_action"] == "would-install"
+    assert bar.install_bar(ROOT, hermes)["bar_action"] == "installed"
+    payload = bar.bar_payload_dir(ROOT)
+    assert (_installed(hermes) / "desktop" / "plugin.js").read_bytes() == (payload / "desktop" / "plugin.js").read_bytes()
+
+
+@pytest.mark.skipif(not bar._FDS, reason="writes go through held folder handles only where dir_fd exists")
+def test_a_folder_swapped_in_after_the_check_is_never_written(hermes, tmp_path, monkeypatch):
+    target = _installed(hermes)
+    checked = tmp_path / "checked-folder"
+    real_check = bar._refuse_unowned
+
+    def check_then_swap(pkg, owned):
+        real_check(pkg, owned)
+        target.rename(checked)  # the folder that passed the check, still held open
+        (target / "desktop").mkdir(parents=True)
+        (target / "desktop" / "plugin.js").write_text("// invented, not ours", encoding="utf-8")
+
+    monkeypatch.setattr(bar, "_refuse_unowned", check_then_swap)
+    bar.install_bar(ROOT, hermes)
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == ["desktop", "desktop/plugin.js"]
+    assert (target / "desktop" / "plugin.js").read_text(encoding="utf-8") == "// invented, not ours"
+    assert all((checked / rel).is_file() for rel in bar.BAR_FILES)
+
+
+def test_uninstall_of_an_unrecorded_folder_points_to_an_earlier_version_and_hand_removal(hermes):
+    target = _installed(hermes)
+    target.mkdir()
+    (target / "plugin.yaml").write_text("name: token-optimizer-bar\n", encoding="utf-8")
+    result = bar.uninstall_bar(hermes)
+    assert result["bar_action"] == "not-owned"
+    assert str(target) in result["bar_detail"]
+    assert "earlier" in result["bar_detail"] and "by hand" in result["bar_detail"]
+    assert (target / "plugin.yaml").exists()

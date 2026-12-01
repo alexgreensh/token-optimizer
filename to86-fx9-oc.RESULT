@@ -1,0 +1,3 @@
+sha=b04ab3d61fb02a40f2765cbd59fafaebf6c81958
+rc=0
+head 30a77ba (before RESULT/READY): moved the openclaw 64 KB digest cap into digestFallback and onto the .py/.js digest text (DIGEST_VERSION 3); 200 KB .py/.ts keep signatures; 400 KB minified .js and long http://u: digest line return fast (worst case under the cap ~450 ms, over the cap <1 ms). dist rebuilt twice byte-identical, own commit. Offset-free bad clocks added to utc_day_stamps.json. Green: all openclaw bun tests, opencode bun test (352 pass, 1 skip), test_openclaw_dist_prices, test_utc_day_parity, and the six requested Python tests under claude and codex runtimes (94 pass, 6 skip: root bypasses group/ownership checks).

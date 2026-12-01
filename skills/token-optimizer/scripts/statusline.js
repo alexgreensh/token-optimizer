@@ -606,6 +606,13 @@ process.stdin.on('end', () => {
         }
         if (_best) {
           q = JSON.parse(fs.readFileSync(_best, 'utf8'));
+          // Found under the transcript's name, it must be this very transcript:
+          // two projects can hold files of one name.
+          if (path.basename(_best) !== `quality-cache-${safeSessionId}.json`) {
+            const _tp = String(data.transcript_path).replace(/\\/g, '/');
+            const _hash = crypto.createHash('sha256').update(_tp).digest('hex').slice(0, 32);
+            if (!q || q.transcript_hash !== _hash) q = null;
+          }
         }
       }
     } catch (e) {}

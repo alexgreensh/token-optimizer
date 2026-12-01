@@ -28,6 +28,12 @@ shopt -s execfail
 # errexit is dropped for the exec itself and restored on the only path that
 # returns (a failed exec). A successful exec never returns.
 _try_exec() {
+    local script="${2-}"
+    [ "$script" != "-3" ] || script="${3-}"
+    # Python exits 2 on a missing script, and a host reads 2 as "block".
+    case "$script" in
+        hooks/run.py|*[/\\]hooks[/\\]run.py) [ -r "$script" ] || exit 0 ;;
+    esac
     set +e
     exec "$@"
     set -e

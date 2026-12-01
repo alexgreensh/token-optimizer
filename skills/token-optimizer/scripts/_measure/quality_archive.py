@@ -5651,6 +5651,8 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
         result["turns"] = len([m for m in quality_data["messages"] if m[1] == "user"])
         result["timestamp"] = _measure_facade.datetime.now(_measure_facade.timezone.utc).isoformat()
         result["session_file"] = _measure_facade.Path(filepath).name
+        from quality_silence import transcript_hash
+        result["transcript_hash"] = transcript_hash(filepath)
         result["model"] = quality_data.get("model")
         result["topic"] = quality_data.get("topic")
         # Add degradation band for status line

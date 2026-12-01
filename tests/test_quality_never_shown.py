@@ -5,6 +5,7 @@ Run: python3 -m pytest tests/test_quality_never_shown.py -v
 from __future__ import annotations
 
 import errno
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -57,6 +58,41 @@ def test_lease_without_hard_links_never_removes_a_successor(tmp_path, monkeypatc
     path.write_text(json.dumps({"nonce": "someone-else"}))
     lease.release()
     assert path.exists()
+
+
+def _dead_lease(path, ended_ago, text=None):
+    now = time.time()
+    end = now - ended_ago
+    path.write_text(text if text is not None else json.dumps(
+        {"pid": 1, "nonce": "dead", "released": 0, "created_wall": end - 10,
+         "reuse_wall": end - 10, "expires_wall": end}))
+    os.utime(path, (end, end))
+
+
+@pytest.mark.parametrize("text", [None, '{"nonce"'], ids=["lease", "torn"])
+@pytest.mark.parametrize("ago", [-5, 61, 7200])
+def test_a_lease_without_hard_links_is_never_moved(tmp_path, monkeypatch, text, ago):
+    """Nothing pins a name without hard links, so moving or removing even a dead
+    lease could let a second holder in. Only the daily sweep clears it."""
+    def moved(*_a, **_k):
+        raise AssertionError("a lease was moved")
+    monkeypatch.setattr(hook_runtime.os, "link", _no_links(errno.EPERM))
+    monkeypatch.setattr(hook_runtime.os, "rename", moved)
+    path = tmp_path / "a.qlease"
+    _dead_lease(path, ago, text)
+    before = path.read_bytes()
+    assert hook_runtime.LeaseLock(path, acquire_timeout=0.0).acquire() is False
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["a.qlease"]
+
+
+def test_the_sweep_frees_a_dead_lease_where_there_are_no_hard_links(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook_runtime.os, "link", _no_links(errno.EPERM))
+    path = tmp_path / "a.qlease"
+    for ago, gone in ((3500, 0), (3700, 1)):
+        _dead_lease(path, ago)
+        assert hook_runtime._sweep_stale_leases(tmp_path) == gone
+    assert hook_runtime.LeaseLock(path, acquire_timeout=0.0).acquire() is True
 
 
 def test_a_real_storage_error_still_denies_the_lease(tmp_path, monkeypatch):
@@ -144,9 +180,42 @@ def test_bar_finds_the_score_stored_under_the_transcript_name(tmp_path, sep):
     d = tmp_path / ".claude" / "token-optimizer"
     d.mkdir(parents=True)
     (d / f"quality-cache-{OTHER}.json").write_text(json.dumps(
-        {"score": 72.0, "grade": "B", "resource_health": 72.0, "session_file": f"p-{OTHER}.jsonl"}))
+        {"score": 72.0, "grade": "B", "resource_health": 72.0, "session_file": f"p-{OTHER}.jsonl",
+         "transcript_hash": _hash("C:/x/%s.jsonl" % OTHER)}))
     out = _bar(tmp_path, sep.join(["C:", "x", OTHER + ".jsonl"]))
     assert "Quality --" not in out and "72" in out
+
+
+def _hash(path):
+    return hashlib.sha256(path.encode()).hexdigest()[:32]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+@pytest.mark.parametrize("extra", [{}, {"transcript_hash": _hash("/other/%s.jsonl" % OTHER)},
+                                   {"transcript_hash": None}], ids=["old cache", "other project", "null"])
+def test_bar_shows_no_score_of_a_transcript_that_only_shares_the_name(tmp_path, extra):
+    d = tmp_path / ".claude" / "token-optimizer"
+    d.mkdir(parents=True)
+    (d / f"quality-cache-{OTHER}.json").write_text(json.dumps(
+        {"score": 72.0, "grade": "B", "resource_health": 72.0, "session_file": f"{OTHER}.jsonl", **extra}))
+    out = _bar(tmp_path, f"/x/{OTHER}.jsonl")
+    assert "Quality --" in out and "72" not in out
+
+
+def test_the_score_names_its_transcript_the_way_the_bar_does(measure_home):
+    import measure
+    import quality_silence
+    assert quality_silence.transcript_hash(Path("/x/a b.jsonl")) == _hash("/x/a b.jsonl")
+    assert quality_silence.transcript_hash("C:\\x\\a.jsonl") == _hash("C:/x/a.jsonl")
+    log = measure_home / f"{OTHER}.jsonl"
+    log.write_text("".join(json.dumps(
+        {"type": role, "timestamp": "2026-01-01T00:00:0%d.000Z" % i, "sessionId": OTHER,
+         "message": {"role": role, "content": "hello", "model": "m",
+                     "usage": {"input_tokens": 10, "output_tokens": 5}}}) + "\n"
+        for i, role in enumerate(["user", "assistant", "user", "assistant"])))
+    measure.quality_cache(session_jsonl=str(log), force=True, quiet=True)
+    written = [json.loads(p.read_text()) for p in Path(measure.QUALITY_CACHE_DIR).glob(f"quality-cache-*{OTHER}*.json")]
+    assert [d["transcript_hash"] for d in written] == [_hash(str(log))]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
@@ -198,6 +267,7 @@ def _row(silence):
 def test_doctor_says_when_no_score_was_ever_written(silence):
     status, detail = _row(silence)
     assert status == "WARN" and "no score has ever been written" in detail
+    silence[1].QUALITY_CACHE_DIR.mkdir(exist_ok=True)
     (silence[1].QUALITY_CACHE_DIR / "quality-cache-abc.json").write_text("{}")
     assert _row(silence) == ("OK", "last written within the hour")
 
@@ -221,6 +291,56 @@ def test_doctor_names_a_folder_it_cannot_write(silence):
     silence[1].QUALITY_CACHE_DIR.write_text("a file in the way")
     status, detail = _row(silence)
     assert status == "WARN" and "cannot be written" in detail
+
+
+def test_doctor_survives_a_score_deleted_while_it_looks(silence):
+    folder = silence[1].QUALITY_CACHE_DIR
+    folder.mkdir()
+    (folder / "quality-cache-gone.json").symlink_to(folder / "nowhere")
+    (folder / "quality-cache-abc.json").write_text("{}")
+    assert _row(silence) == ("OK", "last written within the hour")
+
+
+def test_doctor_does_not_write_through_a_link(silence, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    silence[1].QUALITY_CACHE_DIR.symlink_to(tmp_path / "elsewhere")
+    status, detail = _row(silence)
+    assert status == "WARN" and "is a link" in detail
+
+
+def test_doctor_does_not_make_the_folder(silence):
+    _row(silence)
+    assert not silence[1].QUALITY_CACHE_DIR.exists()
+
+
+def test_doctor_leaves_no_probe_when_closing_it_fails(silence, monkeypatch):
+    mod, facade = silence
+    facade.QUALITY_CACHE_DIR.mkdir()
+    real = os.close
+
+    def close(fd):
+        real(fd)
+        raise OSError(errno.EIO, "disk trouble")
+    monkeypatch.setattr(mod.os, "close", close)
+    assert "cannot be written" in mod._folder_reason(facade.QUALITY_CACHE_DIR)
+    assert list(facade.QUALITY_CACHE_DIR.iterdir()) == []
+
+
+def test_doctor_shows_home_as_a_tilde(silence, tmp_path, monkeypatch):
+    mod, facade = silence
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    launcher = tmp_path / "python-launcher.sh"
+    launcher.write_text(f"echo py=3.8 '{tmp_path}/bin/python3'\n")
+    facade.SETTINGS_PATH.write_text(json.dumps({"disableAllHooks": True, "enabledPlugins": {"token-optimizer@m": False}}))
+    facade.QUALITY_CACHE_DIR.write_text("in the way")
+    said = _row(silence)[1]
+    facade.SETTINGS_PATH.unlink()
+    facade.QUALITY_CACHE_DIR.unlink()
+    said += _row(silence)[1]
+    if os.name != "nt":
+        said += importlib.reload(mod)._hook_python_reason(launcher)
+    assert "~" in said and str(tmp_path) not in said
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a POSIX bash")

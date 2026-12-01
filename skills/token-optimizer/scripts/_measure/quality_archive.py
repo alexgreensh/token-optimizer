@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup
+from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup; import path_privacy
 
 
 def _int_env(key: str, default: int) -> int:
@@ -1602,7 +1602,7 @@ def compute_quality_score(quality_data, session_id=None):
         "reread_loops": {
             "count": reread_data["count"],
             "excess_reads": reread_data["excess_reads"],
-            "paths": list(reread_data["reread_paths"].keys())[:5],
+            "paths": path_privacy.shown_list(list(reread_data["reread_paths"])[:5]),
             "estimated_waste_tokens": reread_data["estimated_waste_tokens"],
             "detail": f"{reread_data['count']} files re-read 3+ times" if reread_data["count"] else "No re-reading loops",
         },

@@ -30,6 +30,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from path_privacy import safe_path
+
 FOLLOWUP_WINDOW_S = 600.0
 READ_TOKENS_CAP = 10_000  # credit per avoided file; long files are usually read in ranges
 PENDING_MAX_PATHS = 400
@@ -282,7 +284,7 @@ def log_outline_served(file_path: str, file_tokens: int, outline_tokens: int, se
     except Exception:
         pass
     if net > 0:
-        _book_savings("codemap_outline", net, session_id, f"{Path(file_path).name}:codemap_outline")
+        _book_savings("codemap_outline", net, session_id, f"{safe_path(Path(file_path).name)}:codemap_outline")
     return net
 
 

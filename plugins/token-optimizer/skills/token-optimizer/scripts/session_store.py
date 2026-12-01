@@ -30,7 +30,7 @@ import sqlite3
 import sys
 import time
 import uuid
-import session_store_guard
+import path_privacy, session_store_guard
 from _measure import session_store_spool
 from pathlib import Path
 from typing import Any, Optional
@@ -851,7 +851,7 @@ class SessionStore(ResetEpochMixin):
                LIMIT ?""",
             (limit,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return path_privacy.shown_rows(rows, "summary")
 
     # ----- queries for dynamic compact instructions -----
 

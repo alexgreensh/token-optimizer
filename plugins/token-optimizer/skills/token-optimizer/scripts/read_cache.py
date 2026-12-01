@@ -31,7 +31,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Optional
 
-import delta_serve
+import delta_serve; from path_privacy import safe_path
 from hook_io import read_stdin_hook_input
 from plugin_env import is_v5_flag_enabled, resolve_snapshot_dir
 from runtime_env import project_config_value, run_origin, runtime_home
@@ -640,7 +640,7 @@ def _check_escape_hatch(
     )
     if not quiet:
         print(
-            f"[Read Cache] Escape hatch: allowing read after {consecutive_denials} consecutive denials: {file_path}",
+            f"[Read Cache] Escape hatch: allowing read after {consecutive_denials} consecutive denials: {safe_path(file_path)}",
             file=sys.stderr,
         )
     return True
@@ -674,7 +674,7 @@ def _log_decision(
     entry = {
         "ts": time.time(),
         "decision": decision,
-        "file": file_path,
+        "file": safe_path(file_path),
         "reason": reason,
         "session": session_id,
     }
@@ -768,7 +768,7 @@ def _build_structure_message(
 ) -> str:
     return "\n".join(
         [
-            f"[Token Optimizer] {Path(file_path).name} is unchanged (already read this session).",
+            f"[Token Optimizer] {safe_path(Path(file_path).name)} is unchanged (already read this session).",
             f"Using {summary.replacement_type} view (~{net_saved_tokens_est:,} tokens saved).",
             "You can still Edit this file directly, or Read a specific range (offset/limit) for full content.",
             "",
@@ -779,7 +779,7 @@ def _build_structure_message(
 
 def _build_reason_only_message(file_path: str) -> str:
     return (
-        f"[Token Optimizer] {Path(file_path).name} is unchanged, already in context, and was already "
+        f"[Token Optimizer] {safe_path(Path(file_path).name)} is unchanged, already in context, and was already "
         "summarized in this session. You can still Edit this file or Read a specific range."
     )
 
@@ -1158,7 +1158,7 @@ def _inject_periphery_skeletons(
         if not block:
             return
         message = (
-            f"[Token Optimizer] Periphery skeletons for {Path(file_path).name} "
+            f"[Token Optimizer] Periphery skeletons for {safe_path(Path(file_path).name)} "
             f"(one-hop relations: {len(related)}). The file you opened is served "
             f"in full; these are bounded maps of related files."
         )
@@ -1367,7 +1367,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
     if _is_contextignored(file_path):
         funnel.row["exit_reason"] = "contextignore"
-        reason = f"Blocked by .contextignore: {Path(file_path).name}"
+        reason = f"Blocked by .contextignore: {safe_path(Path(file_path).name)}"
         # The read is fully denied, so the tokens that would have entered context
         # are genuinely saved (measured / realized — TO performed the prevention).
         # Estimate from file size (st_size//4), matching the redundant-read path's
@@ -1401,10 +1401,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             "contextignore_block",
             ignore_tokens_est,
             session_id,
-            Path(file_path).name,
+            safe_path(Path(file_path).name),
         )
         if not quiet:
-            print(f"[Read Cache] Blocked by .contextignore: {file_path}", file=sys.stderr)
+            print(f"[Read Cache] Blocked by .contextignore: {safe_path(file_path)}", file=sys.stderr)
         _emit_pretool_response("deny", reason)
         return
 
@@ -1427,7 +1427,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         if finding:
             size_mb = binary_size / (1024 * 1024)
             context_msg = (
-                f"[Token Optimizer] {Path(file_path).name} is a {ext} file "
+                f"[Token Optimizer] {safe_path(Path(file_path).name)} is a {ext} file "
                 f"({size_mb:.1f}MB, ~{finding['savings_tokens']:,} estimated tokens). "
                 f"{finding['suggestion']}"
             )
@@ -1453,7 +1453,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             )
             if not quiet:
                 print(
-                    f"[Read Cache] Binary ingestion warning: {file_path} "
+                    f"[Read Cache] Binary ingestion warning: {safe_path(file_path)} "
                     f"(~{finding['savings_tokens']:,} tokens)",
                     file=sys.stderr,
                 )
@@ -1473,7 +1473,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 "hint_followed",
                 _HINT_FOLLOW_AVOIDED_TOKENS,
                 session_id,
-                f"hint->read: {os.path.basename(file_path)}",
+                f"hint->read: {safe_path(os.path.basename(file_path))}",
             )
     except Exception:
         pass
@@ -1681,7 +1681,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                             delta_text, delta_stats = None, None
                         else:
                             delta_text, delta_stats = compute_delta(
-                                old_content, safe_new_content, Path(file_path).name
+                                old_content, safe_new_content, safe_path(Path(file_path).name)
                             )
                         # Guard: if the diff is no smaller than the file, serving
                         # it would cost MORE tokens or bytes than a full re-read.
@@ -1851,7 +1851,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             confidence=summary.confidence if summary else 0.0,
         )
         if not quiet and mode == "warn":
-            print(f"[Read Cache] Redundant read allowed in warn mode: {file_path}", file=sys.stderr)
+            print(f"[Read Cache] Redundant read allowed in warn mode: {safe_path(file_path)}", file=sys.stderr)
         return
 
     if eligible_structure and summary is not None:
@@ -1888,7 +1888,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         net_saved_tokens_est = max(0, tokens_est - replacement_tokens_est)
         if repeat_count == 1:
             reason = (
-                f"{Path(file_path).name} is unchanged and already in context; "
+                f"{safe_path(Path(file_path).name)} is unchanged and already in context; "
                 f"using {summary.replacement_type} view."
             )
         else:
@@ -1925,7 +1925,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                     original_text=" " * (tokens_est * 4),  # proxy
                     compressed_text=summary.replacement_text if summary.replacement_text else "",
                     session_id=session_id,
-                    command_pattern=f"Read:{Path(file_path).name}",
+                    command_pattern=f"Read:{safe_path(Path(file_path).name)}",
                     quality_preserved=True,
                     verified=False,  # we don't know if AI would have used full file
                     detail=f"type={summary.replacement_type} confidence={summary.confidence:.2f} repeat={repeat_count} lang={language}",
@@ -1934,7 +1934,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                 pass
         if not quiet:
             print(
-                f"[Read Cache] Blocked redundant read #{entry['read_count']}: {file_path} "
+                f"[Read Cache] Blocked redundant read #{entry['read_count']}: {safe_path(file_path)} "
                 f"(mode={mode}, replacement={summary.replacement_type}, repeat={repeat_count}, "
                 f"saved~{net_saved_tokens_est:,})",
                 file=sys.stderr,
@@ -1944,7 +1944,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         funnel.row["output_emitted"] = True
         funnel.row["event_written"] = _log_savings_event(
             "structure_map", net_saved_tokens_est, session_id,
-            f"{Path(file_path).name}:{summary.replacement_type}:repeat={repeat_count}")
+            f"{safe_path(Path(file_path).name)}:{summary.replacement_type}:repeat={repeat_count}")
         return
 
     if mode == "block":
@@ -1984,10 +1984,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             "redundant_block",
             block_net_saved,
             session_id,
-            f"{Path(file_path).name}:redundant_read_{entry['read_count']}",
+            f"{safe_path(Path(file_path).name)}:redundant_read_{entry['read_count']}",
         )
         reason = (
-            f"{Path(file_path).name} is unchanged and already in context; "
+            f"{safe_path(Path(file_path).name)} is unchanged and already in context; "
             "redundant reread blocked. You can still Edit this file or Read a specific range."
         )
         _emit_pretool_response("deny", reason)

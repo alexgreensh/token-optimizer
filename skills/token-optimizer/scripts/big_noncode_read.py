@@ -33,6 +33,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from path_privacy import safe_path
 from plugin_env import is_v5_flag_enabled
 
 try:
@@ -641,7 +642,7 @@ def _preview_minified(content: str, file_path: str, lines: list[str]) -> tuple[s
                 if sources:
                     sample = ", ".join(str(s) for s in sources[:15])
                     more = f" (+{len(sources) - 15:,} more)" if len(sources) > 15 else ""
-                    out.append(f"Sources in {Path(file_path).name}: {sample}{more}")
+                    out.append(f"Sources in {safe_path(Path(file_path).name)}: {sample}{more}")
                 return "\n".join(out), 1
         except Exception:
             pass
@@ -765,20 +766,20 @@ def build_big_noncode_preview(
     if builder is None:
         return None
 
-    body, next_offset = builder(content, file_path, lines)
+    body, next_offset = builder(content, safe_path(Path(file_path).name), lines)
     orig_tokens = estimate_tokens(content)
     if orig_tokens <= 0:
         return None
 
     size_kb = raw_bytes / 1024.0
-    name = Path(file_path).name
+    name, shown_path = safe_path(Path(file_path).name), safe_path(file_path)
     header = (
         f"[Token Optimizer] Structured preview of {name} "
         f"({size_kb:.1f} KB, {len(lines):,} lines, ~{orig_tokens:,} tokens, kind={file_kind})."
     )
     ranged_hint = (
-        f'For more lines: Read(file_path="{file_path}", offset={next_offset}, limit=200)\n'
-        f'To load the entire file as-is, call Read(file_path="{file_path}") again.'
+        f'For more lines: Read(file_path="{shown_path}", offset={next_offset}, limit=200)\n'
+        f'To load the entire file as-is, call Read(file_path="{shown_path}") again.'
     )
     preview_text = f"{header}\n{body}\n\n{ranged_hint}"
 
@@ -963,7 +964,7 @@ def try_big_noncode_read(
                     FEATURE_NAME,
                     net_saved,
                     session_id,
-                    f"{Path(file_path).name}:{kind}:archive={key}",
+                    f"{safe_path(Path(file_path).name)}:{kind}:archive={key}",
                 )
             except Exception:
                 pass
@@ -972,7 +973,7 @@ def try_big_noncode_read(
             log_compression_event(
                 feature=FEATURE_NAME,
                 session_id=session_id,
-                command_pattern=f"Read:{kind}:{Path(file_path).name}",
+                command_pattern=f"Read:{kind}:{safe_path(Path(file_path).name)}",
                 tier="measured",
                 verified=True,
                 quality_preserved=True,
@@ -985,7 +986,7 @@ def try_big_noncode_read(
 
         if not quiet:
             print(
-                f"[Read Cache] Big non-code preview ({kind}): {file_path} "
+                f"[Read Cache] Big non-code preview ({kind}): {safe_path(file_path)} "
                 f"(~{result['orig_tokens']:,} -> ~{result['preview_tokens']:,} tokens, "
                 f"saved ~{net_saved:,})",
                 file=sys.stderr,

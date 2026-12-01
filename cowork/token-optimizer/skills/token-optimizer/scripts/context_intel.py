@@ -26,10 +26,12 @@ import json
 import re
 import time
 
+import path_privacy
 from hook_io import read_stdin_hook_input
 from session_store import SessionStore
 
 _OUTPUT_THRESHOLD = 8192  # Only summarize outputs >= 8K chars
+_REDACT_MARGIN = 6000  # Chars redacted past the extraction sample
 _SUMMARY_CAP = 600  # Max chars per summary
 _COOLDOWN_WINDOW = 300  # 5 minutes
 _COOLDOWN_MAX = 3  # Max summaries per window
@@ -170,13 +172,18 @@ def _summarize_output(tool_name: str, output: str) -> str:
     parts: list[str] = []
     parts.append(f"{tool_name}: {line_count} lines, {char_count} chars")
 
-    paths = _extract_paths(output)
+    # Redact before extracting: _PATH_RE cuts long paths, and a cut key matches no
+    # pattern. The window runs past the 50,000-char sample for the same reason.
+    safe = path_privacy.redacted(output[:50_000 + _REDACT_MARGIN])
+    if safe is None:
+        return "\n".join(parts)
+    paths = _extract_paths(safe)
     if paths:
         parts.append(f"Files: {', '.join(paths[:5])}")
         if len(paths) > 5:
             parts.append(f"  +{len(paths) - 5} more paths")
 
-    signals = _extract_signals(output)
+    signals = _extract_signals(safe)
     for s in signals[:4]:
         parts.append(s)
 

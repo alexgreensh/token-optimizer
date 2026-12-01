@@ -45,6 +45,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from path_privacy import safe_path
+
 _MAX_STORE_ENTRIES = 200
 _MAX_STORE_BYTES = 512 * 1024
 _MAX_FILE_BYTES = 1024 * 1024  # never intercept reads of very large files
@@ -326,7 +328,7 @@ def _reason_message(file_path: str) -> str:
 
         return read_cache._build_reason_only_message(file_path)
     except Exception:
-        name = Path(file_path).name
+        name = safe_path(Path(file_path).name)
         return f"[Token Optimizer] {name} is unchanged (already read this session)."
 
 
@@ -438,7 +440,7 @@ def _evaluate_locked(fields, sid, file_path, digest, size, current, mode, owner)
     files = store.setdefault("files", {})
     key = hashlib.sha256(fields["agent_id"].encode("utf-8", "surrogatepass")).hexdigest() + ":" + _file_key(file_path)
     entry = files.get(key)
-    base = {"mode": mode, "owner": owner, "path": Path(file_path).name}
+    base = {"mode": mode, "owner": owner, "path": safe_path(Path(file_path).name)}
 
     if entry is None or not entry.get("hash"):
         # A pre-hook cannot prove the model received a first read either.

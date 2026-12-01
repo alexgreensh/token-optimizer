@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from path_privacy import safe_path
+
 DECLINED_REASONS = frozenset({
     "structure_over_cap", "low_confidence", "fallback_digest",
     "low_signal_structure", "hook_context_cap", "generated_like",
@@ -128,7 +130,7 @@ def try_outline(
             return None  # outline already served for this version: give the full file
         if not ci.reread_outline_enabled():
             return None
-        name = os.path.basename(file_path)
+        name = safe_path(os.path.basename(file_path))
         header = (
             f"[Token Optimizer] {name} is unchanged since your full Read earlier in this session "
             "(no compaction since), so its outline is shown instead of a second full copy. "

@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from path_privacy import safe_path
+
 
 DELTA_SERVED = "delta_served"
 DELTA_REREAD = "delta_read_reread"
@@ -45,7 +47,7 @@ def emit_reread_debit(*, entry: dict[str, Any], file_path: str, session_id: str,
     if debit <= 0:
         return 0
     entry["delta_debit_tokens"] = 0
-    name = Path(file_path).name
+    name = safe_path(Path(file_path).name)
     detail = f"{name}: full reread after delta"
     log_savings_fn(DELTA_REREAD, debit, session_id, detail)
     try:
@@ -138,14 +140,14 @@ def serve_delta(
         save_hook_additional_context_enabled=save_hook_context_enabled,
     )
     log_savings_fn("delta_read", net_saved, session_id,
-                       f"{Path(file_path).name}:+{delta_stats['added']}/-{delta_stats['removed']}")
+                       f"{safe_path(Path(file_path).name)}:+{delta_stats['added']}/-{delta_stats['removed']}")
     # Log to compression_events for v5 telemetry
     try:
         from compression_log import log_compression_event
         log_compression_event(
             feature="delta_read",
             session_id=session_id,
-            command_pattern=f"Read:{Path(file_path).name}",
+            command_pattern=f"Read:{safe_path(Path(file_path).name)}",
             quality_preserved=True,
             verified=True,
             tier="measured",  # realized: reaches headline explicitly
@@ -157,7 +159,7 @@ def serve_delta(
         pass
     if not quiet:
         print(
-            f"[Read Cache] Delta mode: {file_path} "
+            f"[Read Cache] Delta mode: {safe_path(file_path)} "
             f"(+{delta_stats['added']}/-{delta_stats['removed']}, saved~{net_saved:,})",
             file=sys.stderr,
         )
@@ -166,7 +168,7 @@ def serve_delta(
     else:
         suffix = "No extra full read is needed just to satisfy the host."
     reason = (
-        f"{Path(file_path).name} was edited; showing diff "
+        f"{safe_path(Path(file_path).name)} was edited; showing diff "
         f"(+{delta_stats['added']}/-{delta_stats['removed']} lines) "
         f"instead of full re-read. {suffix}"
     )

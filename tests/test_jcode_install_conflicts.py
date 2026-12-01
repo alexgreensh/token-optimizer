@@ -142,3 +142,52 @@ def test_unchanged_install_upgrades_and_uninstalls(tmp_home):
     r = inst.uninstall(home=home)
     assert sorted(r["plugin_removal"]["removed"]) == sorted(inst.PAYLOAD_MODULES)
     assert not state.plugin_dir(home).exists()
+
+
+# --- N9: the saved interpreter's whole chain is checked -------------------------
+
+def _fake_python(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    py = folder / "python3"
+    py.write_bytes(b"#!/bin/sh\n")
+    py.chmod(0o755)
+    return py
+
+
+@posix_only
+def test_interpreter_under_a_writable_ancestor_is_not_saved(tmp_home, monkeypatch):
+    shared = tmp_home / "shared"
+    shared.mkdir()
+    py = _fake_python(shared / "sub" / "bin")
+    shared.chmod(0o777)
+    assert py_trust.py_path_is_trusted(str(py))  # only the folder above it is open
+    monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", str(py))
+    try:
+        chosen = inst._resolve_safe_python()
+    except RuntimeError:
+        chosen = None
+    assert chosen != str(py)
+
+
+@posix_only
+def test_chain_check_walks_dotdot_after_a_link_like_the_os(tmp_path):
+    safe = tmp_path / "safe"
+    shared = tmp_path / "shared"
+    safe.mkdir()
+    shared.mkdir()
+    _fake_python(safe)
+    (shared / "sub").mkdir()
+    _fake_python(shared)  # what exec() reaches: shared/sub/.. -> shared
+    shared.chmod(0o777)
+    (safe / "lnk").symlink_to(shared / "sub")
+    path = str(safe / "lnk") + "/../python3"
+    assert os.path.realpath(path) == str(shared / "python3")
+    assert py_trust.py_link_chain_reason(path) is not None
+
+
+@posix_only
+def test_chain_check_still_accepts_a_clean_dotdot(tmp_path):
+    safe = tmp_path / "safe"
+    (safe / "bin").mkdir(parents=True)
+    _fake_python(safe)
+    assert py_trust.py_link_chain_reason(str(safe / "bin") + "/../python3") is None

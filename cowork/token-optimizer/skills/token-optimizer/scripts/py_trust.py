@@ -131,7 +131,10 @@ def py_link_chain_reason(p: str) -> str | None:
         return None
     try:
         euid, hops = os.geteuid(), 0
-        cur, todo = os.sep, os.path.abspath(p).split(os.sep)[1:]
+        # Not abspath: it folds "link/.." by text, while exec() follows the
+        # link first and takes ".." from where the link points.
+        full = p if os.path.isabs(p) else os.path.join(os.getcwd(), p)
+        cur, todo = os.sep, full.split(os.sep)[1:]
         while todo:
             name = todo.pop(0)
             if name in ("", "."):

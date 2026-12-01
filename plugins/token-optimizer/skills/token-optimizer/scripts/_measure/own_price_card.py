@@ -13,6 +13,8 @@ until those sums are rebuilt from its transcripts; until then the older fixed
 card stays in use and is named as such on the page.
 """
 
+import json
+
 from . import like_for_like
 
 CLASSES = ("input", "output", "cache_read", "cache_write")
@@ -89,6 +91,41 @@ def own_rows_sql(facade):
     if getattr(facade, "detect_runtime", lambda: "claude")() in ("claude", "codex"):
         return ""
     return "AND REPLACE(COALESCE(jsonl_path, ''), '\\', '/') NOT LIKE '%/projects/%/%.jsonl' "
+
+
+_DAILY = {"model_daily": ("date,model,total_tokens", None),
+          "skill_daily": ("date,skill,session_count,invocations", "skills_json"),
+          "subagent_daily": ("date,agent_type,spawn_count", "subagents_json")}
+
+
+def own_table(facade, conn, table):
+    """`table` without those rows, as a relation to read from. The daily tables keep
+    no path, so where such rows exist their totals are added up again from the rest.
+    Nothing stored changes: a ledger shared with Claude Code keeps Claude's days."""
+    own = own_rows_sql(facade)
+    if not own:
+        return table
+    if table not in _DAILY:
+        return "(SELECT * FROM %s WHERE 1 %s)" % (table, own)
+    if not conn.execute("SELECT 1 FROM session_log WHERE NOT (1 %s) LIMIT 1" % own).fetchone():
+        return table
+    facade.ensure_activity_view(conn)
+    columns, source = _DAILY[table]
+    sums = {}
+    for day, every, parent in conn.execute(
+            "SELECT date,%s,%s FROM session_activity WHERE 1 %s" % (
+                source or "all_model_usage_json", source or "model_usage_json", own)).fetchall():
+        for name, amount in (facade._safe_json_dict(every) or facade._safe_json_dict(parent)).items():
+            name = name if source else facade._normalize_model_name(name)
+            if name is not None:
+                found = sums.setdefault((day, name), [0, 0])
+                found[0] += 1
+                found[1] += int(amount or 0)
+    rows = [[day, name] + (found if table == "skill_daily" else found[1:])
+            for (day, name), found in sums.items()]
+    return "(SELECT %s FROM json_each('%s'))" % (
+        ",".join("json_extract(value,'$[%d]') AS %s" % pair for pair in enumerate(columns.split(","))),
+        json.dumps(rows).replace("'", "''"))
 
 
 def classes_of(metrics):

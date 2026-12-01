@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta
 
-from . import autocompact_advice, limit_units, prefix_cost, structural_ledger, transcript_product
+from . import autocompact_advice, limit_units, own_price_card, prefix_cost, structural_ledger, transcript_product
 
 
 def _old_enough(path):
@@ -66,8 +66,8 @@ def build_plan(facade):
     try:
         activity = prefix_cost._ledger_activity(facade, conn, 30)
         cutoff = (now - timedelta(days=30)).date().isoformat()
-        used = {row[0] for row in conn.execute('SELECT DISTINCT skill FROM skill_daily WHERE date >= ? AND invocations > 0', (cutoff,))}
-        metrics = conn.execute('SELECT daily_metrics_json FROM session_log WHERE COALESCE(last_activity_day,date) >= ?', (cutoff,)).fetchall()
+        used = {row[0] for row in conn.execute('SELECT DISTINCT skill FROM ' + own_price_card.own_table(facade, conn, 'skill_daily') + ' WHERE date >= ? AND invocations > 0', (cutoff,))}
+        metrics = conn.execute('SELECT daily_metrics_json FROM session_log WHERE COALESCE(last_activity_day,date) >= ? ' + own_price_card.own_rows_sql(facade), (cutoff,)).fetchall()
         tools = set()
         tools_known = bool(metrics)
         for (raw,) in metrics:

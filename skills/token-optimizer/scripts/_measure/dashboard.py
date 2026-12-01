@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, structural_ledger, archive_health, capacity_gain
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -2837,6 +2837,7 @@ def _query_trends_db(conn, days):
     population_metrics = _measure_facade._query_dashboard_population_metrics(conn, days)
     spent_basis = _measure_facade._dashboard_spent_token_basis(conn, days=days)
     coverage = _measure_facade.activity_coverage(conn)
+    own = own_price_card.own_rows_sql(_measure_facade)
 
     # Basic stats
     # v5.4.9: "Total tokens" matches Claude Code Desktop methodology exactly:
@@ -2862,14 +2863,14 @@ def _query_trends_db(conn, days):
                     COALESCE(cache_create_1h_tokens, 0)
                     + COALESCE(cache_create_5m_tokens, 0)
                   ), 0) as total_cache_create
-           FROM session_activity WHERE date >= ?""", (cutoff,)
+           FROM session_activity WHERE date >= ? """ + own, (cutoff,)
     ).fetchone()
 
     # Per-session fresh_input with non-negative clamp (see comment above).
     fresh_rows = conn.execute(
         """SELECT input_tokens * (1.0 - COALESCE(cache_hit_rate, 0)) as bp_c,
                   COALESCE(cache_create_1h_tokens, 0) + COALESCE(cache_create_5m_tokens, 0) as cc
-           FROM session_activity WHERE date >= ?""", (cutoff,)
+           FROM session_activity WHERE date >= ? """ + own, (cutoff,)
     ).fetchall()
     _total_fresh_clamped = sum(max(0, (r["bp_c"] or 0) - (r["cc"] or 0)) for r in fresh_rows)
 
@@ -2893,7 +2894,7 @@ def _query_trends_db(conn, days):
     # Skill usage
     skill_rows = conn.execute(
         """SELECT skill, SUM(session_count) as sess, SUM(invocations) as inv
-           FROM skill_daily WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
+           FROM """ + own_price_card.own_table(_measure_facade, conn, "skill_daily") + """ WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
         (cutoff,),
     ).fetchall()
     skill_sessions = {r["skill"]: r["sess"] for r in skill_rows}
@@ -2901,7 +2902,7 @@ def _query_trends_db(conn, days):
     # Model mix
     model_rows = conn.execute(
         """SELECT model, SUM(total_tokens) as tot
-           FROM model_daily WHERE date >= ? GROUP BY model ORDER BY tot DESC""",
+           FROM """ + own_price_card.own_table(_measure_facade, conn, "model_daily") + """ WHERE date >= ? GROUP BY model ORDER BY tot DESC""",
         (cutoff,),
     ).fetchall()
     billable_model_mix = {r["model"]: r["tot"] for r in model_rows}
@@ -2909,7 +2910,7 @@ def _query_trends_db(conn, days):
     reported_combined_rows = 0
     for parent_raw, combined_raw in conn.execute(
             "SELECT parent_daily_usage_json,daily_usage_json FROM session_log "
-            "WHERE COALESCE(is_sidechain,0)=0" + window_pred, window_params):
+            "WHERE COALESCE(is_sidechain,0)=0 " + own + window_pred, window_params):
         raw, provenance = _measure_facade._spent_daily_usage(parent_raw, combined_raw)
         usage = _measure_facade._safe_json_dict(raw)
         in_window = False
@@ -2928,7 +2929,7 @@ def _query_trends_db(conn, days):
     # Subagents
     sub_rows = conn.execute(
         """SELECT agent_type, SUM(spawn_count) as tot
-           FROM subagent_daily WHERE date >= ? GROUP BY agent_type ORDER BY tot DESC""",
+           FROM """ + own_price_card.own_table(_measure_facade, conn, "subagent_daily") + """ WHERE date >= ? GROUP BY agent_type ORDER BY tot DESC""",
         (cutoff,),
     ).fetchall()
     subagents = {r["agent_type"]: r["tot"] for r in sub_rows}
@@ -2936,7 +2937,7 @@ def _query_trends_db(conn, days):
     # Tool calls (aggregate from session_log JSON)
     total_tools = {}
     tool_rows = conn.execute(
-        "SELECT tool_calls_json FROM session_activity WHERE date >= ? AND tool_calls_json IS NOT NULL",
+        "SELECT tool_calls_json FROM session_activity WHERE date >= ? AND tool_calls_json IS NOT NULL " + own,
         (cutoff,),
     ).fetchall()
     for tr in tool_rows:
@@ -2994,7 +2995,7 @@ def _query_trends_db(conn, days):
                   subagents_json, model_usage_json, slug, topic, project,
                   model_usage_breakdown_json, daily_usage_json, parent_daily_usage_json,
                   quality_score, quality_grade
-           FROM session_log WHERE 1=1""" + window_pred + """ ORDER BY date DESC""",
+           FROM session_log WHERE 1=1 """ + own + window_pred + """ ORDER BY date DESC""",
         window_params,
     ).fetchall()
 
@@ -3127,7 +3128,7 @@ def _query_trends_db(conn, days):
                   MAX(quality_score) as max_q,
                   COUNT(*) as n
            FROM session_log
-           WHERE date >= ? AND quality_score IS NOT NULL AND quality_grade != '?'
+           WHERE date >= ? AND quality_score IS NOT NULL AND quality_grade != '?' """ + own + """
            GROUP BY date ORDER BY date""",
         (cutoff,),
     ).fetchall()
@@ -3207,7 +3208,7 @@ def _query_dashboard_population_metrics(conn, days):
                   SUM(CASE WHEN COALESCE(is_sidechain,0)=1 OR COALESCE(message_count,0)<20 THEN 1 ELSE 0 END) AS ineligible_n,
                   AVG(CASE WHEN COALESCE(is_sidechain,0)=0 AND COALESCE(message_count,0)>=20 THEN cache_hit_rate END) AS eligible_hit,
                   AVG(CASE WHEN COALESCE(is_sidechain,0)=1 OR COALESCE(message_count,0)<20 THEN cache_hit_rate END) AS ineligible_hit
-           FROM session_log WHERE rowid IN (SELECT id FROM session_activity WHERE date >= ?)""", (cutoff,)
+           FROM session_log WHERE rowid IN (SELECT id FROM session_activity WHERE date >= ?) """ + own_price_card.own_rows_sql(_measure_facade), (cutoff,)
     ).fetchone()
     return {
         "all_sessions": int(row["all_n"] or 0),

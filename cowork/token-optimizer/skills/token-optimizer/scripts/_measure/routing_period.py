@@ -5,6 +5,8 @@
 import json
 from collections import defaultdict
 
+from . import own_price_card
+
 
 def strongest(conn, facade, expected, start_date=None, shares=None):
     shares = {k: float(v) for k, v in (shares or {}).items() if v}
@@ -15,7 +17,7 @@ def strongest(conn, facade, expected, start_date=None, shares=None):
     if not all(rates.values()) or any(k not in rates for k in shares):
         return None
     months = defaultdict(float)
-    for (raw,) in conn.execute('SELECT daily_usage_json FROM session_log'):
+    for (raw,) in conn.execute('SELECT daily_usage_json FROM ' + own_price_card.own_table(facade, conn, 'session_log')):
         try:
             daily = json.loads(raw or '{}')
         except (ValueError, TypeError):

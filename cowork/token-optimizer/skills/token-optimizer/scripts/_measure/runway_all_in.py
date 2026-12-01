@@ -1,6 +1,8 @@
 """Calculate capacity from the same savings components as the savings story."""
 import json
 
+from . import own_price_card
+
 
 def extra_work(facade, conn, days, summary, estimated_only=False):
     cutoff = (facade.datetime.now() - facade.timedelta(days=days)).date().isoformat()
@@ -9,7 +11,7 @@ def extra_work(facade, conn, days, summary, estimated_only=False):
     parent = 'parent_daily_usage_json' if 'parent_daily_usage_json' in columns else 'daily_usage_json'
     side = 'COALESCE(is_sidechain,0)=0' if 'is_sidechain' in columns else '1=1'
     actual = 0.0
-    for (raw,) in conn.execute(f'SELECT {parent} FROM session_log WHERE {side}'):
+    for (raw,) in conn.execute(f'SELECT {parent} FROM session_log WHERE {side} ' + own_price_card.own_rows_sql(facade)):
         try:
             daily = json.loads(raw or '{}')
             for day, models in daily.items():

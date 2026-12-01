@@ -14,6 +14,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import own_price_card
+
 LIMIT_UNITS_LABEL = "share of window, modeled at API-rate weights"
 
 
@@ -377,7 +379,7 @@ def plan_limits_summary(facade, conn, days, summary=None, counted=None, default_
                 "cache_read": 0.0, "output": 0.0}
     model_weights = {}
 
-    for (raw,) in conn.execute(f"SELECT {parent} FROM session_log WHERE {side}"):
+    for (raw,) in conn.execute(f"SELECT {parent} FROM session_log WHERE {side} " + own_price_card.own_rows_sql(facade)):
         try:
             daily = json.loads(raw or "{}")
         except (TypeError, ValueError):

@@ -2782,7 +2782,7 @@ def _unused_skill_overhead_tokens(days=None):
             conn = _measure_facade._init_trends_db()
             try:
                 rows = conn.execute(
-                    "SELECT DISTINCT skill FROM skill_daily WHERE date >= ? AND invocations > 0",
+                    "SELECT DISTINCT skill FROM " + own_price_card.own_table(_measure_facade, conn, "skill_daily") + " WHERE date >= ? AND invocations > 0",
                     (cutoff,),
                 ).fetchall()
             finally:
@@ -2867,14 +2867,14 @@ def _estimate_uncaptured_runtime(days=None, compression=None, savings=None):
             # unfiltered compression events, so the denominator must match.
             session_count = conn.execute(
                 "SELECT COUNT(DISTINCT id) FROM session_activity WHERE date >= ? "
-                "AND input_tokens IS NOT NULL "
+                "AND input_tokens IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade) +
                 "AND COALESCE(is_sidechain, 0) = 0",
                 (cutoff,),
             ).fetchone()[0] or 0
             rows = conn.execute(
                 "SELECT subagents_json FROM session_activity "
                 "WHERE date >= ? AND subagents_json IS NOT NULL AND subagents_json != '' "
-                "AND COALESCE(is_sidechain, 0) = 0",
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -3233,7 +3233,7 @@ def _sum_tool_calls(days=None):
         try:
             rows = conn.execute(
                 "SELECT tool_calls_json FROM session_activity "
-                "WHERE date >= ? AND tool_calls_json NOT IN ('', '{}') AND tool_calls_json IS NOT NULL",
+                "WHERE date >= ? AND tool_calls_json NOT IN ('', '{}') AND tool_calls_json IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -3416,7 +3416,7 @@ def _dashboard_spent_token_basis(conn, days=None):
     parent = "parent_daily_usage_json" if "parent_daily_usage_json" in columns else "NULL"
     daily = "daily_usage_json" if "daily_usage_json" in columns else "NULL"
     side = "COALESCE(is_sidechain,0)" if "is_sidechain" in columns else "0"
-    rows = conn.execute(f"SELECT {parent}, {daily} FROM session_log WHERE {side}=0").fetchall()
+    rows = conn.execute(f"SELECT {parent}, {daily} FROM session_log WHERE {side}=0 " + own_price_card.own_rows_sql(_measure_facade)).fetchall()
     total, incomplete, combined_rows = 0, 0, 0
     for parent_raw, combined_raw in rows:
         raw, provenance = _measure_facade._spent_daily_usage(parent_raw, combined_raw)
@@ -3794,7 +3794,7 @@ def _mix_from_session_rows(cutoff):
             # arbitrary quality gate.
             rows = conn.execute(
                 "SELECT model_usage_json, all_model_usage_json FROM session_activity "
-                "WHERE date >= ? AND COALESCE(is_sidechain, 0) = 0",
+                "WHERE date >= ? AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -4187,7 +4187,7 @@ def _short_session_pool_savings(cutoff, baseline_opus_share, tier=None,
                 "AND COALESCE(is_sidechain, 0) = 0 "
                 "AND id IN (SELECT id FROM session_log "
                 "WHERE COALESCE(is_sidechain, 0) = 0 "
-                + _measure_facade._SESSION_QUALITY_FILTER_NEGATED + ")", (cutoff,)
+                + own_price_card.own_rows_sql(_measure_facade) + _measure_facade._SESSION_QUALITY_FILTER_NEGATED + ")", (cutoff,)
             ).fetchall()
         finally:
             conn.close()
@@ -4257,7 +4257,7 @@ def _baseline_progress():
             # progress should reflect real session count, not a filtered subset.
             rows = conn.execute(
                 "SELECT date,id FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain, 0) = 0 "
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade) +
                 "ORDER BY date, id"
             ).fetchall()
         finally:
@@ -5061,7 +5061,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                 "AND COALESCE(is_sidechain, 0) = 0 "
                 "AND id IN (SELECT id FROM session_log "
                 "WHERE COALESCE(is_sidechain, 0) = 0 "
-                + _measure_facade._SESSION_QUALITY_FILTER + ")", (cutoff,)
+                + own_price_card.own_rows_sql(_measure_facade) + _measure_facade._SESSION_QUALITY_FILTER + ")", (cutoff,)
             ).fetchall()
             # Separate unfiltered query for the cache-hit rate: short sessions
             # have real cache patterns that the filter would exclude (audit
@@ -5071,7 +5071,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                 "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
                 "cache_create_1h_tokens, cache_hit_rate FROM session_activity "
                 "WHERE input_tokens IS NOT NULL AND date >= ? "
-                "AND COALESCE(is_sidechain, 0) = 0",
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -5766,7 +5766,7 @@ def _estimate_stale_reads_reclaimable(days=None):
             row = conn.execute(
                 "SELECT COALESCE(SUM(stale_waste_tokens),0), "
                 "COALESCE(SUM(CASE WHEN stale_waste_tokens > 0 THEN 1 ELSE 0 END),0) "
-                "FROM session_log WHERE date >= ?",
+                "FROM session_log WHERE date >= ? " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchone()
         finally:

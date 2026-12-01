@@ -2,7 +2,7 @@
 from __future__ import annotations
 from . import _compat
 from . import dated_cards
-from . import model_families, run_memo
+from . import model_families, own_price_card, run_memo
 
 
 def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_create=None, tier=None,
@@ -518,7 +518,7 @@ def _resolve_session_model(session_id=None):
                     row = conn.execute(
                         "SELECT model_usage_json FROM session_activity "
                         "WHERE model_usage_json IS NOT NULL AND model_usage_json != '' "
-                        "ORDER BY date DESC LIMIT 1"
+                        + own_price_card.own_rows_sql(_measure_facade) + "ORDER BY date DESC LIMIT 1"
                     ).fetchone()
                     if row and row[0]:
                         mu = _measure_facade.json.loads(row[0])
@@ -1288,8 +1288,9 @@ def _model_mix_shares(days=None, since=None, *, until=None):
         try:
             out["activity_coverage"] = run_memo.activity_coverage(_measure_facade, conn)
             rows = conn.execute(
-                "SELECT model, COALESCE(SUM(total_tokens),0) FROM model_daily "
-                "WHERE date >= ? AND (? IS NULL OR date < ?) GROUP BY model",
+                "SELECT model, COALESCE(SUM(total_tokens),0) FROM "
+                + own_price_card.own_table(_measure_facade, conn, "model_daily") +
+                " WHERE date >= ? AND (? IS NULL OR date < ?) GROUP BY model",
                 (cutoff, until, until),
             ).fetchall()
         finally:
@@ -1388,7 +1389,7 @@ def _session_output_fraction(days=None):
                 "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
                 "cache_create_1h_tokens, cache_hit_rate FROM session_activity "
                 "WHERE input_tokens IS NOT NULL AND date >= ? "
-                "AND COALESCE(is_sidechain, 0) = 0",
+                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff,),
             ).fetchall()
         finally:
@@ -1599,7 +1600,7 @@ def _routing_pending_sessions(days=None, since=None, *, until=None):
                 "SELECT jsonl_path, daily_usage_json, "
                 + ("usage_parser_version" if has_version else "NULL") + "," + last_activity
                 + (",first_activity_day" if "first_activity_day" in columns else ",NULL") +
-                " FROM session_log WHERE jsonl_path LIKE '%.jsonl'",
+                " FROM session_log WHERE jsonl_path LIKE '%.jsonl' " + own_price_card.own_rows_sql(_measure_facade),
                 ()).fetchall()
         finally:
             conn.close()
@@ -1660,7 +1661,7 @@ def _routing_usage_by_model(days=None, since=None, *, until=None):
             last = "last_activity_day" if "last_activity_day" in columns else "NULL"
             rows = conn.execute(
                 "SELECT date,daily_usage_json,model_usage_breakdown_json,all_model_usage_json,model_usage_json,"
-                + first + "," + last + " FROM session_log").fetchall()
+                + first + "," + last + " FROM " + own_price_card.own_table(_measure_facade, conn, "session_log")).fetchall()
         finally:
             conn.close()
         for row_date, du_raw, mb_raw, amu_raw, mu_raw, first_day, last_day in rows:
@@ -1711,14 +1712,15 @@ def _earliest_model_mix(lookback_days=None):
             return None
         conn = _measure_facade._init_trends_db()
         try:
-            first = conn.execute("SELECT MIN(date) FROM model_daily").fetchone()
+            daily = own_price_card.own_table(_measure_facade, conn, "model_daily")
+            first = conn.execute("SELECT MIN(date) FROM " + daily).fetchone()
             if not first or not first[0]:
                 return None
             first_date = first[0]
             end = (_measure_facade.datetime.fromisoformat(first_date) + _measure_facade.timedelta(days=lookback_days)).strftime("%Y-%m-%d")
             rows = conn.execute(
-                "SELECT model, COALESCE(SUM(total_tokens),0) FROM model_daily "
-                "WHERE date >= ? AND date <= ? GROUP BY model",
+                "SELECT model, COALESCE(SUM(total_tokens),0) FROM " + daily +
+                " WHERE date >= ? AND date <= ? GROUP BY model",
                 (first_date, end),
             ).fetchall()
         finally:

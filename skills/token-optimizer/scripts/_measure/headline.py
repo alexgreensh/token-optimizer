@@ -47,12 +47,13 @@ def token_headline(summary):
 def input_traffic(conn, start, end):
     """Dated parent input and output, including cache, without sidechains."""
     import json
+    from . import _compat, own_price_card
     columns = {row[1] for row in conn.execute('PRAGMA table_info(session_log)')}
     parent = 'parent_daily_usage_json' if 'parent_daily_usage_json' in columns else 'NULL'
     daily = 'daily_usage_json' if 'daily_usage_json' in columns else 'NULL'
     side = 'COALESCE(is_sidechain,0)' if 'is_sidechain' in columns else '0'
     total = missing = combined = 0
-    for own, merged in conn.execute('SELECT {}, {} FROM session_log WHERE {}=0'.format(parent, daily, side)):
+    for own, merged in conn.execute('SELECT {}, {} FROM session_log WHERE {}=0 '.format(parent, daily, side) + own_price_card.own_rows_sql(_compat.facade())):
         try:
             usage = json.loads(own if own is not None else merged or 'null')
         except (TypeError, ValueError):

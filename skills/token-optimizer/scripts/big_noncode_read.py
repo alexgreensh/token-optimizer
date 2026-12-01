@@ -33,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from path_privacy import safe_path
+from path_privacy import read_hint, safe_path, shown_place
 from plugin_env import is_v5_flag_enabled
 
 try:
@@ -294,7 +294,7 @@ def _format_head_tail(
             if _is_error_line(lines[idx], strict_exception_only=strict_errors):
                 preserved_middle.append((idx + 1, lines[idx]))
     omitted = (total - head_n - tail_n) - len(preserved_middle)
-    place_note = f" in {place}" if place else ""
+    place_note = f" in {safe_path(place)}" if place else ""
     if preserved_middle:
         out.append(f"  Preserved error/failure lines ({len(preserved_middle)} verbatim):")
         for lno, text in preserved_middle:
@@ -310,6 +310,7 @@ def _format_head_tail(
 
 def _preview_lockfile(content: str, file_path: str, lines: list[str]) -> tuple[str, int]:
     name = Path(file_path).name.lower()
+    shown_name = safe_path(Path(file_path).name).lower()
     summary_lines: list[str] = []
     pkg_names: list[str] = []
     pkg_count: Optional[int] = None
@@ -333,7 +334,7 @@ def _preview_lockfile(content: str, file_path: str, lines: list[str]) -> tuple[s
                 elif isinstance(data.get("nodes"), dict):  # flake.lock
                     pkg_count = len(data["nodes"])
                     pkg_names = list(data["nodes"].keys())
-                meta_parts = [f"format={name}"]
+                meta_parts = [f"format={shown_name}"]
                 if root_name:
                     meta_parts.append(f"project={root_name}")
                 if lf_ver is not None:
@@ -356,7 +357,7 @@ def _preview_lockfile(content: str, file_path: str, lines: list[str]) -> tuple[s
                     pkg_names.append(m.group(1))
                     in_pkg = False
         pkg_count = len(pkg_names)
-        summary_lines.append(f"Shape: format={name}, packages={pkg_count:,}")
+        summary_lines.append(f"Shape: format={shown_name}, packages={pkg_count:,}")
     elif name == "go.sum":
         mods = {ln.split()[0] for ln in lines if ln.strip()}
         pkg_count = len(mods)
@@ -381,7 +382,7 @@ def _preview_lockfile(content: str, file_path: str, lines: list[str]) -> tuple[s
         pkg_count = len(pkg_names)
         summary_lines.append(f"Shape: format=pnpm-lock.yaml, packages={pkg_count:,}")
     else:
-        summary_lines.append(f"Shape: format={name}, lines={len(lines):,}")
+        summary_lines.append(f"Shape: format={shown_name}, lines={len(lines):,}")
 
     if pkg_names:
         sample = ", ".join(pkg_names[:15])
@@ -642,7 +643,7 @@ def _preview_minified(content: str, file_path: str, lines: list[str]) -> tuple[s
                 if sources:
                     sample = ", ".join(str(s) for s in sources[:15])
                     more = f" (+{len(sources) - 15:,} more)" if len(sources) > 15 else ""
-                    out.append(f"Sources in {safe_path(Path(file_path).name)}: {sample}{more}")
+                    out.append(f"Sources in {shown_place(file_path)}: {sample}{more}")
                 return "\n".join(out), 1
         except Exception:
             pass
@@ -719,7 +720,7 @@ def _preview_generated(content: str, file_path: str, lines: list[str]) -> tuple[
         except Exception:
             out.append(f"Shape: SARIF file, lines={len(lines):,}")
     else:
-        out.append(f"Shape: generated file ({name}), lines={len(lines):,}")
+        out.append(f"Shape: generated file ({safe_path(Path(file_path).name).lower()}), lines={len(lines):,}")
 
     out.extend(_format_head_tail(lines, head_n=8, tail_n=6, place=Path(file_path).name))
     return "\n".join(out), 9
@@ -766,21 +767,18 @@ def build_big_noncode_preview(
     if builder is None:
         return None
 
-    body, next_offset = builder(content, safe_path(Path(file_path).name), lines)
+    body, next_offset = builder(content, file_path, lines)
     orig_tokens = estimate_tokens(content)
     if orig_tokens <= 0:
         return None
 
     size_kb = raw_bytes / 1024.0
-    name, shown_path = safe_path(Path(file_path).name), safe_path(file_path)
+    name = safe_path(Path(file_path).name)
     header = (
         f"[Token Optimizer] Structured preview of {name} "
         f"({size_kb:.1f} KB, {len(lines):,} lines, ~{orig_tokens:,} tokens, kind={file_kind})."
     )
-    ranged_hint = (
-        f'For more lines: Read(file_path="{shown_path}", offset={next_offset}, limit=200)\n'
-        f'To load the entire file as-is, call Read(file_path="{shown_path}") again.'
-    )
+    ranged_hint = read_hint(file_path, next_offset)
     preview_text = f"{header}\n{body}\n\n{ranged_hint}"
 
     # Visibility rule (a): never hide any critical error/exception/traceback line.

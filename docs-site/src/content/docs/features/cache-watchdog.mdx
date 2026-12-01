@@ -34,7 +34,7 @@ The report breaks down TTL waste per provider and surfaces the sessions where ex
 
 A **behavioral** remedy changes how you work: resume sooner, batch a paused thread back within the TTL, or close a session you will not return to instead of letting it lapse and re-write later. These cost nothing and carry no risk.
 
-A **refresh** remedy can spend tokens to keep the prefix warm. Keep-Warm models that tradeoff, but automatic production LLM pings are disabled; enabling its watcher does not recover the modeled waste. The desktop manual refresh is a separate action that spends usage only when clicked. See [Keep-Warm](/features/keep-warm/).
+A **refresh** remedy spends tokens to keep the prefix warm. Keep-Warm is that remedy: on by default inside a daily dollar limit after a notice, capped, and stopped by a tripwire when it loses money. The desktop manual refresh is a separate action that spends usage only when clicked. See [Keep-Warm](/features/keep-warm/).
 
 <Aside type="tip" title="Measure before you ping">
 Run `cache-report` first. If your TTL waste is small or concentrated in sessions you could simply resume sooner, the behavioral fix is free. Reach for Keep-Warm only when the report shows recurring expiry on sessions you genuinely pause and return to.
@@ -42,7 +42,7 @@ Run `cache-report` first. If your TTL waste is small or concentrated in sessions
 
 ## When to use it
 
-On demand. `cache-report` is a read-only analysis you run when you want to know whether prompt-cache expiry is costing you, typically before deciding to enable Keep-Warm or change your resume habits.
+On demand. `cache-report` is a read-only analysis you run when you want to know whether prompt-cache expiry is costing you, typically before deciding on a Keep-Warm limit or changing your resume habits.
 
 ## Default state
 
@@ -66,7 +66,7 @@ Nothing to disable. `cache-report` is a read-only command that runs only when yo
 
 ## Risk rating
 
-None. The watchdog only reads and reports. It issues no model calls and changes no configuration. The behavioral remedies it suggests are free; the only spending remedy, Keep-Warm, is a separate opt-in feature.
+None. The watchdog only reads and reports. It issues no model calls and changes no configuration. The behavioral remedies it suggests are free; the only spending remedy, Keep-Warm, is a separate feature, on by default inside a daily dollar limit after a notice.
 
 ## Related environment variables
 
@@ -78,7 +78,7 @@ Runs anywhere Token Optimizer collects session history (Claude Code, Codex, Copi
 
 ## Related
 
-- [Keep-Warm](/features/keep-warm/): the API remedy designed to ping the cache before it expires. Its pings are disabled in production builds.
+- [Keep-Warm](/features/keep-warm/): the capped remedy that pings the cache before it expires.
 - [Subagent prompt cache](/features/subagent-cache/): measures whether a one-hour subagent cache TTL pays on your history and recommends it by default; explicit enable or the automation opt-in can set it.
 - [Cache economics](/concepts/cache-economics/): why a lapsed prefix costs 1.25-2x to re-write.
 - [Usage and session analytics](/features/usage-analytics/): trends, savings, and per-turn cost.

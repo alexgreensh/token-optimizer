@@ -261,7 +261,7 @@ RTKとBoostは最初の面に到達します。Headroomは最初と3番目に到
 | ゼロテレメトリ | 🟢 マシンから何も出ない | 🟡 `HEADROOM_TELEMETRY`オプトイン、デフォルトオフ | 🟡 オプトイン | 🔴 呼び出されたコマンド、コマンド引数、終了コード、期間、CI属性、IPを収集 | 🟡 様々 | 🟢 |
 | マルチプラットフォーム | 🟢 Claude Code、VS Code、Codex、OpenClaw、OpenCode、Hermes、Copilot、Cursor | 🟢 Claude Code、Cursor、Codex、Aider、Copilot | 🟢 15統合 | 🟡 Cursor、Claude Code、Copilot、Codex CLI | 🟢 17統合 | 🔴 Claude Codeのみ |
 | タスク別のモデルとeffortの助言 | 🟢 `route`がお金を使う前にタスクを計量 | — | — | — | — | — |
-| Keep-Warm(キャッシュTTLリフレッシュ) | 🟢 キャッシュ期限前のオプトインping、トリップワイヤー自動オフ | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| Keep-Warm(キャッシュTTLリフレッシュ) | 🟢 通知後、1日の上限額内でデフォルトオン、トリップワイヤー自動オフ | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | エンドツーエンドのタスク結果ベンチマーク | 🔴 出力トークンA/Bのみ | — | — | 🟢 ベンダーが同じ合格率と約12%低コストでTerminal-Bench 2.0を報告 | — | N/A |
 | 署名とチェックサム検証インストール | 🟢 リリースごとの`CHECKSUMS.sha256`、インストール時に検証、CI強制 | — | — | 🔴 インストーラはチェックサムも署名も検証しない | — | N/A |
 
@@ -592,12 +592,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### Keep-Warm
 
-API課金セッション向けのオプトイン機能。プロンプトキャッシュエントリが期限切れになる直前に小さなキャッシュ読み取りpingを発行し、TTLをリフレッシュします。再開時に払う1.25-2倍の再書き込みに対し、プレフィックスの約0.1倍のコスト。pingが自分のコストを賄わなくなるとトリップワイヤーが自動オフ。
+Claude Codeでは1日$1の上限内でデフォルトオン。開始時に1行の通知を表示するまでpingは送りません。pingはプラン枠またはAPIクレジットを消費します。プロンプトキャッシュエントリが期限切れになる直前に小さなキャッシュ読み取りpingを発行し、TTLをリフレッシュします。再開時に払う1.25-2倍の再書き込みに対し、プレフィックスの約0.1倍のコスト。pingが自分のコストを賄わなくなるとトリップワイヤーが自動オフ。
 
 ```bash
-python3 measure.py keepwarm-enable          # オプトイン(API課金のみ)
+python3 measure.py keepwarm-decide set budget 3   # 24時間の上限(ドル)、0でオフ
 python3 measure.py keepwarm-report            # 正味節約、支出、トリップワイヤー状態
-python3 measure.py keepwarm-disable           # いつでもオプトアウト
+python3 measure.py keepwarm-decide set off        # いつでもオフ
 ```
 
 ### フリート監査器

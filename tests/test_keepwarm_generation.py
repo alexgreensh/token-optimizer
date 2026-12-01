@@ -23,7 +23,7 @@ from _measure import keepwarm_rearm as rearm, keepwarm_safety as safety, mod_act
 def test_windows_ledger_read(m, monkeypatch, winerror, recovers, attempts):
     facade, now, record = ready_install(m, monkeypatch)
     ledger = facade._keepwarm_ledger_path()
-    assert facade._keepwarm_ledger_append(attempt(1, sid='other', ts=now - 10))
+    assert facade._keepwarm_ledger_append(attempt(1, sid='other', ts=now - 10, cost_usd=.01))
     original = ledger.read_bytes()
     from _measure import keepwarm_economics
     monkeypatch.setattr(keepwarm_economics, 'verified_summary', lambda *args: {'pings': 0, 'net_usd': 0})

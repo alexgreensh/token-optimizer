@@ -1,6 +1,6 @@
 # Keep-Warm consent
 
-Keep-Warm pings the prompt cache before it expires so a paused session resumes warm. It pays off only for API-billed Claude Code sessions, it is off by default, and it refuses on subscription auth. Ask once.
+Automatic Keep-Warm pings a paused session's one-hour cache before it expires. In Claude Code it is on by default (API billing: never more than $1.00 a day unless the user raises it; subscription: plan allowance, not dollars), and nothing pings before a one-line notice was shown at a session start. Each ping spends plan limits (subscription) or API credits. Never run `set on` or raise the limit without an explicit yes.
 
 ## 1. Check whether to ask
 
@@ -8,41 +8,20 @@ Keep-Warm pings the prompt cache before it expires so a paused session resumes w
 "$PY" "$MEASURE_PY" keepwarm-consent-status   # JSON: {billing_mode, consent, should_ask}
 ```
 
-`should_ask` false: say nothing. True (API-billed, not yet asked): continue.
+`should_ask` is false in this release: say nothing unless the user asks about it. Do not run `keepwarm-enable`; it is paused and changes nothing.
 
-## 2. Compute the user's own projection
+## 2. What to tell the user who asks
 
-```bash
-"$PY" "$MEASURE_PY" keepwarm-backfill --json --no-fence   # read modes."probe-only".net_usd
-```
+- What it spends: each ping is a cache read of the whole session, about a tenth of its input price, plus a small fresh request. At most 2 per pause, 4 per session per 24 hours, 8 in total per 24 hours.
+- It only pings sessions of 100,000 tokens or more, when their own history says a return is likely enough to pay. A failed cache proof or a losing week stops it.
+- What it saves depends on their own pause-and-resume pattern. Never supply a number of your own.
 
-## 3. Pitch
-
-When a session pauses past its cache window and resumes, the whole prefix is written again at up to 2x input. Keep-Warm pings just before expiry (about 0.1x of the prefix, at most 2 pings per pause), and a tripwire switches it off if the pings stop paying for themselves.
-
-- `net_usd` positive: add "a replay of your own last 30 days nets about $<net_usd> per 30 days at the conservative probe-only setting".
-- Backfill failed, returned nothing, or `net_usd <= 0`: leave the dollar sentence out and say the saving depends on their own pause-and-resume pattern, and the dashboard shows it once pings have fired. Never supply a number of your own.
-
-## 4. Record the answer, yes or no first
-
-Recording the answer before anything else means an interrupted run never leaves an "asked" marker with no answer.
+## 3. Only after an explicit yes
 
 ```bash
-"$PY" "$MEASURE_PY" keepwarm-enable     # yes: records consent and installs the scheduler (macOS)
-"$PY" "$MEASURE_PY" keepwarm-disable    # no
+"$PY" "$MEASURE_PY" keepwarm-decide set on     # in session and headless
+"$PY" "$MEASURE_PY" keepwarm-decide set off    # turn it off, any time
+"$PY" "$MEASURE_PY" keepwarm-decide set budget 1   # dollars per 24 hours, 0 is off
 ```
 
-Both are final, so the user is not asked again. Only when the user neither accepts nor declines:
-
-```bash
-"$PY" "$MEASURE_PY" keepwarm-consent-asked   # marks the question as shown
-```
-
-## 5. Confirm it is armed (after a yes)
-
-```bash
-"$PY" "$MEASURE_PY" keepwarm-scheduler status   # installed and loaded state (macOS)
-"$PY" "$MEASURE_PY" keepwarm-tick --dry-run     # what the next tick would decide
-```
-
-On Linux and Windows the scheduler is not shipped yet: Keep-Warm runs watchdog-only until the user wires `keepwarm-tick` to their own cron or timer. Tell them that plainly.
+Terminal sessions on macOS and Linux need nothing else. The Windows scheduler is not implemented.

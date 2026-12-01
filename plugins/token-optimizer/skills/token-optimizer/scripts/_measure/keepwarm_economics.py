@@ -7,14 +7,14 @@ import json
 def feature_settings():
     return {'keepwarm': {'env_var': 'TOKEN_OPTIMIZER_KEEPWARM',
             'config_key': 'v5_keepwarm', 'default': True,
-            'label': 'Keep-warm', 'what': 'Paused while we prove it is safe and saves you money.',
-            'value': 'Automatic warm-ups are paused.', 'impact_pct': 0,
-            'how': 'Automatic warm-ups do not run in this release.',
+            'label': 'Keep-warm', 'what': 'Refreshes a paused session\'s cache before it expires. On inside a daily dollar limit, after a one-line notice.',
+            'value': 'Each ping spends plan limits or API credits.', 'impact_pct': 0,
+            'how': 'Turn off: measure.py keepwarm-decide set off. Daily limit: measure.py keepwarm-decide set budget DOLLARS.',
             'risk': 'A ping uses plan limits or API credits.', 'risk_level': 'low', 'recommended': False}}
 
 
 def toggle(facade, enabled):
-    """The paused release does not expose an active setting."""
+    """The dashboard has no switch; keepwarm-decide set is the only one."""
     return False
 
 

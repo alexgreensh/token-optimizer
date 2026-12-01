@@ -69,7 +69,7 @@ def test_staged_second_refresh_uses_proved_clock(m, tmp_path, monkeypatch):
     facade, now, _ = ready_install(m, monkeypatch)
     sid = 'second-refresh'
     path = transcript_at(tmp_path, now - 6900)
-    assert facade._keepwarm_ledger_append(attempt(1, sid=sid, ts=now - 3360, proof=True))
+    assert facade._keepwarm_ledger_append(attempt(1, sid=sid, ts=now - 3360, proof=True, cost_usd=.01))
     with monkeypatch.context() as busy:
         busy.setattr(facade, '_keepwarm_lock', lambda: nullcontext(False))
         assert facade.write_keepwarm_arm_record(sid, path, parent_pid=123) is None

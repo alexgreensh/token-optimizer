@@ -97,7 +97,7 @@ Recover the prefix re-write penalty paid when a session resumes past its cache w
 
 | Feature | What it does | Default | Learn more |
 |---|---|---|---|
-| Keep-Warm | Watches pauses and models cache-refresh value; production LLM pings remain disabled (`keepwarm-enable` records consent) | Opt-in watcher | [Keep-Warm](/features/keep-warm/) |
+| Keep-Warm | Refreshes a paused session's cache before it expires; on inside a daily dollar limit after a one-line notice, and each ping spends usage | On after notice | [Keep-Warm](/features/keep-warm/) |
 | Keep-Warm forecast and backfill | Project savings from your own history before enabling (`keepwarm-forecast`, `keepwarm-backfill`) | On demand | [Keep-Warm](/features/keep-warm/) |
 | Keep-Warm report | Mode, spend, realized savings, and tripwire state (`keepwarm-report`) | On demand | [Keep-Warm](/features/keep-warm/) |
 | Subscription quota value | Measures Keep-Warm value in rate-limit quota for flat-rate plans (`keepwarm-quota-value`) | On demand | [Keep-Warm](/features/keep-warm/) |

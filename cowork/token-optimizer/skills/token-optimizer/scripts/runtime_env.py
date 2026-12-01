@@ -1554,8 +1554,8 @@ _PROJECT_CONFIG_KEYS = frozenset({
 # Feature gates (v5_quality_nudges, v5_bash_compress, ...). The onboarding
 # marker v5_welcome_shown is excluded: consent and onboarding are a person's
 # own record, never a repo's (and run.py's consent gate fails open on a fresh
-# VM, so a cloud session is not blocked without it).
-_PROJECT_CONFIG_KEY_RE = re.compile(r"^v5_(?!welcome_shown$)[a-z0-9_]{1,48}$")
+# VM, so cloud is not blocked). Of v5_keepwarm a repo's `false` counts, never a yes.
+_PROJECT_CONFIG_KEY_RE = re.compile(r"^v5_(?!(?:welcome_shown|keepwarm)$)[a-z0-9_]{1,48}$")
 _PROJECT_CONFIG_MAX_STR = 32
 
 
@@ -1601,7 +1601,7 @@ def _project_config_file() -> dict:
     for key, value in data.items():
         if not isinstance(key, str):
             continue
-        if key not in _PROJECT_CONFIG_KEYS and not _PROJECT_CONFIG_KEY_RE.match(key):
+        if key not in _PROJECT_CONFIG_KEYS and not _PROJECT_CONFIG_KEY_RE.match(key) and (key != "v5_keepwarm" or value is not False):
             continue
         if isinstance(value, bool):
             out[key] = value

@@ -890,7 +890,7 @@ def keepwarm_mark_asked():
 
 def keepwarm_enable(env=None, claude_json_path=None, settings_path=None, limits_lab=None):
     """Keep user preferences untouched until the release safety pause is lifted."""
-    return False, "Keep-warm: paused while we prove it is safe and saves you money"
+    return False, "Keep-warm was not turned on: keepwarm-enable is paused. Use measure.py keepwarm-decide set on"
 
 
 def _keepwarm_enable_install_scheduler():
@@ -926,9 +926,13 @@ def keepwarm_disable():
     """
     _measure_facade = _compat.facade()
     _measure_facade._keepwarm_set_consent("declined")
+    _measure_facade._write_config_flag("keepwarm_auto", False)
+    if (_measure_facade.keepwarm_consent() != "declined"
+            or _measure_facade._read_config_flag("keepwarm_auto", None) is not False):
+        return (False, "Keep-warm could not be disabled: the choice was not saved. Try again.")
     return (True, (
-        "Keep-warm disabled. No pings will fire and you won't be asked again. "
-        "Re-run keepwarm-enable any time to opt back in."
+        "Keep-warm disabled. No pings will fire, in session or headless, and you won't be asked again. "
+        "Turn it back on any time with measure.py keepwarm-decide set on."
     ))
 
 
@@ -1520,7 +1524,8 @@ def keepwarm_scheduler_install(gate=None, quiet=None):
     if not allowed:
         return (False, (
             f"Keep-warm scheduler not installed: gate refused ({reason}). "
-            "Check the kill switch, opt-out and tripwire."))
+            "Keep-warm starts after its notice was shown at a session start, or with measure.py keepwarm-decide set on. "
+            "Also check the kill switch, opt-out and tripwire."))
     system = _measure_facade._normalized_platform()
     if system == "Linux":
         with _measure_facade._keepwarm_scheduler_install_lock() as acquired:
@@ -4063,7 +4068,7 @@ def keepwarm_report(days=None, now=None):
         "has_pings": has_pings,
         "empty_state": (
             None if has_pings else
-            "Keep-warm: paused while we prove it is safe and saves you money"),
+            "Keep-warm: no automatic pings yet. State: keepwarm-decide status"),
     }
 
 
@@ -4098,7 +4103,7 @@ def keepwarm_cache_health_block(days=None, now=None):
         }
     if rep is None:
         return {"state": "paused", "runtime": runtime,
-                "note": "Keep-warm: paused while we prove it is safe and saves you money"}
+                "note": "Keep-warm: no automatic pings yet. State: keepwarm-decide status"}
 
     tw_mode = rep["tripwire_mode"]
     if tw_mode == "off":
@@ -4111,7 +4116,7 @@ def keepwarm_cache_health_block(days=None, now=None):
         state = "off-subscription"
 
     block = {
-        "state": "paused", "note": "Keep-warm: paused while we prove it is safe and saves you money", "gate_reason": rep["gate_reason"], "pings_7d": rep["window_7d"]["pings"],
+        "state": "paused", "note": "Keep-warm: no automatic pings yet. State: keepwarm-decide status", "gate_reason": rep["gate_reason"], "pings_7d": rep["window_7d"]["pings"],
         "mode": rep["mode"],
         "billing": rep["billing"],
         "consent": rep["consent"],

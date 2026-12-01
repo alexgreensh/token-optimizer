@@ -35,7 +35,7 @@ When the audit does change a file, it shows a before-and-after diff, backs up th
 
 Normal measurement has no core analytics upload. Local stores include SQLite, JSON/JSONL, archives, and generated HTML, depending on the adapter. The separate Cowork probe/OTel setup can send to a configured collector; LAN dashboard binding exposes data to the chosen network.
 
-Install/update checks use GitHub or your chosen package registry. Manual desktop refresh invokes the host; the experimental Keep-Warm model-call path exists but production LLM pinging is disabled. The script installer verifies every file against checksums fetched out-of-band from the release, so a compromised commit cannot swap both the code and the checksums. To skip release verification when you are offline or behind a proxy, set `TOKEN_OPTIMIZER_SKIP_VERIFY=1` deliberately.
+Install/update checks use GitHub or your chosen package registry. Manual desktop refresh invokes the host; automatic Keep-Warm also invokes the host, only after its one-line notice or your yes, inside a daily dollar limit, and spends plan limits or API credits. The script installer verifies every file against checksums fetched out-of-band from the release, so a compromised commit cannot swap both the code and the checksums. To skip release verification when you are offline or behind a proxy, set `TOKEN_OPTIMIZER_SKIP_VERIFY=1` deliberately.
 
 To inspect stores and the scope of each adapter's deletion commands, see [Your data and privacy](/reference/data-and-privacy/).
 

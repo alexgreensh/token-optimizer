@@ -202,14 +202,15 @@ See [Health and diagnostics](/reference/diagnostics/) for an operator-focused wa
 
 ## Keep-Warm
 
-Keep-Warm watching is opt-in; production LLM pings are disabled even after enable. The scheduler is macOS-only. Normal enable refuses subscription billing; `--limits-lab` is a separate CLI-only experiment, not a supported product default. See [Keep-Warm](/features/keep-warm/).
+Automatic pings are on by default in Claude Code after a one-line notice. API billing never pays more than $1.00 a day for them unless you raise it; a subscription uses plan allowance, not dollars. Each one spends plan limits or API credits. See [Keep-Warm](/features/keep-warm/).
 
 | Command | Description | Key flags |
 |---|---|---|
-| `keepwarm-enable` | Enable Keep-Warm: record consent and install the scheduler on macOS | `--limits-lab` |
-| `keepwarm-disable` | Disable Keep-Warm (terminal opt-out) | n/a |
-| `keepwarm-arm` | Record a keep-warm arm record on session pause. Runs automatically at the end of each session (sessionEnd hook). | `--quiet` |
-| `keepwarm-tick` | The trigger loop: evaluate armed sessions; normal production skips LLM pings. Runs every ~5 minutes via scheduler. | `--dry-run`, `--quiet` |
+| `keepwarm-decide set` | Turn automatic pings on or off, in session and headless, or set the most they can spend per 24 hours (0 is off) | `on`, `off`, `budget DOLLARS` |
+| `keepwarm-enable` | Paused: changes nothing. Use `keepwarm-decide set on` | n/a |
+| `keepwarm-disable` | Stop every ping, in session and headless, and never ask again. A later `keepwarm-decide set on` clears it | n/a |
+| `keepwarm-arm` | Kept for older hooks; does nothing. The Stop hook worker records pauses, only while Keep-Warm is on. | `--quiet` |
+| `keepwarm-tick` | The trigger loop: evaluate armed sessions and send due pings, only while Keep-Warm is on. Runs every ~5 minutes when the scheduler is installed. | `--dry-run`, `--quiet` |
 | `keepwarm-scheduler` | Install, uninstall, or check the scheduler | `install`, `uninstall`, `status` |
 | `keepwarm-consent-status` | Return machine-readable consent and billing state for the first-run pitch | n/a |
 | `keepwarm-consent-asked` | Record that the keep-warm pitch was shown (idempotent) | `--quiet` |

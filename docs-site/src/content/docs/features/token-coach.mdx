@@ -61,7 +61,7 @@ Always available as a skill on Claude Code and Codex. It is invoked on demand an
 
 Nothing to disable. Token Coach is a skill that runs only when you type `/token-coach` and reads data you already have. It changes no configuration and touches no sessions on its own.
 
-The coach can discuss Keep-Warm after consent, but enabling the watcher does not enable production LLM pings. Automatic spending remains gated off; the separate desktop manual refresh spends usage only when clicked. See [Keep-Warm](/features/keep-warm/).
+The coach can point you to Keep-Warm. It is on by default inside a daily dollar limit after a notice, and each ping spends plan limits or API credits. The separate desktop manual refresh spends usage only when clicked. See [Keep-Warm](/features/keep-warm/).
 
 ## Exact commands
 
@@ -96,7 +96,7 @@ TOKEN_OPTIMIZER_RUNTIME=codex python3 measure.py coach --json
 
 ## Risk rating
 
-None. The coach reads your setup and history and prints advice. It applies no fixes, issues no model calls on its own, and changes no files. Acting on its recommendations is your choice, and the one spending recommendation it makes, Keep-Warm, is opt-in with explicit consent.
+None. The coach reads your setup and history and prints advice. It applies no fixes, issues no model calls on its own, and changes no files. Acting on its recommendations is your choice, and the one spending recommendation it makes, Keep-Warm, shows a notice before it ever pings and stays inside a daily dollar limit.
 
 ## Related environment variables
 
@@ -112,5 +112,5 @@ Claude Code and Codex as the `/token-coach` skill. The underlying `coach` comman
 - [Waste detectors](/features/waste-detectors/): the session-level detectors that feed the coach's pattern list.
 - [Fleet Auditor](/features/fleet-auditor/): the same advice across every agent system you run, not just Claude Code.
 - [Memory health](/features/memory-health/): the line-200 cutoff behind the MEMORY.md overflow pattern.
-- [Keep-Warm](/features/keep-warm/): the one opt-in spend the coach may offer.
+- [Keep-Warm](/features/keep-warm/): the one spend the coach may point to.
 - [Configuration](/reference/configuration/): `TOKEN_OPTIMIZER_RUNTIME` and pricing tiers.

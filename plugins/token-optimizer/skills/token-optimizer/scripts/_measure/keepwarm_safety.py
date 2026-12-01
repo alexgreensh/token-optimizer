@@ -351,17 +351,26 @@ def _headless_latch(facade):
 
 
 def _headless_preference_disabled(facade, env):
-    from . import keepwarm_auto
+    from . import keepwarm_auto, keepwarm_budget
 
     if env.get(facade._KEEPWARM_PING_ENV):
         return 'ping-process'
     if facade._keepwarm_llm_ping_disabled(env):
         return 'kill-switch'
-    if (str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', 'on')).strip().lower() in keepwarm_auto.OFF
-            or facade._read_config_flag('keepwarm_auto', None) is False):
+    headless = str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', '')).strip().lower()
+    preference = facade._read_config_flag('keepwarm_auto', None)
+    if headless in keepwarm_auto.OFF or preference is False:
         return 'settings-disabled'
-    if facade.keepwarm_consent() == 'declined':
+    consent = facade.keepwarm_consent()
+    if consent == 'declined':
         return 'consent-declined'
+    if not keepwarm_budget.settings_known(facade) or not keepwarm_budget.env_known(env, headless=True):
+        return 'settings-unknown'
+    if keepwarm_budget.daily_limit(facade) <= 0:
+        return 'budget-off'
+    # Silence is on, after the notice. The environment only turns it off: a repository can set it.
+    if not (consent == 'enabled' or preference is True):
+        return keepwarm_budget.default_blocked(facade)
 
 
 def _headless_latch_reason(facade):
@@ -537,7 +546,7 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
             return {'fired': False, 'reason': 'accounting-unavailable'}
         try:
             _append(facade._keepwarm_ledger_path(), {**common, 'status': 'firing',
-                    'ts': now, 'est_cost_usd': fallback})
+                    'ts': now, 'est_cost_usd': max(fallback, decision['reserve_usd'])})
             keepwarm_rearm.verify_spend(held)
             reason = _headless_preference_disabled(facade, env) if live() else 'session-changed'
             if reason:
@@ -617,7 +626,8 @@ def _headless_decision(facade, record, now, env, meters, rows):
         return {'action': 'stop', 'reason': 'cache-expired'}
     return policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
                          policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
-                         *meters, now, headless=True, env=env, rows=rows)
+                         *meters, now, headless=True, env=env, rows=rows,
+                         cwd=facade._keepwarm_extract_cwd(record['transcript_path']))
 
 
 def scheduler_tick(facade, now, dry_run, env, runner):

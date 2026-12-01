@@ -3489,6 +3489,9 @@ def _config_lock():
         lease_path,
         deadline=_measure_facade.current_deadline(),
         acquire_timeout=0.075,
+        # Each caller merges its own change. Without this a released lease stayed reserved
+        # for 10 s, and an off switch from another process was dropped in that time.
+        reclaim_released=True,
     ) as acquired:
         yield acquired
 

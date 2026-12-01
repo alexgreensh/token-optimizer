@@ -15,7 +15,7 @@ The file is read only inside a Claude Code cloud session. On your own machine To
 
 Precedence, highest first: environment variable, then your own `config.json` (user or plugin-data), then the project file, then the built-in default. Your own setting always beats the repo's; the project file only fills keys you never set.
 
-Only non-secret preference keys are read: the `v5_` feature gates, `read_cache_enabled`, `daemon_disabled`, `quality_bar_disabled`, `vscode_ext_disabled` and `pricing_tier`. Everything else in the file is ignored, including consent and onboarding markers, which stay per person. Values must be booleans or short strings, and the file must be a regular file (not a symlink) under 64 KB. Token Optimizer never writes this file; commit it by hand. Never put secrets in it.
+Only non-secret preference keys are read: the `v5_` feature gates, `read_cache_enabled`, `daemon_disabled`, `quality_bar_disabled`, `vscode_ext_disabled` and `pricing_tier`. Everything else in the file is ignored, including consent and onboarding markers, which stay per person. The one exception is `v5_keepwarm: false`, which turns Keep-Warm off; `true` is ignored. Values must be booleans or short strings, and the file must be a regular file (not a symlink) under 64 KB. Token Optimizer never writes this file; commit it by hand. Never put secrets in it.
 
 ```json
 {
@@ -191,9 +191,12 @@ Expired per-session file caches are removed when the read cache of all sessions 
 
 ## Keep-Warm
 
-Keep-Warm is opt-in and managed by the `keepwarm-*` commands; there are no plain feature-flag environment variables for it. Consent and billing mode are persisted in `config.json` and read by `keepwarm-consent-status`.
+Automatic pings are on by default in Claude Code after a one-line notice. On API billing they never spend more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. `keepwarm-decide set off` turns them off and `keepwarm-decide set budget DOLLARS` changes the limit (0 is off). Each ping spends plan limits or API credits. An unknown value in a variable below is off, also after a yes. See [Keep-Warm](/features/keep-warm/).
 
-Production LLM pinging remains disabled even after consent; there is no supported environment switch here to turn it on. See [Keep-Warm](/features/keep-warm/).
+| Variable | Default | Effect |
+|---|---|---|
+| `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS` | unset | `off`, `0`, `false` or `no` stops headless pings and beats any saved yes. Nothing else has an effect: it is never a yes, use `keepwarm-decide set on` |
+| `TOKEN_OPTIMIZER_KEEPWARM` | unset | `off`, `0`, `false` or `no` stops all automatic pings. `on` does not turn them on |
 
 ## Subagent prompt cache
 
@@ -326,7 +329,9 @@ The keys below cover the primary feature controls, not every internal cache, tim
 | `enterprise_consent_shown`, `v5_welcome_shown` | Notice/opt-out flags; missing or unreadable config fails open, not an affirmative consent barrier | Welcome bootstrap and `consent --grant\|--reset` |
 | daemon consent | Bookmarkable-URL preference | `daemon-consent --set` |
 | `pricing_tier` | Active pricing tier | `pricing-tier <tier>` |
-| `keepwarm_consent` and billing mode | Keep-Warm enablement state | `keepwarm-enable`, `keepwarm-disable` |
+| `keepwarm_auto`, `keepwarm_consent` | Your choice about automatic Keep-Warm. No choice is on, after the notice | `keepwarm-decide set`, `keepwarm-disable` |
+| `keepwarm_daily_usd` | The most automatic Keep-Warm can spend per 24 hours on API billing, worst case included, in dollars. Default 1, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
+| `keepwarm_notice_usd` | Set after the Keep-Warm line was shown to you | session start |
 
 ## Host settings Token Optimizer reads
 

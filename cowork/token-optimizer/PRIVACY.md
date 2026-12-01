@@ -5,7 +5,7 @@
 ## No External Data Transmission
 
 - **No telemetry**: No usage data, analytics, or metrics are sent anywhere.
-- **No runtime network calls**: Zero outbound network requests during normal operation. The only network activity at runtime is a loopback-only (127.0.0.1) dashboard server for local visualization. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent.
+- **No runtime network calls**: Zero outbound network requests during normal operation. The only network activity at runtime is a loopback-only (127.0.0.1) dashboard server for local visualization. Install and update checks contact GitHub (`api.github.com`) to verify release integrity; no product data is sent. One opt-in exception: if you turn on Keep-Warm (off by default), it asks your own Claude Code to send a short request that resumes the paused session, so that session goes to your model provider again and spends plan limits or API credits. Turn it off with `measure.py keepwarm-decide set off`.
 - **No third-party services**: No external APIs, tracking pixels, or data processors.
 - **No accounts required**: No sign-up, login, or registration.
 

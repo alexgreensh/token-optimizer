@@ -294,7 +294,7 @@ These ten rows are the ones where Token Optimizer is the only 🟢 in the row: w
 | Zero telemetry | 🟢 Nothing leaves the machine | 🟡 `HEADROOM_TELEMETRY` opt-in, off by default | 🟡 Opt-in | 🔴 Collects commands invoked, command arguments, exit codes, duration, CI attributes, IP | 🟡 Varies | 🟢 |
 | Multi-platform | 🟢 Claude Code, VS Code, Codex, OpenClaw, OpenCode, Hermes, Copilot, Cursor, Antigravity; Cowork experimental (unverified on a live build) | 🟢 Claude Code, Cursor, Codex, Aider, Copilot | 🟢 15 integrations | 🟡 Cursor, Claude Code, Copilot, Codex CLI | 🟢 17 integrations | 🔴 Claude Code only |
 | Per-task model and effort advice | 🟢 `route` sizes the task before you spend | — | — | — | — | — |
-| Keep-Warm (cache TTL refresh) | 🟡 Automatic pings paused; manual desktop refresh available | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| Keep-Warm (cache TTL refresh) | 🟢 On inside a daily dollar limit, after a notice; manual desktop refresh | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | End-to-end task-outcome benchmark | 🟡 Controlled A/B on 7 real tasks (output tokens) + measured real-session with/without savings; pass-rate study not yet run | — | — | 🟢 Vendor reports Terminal-Bench 2.0 with the same pass rate and ~12% lower cost | — | N/A |
 | Signed and checksum-verified install | 🟢 `CHECKSUMS.sha256` per release, verified at install, CI-enforced | — | — | 🔴 Installer verifies neither a checksum nor a signature | — | N/A |
 
@@ -694,15 +694,15 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 ### Keep-Warm
 
-The opt-in scheduler models cache refreshes for API-billed sessions. Automatic production pings are paused. The manual desktop button remains available separately.
+Keep-Warm can refresh a paused session's one-hour cache before it expires. In Claude Code it is on by default. On API billing it never spends more than $1.00 a day unless you raise it; a subscription uses plan allowance, not dollars. It pings nothing until it has shown you one line saying so. Each automatic ping spends plan limits or API credits (a cache read of the whole session), at most 2 per pause, 4 per session and 8 in total per 24 hours.
 
 ```bash
-python3 measure.py keepwarm-enable          # opt in (API billing only)
-python3 measure.py keepwarm-report            # net savings, spend, tripwire state
-python3 measure.py keepwarm-disable           # opt out any time
+python3 measure.py keepwarm-decide set off        # turn off any time
+python3 measure.py keepwarm-decide set budget 3   # dollars per 24 hours; 0 is off
+python3 measure.py keepwarm-report                # net savings, spend, tripwire state
 ```
 
-Prefer a button? The [desktop status bar](#desktop-status-bar) has a manual **Keep warm** refresh. It is a separate one-click action, never automatic, and does not use the API-billed daemon above.
+Prefer a button? The [desktop status bar](#desktop-status-bar) has a manual **Keep warm** refresh. It is a separate one-click action and never fires unless you click it.
 
 ### Subagent prompt cache
 

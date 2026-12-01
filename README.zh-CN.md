@@ -261,7 +261,7 @@ RTK 和 Boost 到达第一个面。Headroom 到达第一个和第三个。Token 
 | 零遥测 | 🟢 不离开机器 | 🟡 `HEADROOM_TELEMETRY` opt-in,默认关 | 🟡 opt-in | 🔴 收集调用的命令、命令参数、退出码、时长、CI 属性、IP | 🟡 各异 | 🟢 |
 | 多平台 | 🟢 Claude Code、VS Code、Codex、OpenClaw、OpenCode、Hermes、Copilot、Cursor | 🟢 Claude Code、Cursor、Codex、Aider、Copilot | 🟢 15 个集成 | 🟡 Cursor、Claude Code、Copilot、Codex CLI | 🟢 17 个集成 | 🔴 仅 Claude Code |
 | 按任务的模型和力度建议 | 🟢 `route` 在你花钱前衡量任务 | — | — | — | — | — |
-| Keep-Warm(缓存 TTL 刷新) | 🟢 缓存过期前 opt-in ping,绊线自动关 | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| Keep-Warm(缓存 TTL 刷新) | 🟢 通知后在每日限额内默认开启,绊线自动关 | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | 端到端任务结果基准 | 🔴 仅输出 token A/B | — | — | 🟢 厂商报告 Terminal-Bench 2.0 相同通过率和约 12% 更低成本 | — | N/A |
 | 签名和校验和验证安装 | 🟢 每个发布 `CHECKSUMS.sha256`,安装时验证,CI 强制 | — | — | 🔴 安装器既不验证校验和也不验证签名 | — | N/A |
 
@@ -592,12 +592,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### Keep-Warm
 
-API 计费会话的 opt-in 功能。在你的提示缓存条目即将过期前发出一个微小的缓存读取 ping,刷新其 TTL。成本约为前缀的 ~0.1x,对比恢复时你要付的 1.25-2x 重写。如果 ping 不再自付成本,绊线自动关闭。
+在 Claude Code 中默认开启,每日上限 $1;在会话启动时显示一行通知之前不会发送任何 ping。ping 会消耗套餐额度或 API 额度。在你的提示缓存条目即将过期前发出一个微小的缓存读取 ping,刷新其 TTL。成本约为前缀的 ~0.1x,对比恢复时你要付的 1.25-2x 重写。如果 ping 不再自付成本,绊线自动关闭。
 
 ```bash
-python3 measure.py keepwarm-enable          # opt-in(仅 API 计费)
+python3 measure.py keepwarm-decide set budget 3   # 24 小时限额(美元),0 为关闭
 python3 measure.py keepwarm-report            # 净节省、支出、绊线状态
-python3 measure.py keepwarm-disable           # 随时 opt-out
+python3 measure.py keepwarm-decide set off        # 随时关闭
 ```
 
 ### 舰队审计器

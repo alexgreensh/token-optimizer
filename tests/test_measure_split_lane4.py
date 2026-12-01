@@ -135,12 +135,35 @@ def _expected_parameters(row, namespace):
     return expected
 
 
+# The packet is frozen at the split. These signatures changed after it; each one names
+# the packet text it replaces, so a packet edit cannot hide behind this table.
+SHIPPED_AFTER_PACKET = {
+    # d2a823a0 added parent_pid, e7b0c533 parent_start, d293c2ce retry.
+    'write_keepwarm_arm_record': (
+        'def write_keepwarm_arm_record(session_id, transcript_path, now=None):',
+        'def write_keepwarm_arm_record(session_id, transcript_path, now=None, *, parent_pid=None, '
+        'parent_start=None, retry=None):'),
+    # c7b59f52: an unreadable file is an error for a writer.
+    'load_keepwarm_records': (
+        'def load_keepwarm_records(path=None):',
+        'def load_keepwarm_records(path=None, *, strict=False):'),
+    # a3310dd1: the forecast for automatic pings.
+    'keepwarm_forecast': (
+        'def keepwarm_forecast(days=30, now=None, files=None, parse_fn=None):',
+        'def keepwarm_forecast(days=30, now=None, files=None, parse_fn=None, *, automatic=False):'),
+}
+
+
 def test_signatures_and_definition_time_defaults_match_the_frozen_packet(m):
     kinds = {inspect.Parameter.POSITIONAL_ONLY: 'positional', inspect.Parameter.POSITIONAL_OR_KEYWORD: 'positional',
              inspect.Parameter.VAR_POSITIONAL: 'vararg', inspect.Parameter.KEYWORD_ONLY: 'keyword',
              inspect.Parameter.VAR_KEYWORD: 'varkw'}
     namespace = dict(vars(m))
     for name, row in SYMBOLS.items():
+        if name in SHIPPED_AFTER_PACKET:
+            frozen, shipped = SHIPPED_AFTER_PACKET[name]
+            assert row['signature'] == frozen, name
+            row = {**row, 'signature': shipped}
         actual = [(p.name, kinds[p.kind], None if p.default is p.empty else p.default, p.default is not p.empty)
                   for p in inspect.signature(getattr(m, name)).parameters.values()]
         assert actual == _expected_parameters(row, namespace), name
@@ -434,8 +457,13 @@ def test_tripwire_lease_keeps_wrapping_and_clean_up(m, monkeypatch, fail):
 
 @pytest.mark.parametrize('fail', [False, True])
 def test_keepwarm_os_lock_releases_on_exit(m, monkeypatch, fail):
-    from _measure import keepwarm_rearm
+    import hook_provenance
 
+    # c7b59f52: the pause lock is its own persistent v2 file. The old
+    # .keepwarm_state.lock is the spending lock and this manager never opens it.
+    lock = m.SNAPSHOT_DIR / '.keepwarm-pauses-v2.lock'
+    old_lock = m.SNAPSHOT_DIR / m._KEEPWARM_LOCK_NAME
+    assert old_lock.name == '.keepwarm_state.lock'
     deadline = SimpleNamespace(remaining=Mock(return_value=0.01))
     monkeypatch.setattr(m, 'current_deadline', lambda: deadline)
     manager = m._keepwarm_lock
@@ -443,37 +471,50 @@ def test_keepwarm_os_lock_releases_on_exit(m, monkeypatch, fail):
     try:
         with manager() as acquired:
             assert acquired is True
-            assert (m.SNAPSHOT_DIR / m._KEEPWARM_LOCK_NAME).is_file()
-            with (m.SNAPSHOT_DIR / m._KEEPWARM_LOCK_NAME).open('r+b') as contender:
-                assert keepwarm_rearm._acquire_writer(contender.fileno(), 0) is False
+            assert lock.is_file() and not old_lock.exists()
+            inode = lock.stat().st_ino
+            assert hook_provenance._acquire(lock, 0, busy=False, nofollow=True) is False
             if fail:
                 raise ValueError('fixture')
     except ValueError:
         assert fail
     deadline.remaining.assert_called_once_with()
-    with (m.SNAPSHOT_DIR / m._KEEPWARM_LOCK_NAME).open('r+b') as independent:
-        assert keepwarm_rearm._acquire_writer(independent.fileno(), 0) is True
+    independent = hook_provenance._acquire(lock, 0, busy=False, nofollow=True)
+    assert type(independent) is int
+    os.close(independent)
     with manager() as successor:
         assert successor is True
+        # Deleting and recreating the file would let two holders in at once.
+        assert lock.stat().st_ino == inode and not old_lock.exists()
 
 
 @pytest.mark.parametrize('fail', [False, True])
 def test_tick_singleton_excludes_a_live_contender_and_releases(m, monkeypatch, fail):
+    import hook_provenance
+
+    # c7b59f52: the OS holds the lock. No pid is written, no owner is probed and the
+    # file outlives the holder, so a reused pid cannot block or free a tick.
     alive = Mock(return_value=True)
     monkeypatch.setattr(m, '_pid_is_running', alive)
     lock = m.SNAPSHOT_DIR / m._KEEPWARM_TICK_LOCK_NAME
+    assert lock.name == '.keepwarm-tick-v2.lock'
     assert m._keepwarm_tick_singleton.__wrapped__.__name__ == '_keepwarm_tick_singleton'
     try:
         with m._keepwarm_tick_singleton() as first:
-            assert first is True and lock.read_text(encoding='ascii') == str(os.getpid())
+            assert first is True and lock.is_file() and lock.stat().st_size == 0
+            inode = lock.stat().st_ino
             with m._keepwarm_tick_singleton() as second:
                 assert second is False
-            assert alive.call_count == 1 and lock.exists()
+            # A refused contender must not have released the holder.
+            assert hook_provenance._acquire(lock, 0, busy=False, nofollow=True) is False
             if fail:
                 raise ValueError('fixture')
     except ValueError:
         assert fail
-    assert not lock.exists()
+    alive.assert_not_called()
+    with m._keepwarm_tick_singleton() as successor:
+        assert successor is True
+        assert (lock.stat().st_ino, lock.stat().st_size) == (inode, 0)
 
 
 def test_ttl_sidecar_retains_windows_and_platforms(m, monkeypatch, tmp_path):

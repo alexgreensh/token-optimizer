@@ -25,7 +25,7 @@ The plugin registers eleven hook events. Several events use a consolidated runne
 | `SessionStart` | `compact-restore --new-session-only` | Injects a keyword-matched checkpoint on a fresh session |
 | `Stop` | `compact-capture --trigger stop` | Saves a checkpoint when the session stops |
 | `Stop` | `session-end-flush --defer` | Defers data collection and dashboard regeneration to a background worker |
-| `Stop` | `keepwarm-arm` | Arms Keep-Warm for the paused session (pinging is gated by consent) |
+| `Stop` | `keepwarm-arm` | Records the paused session for Keep-Warm, only while Keep-Warm is on |
 | `SessionEnd` | `session-end-flush` (async) | Collects sessions into the history database and regenerates the dashboard |
 | `StopFailure` | `compact-capture --trigger stop-failure` | Saves a checkpoint on a stop failure (crash or timeout) |
 | `UserPromptSubmit` | run-once SessionStart fallback | Carries ensure-health, forced quality-cache warm, and fresh-session restore for Cowork; no-ops after native SessionStart has marked them done |

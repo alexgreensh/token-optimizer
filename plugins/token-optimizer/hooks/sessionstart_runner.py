@@ -548,6 +548,26 @@ def _sub_routing_default(hook_input: dict) -> None:
         pass
 
 
+def _sub_keepwarm_notice(hook_input: dict, shown: list) -> None:
+    """The one line a person sees before keep-warm can ping by default."""
+    from _measure import keepwarm_budget  # noqa: PLC0415
+
+    text = keepwarm_budget.notice(measure, hook_input)
+    if text:
+        print(json.dumps({"systemMessage": text}))
+        shown.append(text)
+
+
+def _emit_after_notice(wrapped: list, hook_input: dict, shown: list) -> None:
+    if not shown:
+        _emit_session_start_stdout(wrapped, hook_input)
+        return
+    from _measure import keepwarm_budget  # noqa: PLC0415
+
+    keepwarm_budget.emit(measure, shown[0],
+                         lambda: _emit_session_start_stdout(wrapped, hook_input))
+
+
 def _quality_cache_self_heal() -> None:
     """Replicate the quality-cache dispatch's self-healing block: if the
     quality-cache hook is missing from settings.json and this is NOT a plugin
@@ -682,6 +702,8 @@ def main() -> int:
     _capture("codemap cleanup", _sub_codemap_cleanup)
     _capture("codemap hint", _sub_codemap_hint, hook_input)
     _capture("routing-default", _sub_routing_default, hook_input)
+    _notice: list[str] = []
+    _capture("keepwarm-notice", _sub_keepwarm_notice, hook_input, _notice)
 
     # Emit the compact-restore payloads and ensure-health/quality-cache
     # systemMessage lines as ONE host-valid JSON object. systemMessage values
@@ -690,7 +712,7 @@ def main() -> int:
     # hookSpecificOutput.additionalContext (the restored-state feature).
     # See _emit_session_start_stdout for why a concatenated raw stream is not
     # an option on Codex.
-    _emit_session_start_stdout(_wrapped, hook_input)
+    _emit_after_notice(_wrapped, hook_input, _notice)
 
     _clear_runner_deadline()
     return 0

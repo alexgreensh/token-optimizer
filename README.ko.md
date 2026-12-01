@@ -261,7 +261,7 @@ RTK와 Boost는 첫 번째 표면에 도달합니다. Headroom은 첫 번째와 
 | 텔레메트리 없음 | 🟢 기계 밖으로 아무것도 나가지 않음 | 🟡 `HEADROOM_TELEMETRY` 옵트인, 기본 꺼짐 | 🟡 옵트인 | 🔴 호출된 명령, 명령 인자, 종료 코드, 지속 시간, CI 속성, IP 수집 | 🟡 다양함 | 🟢 |
 | 멀티 플랫폼 | 🟢 Claude Code, VS Code, Codex, OpenClaw, OpenCode, Hermes, Copilot, Cursor | 🟢 Claude Code, Cursor, Codex, Aider, Copilot | 🟢 15개 통합 | 🟡 Cursor, Claude Code, Copilot, Codex CLI | 🟢 17개 통합 | 🔴 Claude Code만 |
 | 작업별 모델 및 노력 조언 | 🟢 `route`가 돈 쓰기 전에 작업 크기 측정 | — | — | — | — | — |
-| 킵 웜(Keep-Warm) (캐시 TTL 갱신) | 🟢 캐시 만료 전 옵트인 핑, 트립와이어 자동 꺼짐 | 🔴 | 🔴 | — | 🔴 | 🔴 |
+| 킵 웜(Keep-Warm) (캐시 TTL 갱신) | 🟢 알림 후 일일 한도 안에서 기본 켜짐, 트립와이어 자동 꺼짐 | 🔴 | 🔴 | — | 🔴 | 🔴 |
 | 엔드투엔드 작업 결과 벤치마크 | 🔴 출력 토큰 A/B만 | — | — | 🟢 벤더가 동일한 통과율과 ~12% 낮은 비용으로 Terminal-Bench 2.0 보고 | — | N/A |
 | 서명 및 체크섬 검증 설치 | 🟢 릴리스마다 `CHECKSUMS.sha256`, 설치 시 검증, CI 강제 | — | — | 🔴 설치 관리자가 체크섬이나 서명 모두 검증 안 함 | — | N/A |
 
@@ -592,12 +592,12 @@ python3 measure.py setup-quality-bar --uninstall
 
 ### 킵 웜(Keep-Warm)
 
-API 청구 세션을 위한 옵트인 기능. 프롬프트 캐시 항목이 만료되기 직전에 작은 캐시 읽기 핑을 발행하여 TTL을 갱신. 재개 시 지불할 1.25-2배 재작성 대비 접두사의 ~0.1배 비용. 핑이 비용을 스스로 지불하지 못하면 트립와이어 자동 꺼짐.
+Claude Code에서는 하루 $1 한도 안에서 기본으로 켜져 있으며, 시작 시 한 줄 알림을 보여주기 전에는 핑을 보내지 않습니다. 핑은 플랜 한도 또는 API 크레딧을 사용합니다. 프롬프트 캐시 항목이 만료되기 직전에 작은 캐시 읽기 핑을 발행하여 TTL을 갱신. 재개 시 지불할 1.25-2배 재작성 대비 접두사의 ~0.1배 비용. 핑이 비용을 스스로 지불하지 못하면 트립와이어 자동 꺼짐.
 
 ```bash
-python3 measure.py keepwarm-enable          # 옵트인 (API 청구만)
+python3 measure.py keepwarm-decide set budget 3   # 24시간 한도(달러), 0은 끔
 python3 measure.py keepwarm-report            # 순 절감, 지출, 트립와이어 상태
-python3 measure.py keepwarm-disable           # 언제든 옵트아웃
+python3 measure.py keepwarm-decide set off        # 언제든 끄기
 ```
 
 ### 플릿 감사자

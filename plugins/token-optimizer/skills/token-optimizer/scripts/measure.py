@@ -2564,9 +2564,9 @@ _keepwarm_tripwire_off = _measure_compat.bind(_measure_providers['cache_policy']
 #   * Does NOT touch the dashboard plist, the dashboard staleness-regen loop, or
 #     the dashboard install lock. The ensure-health repair below is a separate,
 #     additive, consent-gated step that only ever manages the keep-warm agent.
-#   * install REFUSES unless keepwarm_gate() allows (consent drives install).
-#     A user who has not consented (unasked/declined) or whose billing is
-#     subscription gets a printed reason and exit 1 -- nothing is written.
+#   * install REFUSES unless keepwarm_safety.scheduler_gate() allows. A user
+#     without an explicit yes gets a printed reason and exit 1 -- nothing is
+#     written. Billing is not part of that gate.
 #   * Install marker sidecar (0600) records installed_at + plist path. ensure-
 #     health's repair keys on marker AND consent: a user-deleted plist with a
 #     marker + consent=enabled is regenerated; declined/unasked/absent-marker is
@@ -2990,10 +2990,9 @@ keepwarm_spend_summary = _measure_compat.bind(_measure_providers['cache_policy']
 #   saved = meter % a cold resume would burn re-WRITING the prefix, avoided
 #   net   = saved - spend
 #
-# It is a READ-ONLY MEASUREMENT INSTRUMENT. It does NOT change keepwarm_gate():
-# subscription stays hard-off here. Flipping subscription from hard-off to
-# quota-ROI-on is a SEPARATE, explicitly-consented decision once real meter
-# samples confirm the modeled prior. Two layers:
+# It is a READ-ONLY MEASUREMENT INSTRUMENT. It decides no ping: the live gate
+# is keepwarm_safety.headless_disabled (an explicit yes, then the off switches).
+# keepwarm_gate() never allows one and only feeds the report. Two layers:
 #   * MODELED prior -- under cache-tier-weighted metering (a cache READ is far
 #     cheaper on the meter than a cache WRITE, the same shape as dollars), the
 #     meter ratio saved/spent EQUALS the dollar ratio realized/spend that

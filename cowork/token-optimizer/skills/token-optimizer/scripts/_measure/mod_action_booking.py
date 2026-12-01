@@ -90,11 +90,12 @@ def _prepare(facade, event, sid, ident, when):
             decision = keepwarm_auto.decide(
                 facade, sid, min(context, snapshot['prefix']), now - last_turn, snapshot['model'],
                 3600 if snapshot['ttl'] == '1h' else 0,
-                event.get('five_hour_pct'), event.get('week_pct'), now, rows=rows)
+                event.get('five_hour_pct'), event.get('week_pct'), now, rows=rows,
+                cwd=facade._keepwarm_extract_cwd(snapshot['path']), worst_tokens=max(context, snapshot['prefix']))
             if decision['action'] != 'ping':
                 return {'ok': False, 'reason': decision['reason']}
             snapshot['proof_context'] = context
-            estimate = max(estimate, decision['ping_cost_usd'])
+            estimate = max(estimate, decision['ping_cost_usd'], decision['reserve_usd'])
             when = now
         _append(facade._keepwarm_ledger_path(), {'status': 'firing', 'source': 'claude-code-mod',
             'action': 'warm', 'action_id': ident, 'attempt_key': ident, 'session_id': sid,

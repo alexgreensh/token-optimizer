@@ -389,23 +389,31 @@ Long-lived artifacts (`.qlease` tombstones etc.) are reclaimed by machine #3 und
 ## 14. Keep-warm consent (`_measure/cache_policy.py`)
 
 Sticky record in `config.json` (`_KEEPWARM_CONSENT_KEY`), one of
-`unasked | asked | declined | enabled`; absent/corrupt reads as `unasked` (fail-safe to
-never-pings).
+`unasked | asked | declined | enabled`; absent reads as `unasked`, which is on by
+default after the notice. An unreadable file or unknown value is off (`keepwarm_budget.settings_known`).
 
 | From | Event | Guard | To |
 |---|---|---|---|
 | unasked | pitch shown (`keepwarm-consent-asked`) | - | asked |
-| unasked/asked | `keepwarm-enable` | billing == api | enabled (+ scheduler install; install failure never rolls back consent) |
-| any | `keepwarm-enable`, subscription billing | not limits-lab | unchanged; honest refusal, nothing written |
-| any | `keepwarm-enable --limits-lab` (dogfood-only, CLI-only) | explicit double opt-in | enabled + `keepwarm_limits_lab` flag |
-| any | `keepwarm-disable` | - | declined (terminal for prompts; explicit re-enable always possible) |
+| any | `keepwarm-enable` | paused in this release | unchanged; prints the pause message, nothing written |
+| any | `keepwarm-disable` | - | declined, `keepwarm_auto` off (terminal for prompts; a later `keepwarm-decide set on` clears it) |
+
+**Automatic pings need a yes or the notice** (`_headless_preference_disabled`): ping-process marker -> kill
+switch -> `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` or `keepwarm_auto` false -> declined ->
+`settings-unknown` (saved value or environment switch) -> `budget-off` (daily limit 0) -> then consent `enabled` or `keepwarm_auto` true. The
+environment is never a yes. Otherwise the default: `platform-gap` outside Claude Code or in a cloud session,
+`notice-needed` until `keepwarm_notice_usd` is saved (by the
+session-start runner, after the line went out), else on. `_enabled` applies the same rules in session, except
+that an older `enabled` consent stays headless only. Any refusal: no ping, no pause record, no watcher.
+`decide` then spends only what is left of `keepwarm_daily_usd` in 24 hours (`cap-money`), on both paths: the
+worst case must fit unless a subscription is proven (`bills_dollars`).
 
 The pitch is shown exactly once (`should_ask` only when api + unasked). `_keepwarm_set_consent`
 rejects unknown values so a typo can never read back as `unasked` and re-trigger the ask.
 
-**Pre-ping gate (`keepwarm_gate`) order:** ping-process marker (anti-recursion, first
-and unconditional) -> declined -> billing -> consent-state -> tripwire ceiling. Only the
-LLM ping is gated; the token-free watcher always runs.
+`keepwarm_gate` is not a live gate: it always refuses and only supplies the report's reason.
+The newest explicit choice wins: `keepwarm-decide set on` clears a decline, and `set off` or
+`keepwarm-disable` clears a yes. Kill switches and the env off switch beat any choice.
 
 ---
 
@@ -458,7 +466,7 @@ ping 3+: needs predictor AND tripwire allow_sustain) -> per-pause break-even
 tripwire recompute -> compaction -> per-record decide/fire -> persist `pings_fired`.
 Firing is serialized per session by a pidfile lock, gated by an idle re-check
 (120s), pre-logged to the spend ledger before the subprocess (a crash cannot hide
-spend), and the whole LLM ping ships OFF behind `TOKEN_OPTIMIZER_KEEPWARM_ALLOW_LLM_PING`.
+spend), and no ping runs without the explicit yes in section 14.
 
 **Invariants**
 
@@ -618,7 +626,7 @@ product-level reachability conditional on harness event ordering, unproven per h
   one `keepwarm_tick` fired 2 `claude --resume` pings for one paused session
   (assertion failure showed both `fire_status: ok` decisions). Impact: with the
   LLM-ping escape hatch on, probe spend per pause is multiplied by the registration
-  count (default product path is safe: the LLM ping ships disabled, and the
+  count (default product path is safe: pings need an explicit yes, and the
   zero-spend window never trips the tripwire). Fix: arm-time dedup on
   (session_id, transcript_mtime, byte_size) under the keep-warm lock; a genuine
   re-arm after transcript growth still appends (pinned by

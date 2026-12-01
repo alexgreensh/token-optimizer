@@ -523,14 +523,62 @@ express the same estimate in input-equivalent units for each model. The estimate
 stays out of the counted total. See `test_cold_guard.py`.
 ### 11.4 Automatic keep-warm (lane D)
 
-Open desktop sessions can use an in-session fork after you enable it with
-`measure.py keepwarm-decide set on` or approve it in the savings plan. This
-setting defaults off. Headless warm-ups default on for live terminal sessions
-and for desktop sessions using the headless fallback. The timer runs against
+Automatic keep-warm is on by default in Claude Code, in session and headless, inside a
+daily dollar limit, and only after a one-line notice. Each ping spends plan limits
+or API credits: a cache read of the whole prefix plus a small fresh request.
+
+**Notice first.** With no answer saved, nothing pings until a session start in an
+interactive terminal printed one line: that it is on, what it can spend a day, and the off
+command. The line counts as shown only after it was written out and that fact was saved.
+A print-mode, agent, delegated, cloud or desktop-only session, Windows, and every other
+runtime show no line, so they never open the default. A higher default limit needs a new line.
+
+**Daily limit.** $1.00 per rolling 24 hours (`DEFAULT_DAILY_USD`), across both paths and
+every session, checked under the spend lock. On API billing, or when billing cannot be told,
+the ledger's automatic ping cost in that window plus the next ping's whole worst case must
+fit: a full one-hour rewrite of the prefix with 5% headroom and 1,000 fresh input tokens
+(`keepwarm_budget.worst_case`). So a cache miss cannot take the day past the limit. A large
+prefix whose rewrite alone is above the limit is not pinged. Billing counts as a subscription
+only when an account sign-in is recorded, fresh 5-hour and weekly meters exist, and no API key,
+gateway or cloud provider appears in the environment or in user, project or managed settings
+(`bills_dollars`). A proven subscription pays no dollars: there the ping's predicted price must
+fit the same limit, and the plan meters decide. A ping without a receipt counts as a
+full rewrite of its prefix for the whole 24 hours, a row ahead of the clock counts, and an
+unreadable cost stops pings. `keepwarm-decide set budget
+DOLLARS` lowers or raises it and 0 is off. A repository and the environment cannot change it.
+The number is the smallest whole dollar at or above the 95th percentile of rolling 24-hour
+ping cost in a 30-day replay under the count caps, a rule fixed before the replay ran. Label:
+estimate. One heavy user, in-sample, and no real ping has been measured yet. In that replay
+the limit blocked nothing. It binds for very large prefixes. That replay used
+the predicted price, which is the subscription rule. Under the worst-case rule above the same
+replay sends far fewer pings and forecasts a small loss at $1.00, so for API billing the limit is
+protection and not a proven saving.
+
+**Answers.** No answer, and a question that was shown but not answered, follow the default.
+An existing decline is never asked and never pinged. An unreadable settings file or an unknown
+saved value is off, for everyone. So is an unknown value in a keep-warm environment switch. A yes needs no notice and has the same limit.
+
+A yes is one of: `measure.py keepwarm-decide set on` (or approving it in the
+savings plan), or an existing keep-warm consent of `enabled`. The first covers
+in-session and headless pings; the second covers headless only. The environment is
+never a yes, because a repository's `.claude/settings.json` can set it and nothing
+tells that apart from the user: `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=on` is ignored.
+Before the notice and after any off there is no ping, no pause record and no watcher process.
+Versions 5.13.76 through 5.13.85 ran headless by default while the documentation said it was
+disabled, with no notice and no dollar limit.
+
+Headless covers live terminal sessions and the desktop fallback. It runs against
 the open session's paused transcript and forks without saving the fork.
-`TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` disables headless warm-ups.
-`TOKEN_OPTIMIZER_KEEPWARM=off` disables both automatic paths. Headless also
-honors an existing keep-warm opt-out.
+The newest explicit choice wins, on both paths. `keepwarm-decide set on` is a fresh
+yes and clears an earlier decline. `set off` and `keepwarm-disable` stop both paths
+and clear an earlier yes. `TOKEN_OPTIMIZER_KEEPWARM=off` stops both paths,
+`TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` stops headless, and the tripwire stops both;
+each beats any choice. A decline and a yes saved together by an older version carry
+no order, so the decline wins until the next choice. A running watcher reads the
+choice again before each ping. A repository's `.claude/token-optimizer.json` can
+turn keep-warm off and cannot turn it on. Not closed: an environment variable that moves the
+config folder can point it at a file a trusted repository carries. That is the same trust
+as the hooks that repository can already run.
 
 At the cache warning, a local decision evaluates these checks in order:
 
@@ -549,8 +597,14 @@ At the cache warning, a local decision evaluates these checks in order:
 9. The return-history cache is at most seven days old. The nearest of the
    55-, 115- and 175-minute buckets needs at least 20 observable pauses.
 10. The probability of a return, calculated as returns divided by observations
-    plus ten, times the avoided write premium is at least three times the ping
-    cost. The history refresh uses 30 days of local timings and stores counts.
+    plus ten, times 73% of the avoided write premium is at least three times the
+    ping cost. Both sides use the model's exact card: the ping is a cache read of
+    the prefix plus 5%, and 1,000 fresh input tokens. 73% (`REWRITE_SHARE`) is the
+    share of the old prefix that real resumes rewrote (0.736 over 436 deduped
+    resumes, one install, 31 days). The forecast applies the same share. The
+    history refresh uses 30 days of local timings and stores counts.
+11. The ping fits in what is left of the daily limit: its worst case on API billing or when
+    billing cannot be told, its predicted price on a proven subscription.
 
 A ping proves its cache read from reported usage. It must read at least 90% of
 the prefix and write at most 5%. Missing proof or a failed threshold stops

@@ -69,6 +69,10 @@ def m(monkeypatch, tmp_path):
         del sys.modules["measure"]
     mod = importlib.import_module("measure")
     importlib.reload(mod)
+    # Automatic keep-warm needs a saved yes since 5.13.86. These tests cover what
+    # happens after it; test_keepwarm_consent.py covers every state without one.
+    assert str(mod.CONFIG_PATH).startswith(str(tmp_path))
+    mod._write_config_flag("keepwarm_consent", "enabled")
     yield mod, tmp_path
     if "measure" in sys.modules:
         del sys.modules["measure"]
@@ -733,7 +737,8 @@ def test_safety_pause_is_exposed_even_when_accounting_is_unavailable(m, monkeypa
     monkeypatch.setattr(mod, 'keepwarm_report', unavailable)
     health = mod.keepwarm_cache_health_block()
     assert health['state'] == 'paused'
-    assert health['note'] == 'Keep-warm: paused while we prove it is safe and saves you money'
+    # Was 'off until you turn them on'. Unanswered is now on after the notice, so the note points at the state.
+    assert health['note'] == 'Keep-warm: no automatic pings yet. State: keepwarm-decide status'
     feature = mod._get_v5_feature_status()['keepwarm']
     assert feature['enabled'] is False and feature['source'] == 'paused'
 

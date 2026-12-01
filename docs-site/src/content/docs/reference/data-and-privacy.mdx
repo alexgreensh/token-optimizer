@@ -8,7 +8,7 @@ Token Optimizer runs entirely on your machine. Its normal measurement reads file
 ## No external data transmission
 
 - No core analytics upload. The separate opt-in Cowork probe/OTel flow can send data to the destination you configure.
-- Normal measurement stays local. Dashboard binding defaults to loopback; explicit LAN binding exposes it to your network. The manual desktop Keep warm action invokes the host, and an internal experimental automatic ping path can issue model requests, but production LLM pinging is disabled. Optional Cowork probe/OTel collection has its own setup and destination, not core product analytics.
+- Normal measurement stays local. Dashboard binding defaults to loopback; explicit LAN binding exposes it to your network. The manual desktop Keep warm action invokes the host. Automatic Keep-Warm also does. It is on by default in Claude Code, only after a one-line notice at a session start, and on API billing never spends more than $1.00 a day unless you raise it (`keepwarm-decide set budget`, 0 is off), while a subscription uses plan allowance, not dollars: it sends the paused session to your model provider again and spends plan limits or API credits. Optional Cowork probe/OTel collection has its own setup and destination, not core product analytics.
 - Install and update checks contact GitHub (`api.github.com`) to verify release integrity. No product data is sent in that request.
 - No accounts, no sign-up, no third-party services.
 
@@ -94,7 +94,7 @@ python3 measure.py consent --reset   # revoke
 
 Consent is tracked per-runtime. Claude Code and Codex can have separate notice records; inspect the resolved config rather than assuming one record covers both. Users who saw the earlier welcome notice are backfilled only when the explicit consent key is absent; a present false value is not overwritten by that backfill.
 
-The bookmarkable dashboard URL has its own separate consent, managed with `daemon-consent`. So does Keep-Warm, which is opt-in and requires `keepwarm-enable`.
+The bookmarkable dashboard URL has its own separate consent, managed with `daemon-consent`. So does Keep-Warm: with no choice it is on after its notice, `keepwarm-decide set off` turns it off, and an earlier no stays a no.
 
 ## Transcript preservation
 

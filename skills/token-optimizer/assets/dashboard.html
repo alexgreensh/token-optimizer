@@ -6033,7 +6033,7 @@ var DB = (function() {
           html += '<div class="hook-row" style="padding:20px var(--s-3);border-top:1px solid var(--c-border);">' + keepwarmStateHtml(data) + '</div>';
           return;
         }
-        if (fname === 'keepwarm') { html += '<div class="hook-row" style="padding:20px var(--s-3);border-top:1px solid var(--c-border);">Keep-warm: paused while we prove it is safe and saves you money</div>'; return; }
+        if (fname === 'keepwarm') { html += '<div class="hook-row" style="padding:20px var(--s-3);border-top:1px solid var(--c-border);">Keep-warm: no automatic pings yet. State: keepwarm-decide status</div>'; return; }
         var unavailable = !!f.unavailable || f.source === 'codex api gap';
         var managedByHooks = !!f.managed_by_hooks || (isCodex && (f.source === 'codex hook' || f.source === 'codex opt-in' || f.source === 'codex hook-managed'));
         var riskBg = 'var(--c-badge-savings)';

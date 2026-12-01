@@ -32,7 +32,7 @@ Each runtime serves its dashboard on a fixed port, so multiple runtimes run side
 | Status line (terminal quality bar) | Yes | Via VSIX | Opt-in Codex status line | Not a separate Desktop bar | No | No | No | No | No | Part (opt-in CLI `statusLine`; live fill unproven, renders `ctx ?`) | No |
 | Dashboard (visual HTML) | Yes (24842) | Yes (24842) | Yes (24843) | Yes (24843) | Yes | Yes (8-tab) | Yes (24844) | No (`copilot-summary` instead) | Yes | Yes (24846, verify) | Yes (24847) |
 | Daemon (bookmarkable URL) | Yes | Yes | Yes | Yes | No shared installer | No (own build) | Foreground dashboard; setup blocked | Setup blocked | Setup blocked | Foreground dashboard; setup blocked | Foreground dashboard; setup blocked |
-| Keep-Warm automation | Watcher/reporting; LLM pings disabled | Same gate | No | No | No | No | No | No | No | No | No |
+| Keep-Warm automation | Reporting; pings on inside a daily limit, after a notice | Same gate | No | No | No | No | No | No | No | No | No |
 | Bash output compression | Yes | Yes | Experimental opt-in | Experimental opt-in | No | No | Yes (output transform) | Part (gated on CLI ≥1.0.24) | No | Yes (observed) | Yes (PreToolUse rewrite, re-validated wrapper) |
 | Delta read substitution | Yes | Yes | No | No | No | No | Yes | No (blocked #2585) | No (blocked #2585) | No | No |
 | Structure-map substitution | Yes | Yes | No | No | No | No | Yes | No (blocked #2585) | No (blocked #2585) | Part (Read interception: deny + `user_message` structure map; opt-in modes, delivery unverified) | No |
@@ -65,7 +65,7 @@ The repeated **No** entries fall into a few clear groups.
 
 **Status line** needs a host status surface. Claude Code has it (and the VS Code VSIX surfaces it in the editor). Codex CLI has an explicit `--enable-status-line` installer option; that does not add the Claude desktop status bar to Codex Desktop. Cursor CLI has an opt-in `statusLine` command (`cursor_statusline.py`), but current context fill is unproven on Cursor, so it renders `ctx ?` rather than a number.
 
-**Keep-Warm** watcher/reporting is Claude Code-oriented; the scheduler is macOS-only and production LLM pings are disabled. The modeled automatic path normally requires API billing. OpenAI caching is automatic with no cache-write premium to recover; the other hosts have no comparable lever.
+**Keep-Warm** is for Claude Code. Automatic pings are on by default inside a daily dollar limit, after a one-line notice, with subscription or API billing. Terminal pings need macOS or Linux; the Windows scheduler is not implemented. OpenAI caching is automatic with no cache-write premium to recover; the other hosts have no comparable lever.
 
 **Cost tracking** is absent on Cursor because the host exposes no billing figure to hooks or state files. The adapter surfaces `cursor_no_cost_data` rather than inventing a dollar number.
 

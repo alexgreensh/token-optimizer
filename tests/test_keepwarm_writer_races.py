@@ -26,13 +26,16 @@ def proved(*args):
 @pytest.mark.parametrize('already_reserved', [7, 8])
 def test_reservation_uses_locked_clock(m, monkeypatch, already_reserved):
     facade, before, record = ready_install(m, monkeypatch)
+    # Seven priced pings without a return would trip the loss breaker, which is not under test.
+    from _measure import keepwarm_economics
+    monkeypatch.setattr(keepwarm_economics, 'verified_summary', lambda *args: {'pings': 0, 'net_usd': 0})
     locked_at = before + 2
     clock = [before]
     lock = mod_action_booking._lock
     with lock(facade) as held:
         assert held
         for n in range(already_reserved):
-            row = attempt(n, sid=f'other-{n}', ts=before - 10 if n < 7 else before + 1)
+            row = attempt(n, sid=f'other-{n}', ts=before - 10 if n < 7 else before + 1, cost_usd=.01)
             mod_action_booking._append(facade._keepwarm_ledger_path(), row)
 
     @contextmanager

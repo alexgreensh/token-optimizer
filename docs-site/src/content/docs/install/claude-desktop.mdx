@@ -36,7 +36,7 @@ With the line unfolded (the arrow beside Clawd), the last thing on it is a plain
 
 - **Clean up** compacts with Token Optimizer's guidance, the same as typing `/compact`.
 - **Start fresh** asks for a second click, then saves a checkpoint, clears, and hands the checkpoint to your first message.
-- **Keep warm** is a manual, one-click cache refresh. It is offered only while the cache is still warm and its lifetime has been measured. It never runs on its own, disappears when the cache expires, and uses a small amount of your usage. Afterwards it tells you how many tokens it re-read from the cache and that the countdown is back to full. It is separate from the [Keep-Warm daemon](/features/keep-warm/#the-manual-keep-warm-button).
+- **Keep warm** is a manual, one-click cache refresh. It is offered only while the cache is still warm and its lifetime has been measured. The button never runs on its own, disappears when the cache expires, and uses a small amount of your usage. Afterwards it tells you how many tokens it re-read from the cache and that the countdown is back to full. It is separate from [automatic Keep-Warm, which is off until you turn it on](/features/keep-warm/#the-manual-keep-warm-button).
 
 ## The cache countdown
 
@@ -81,4 +81,4 @@ Add `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` to the `env` block of `~/.claude/setting
 ## See also
 
 - [The quality status line](/features/status-line/) for the terminal version.
-- [Keep-Warm](/features/keep-warm/) for watcher/reporting and the separate modeled ping path (production LLM pings disabled).
+- [Keep-Warm](/features/keep-warm/) for reporting and automatic pings (on inside a daily limit after the terminal notice, or after `keepwarm-decide set on`).

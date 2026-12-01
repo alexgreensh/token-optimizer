@@ -15,6 +15,19 @@ function keepwarmStateHtml(data) {
   var auto = keepwarmAutoHealth(data);
   var lines = auto.state === 'on' ? '<p>Automatic keep-warm is on, inside open sessions only.</p>' : '';
   if (auto.headless_state === 'on') lines += '<p>Headless keep-warm is on for open terminal and desktop sessions.</p>';
+  if (auto.daily_limit_usd > 0 && auto.spent_24h_usd != null && lines) {
+    lines += '<p>Daily limit: $' + Number(auto.daily_limit_usd).toFixed(2) + ', pings in 24 hours at API prices: $' +
+      Number(auto.spent_24h_usd).toFixed(2) + '. Turn it off with keepwarm-decide set off.</p>';
+  }
+  if (auto.headless_reason === 'notice-needed' && auto.state !== 'on') {
+    lines += '<p>Automatic keep-warm starts after its notice has been shown at a session start. Nothing pings before that.</p>';
+  }
+  if (auto.headless_reason === 'budget-off') {
+    lines += '<p>Automatic keep-warm is off: its daily limit is $0.</p>';
+  }
+  if (auto.headless_reason === 'settings-unknown') {
+    lines += '<p>Automatic keep-warm is off: a saved setting or environment switch could not be understood.</p>';
+  }
   if (auto.headless_reason === 'headless-proof') {
     lines += '<p>Headless keep-warm stopped for this installation: a warm-up failed the cache proof.</p>';
   }
@@ -46,7 +59,7 @@ function keepwarmHealthHtml(data) {
   };
   var auto = keepwarmStateHtml(data);
   return '<div class="card wide"><div class="card-header"><span>Keep-warm</span></div>' +
-    (auto || '<p>Keep-warm: paused while we prove it is safe and saves you money</p>' +
+    (auto || '<p>Keep-warm: no automatic pings yet. State: keepwarm-decide status</p>' +
       (paused[kw.gate_reason] ? '<p>Also paused because ' + paused[kw.gate_reason] + '</p>' : '')) +
     (keepwarmNetHtml(data) || '<p>' + Number(kw.pings_7d || 0) + ' pings in the last 7 days.</p>') +
     '<p>' + Number(kw.pings_30d || 0) + ' pings in the last 30 days.</p>' +

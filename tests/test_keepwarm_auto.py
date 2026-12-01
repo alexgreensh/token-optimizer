@@ -21,7 +21,8 @@ TOKENS = 120_000
 IDLE = 3300
 
 
-def history(facade, *, stamp=NOW, at_risk=20, returned=10):
+def history(facade, *, stamp=NOW, at_risk=20, returned=14):
+    # Fixture card: ping 1, avoided (10 - 1) x 0.73 = 6.57. 14/(20+10) x 6.57 = 3.066 >= 3 x 1.
     payload = {'built_at': stamp, 'buckets': {
         str(bucket): {'at_risk': at_risk, 'returned': returned} for bucket in auto.BUCKETS}}
     auto._history_path(facade).write_text(json.dumps(payload), encoding='utf-8')
@@ -29,14 +30,16 @@ def history(facade, *, stamp=NOW, at_risk=20, returned=10):
 
 @pytest.fixture
 def policy(tmp_path, monkeypatch):
-    settings = {'keepwarm_auto': True}
+    # The fixture card bills $1 a ping; the daily dollar limit has its own tests.
+    settings = {'keepwarm_auto': True, 'keepwarm_daily_usd': 1000}
     facade = SimpleNamespace(
-        SNAPSHOT_DIR=tmp_path, os=SimpleNamespace(environ={}), time=SimpleNamespace(time=lambda: NOW),
+        SNAPSHOT_DIR=tmp_path, CONFIG_PATH=tmp_path / 'config.json', os=SimpleNamespace(environ={}), time=SimpleNamespace(time=lambda: NOW),
         _read_config_flag=lambda key, default: settings.get(key, default),
         _write_config_flag=lambda key, value: settings.update({key: value}),
         _keepwarm_llm_ping_disabled=lambda env: env.get('TOKEN_OPTIMIZER_KEEPWARM') in auto.OFF,
         _KEEPWARM_PING_ENV='TOKEN_OPTIMIZER_KEEPWARM_PING',
-        keepwarm_consent=lambda: 'unasked',
+        keepwarm_consent=lambda: 'unasked', detect_runtime=lambda: 'claude',
+        _remote_lean_profile=lambda: False,
         keepwarm_tripwire_mode=lambda: 'probe-only',
         keepwarm_billing_mode=lambda **kw: 'subscription',
         _is_priced_model=lambda model: model == MODEL,
@@ -99,7 +102,7 @@ def test_ordered_decision_reasons(policy, reason, options):
     elif reason == 'no-history':
         history(policy, at_risk=19, returned=19)
     elif reason == 'not-worth-it':
-        history(policy, returned=9)
+        history(policy, returned=13)  # 13/30 x 6.57 = 2.847 < 3
     elif reason == 'error':
         def fail():
             raise OSError('synthetic')
@@ -147,10 +150,14 @@ def test_margin_boundary_and_no_transcript_access(policy):
 
     with patch.object(Path, 'open', guard):
         result = decide(policy)
-        assert result['p_return'] * result['avoided_usd'] == 3 * result['ping_cost_usd']
+        # Exact tie: ping = 14/30 x (10 - ping) x 0.73 / 3. With k = 14 x 0.73 / 90 this
+        # gives ping = 10k / (1 + k) = 1.0197467 (k = 0.1135556).
+        # The exact card, not the family estimate, now sets the ping price.
         assert result['action'] == 'ping'
-        policy._keepwarm_ping_cost_est = lambda tokens, model: 1.000001
-        assert decide(policy)['reason'] == 'not-worth-it'
+        assert result['ping_cost_usd'] == 1.0 and result['avoided_usd'] == pytest.approx(6.57)
+        for ping, expected in ((1.0197, 'due'), (1.0198, 'not-worth-it')):
+            policy._get_model_cost = lambda model, input, output, cache_read, write, **kw: 10.0 if write else ping
+            assert decide(policy)['reason'] == expected
 
 
 @pytest.mark.parametrize('read,write,expected', [
@@ -226,10 +233,11 @@ def test_default_headless_and_explicit_kill_switches(policy):
     assert safety.headless_disabled(policy) == 'consent-declined'
 
 
-def test_unset_preference_defaults_headless_on_and_in_session_off(policy):
+def test_unset_preference_waits_for_the_notice(policy):
+    # Unset is on since the owner's decision, but not before the one-line notice was shown.
     policy._read_config_flag = lambda key, default: default
-    assert safety.headless_disabled(policy) is None
-    assert decide(policy, headless=True)['action'] == 'ping'
+    assert safety.headless_disabled(policy) == 'notice-needed'
+    assert decide(policy, headless=True)['reason'] == 'notice-needed'
     assert decide(policy)['reason'] == 'off'
 
 
@@ -468,13 +476,15 @@ def test_forecast_replays_global_day_cap(policy):
         {'timestamp': NOW - 4200, 'cache_creation_1h': 10, 'cache_read': TOKENS, 'model': MODEL},
         {'timestamp': NOW - 200, 'cache_creation_1h': 10, 'cache_read': 0, 'model': MODEL},
     ]
-    files = [f'train-{n}' for n in range(30)] + [f'candidate-{n}' for n in range(12)]
+    # 60 returns of 120 pauses: 60/(120+10) x 6.57 = 3.032 >= 3 x 1.
+    files = [f'train-{n}' for n in range(60)] + [f'candidate-{n}' for n in range(12)]
     policy._keepwarm_iso_to_epoch = lambda value: value
     policy._turn_prefix_cached = lambda turn: turn['cache_read']
     result = auto.capped_forecast(policy, days=30, now=NOW, files=files,
                                   parse_fn=lambda fp: small if fp.startswith('train-') else big)
     assert result['pings'] == result['avoided_writes'] == 8
-    assert result['net_usd'] == 8 * (9 - 1)
+    # Each return earns 9 x 0.73 = 6.57 and costs one ping at 1: 8 x 5.57 = 44.56.
+    assert result['net_usd'] == pytest.approx(44.56)
 
 
 def test_resume_during_headless_reservation_cancels_without_spend(m, monkeypatch):

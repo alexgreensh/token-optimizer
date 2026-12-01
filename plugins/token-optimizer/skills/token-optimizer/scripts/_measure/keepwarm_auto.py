@@ -9,12 +9,15 @@ from pathlib import Path
 import stat
 import tempfile
 
-from . import keepwarm_economics
+from . import keepwarm_budget, keepwarm_economics
 
 MAX_PER_PAUSE = 2
 MAX_PER_SESSION_DAY = 4
 MAX_PER_DAY = 8
 MARGIN = 3
+# Share of the old prefix that resumes past the cache lifetime really rewrote
+# (436 deduped resumes, 31 days: 0.736). The rest came back smaller.
+REWRITE_SHARE = 0.73
 DAY = 86400
 BUCKETS = (3300, 6900, 10500)
 CACHE_LIFETIME = 3600
@@ -27,8 +30,15 @@ HEADLESS_STOP = 'Headless keep-warm stopped for this installation: a warm-up fai
 
 def _enabled(facade, env=None):
     env = facade.os.environ if env is None else env
-    return (facade._read_config_flag('keepwarm_auto', False) is True
-            and not facade._keepwarm_llm_ping_disabled(env))
+    preference = facade._read_config_flag('keepwarm_auto', None)
+    if (preference is False or facade.keepwarm_consent() == 'declined'
+            or facade._keepwarm_llm_ping_disabled(env)
+            or not keepwarm_budget.settings_known(facade) or not keepwarm_budget.env_known(env, headless=False)
+            or keepwarm_budget.daily_limit(facade) <= 0):
+        return False
+    # A headless-only yes saved by an older version stays headless only.
+    return preference is True or (keepwarm_budget.unanswered(facade)
+                                  and keepwarm_budget.default_blocked(facade) is None)
 
 
 def _history_path(facade):
@@ -202,10 +212,13 @@ def avoided_reload(facade, tokens, model):
 
 
 def _priced_value(facade, tokens, model):
-    ping = facade._keepwarm_ping_cost_est(tokens, model)
-    # Use the higher quote when a per-request long-context rate applies.
-    full_read = facade._get_model_cost(model, 1000, 0, tokens, 0, per_request=True)
-    return max(ping, full_read), avoided_reload(facade, tokens, model)
+    """Ping cost and expected avoided rewrite, both from the model's exact card."""
+    if facade._is_priced_model(model):
+        # 5% read headroom and 1,000 fresh input tokens, as in the family estimate.
+        ping = facade._get_model_cost(model, 1000, 0, tokens * 21 // 20, 0, per_request=True)
+    else:
+        ping = facade._keepwarm_ping_cost_est(tokens, model)
+    return ping, avoided_reload(facade, tokens, model) * REWRITE_SHARE
 
 
 def _probability(at_risk, returned):
@@ -219,7 +232,7 @@ def _bucket(elapsed):
 
 
 def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
-           five_hour_pct=None, week_pct=None, now=None, *, headless=False, env=None, rows=None):
+           five_hour_pct=None, week_pct=None, now=None, *, headless=False, env=None, rows=None, cwd=None, worst_tokens=None):
     """Read only local policy snapshots and the spend ledger. Fail closed."""
     out = {'action': 'stop', 'reason': 'error', 'p_return': 0.0, 'ping_cost_usd': 0.0,
            'avoided_usd': 0.0, 'caps': _caps()}
@@ -284,6 +297,16 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         out.update(p_return=probability, ping_cost_usd=ping, avoided_usd=avoided)
         if probability * avoided < MARGIN * ping:
             return stop('not-worth-it')
+        try:
+            out['day_usd_left'] = keepwarm_budget.left(facade, rows, now)
+        except (KeyError, ValueError, TypeError):
+            return stop('accounting-unavailable')
+        # Only a proven subscription with fresh meters pays no dollars. Everyone else must afford a miss.
+        dollars = (five_hour_pct is None or week_pct is None
+                   or keepwarm_budget.bills_dollars(facade, facade.os.environ if env is None else env, cwd))
+        out['reserve_usd'] = keepwarm_budget.worst_case(facade, max(context_tokens, worst_tokens or 0), model) if dollars else ping
+        if not math.isfinite(out['reserve_usd']) or out['reserve_usd'] <= 0 or max(ping, out['reserve_usd']) > out['day_usd_left']:
+            return stop('cap-money')
         out['action'] = 'ping'
         return stop('due')
     except Exception:
@@ -338,7 +361,8 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
                 if start + elapsed <= now and (end is None or start + elapsed < end):
                     pauses.append((start + elapsed, str(path), start, number, model, tokens, end))
     history = keepwarm_economics.GapHistory(sessions)
-    global_pings, session_pings = deque(), defaultdict(deque)
+    global_pings, session_pings, paid = deque(), defaultdict(deque), deque()
+    limit, dollars = keepwarm_budget.daily_limit(facade), keepwarm_budget.bills_dollars(facade, facade.os.environ)
     credited, first = set(), set()
     spend = gross = 0.0
     pings = 0
@@ -358,6 +382,12 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
         ping, saved = _priced_value(facade, tokens, model)
         if probability is None or not 0 < MARGIN * ping <= probability * saved:
             continue
+        while paid and paid[0][0] < at - DAY:
+            paid.popleft()
+        worst = max(ping, keepwarm_budget.worst_case(facade, tokens, model)) if dollars else ping
+        if worst + sum(cost for _, cost in paid) > limit:
+            continue
+        paid.append((at, ping))
         global_pings.append(at)
         session_pings[sid].append(at)
         first.add(pause)
@@ -372,13 +402,13 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
 
 def plan_item(facade):
     try:
-        if facade._read_config_flag('keepwarm_auto', False) is True or not _mod_active(facade, facade.time.time()):
+        if _enabled(facade) or not _mod_active(facade, facade.time.time()):
             return None
         estimate = facade.keepwarm_forecast(days=30, automatic=True)
         if not estimate.get('positive') or estimate['net_usd'] <= 0:
             return None
         return {'id': 'keepwarm_auto:on', 'kind': 'keepwarm_auto',
-                'label': 'Keep big sessions warm automatically (at most 2 per pause, 8 per day)',
+                'label': 'Keep big sessions warm automatically, in session and headless (spends usage; at most 2 per pause, 8 per day, inside the daily limit)',
                 'tokens_per_request': None, 'net_usd_month': estimate['net_usd'],
                 'own_cost_usd_month': estimate['ping_cost_usd'],
                 'basis': f"replay of your last 30 days: {estimate['avoided_writes']} returns within the hour, {estimate['pings']} pings",
@@ -389,7 +419,20 @@ def plan_item(facade):
 
 def _set_flag(facade, enabled):
     previous = facade._read_config_flag('keepwarm_auto', False)
-    facade._write_config_flag('keepwarm_auto', enabled)
+    if not enabled:
+        facade._write_config_flag('keepwarm_auto', False)
+    # The newest choice wins: 'on' clears a decline, 'off' clears a yes. 'asked' is neither.
+    stale = not enabled
+    if facade._read_config_flag('v5_keepwarm', None) is stale:
+        facade._write_config_flag('v5_keepwarm', None)
+        facade._write_config_flag('keepwarm_consent', 'asked')
+    elif facade._read_config_flag('keepwarm_consent', None) == ('enabled' if stale else 'declined'):
+        facade._write_config_flag('keepwarm_consent', 'asked')
+    if enabled:
+        facade._write_config_flag('keepwarm_auto', True)
+    if (facade._read_config_flag('v5_keepwarm', None) is stale
+            or facade._read_config_flag('keepwarm_consent', None) == ('enabled' if stale else 'declined')):
+        raise OSError('Keep-warm preference could not be saved')
     if facade._read_config_flag('keepwarm_auto', None) is not enabled:
         raise OSError('Keep-warm preference could not be saved')
     return previous
@@ -416,6 +459,7 @@ def health_block(facade):
            'net_usd_7d': None, 'caps': _caps()}
     try:
         enabled = _enabled(facade)
+        cfg['daily_limit_usd'] = keepwarm_budget.daily_limit(facade)
         headless = keepwarm_safety.headless_disabled(facade)
         cfg.update(state='on' if enabled else 'off', reason='enabled' if enabled else 'off',
                    headless_state='on' if headless is None else 'stopped' if headless == 'headless-proof' else 'off',
@@ -425,7 +469,8 @@ def health_block(facade):
         summary = keepwarm_economics.verified_summary(facade, 7, now)
         cfg.update(pings_7d=summary['pings'], net_usd_7d=summary['net_usd'],
                    proof_failed_7d=len(_failed_attempts(rows, now, 7)),
-                   caps=_cap_counts(rows, None, now, now))
+                   caps=_cap_counts(rows, None, now, now),
+                   spent_24h_usd=keepwarm_budget.spent(facade, rows, now))
         reason = _trip_reason(facade, now, summary)
         if reason:
             cfg.update(state='stopped' if enabled else 'off', reason=reason)
@@ -461,7 +506,14 @@ def status_headline(facade, headline, keepwarm):
 
 
 def _parse_args(args):
-    parser = argparse.ArgumentParser(prog='measure.py keepwarm-decide')
+    parser = argparse.ArgumentParser(
+        prog='measure.py keepwarm-decide',
+        epilog='set on | set off: the newest choice wins, in session and headless. set on clears an earlier '
+               'decline; set off and keepwarm-disable clear an earlier yes. TOKEN_OPTIMIZER_KEEPWARM=off always wins. '
+               'An environment variable is never a yes. With no choice saved, keep-warm is on inside the daily limit '
+               'after its one-line notice was shown at a session start. '
+               'set budget DOLLARS: the most it can spend per 24 hours on API billing (default %.2f, 0 is off). status: what is on.'
+               % keepwarm_budget.DEFAULT_DAILY_USD)
     parser.add_argument('--session', required=True, dest='session_id')
     parser.add_argument('--context-tokens', type=int, required=True)
     parser.add_argument('--idle-seconds', type=float, required=True)
@@ -476,8 +528,18 @@ def _parse_args(args):
 def main(facade, args):
     if args in (['set', 'on'], ['set', 'off']):
         _set_flag(facade, args[1] == 'on')
-        print('In-session automatic keep-warm is on.' if args[1] == 'on'
-              else 'Automatic keep-warm is off in session and headless.')
+        limit = keepwarm_budget.daily_limit(facade)
+        if args[1] == 'off':
+            print('Automatic keep-warm is off in session and headless.')
+        elif not limit:
+            print('Your yes is saved, but automatic keep-warm stays off: its daily limit is $0. '
+                  'Raise it: measure.py keepwarm-decide set budget 1')
+        else:
+            print('Automatic keep-warm is on, in session and headless. Each ping spends plan limits or API credits '
+                  f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing never more than ${limit:.2f} a day). '
+                  'Turn it off: measure.py keepwarm-decide set off')
+    elif len(args) == 3 and args[:2] == ['set', 'budget']:
+        return keepwarm_budget.set_limit(facade, args[2])
     elif args == ['reset-headless-proof']:
         from . import keepwarm_safety
         reason = keepwarm_safety.reset_headless_proof(facade)
@@ -491,6 +553,12 @@ def main(facade, args):
             print(json.dumps(result))
         else:
             print(f"Automatic keep-warm is {result['state']} in session and {result.get('headless_state', 'unknown')} headless.")
+            if 'notice-needed' in (result.get('headless_reason'), result['reason']):
+                print('It starts after its one-line notice has been shown at a session start. Nothing pings before that. '
+                      'Now: measure.py keepwarm-decide set on (an environment variable is not a yes)')
+            if 'spent_24h_usd' in result:
+                print(f"Daily limit ${result['daily_limit_usd']:.2f}, ${result['spent_24h_usd']:.2f} of pings in 24 hours at API prices. "
+                      'Change it: measure.py keepwarm-decide set budget DOLLARS (0 is off)')
             if result.get('headless_reason') == 'headless-proof':
                 print(HEADLESS_STOP)
                 print('Run measure.py keepwarm-decide reset-headless-proof to clear the installation stop.')

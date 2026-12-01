@@ -9,7 +9,7 @@ const HERMES_FRAMES = ["iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAYAAABV7bNHAAAmU0lEQVR4
 const accent = 'var(--ui-accent, currentColor)'
 const muted = 'var(--ui-text-tertiary, currentColor)'
 const button = { border: '1px solid var(--ui-stroke-secondary, currentColor)', background: 'var(--ui-surface-secondary, transparent)', color: 'var(--ui-text-primary, inherit)', cursor: 'pointer', padding: '5px 9px', borderRadius: 7, fontSize: 12, fontWeight: 600, lineHeight: '18px' }
-const tag = { border: '1px solid var(--ui-stroke-secondary, currentColor)', borderRadius: 5, padding: '0 5px', fontSize: 10, fontWeight: 600, letterSpacing: 0.2, color: muted, textTransform: 'uppercase' }
+const tag = { border: '1px solid var(--ui-stroke-secondary, currentColor)', borderRadius: 5, padding: '0 5px', fontSize: 11, fontWeight: 600, color: muted, flex: 'none' }
 // Host atoms the bar reads. A Hermes Desktop without one of them gets a plain message, not a broken bar.
 const REQUIRED_STATE = ['focusedUsage', 'focusedSessionId', 'focusedStoredSessionId', 'busyBySession', 'focusedSessionProfile', 'gateway', 'model']
 function missingHostApis(sdk) {
@@ -136,7 +136,7 @@ function Bar({ ctx }) {
       jsx('button', { type: 'button', style: button, onClick: () => setDetailsOpen(v => !v), 'aria-expanded': detailsOpen, 'aria-controls': 'token-optimizer-session-details', 'aria-label': detailsOpen ? 'Hide session details' : 'Show session details', children: detailsOpen ? '▴' : '▾' }),
       jsx('button', { type: 'button', style: button, onClick: () => { const next = !small; ctx.storage?.set?.('small', next); setSmall(next) }, 'aria-expanded': !small, 'aria-label': small ? 'Use full layout' : 'Use compact layout', children: small ? '+' : '−' }),
       jsxs('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, gap: 3 }, children: [
-        !small && jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4, minWidth: 0, flexWrap: 'wrap' }, children: [jsx('strong', { children: 'Token Optimizer' }), jsx('span', { style: tag, children: 'Experimental' }), jsx('span', { style: { color: muted }, children: backendStatus }), savings && jsx('span', { 'aria-label': '30-day savings summary', style: { color: muted }, children: `${tokens(savings.total_30d_tokens)} saved · 30 days${stale}` })] }),
+        !small && jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden' }, children: [jsx('strong', { style: { flex: 'none' }, children: 'Token Optimizer' }), jsx('span', { style: tag, children: 'Experimental' }), jsx('span', { style: { color: muted, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: savings ? 0 : 1 }, children: backendStatus }), savings && jsx('span', { 'aria-label': '30-day savings summary', title: `${tokens(savings.total_30d_tokens)} saved in 30 days${stale}`, style: { color: muted, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }, children: `${tokens(savings.total_30d_tokens)} saved · 30 days${stale}` })] }),
         jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', minWidth: 0 }, children: [
           jsx(Metric, { grade: badge, value: quality === null ? '—' : Math.round(quality), text: 'quality', title: 'Context quality', children: jsxs('div', { children: [
             jsx('strong', { children: `Quality ${badge} ${quality === null ? '—' : Math.round(quality)}${data.quality?.band ? ` · ${data.quality.band}` : ''}` }),
@@ -168,7 +168,7 @@ function Bar({ ctx }) {
       Number.isFinite(info.tool_calls) && jsx('span', { children: `Tools: ${info.tool_calls}` }),
       Number.isFinite(usage?.compressions) && usage.compressions > 0 && jsx('span', { children: `Compacted: ${usage.compressions}` }),
       Number.isFinite(data.savings?.session_tokens) && jsx('span', { children: `Session savings: ${tokens(data.savings.session_tokens)}${stale}` }),
-      jsx('span', { children: savings ? `30-day savings: ${tokens(savings.total_30d_tokens)}${stale} (includes estimates)` : 'Savings unavailable' }),
+      jsx('span', { children: savings ? `30-day savings: ${tokens(savings.total_30d_tokens)} (includes estimates${stale ? ', stale' : ''})` : 'Savings unavailable' }),
       jsx('span', { children: checkpointLabel(data, now) }),
       Number.isFinite(data.checkpoint_at) && canInsert && jsx('button', { type: 'button', style: button, disabled: busy || gateway !== 'open', onClick: recoverCheckpoint, children: 'Add checkpoint to draft' }),
       Number.isFinite(data.checkpoint_at) && !canInsert && jsx('span', { children: 'Adding a checkpoint to the draft needs a newer Hermes Desktop.' })

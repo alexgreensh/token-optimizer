@@ -158,6 +158,14 @@ test('empty data renders dashes, not zeros or NaN', () => {
   assert.match(h.text(tree), /Partial data/)
 })
 
+test('stale savings are labelled once, in plain words', async () => {
+  const s = setup({ status: { ...STATUS, savings: { ...STATUS.savings, state: 'stale' } } })
+  await h.byLabel(s.render(), 'Show session details').props.onClick()
+  const row = h.text(h.byLabel(s.render(), 'Session details row'))
+  assert.match(row, /30-day savings: 1,234,567 tokens \(includes estimates, stale\)/)
+  assert.doesNotMatch(row, /\) \(/)
+})
+
 test('compact layout is remembered through ctx.storage', async () => {
   const s = setup()
   await h.byLabel(s.render(), 'Use compact layout').props.onClick()

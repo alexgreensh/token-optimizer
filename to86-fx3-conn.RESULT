@@ -1,0 +1,46 @@
+sha=704f2ee4a3a9f049fabf779aeef8983982c88963
+rc=0
+to86-fx3-conn: fixes on head 48b1a6a (cloud/to86-fx3-conn), base cloud/to86-fx2-conn @ 704f2ee (fix 92a0800).
+model: claude-opus-5-5
+
+Both findings checked against the code first; both are real.
+ 1 FIXED  connector_cache.py _create, _sweep, Cache._open. Before: O_CREAT|O_EXCL at the final name, fd closed, then
+          sqlite3.connect + PRAGMA application_id; a crash between left a 0-byte unmarked file that _marked refused forever.
+          Now: an owner-only (0600, O_EXCL|O_NOFOLLOW) temp ".connector-records-v1.db.<16 hex>.tmp" in the same folder is
+          marked and given its table (journal_mode=MEMORY, so no sidecar beside it), re-checked (same inode, ours, mark in
+          the header), then os.link()ed to the final name, which fails if the name exists; the temp is then unlinked.
+          A name taken meanwhile is left as it is and goes through the usual ownership check (reported, not opened).
+          Windows: os.rename, which there raises FileExistsError instead of replacing, so no second link ever exists;
+          no fchmod and no owner check there (the file takes the folder's ACL), as before.
+          A crash between link and temp cleanup leaves the records file with two names; the next open removes a temp
+          that shares its inode and carries the mark at once, so the cache is not locked out.
+          Leftover temp cost: a crash before the link leaves one temp file, 0 bytes up to a few SQLite pages (about
+          12 KiB), one inode, never read. Swept on the next open when older than 60 s and empty or marked. An unmarked
+          non-empty temp (a crash mid-commit) is never removed: it stays until the user deletes it. Purge and cleanup
+          do not list temps.
+ 2 FIXED  connector_cache.py unlink, _owned. A sidecar (-wal, -shm, -journal) is removed only when its folder is a
+          private folder of ours and the records file is a plain file of ours carrying the mark. A sidecar beside an
+          unmarked or absent records file is never removed. The records file is removed only once no sidecar name remains,
+          and _owned lists sidecars first (purge, cleanup and rebuild follow that order). All checks and the unlink go
+          through one O_DIRECTORY|O_NOFOLLOW handle on the folder (fstat, fstatat, openat, unlinkat), so a folder swapped
+          in after the checks is never touched. Windows has no folder handle: the checks run by path just before the
+          unlink, so a swap in that window is not excluded there.
+
+Tests: new tests/test_connector_cache_create_unlink.py, 9 tests; 8 fail on the base (re-checked with the base source
+  in place: the decoy -wal is deleted, the racing foreign file gets marked and opened, an unmarked file stays at the
+  name, and so on). The ninth (new cache is 0600, single-link, marked, no temp left) is a guard that the base already met.
+  Includes a folder swap between check and unlink.
+  Run niced, one file at a time, HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, TOKEN_OPTIMIZER_PLUGIN_DATA pinned to temp, claude / codex:
+    test_connector_cache_create_unlink 9/9 | test_report_cache_ownership 13/13 | test_connector_cache_rules 21/21
+    test_transcript_product_checks 8/8 | test_cleanup_command 3/3 | test_issue106_uninstall_leftovers 7/7
+    test_run_memo_parity 8/8
+  Checks: check-mirror-sync OK (plugins/ and cowork/ identical), check_file_size --base 704f2ee OK (4 files).
+  Not run, per the rules: test_payload_load_time_imports, test_hermes_desktop_bar_install, hermes/desktop/tests/*, full suites.
+
+Notes:
+  - tests/conftest.py wraps os.stat, so "os.stat in os.supports_dir_fd" is False under pytest; the folder-handle switch
+    tests os.open and os.unlink only (every POSIX system with openat has fstatat).
+  - Purge in a folder that others can write now refuses (reported as an error per file) where it used to delete.
+  - A filesystem without hard links (some FUSE or network mounts) cannot create the cache; reports then read the
+    transcripts directly, as for any other cache failure.
+  - Windows paths not run.

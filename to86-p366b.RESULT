@@ -1,0 +1,3 @@
+sha=b35e1e51973dbeca5a926350cc34ce0bb3fb3959
+rc=1
+Lane p366b: PR #366 merged into rc/5.13.86 with fixes on top (fix commit ddb09bd; head is the marker commit carrying this file). All 235 Antigravity tests pass on runtimes claude/codex/antigravity except one root-only permission test. The full fast suite has 13 failed + 6 errors, all reproduced identically on pristine rc/5.13.86 (root uid, shallow clone, measurement fixtures). rc=1 because a check is red, not because of this change.

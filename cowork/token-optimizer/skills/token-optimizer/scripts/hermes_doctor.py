@@ -136,6 +136,7 @@ print(json.dumps({"hooks": ctx.hooks, "commands": ctx.commands, "cli": ctx.cli,
 SKILL_INSTALL_FILES = (
     "SKILL.md",
     "scripts/hermes_install.py",
+    "scripts/hermes_desktop_bar.py",
     "scripts/hermes_doctor.py",
     "scripts/measure.py",
     "scripts/session_store.py",

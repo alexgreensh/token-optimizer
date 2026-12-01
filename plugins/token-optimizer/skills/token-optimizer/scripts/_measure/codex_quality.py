@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 from . import quality_checkpoint
+import codex_session
 from codex_session import (PATCH_FILE_RE, READ_CMD_RE, _DEFAULT_MODEL, _UNKNOWN_MODEL,
     _event_output_text, _extract_model, _extract_shell_paths, _extract_text,
     _extract_topic, _parse_arguments, _payload, _pick_topic,
@@ -244,3 +245,49 @@ def parse_jsonl_for_quality(filepath: str | Path, checkpoint=None) -> dict[str, 
         "model": current_model if current_model != _UNKNOWN_MODEL else _DEFAULT_MODEL,
         "topic": _pick_topic(topics),
     }
+
+
+def session_prefix_matches(prefix):
+    """{session id: newest rollout} for every Codex session whose id starts with ``prefix``."""
+    newest: dict[str, Path] = {}
+    for root in codex_session.session_roots():
+        try:
+            for path in root.rglob(f"rollout-*{prefix}*.jsonl"):
+                sid = codex_session._safe_session_id(path.stem)
+                if not sid.startswith(prefix) or not path.is_file():
+                    continue
+                if sid not in newest or path.stat().st_mtime > newest[sid].stat().st_mtime:
+                    newest[sid] = path
+        except OSError:
+            continue
+    return newest
+
+
+def count_compactions(filepath):
+    """Compactions a rollout records, counted as parse_jsonl_for_quality does; None when unreadable.
+
+    A ``compacted`` record is one; the context_compacted event right after it is its
+    pair, and counts only when it stands alone (older Codex).
+    """
+    count, paired = 0, False
+    try:
+        with open(filepath, "rb") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                kind = None
+                if b"compacted" in line:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        record = None
+                    if isinstance(record, dict):
+                        kind = record.get("type")
+                        if kind == "compacted" or (
+                                kind == "event_msg" and not paired
+                                and _payload(record).get("type") == "context_compacted"):
+                            count += 1
+                paired = kind == "compacted"
+    except OSError:
+        return None
+    return count

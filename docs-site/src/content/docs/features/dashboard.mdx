@@ -79,7 +79,7 @@ These are two different ways to view the page over HTTP.
 | Install | Nothing to install | launchd agent (macOS) or scheduled task (Windows) |
 
 <Aside type="note">
-The daemon binds to a fixed port (24842). `dashboard --serve` defaults to port 8080 and accepts `--port`. Run `setup-daemon` once for the always-on bookmarkable URL; use `--serve` for a quick disposable view.
+The daemon binds to a fixed port (24842). `dashboard --serve` defaults to port 8080 and accepts `--port`. Run `setup-daemon` once for the always-on bookmarkable URL; use `--serve` for a quick disposable view. With any `--host`, the `--serve` page opens only at `localhost`.
 </Aside>
 
 ## Network and LAN model
@@ -92,7 +92,7 @@ TOKEN_OPTIMIZER_DASHBOARD_HOST=0.0.0.0 python3 measure.py setup-daemon
 
 The chosen host persists per-runtime across upgrades. Accepted values are `127.0.0.1`, `localhost`, and `0.0.0.0`. Anything else falls back to localhost with a warning.
 
-With `0.0.0.0`, the page opens by `localhost`, any IP address, this machine's hostname or `hostname.local`, and `*.ts.net`. Any other name is refused.
+With `0.0.0.0`, the page opens by `localhost`, any IP address, this machine's short hostname (up to the first dot) or that name with `.local`, and `*.ts.net`. Any other name is refused. The token and every change are for this machine only.
 
 <Aside type="caution">
 `0.0.0.0` makes the dashboard reachable by any device on your LAN. Use it only on networks you trust. Mutations (toggle, disable) require a token, but the page itself and its read-only data are served to anyone who can reach the port.

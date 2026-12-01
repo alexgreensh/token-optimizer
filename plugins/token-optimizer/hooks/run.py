@@ -240,8 +240,38 @@ def _consent_log_diagnostics(message):
         pass
 
 
+def _own_runtime_choice(plugin_root: Path | None):
+    """The choice `consent --reset|--grant` recorded for a runtime other than
+    Claude Code, read from the file that command writes (measure.CONFIG_PATH);
+    None when it recorded none, and the gate decides as before."""
+    if os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip().lower() in ("", "claude"):
+        return None
+    try:
+        root = plugin_root or Path(__file__).resolve().parent.parent
+        scripts = str(root / "skills" / "token-optimizer" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import runtime_env
+        runtime = runtime_env.detect_runtime()
+        if runtime == "claude":  # an unknown name in the variable
+            return None
+        from plugin_env import resolve_plugin_data_dir
+        data = resolve_plugin_data_dir()
+        folder = data / "config" if data else runtime_env.runtime_home_for(runtime) / "token-optimizer"
+        path = folder / "config.json"
+        if path.is_symlink() or not path.is_file():
+            return None
+        choice = json.loads(path.read_text(encoding="utf-8"))
+        return bool(choice["enterprise_consent_shown"])
+    except Exception:
+        return None
+
+
 def _check_consent(plugin_root: Path | None = None) -> bool:
     """Return True if consent is given or assumed. Fail-open on any error."""
+    choice = _own_runtime_choice(plugin_root)
+    if choice is not None:
+        return choice
     try:
         home = Path.home()
 

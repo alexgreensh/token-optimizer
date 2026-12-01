@@ -3112,13 +3112,13 @@ def _collect_antigravity_sessions(days=None, quiet=None, rebuild=None):
         consent = False
         if consent_path.is_file():
             cfg = _measure_facade.json.loads(consent_path.read_text(encoding="utf-8"))
-            consent = bool(isinstance(cfg, dict) and cfg.get("antigravity_consent"))
+            consent = bool(isinstance(cfg, dict) and cfg.get("antigravity_consent") and cfg.get("enterprise_consent_shown") is not False)
     except (OSError, _measure_facade.json.JSONDecodeError, ValueError):
         consent = False
     if not consent:
         if not quiet:
-            print("[Token Optimizer] Antigravity data collection is consent-gated; "
-                  "run `bash install.sh --antigravity` to record consent.")
+            print("[Token Optimizer] Antigravity data collection is consent-gated; run `measure.py consent --grant` after a reset, or "
+                  "`bash install.sh --antigravity` to record consent.")
         return 0
 
     try:

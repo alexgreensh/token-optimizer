@@ -321,6 +321,15 @@ def _consent_check() -> list:
             ]
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
         ok = bool(isinstance(cfg, dict) and cfg.get("antigravity_consent"))
+        if ok and cfg.get("enterprise_consent_shown") is False:
+            return [
+                _check(
+                    "warn",
+                    "consent record",
+                    f"{config_path} records an opt-out — bridge and rollup are inert.",
+                    f"Run `{_measure_cli_current_python('consent', '--grant')}` to turn them back on.",
+                )
+            ]
     except (OSError, json.JSONDecodeError, ValueError):
         ok = False
     if ok:

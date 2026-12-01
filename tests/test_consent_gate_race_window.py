@@ -231,7 +231,10 @@ def test_consent_reset_stays_opted_out_end_to_end(monkeypatch, tmp_path):
     claude_dir = tmp_path / "claude-e2e"
     # CLAUDE_CONFIG_DIR is only honored when absolute, EXISTING, non-symlink.
     claude_dir.mkdir(parents=True)
-    cfg_dir = claude_dir / "token-optimizer"
+    # The CLI writes the running runtime's own file; the gate must obey that one.
+    home = {"codex": tmp_path / ".codex", "antigravity": tmp_path / ".gemini"}.get(
+        os.environ.get("TOKEN_OPTIMIZER_RUNTIME", ""), claude_dir)
+    cfg_dir = home / "token-optimizer"
     cfg_dir.mkdir(parents=True)
     cfg_path = cfg_dir / "config.json"
     cfg_path.write_text(
@@ -263,6 +266,8 @@ def test_consent_reset_stays_opted_out_end_to_end(monkeypatch, tmp_path):
 
     # Drive the REAL in-process consent gate against the post-reset config,
     # twice (two hook invocations). It must not flip back to True.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
     monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)

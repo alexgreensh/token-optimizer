@@ -66,13 +66,14 @@ def _to_dir(home: Path) -> Path:
 
 
 def _consent_ok(home: Path) -> bool:
-    """True when the installer recorded data consent."""
+    """True when the installer recorded data consent and no `consent --reset` ended it."""
     config_path = _to_dir(home) / "config.json"
     try:
         if not config_path.is_file():
             return False
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
-        return bool(isinstance(cfg, dict) and cfg.get("antigravity_consent"))
+        return bool(isinstance(cfg, dict) and cfg.get("antigravity_consent")
+                    and cfg.get("enterprise_consent_shown") is not False)
     except (OSError, json.JSONDecodeError, ValueError):
         return False
 

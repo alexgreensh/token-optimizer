@@ -3761,7 +3761,7 @@ def _show_v5_welcome():
     print("    3. Env var:    TOKEN_OPTIMIZER_<NAME>=0 in your shell")
     print()
     print("  Full docs: measure.py v5 info <feature>")
-    print("  All your data stays 100% local on your machine.")
+    print("  The data Token Optimizer collects stays on your machine.")
     print()
     print("DATA NOTICE")
     print("Token Optimizer stores the following data locally on your machine:")

@@ -427,6 +427,9 @@ def _set_flag(facade, enabled):
     previous = facade._read_config_flag('keepwarm_auto', False)
     if not enabled:
         facade._write_config_flag('keepwarm_auto', False)
+        if facade._read_config_flag('keepwarm_auto', None) is not False:
+            # Clearing an earlier yes without this off would leave no answer, which is on by default.
+            raise OSError('Keep-warm preference could not be saved')
     # The newest choice wins: 'on' clears a decline, 'off' clears a yes. 'asked' is neither.
     stale = not enabled
     if facade._read_config_flag('v5_keepwarm', None) is stale:
@@ -472,25 +475,42 @@ def apply_item(facade, item):
             'settings': {'before': before, 'after': _choice_state(facade)}}
 
 
+def _undo_order(facade, before):
+    """CHOICE_KEYS, the ones whose earlier value turns keep-warm off first: an undo that
+    stops after any write is then already off, whatever the approval had cleared."""
+    project = getattr(facade, 'project_config_value', lambda key: None)
+    saved, yes = before['v5_keepwarm']
+    off = {'keepwarm_auto': before['keepwarm_auto'][1] is False,
+           'v5_keepwarm': (yes if saved else project('v5_keepwarm')) is False,
+           # A v5 answer outranks the older key, so a decline under a yes turns nothing off.
+           'keepwarm_consent': before['keepwarm_consent'][1] == 'declined' and yes is not True}
+    return sorted(CHOICE_KEYS, key=lambda key: not off[key])
+
+
 def undo_item(facade, receipt):
-    if receipt.get('ok') is not True or facade._read_config_flag('keepwarm_auto', False) is not receipt.get('after'):
+    if receipt.get('ok') is not True:
         return False
     settings = receipt.get('settings')
     if settings is None:
+        if facade._read_config_flag('keepwarm_auto', False) is not receipt.get('after'):
+            return False
         # A receipt from before 5.13.86 holds only the old switch.
         before = receipt.get('before')
         _set_flag(facade, before if isinstance(before, bool) else False)
         return True
-    # Restore exactly what the approval replaced, and only if nothing changed since.
-    if _choice_state(facade) != settings.get('after'):
+    # Restore exactly what the approval replaced, and only if nothing else changed since. A
+    # setting already back at its earlier value is an undo that stopped: finish it.
+    before, after, now = settings['before'], settings['after'], _choice_state(facade)
+    if now != after and (now == before or any(now[key] not in (before[key], after[key]) for key in CHOICE_KEYS)):
         return False
-    before = settings['before']
     from . import config_cache
-    for key in CHOICE_KEYS:
+    for key in _undo_order(facade, before):
         saved, value = before[key]
-        if settings['after'][key] != [saved, value]:
+        if now[key] != before[key]:
             # A saved null would hide a repository's false, so a setting never saved is removed.
             facade._write_config_flag(key, value if saved else config_cache.DELETE)
+            if _choice_state(facade)[key] != before[key]:
+                raise OSError('Keep-warm preference could not be restored')
     if _choice_state(facade) != before:
         raise OSError('Keep-warm preference could not be restored')
     return True

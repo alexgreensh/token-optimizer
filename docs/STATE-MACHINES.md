@@ -408,7 +408,8 @@ that an older `enabled` consent stays headless only. Any refusal: no ping, no pa
 `decide` then spends only what is left of `keepwarm_daily_usd` in 24 hours (`cap-money`), on both paths: the
 worst case must fit unless a subscription is proven (`bills_dollars`). A receipt above its reservation in
 the last 24 hours stops paid pings first (`cap-overrun`): the limit is checked before each ping and one
-long reply can pass it once.
+long reply can pass it once. A paid ping then waits for the receipt of another paid ping, at most 10 minutes
+(`paid-in-flight`).
 
 The pitch is shown exactly once (`should_ask` only when api + unasked). `_keepwarm_set_consent`
 rejects unknown values so a typo can never read back as `unasked` and re-trigger the ask.

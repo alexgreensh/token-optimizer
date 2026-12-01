@@ -313,6 +313,8 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         out['reserve_usd'] = keepwarm_budget.worst_case(facade, max(context_tokens, worst_tokens or 0), model) if dollars else ping
         if not math.isfinite(out['reserve_usd']) or out['reserve_usd'] <= 0 or max(ping, out['reserve_usd']) > out['day_usd_left']:
             return stop('cap-money')
+        if dollars and keepwarm_budget.in_flight(rows, now):
+            return stop('paid-in-flight')
         out['action'] = 'ping'
         return stop('due')
     except Exception:

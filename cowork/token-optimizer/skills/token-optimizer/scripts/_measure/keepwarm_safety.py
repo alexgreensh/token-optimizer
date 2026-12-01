@@ -855,7 +855,7 @@ def _watch_delay(facade, record, fd):
         decision = fire_headless(facade, record, now=now)
         if decision.get('proof'):
             return 0
-    retryable = ('headless-busy', 'ledger-locked', 'attempt-in-progress', 'not-due')
+    retryable = ('headless-busy', 'ledger-locked', 'attempt-in-progress', 'not-due', 'paid-in-flight')
     if not decision.get('fired') and decision['reason'] in retryable:
         return 5
     return None

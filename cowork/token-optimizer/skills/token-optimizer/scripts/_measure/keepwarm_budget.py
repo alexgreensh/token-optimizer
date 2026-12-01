@@ -172,6 +172,22 @@ def overrun(rows, now):
                for ident, cost in receipts.items())
 
 
+# Longer than a headless ping (180 s) or a fork in the mod (120 s) is waited for.
+IN_FLIGHT_S = 600
+
+
+def in_flight(rows, now):
+    """True while a paid ping of any session has no receipt yet, for at most IN_FLIGHT_S.
+
+    Two replies out together could both pass their reservations, so paid pings go one at a time.
+    An outcome without a cost is not a receipt: that reply may still be running."""
+    from .keepwarm_auto import _attempt_id, _auto_rows
+    rows = _auto_rows(rows)
+    done = {_attempt_id(row) for row in rows if 'cost_usd' in row or row.get('status') == 'cancelled'}
+    return any(row.get('status') == 'firing' and row.get('dollars') is not False
+               and float(row['ts']) > now - IN_FLIGHT_S and _attempt_id(row) not in done for row in rows)
+
+
 def left(facade, rows, now):
     return max(0.0, daily_limit(facade) - spent(facade, rows, now))
 

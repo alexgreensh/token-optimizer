@@ -612,7 +612,9 @@ fit: a full one-hour rewrite of the prefix with 5% headroom, 1,000 fresh input t
 The limit is checked before each ping; it is not a cap on one reply, which the host cannot set.
 One unusually long reply can pass it once. Its receipt is booked in full, and a receipt above
 its reservation stops automatic pings on API billing for 24 hours; plan pings are not affected
-(`keepwarm_budget.overrun`, reason `cap-overrun`). The headless `--max-budget-usd` is the larger of
+(`keepwarm_budget.overrun`, reason `cap-overrun`). Paid pings go one at a time across sessions and
+both paths, so two long replies cannot pass it together: the next one waits for the receipt of the
+last, at most 10 minutes (`keepwarm_budget.in_flight`, reason `paid-in-flight`). The headless `--max-budget-usd` is the larger of
 the full rewrite and the reservation, capped at what is left of the day, with no floor. Billing counts as a subscription
 only when an account sign-in is recorded, fresh 5-hour and weekly meters exist, and no API key,
 gateway or cloud provider appears in the environment or in user, project or managed settings

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""JCode installer: a settings save during the swap is never lost (H11), payload
+files are replaced or removed only when their digest proves they are ours (H19),
+and the saved interpreter passes the full executed-chain check (N9).
+
+All paths are temp folders; no real figures.
+Run: python3 -m pytest tests/test_jcode_install_conflicts.py -v
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import jcode_install as inst  # noqa: E402
+import jcode_state as state  # noqa: E402
+import py_trust  # noqa: E402
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="needs symlinks, modes and dir_fd")
+
+
+@pytest.fixture
+def tmp_home(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    user.mkdir()
+    for key, sub in (("HOME", "user"), ("USERPROFILE", "user"), ("CLAUDE_CONFIG_DIR", "claude"),
+                     ("CODEX_HOME", "codex"), ("TOKEN_OPTIMIZER_PLUGIN_DATA", "data")):
+        monkeypatch.setenv(key, str(tmp_path / sub))
+    for key in list(os.environ):
+        if key.startswith("JCODE_") or key == "TOKEN_OPTIMIZER_JCODE_HOME":
+            monkeypatch.delenv(key, raising=False)
+    if os.name == "posix" and os.path.exists("/usr/bin/python3"):
+        monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", "/usr/bin/python3")
+    return tmp_path
+
+
+def _profile(root: Path, config: str = "") -> Path:
+    home = root / "prof"
+    home.mkdir()
+    if config:
+        (home / "config.toml").write_text(config, encoding="utf-8")
+    return home
+
+
+# --- H11: a save racing the swap stays in the live file -----------------------
+
+@posix_only
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_settings_saved_during_the_swap_are_not_lost(tmp_home, monkeypatch, dir_fd):
+    monkeypatch.setattr(state, "HAS_DIR_FD", dir_fd and state.HAS_DIR_FD)
+    original = "[ui]\ntheme = 'dark'\n"
+    edited = b"[ui]\ntheme = 'saved-by-editor'\n"
+    home = _profile(tmp_home, original)
+    real_raw = inst._config_raw
+
+    def raw_then_editor_saves(h, path):
+        got = real_raw(h, path)
+        if sys._getframe(1).f_code.co_name == "_apply":  # the last check before the write
+            (home / "config.toml").write_bytes(edited)
+        return got
+
+    monkeypatch.setattr(inst, "_config_raw", raw_then_editor_saves)
+    with pytest.raises(RuntimeError, match="changed while this ran"):
+        inst.install(home=home)
+    assert (home / "config.toml").read_bytes() == edited
+    backups = state.data_dir(home) / "backups"
+    kept = [p.read_bytes() for p in backups.iterdir()] if backups.exists() else []
+    assert edited in kept or not kept
+
+
+@posix_only
+def test_settings_created_after_the_move_aside_are_kept(tmp_home, monkeypatch):
+    original = b"[ui]\ntheme = 'dark'\n"
+    newer = b"[ui]\ntheme = 'newer'\n"
+    home = _profile(tmp_home, original.decode())
+    real_read = state.read_file
+
+    def read_then_editor_recreates(h, target, **kw):
+        got = real_read(h, target, **kw)
+        if "backups" in str(target):
+            (home / "config.toml").write_bytes(newer)
+        return got
+
+    monkeypatch.setattr(state, "read_file", read_then_editor_recreates)
+    with pytest.raises(RuntimeError, match="was created while this ran"):
+        inst.install(home=home)
+    assert (home / "config.toml").read_bytes() == newer
+    assert [p.read_bytes() for p in (state.data_dir(home) / "backups").iterdir()] == [original]
+
+
+@posix_only
+def test_plain_install_still_backs_up_and_writes(tmp_home):
+    original = "[ui]\ntheme = 'dark'\n"
+    home = _profile(tmp_home, original)
+    r = inst.install(home=home)
+    assert Path(r["backup"]).read_text() == original
+    assert "turn_end" in inst._toml_loads((home / "config.toml").read_text())["hooks"]

@@ -1,0 +1,31 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=1
+model: claude-opus-5-5. Work head f82271e on cloud/to86-fx-recs (RESULT and READY commits follow it).
+rc=1 because one check ran red: tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails.
+It fails the same way on the unchanged base a3e2d65. The test makes a folder read-only with chmod, and this container runs as root, which ignores that.
+Run as the unprivileged user `nobody`, the whole file passes (37/37) with these changes.
+
+Findings (checked against base a3e2d65; all six were still present):
+- 17 Medium: fixed. next_actions.py: _cached_plan and _foreground_report rebuild records that have no item list. change_list.py: UNCOUNTED_POOLS means a plan total the items cannot back is shown with "(not in the total)" but never added. Commit d3f2864.
+- 34 Low: fixed. next_actions.py _report: an item whose kind is not a string is dropped before the kinds set is built, and the other items are kept. Commit d3f2864.
+- 30 Low: fixed. path_privacy.py read_hint: the visible path is JSON-quoted (json.dumps), and withheld names keep the hint that shows no path. Commit e26a47c.
+- 24 Medium: fixed. sessions.py _write_antigravity_restore_context: the latest session is picked by last_ts, falling back to first_ts, before its crash flag is read. Commit f82271e.
+- 25 Medium: fixed. The writer stores only "- Workspace id: <sha256 of the normalized folder>" and the fixed NOTE line, with no topic, path or model. antigravity_hook_bridge.py: workspace_id() and _workspace_id_matches() compare the folder and its parents with the same broad-folder rule as before, and _parse_restore still reads the older "- Working dir:" format. PRIVACY.md and docs/antigravity.md are updated. Commit f82271e.
+- 26 Medium: fixed. evidence_parallel.py: _scoped_popen re-binds the standard-library spawn launch function (posix _launch, win32 __init__) to a spawn view that holds this worker's interpreter. The process-wide spawn executable is never changed, and _EXECUTABLE_LOCK is gone. If the override is not available (a frozen app, or a launch function of an unexpected shape), the standard spawn path runs. Commit a2f4a9b.
+
+Tests: 14 files, run one at a time under nice with HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temporary folders.
+- With TOKEN_OPTIMIZER_RUNTIME=claude: 466 tests, 465 passed, 1 failed (the root-only failure above).
+- With TOKEN_OPTIMIZER_RUNTIME=codex: the same, 466 tests, 465 passed, 1 failed.
+- Files: test_dashfix_parallel_evidence 12, test_change_list 47, test_next_actions 27, test_poc_commands 13, test_path_privacy_read_hint 37, test_path_privacy 67, test_path_privacy_names 30, test_big_noncode_read 84, test_first_read_outcomes 12, test_antigravity_restore_injection 37, test_antigravity_hook_bridge 37, test_antigravity_pr366_findings 31, test_antigravity_measure_dispatch 18, test_antigravity_session 14.
+- Every new test fails against the base sources.
+- Other checks, all OK: check-mirror-sync (plugins and cowork), check_file_size, check_docs_claims, check_measure_split.
+- No scripts/mutations entry targets the changed files.
+
+Not proven:
+- The Windows path for finding 26 (the re-bound popen_spawn_win32.Popen.__init__) has not run on Windows. It can only be exercised on a Windows CI lane, and the POSIX re-bind is the one proven here.
+- sessions.py was already over 1,000 lines on the base (4,737). This change makes it 12 lines shorter.
+- Decisions:
+  - "Latest relevant session" is read as the latest session of any kind. A latest session with no workspace writes no id, so no notice is sent.
+  - Existing tests that asserted an opaque plan total is counted, or that the title is written, were rewritten to the new, stricter behaviour.
+
+Grade: B+. All six findings are fixed with tests that fail without the fix. The Windows-only spawn path is unproven, and one base test fails only when run as root.

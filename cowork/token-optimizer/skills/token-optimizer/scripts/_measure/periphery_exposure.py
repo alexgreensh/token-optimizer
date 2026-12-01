@@ -1,6 +1,7 @@
 """Build bounded periphery maps and return the paths actually included."""
 from pathlib import Path
 import hashlib
+import io
 import json
 import os
 import re
@@ -8,30 +9,48 @@ import time
 
 from path_privacy import redact_for_cut, safe_path
 
-# Redacting a whole file takes about a millisecond per KB; the read hook waits for it.
+# Redacting takes about a millisecond per KB and the read hook waits for it, so this
+# is what ONE read may redact: all its related files and their maps together.
 MAX_RELATED_BYTES = 400 * 1024
+
+
+def _size(texts):
+    return sum(len(t.encode("utf-8", "replace")) for t in texts)
 
 
 def build(paths, limit, budget, summarize, shown_paths=None):
     """The user did not open these files: each is redacted whole before any
     line is picked (so a short line or a rule spanning omitted lines is still
-    caught), and a file that cannot be redacted is skipped."""
+    caught), and a file that cannot be redacted, or no longer fits, is skipped."""
     parts = []
     total = 0
+    left = MAX_RELATED_BYTES
+
+    def spend(size):
+        nonlocal left
+        if size > left:
+            return False
+        left -= size
+        return True
+
     for raw in paths:
         if len(parts) >= limit or total >= budget:
             break
         path = Path(raw)
         try:
-            if path.stat().st_size > MAX_RELATED_BYTES:
+            if path.stat().st_size > left:
                 continue
-            raw_text = path.read_text(encoding="utf-8", errors="replace")
+            with open(path, "rb") as fh:
+                data = fh.read(left + 1)  # it may have grown since
+            if not spend(len(data)):
+                continue
+            raw_text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
             safe = redact_for_cut(raw_text)
             if safe is None:
                 continue
             result = summarize(path, content=safe)
             if safe != raw_text and not getattr(result, "eligible", True):
-                result = _raw_map_if_clean(path, raw_text, safe, result, summarize)
+                result = _raw_map_if_clean(path, raw_text, safe, result, summarize, spend)
         except Exception:
             continue
         if not result.replacement_text:
@@ -52,16 +71,20 @@ _WINDOW = 6
 _PLACEHOLDER = re.compile(r"\[CREDENTIAL REDACTED: [^\]]{1,256}\]")
 
 
-def _nothing_to_hide(text):
+def _nothing_to_hide(text, spend=None):
     """The redactor changes nothing in `text` but the label of a placeholder already
-    there. A placeholder that itself changes holds a secret and does not pass."""
+    there. A placeholder that itself changes holds a secret and does not pass, nor
+    does a text too long for what `spend` has left."""
+    held = set(_PLACEHOLDER.findall(text))
+    if spend and not spend(_size([text, *held])):
+        return False
     safe = redact_for_cut(text)
-    if safe is None or any(redact_for_cut(p) != p for p in set(_PLACEHOLDER.findall(text))):
+    if safe is None or any(redact_for_cut(p) != p for p in held):
         return False
     return safe == text or _PLACEHOLDER.sub("[]", safe) == _PLACEHOLDER.sub("[]", text)
 
 
-def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
+def _raw_map_if_clean(path, raw_text, safe, fallback, summarize, spend=None):
     """A placeholder can break the parse of redacted source. The map of the raw
     source is kept only when it is a parsed map and holds, in any letter case, no
     6-character piece and no word of what the redactor changed on a line (two values
@@ -83,7 +106,7 @@ def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
         removed.append(a[start:len(a) - end])
     result = summarize(path, content=raw_text)
     text = (result.replacement_text or "").casefold()
-    if not result.eligible or not _nothing_to_hide(result.replacement_text):
+    if not result.eligible or not _nothing_to_hide(result.replacement_text, spend):
         return fallback
     for piece in (r.casefold() for r in removed):
         words = re.findall(r"\w{3,}", piece) + re.findall(r"[^\s'\"`,;()\[\]{}=:]{3,}", piece)

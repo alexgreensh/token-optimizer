@@ -445,9 +445,11 @@ function digestJavaScript(content: string): string {
 }
 
 function digestFallback(content: string): string {
-  const lines = content.split("\n");
-  const n = lines.length;
+  const n = content.split("\n").length;
   if (n <= 6) return `${n} lines`;
+  // Redact the whole text before cutting: a private key's BEGIN line can sit in the omitted middle,
+  // and its body lines alone carry nothing the patterns can recognize.
+  const lines = redact(content).split("\n");
   const first = lines.slice(0, 3).join("\n");
   const last = lines.slice(-3).join("\n");
   return `${n} lines\nFirst 3:\n${first}\nLast 3:\n${last}`;

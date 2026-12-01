@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -361,6 +362,147 @@ def _registration_checks() -> list[dict[str, str]]:
 _MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py')
 
 
+# ---------------------------------------------------------------------------
+# Hook delivery
+# ---------------------------------------------------------------------------
+# "Registered hooks" loads the plugin against a stand-in context, so it passes
+# even when the host never calls the callbacks. This check asks the host itself:
+# it calls Hermes's own invoke_hook for pre_tool_call once, for a synthetic tool and
+# only the plugin's callback, and reads the plugin's call counter before and after. It also compares the Hermes
+# home key that dispatch ran under with the one the plugin recorded in its last
+# real hook call (hook-delivery heartbeat).
+
+_DELIVERY_PROBE = r"""
+import json, sys
+out = {}
+try:
+    import hermes_cli.plugins as P
+    from hermes_constants import hermes_home_key
+except Exception as exc:
+    print(json.dumps({"error": "import", "detail": str(exc)[:200]}))
+    raise SystemExit(0)
+try:
+    manager = (getattr(P, "_delivery_manager", None) or P.get_plugin_manager)()
+    out["home_key"] = str(hermes_home_key())
+    callbacks = [cb for cb in manager._hooks.get("pre_tool_call", [])
+                 if "_DELIVERY" in getattr(cb, "__globals__", {})]
+    out["pre_tool_call_callbacks"] = len(manager._hooks.get("pre_tool_call", []))
+    out["token_optimizer_uncounted"] = sum(
+        1 for cb in manager._hooks.get("pre_tool_call", [])
+        if "token_optimizer" in str(getattr(cb, "__module__", "")).replace("-", "_").lower()
+        and "_DELIVERY" not in getattr(cb, "__globals__", {}))
+    out["token_optimizer_callbacks"] = len(callbacks)
+    if callbacks:
+        counters = callbacks[0].__globals__["_DELIVERY"]
+        before = counters.get("pre_tool_call", {}).get("calls", 0)
+        # Only our own callback runs: this throwaway process must not hand a synthetic tool call
+        # to other plugins' policy hooks (a guard could block it or ask a human to approve it).
+        everyone = manager._hooks["pre_tool_call"]
+        manager._hooks["pre_tool_call"] = callbacks
+        try:
+            P.invoke_hook("pre_tool_call", tool_name=sys.argv[1], args={}, task_id="to-doctor-probe", session_id="")
+        finally:
+            manager._hooks["pre_tool_call"] = everyone
+        out["calls_before"], out["calls_after"] = before, counters.get("pre_tool_call", {}).get("calls", 0)
+except Exception as exc:
+    out["error"] = "dispatch"
+    out["detail"] = str(exc)[:200]
+print(json.dumps(out))
+"""
+
+
+def _hermes_python() -> str:
+    """Interpreter that can import hermes_cli: TOKEN_OPTIMIZER_HERMES_PYTHON, the
+    interpreter next to the `hermes` launcher, else the one running the doctor."""
+    override = os.environ.get("TOKEN_OPTIMIZER_HERMES_PYTHON", "").strip()
+    if override:
+        return override
+    launcher = shutil.which("hermes")
+    if launcher:
+        bindir = Path(launcher).resolve().parent
+        for name in ("python.exe", "python3", "python"):
+            if (bindir / name).is_file():
+                return str(bindir / name)
+        try:
+            first = Path(launcher).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+            if first.startswith("#!") and Path(first[2:].strip().split()[0]).is_file():
+                return first[2:].strip().split()[0]
+        except (OSError, IndexError):
+            pass
+    return sys.executable
+
+
+def _last_json_line(text: str) -> dict | None:
+    for line in reversed((text or "").strip().splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _delivery_checks() -> list[dict[str, str]]:
+    name = "Hook delivery"
+    home = hermes_home()
+    plugin_dir = _plugin_install_dir(home)
+    if not (plugin_dir / "__init__.py").is_file():
+        return []  # the plugin-dir check already reports this
+    python = _hermes_python()
+    env = dict(os.environ, HERMES_HOME=str(home), PYTHONUTF8="1")
+    try:
+        result = subprocess.run(
+            [python, "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, env=env, creationflags=_NO_WINDOW,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [_check("WARN", name, f"could not run the Hermes hook probe with {python}: {exc}")]
+    probe = _last_json_line(result.stdout)
+    if probe is None or probe.get("error") == "import":
+        return [_check("WARN", name,
+                       f"hermes_cli is not importable from {python}; set TOKEN_OPTIMIZER_HERMES_PYTHON "
+                       "to the Python that runs Hermes to test real hook delivery")]
+    if probe.get("error"):
+        return [_check("WARN", name, f"Hermes dispatch probe failed: {probe.get('detail', '')}")]
+    key = probe.get("home_key", "?")
+    checks: list[dict[str, str]] = []
+    if not probe.get("token_optimizer_callbacks") and probe.get("token_optimizer_uncounted"):
+        return [_check("WARN", name,
+                       "the installed plugin predates delivery counters, so hook delivery cannot be tested; "
+                       "re-run: python3 hermes_install.py")]
+    if not probe.get("token_optimizer_callbacks"):
+        return [_check("FAIL", name,
+                       f"Hermes has no token-optimizer callback for pre_tool_call under home {key} "
+                       f"({probe.get('pre_tool_call_callbacks', 0)} other callbacks): the plugin is not loaded "
+                       "there; check plugins.enabled in that home's config.yaml and `hermes plugins list`")]
+    if int(probe.get("calls_after", 0)) > int(probe.get("calls_before", 0)):
+        checks.append(_check("OK", name, f"Hermes's invoke_hook reached the plugin's pre_tool_call callback (home {key})"))
+    else:
+        checks.append(_check("FAIL", name,
+                             f"Hermes's invoke_hook ran but the plugin callback was not called "
+                             f"(home {key}); hooks register but are not delivered"))
+    beat, _ = _load_json(home / ".token-optimizer-hook-delivery.json")
+    hooks = beat.get("hooks") if isinstance(beat, dict) else None
+    if not isinstance(hooks, dict) or not hooks:
+        checks.append(_check("WARN", "Hook delivery (live)",
+                             "no real hook call recorded yet; run a Hermes session with a tool call, then re-run"))
+    else:
+        calls = {k: int(v.get("calls", 0)) for k, v in hooks.items() if isinstance(v, dict)}
+        detail = (f"last real session ran under home {beat.get('home_key', '?')}, "
+                  f"python {beat.get('python', '?')}, " + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
+        if "pre_tool_call" not in calls:
+            checks.append(_check("WARN", "Hook delivery (live)",
+                                 f"{detail}; no pre_tool_call from a real session yet, so tool hooks are unconfirmed"))
+        elif beat.get("home_key") and beat.get("home_key") != key:
+            checks.append(_check("FAIL", "Hook delivery (live)",
+                                 f"{detail}; the doctor's home is {key}: Hermes runs hooks under a different home"))
+        else:
+            checks.append(_check("OK", "Hook delivery (live)", detail))
+    return checks
+
+
 def _engine_checks() -> list[dict[str, str]]:
     """The checkout the plugin points at must hold every engine script."""
     plugin_dir = _plugin_install_dir(hermes_home())
@@ -687,6 +829,7 @@ def run_checks() -> list[dict[str, str]]:
     checks.extend(_plugin_yaml_checks())
     checks.extend(_bridge_smoke_check())
     checks.extend(_registration_checks())
+    checks.extend(_delivery_checks())
     checks.extend(_engine_checks())
     checks.extend(_freshness_checks())
     checks.extend(_activation_check())

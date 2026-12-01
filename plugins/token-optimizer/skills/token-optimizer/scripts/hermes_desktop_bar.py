@@ -205,19 +205,31 @@ def install_bar(repo_root: Path, hermes_root: Path, *, dry_run: bool = False) ->
         if pkg is None:
             raise ValueError(f"{target} disappeared while installing; re-run hermes-install --desktop-bar.")
         _refuse_unowned(pkg, owned)
-        # Recorded first: a run cut short still leaves every file it wrote owned.
-        _write_record(hermes_root, {**owned, **{rel: hashlib.sha256(b).hexdigest() for rel, b in blobs.items()}})
+        record, kept = dict(owned), []
         for rel, blob in blobs.items():
             *dirs, entry = rel.split("/")
             d = _walk_from(pkg, dirs, True, opened)
             if d is None:
                 raise ValueError(f"{target / '/'.join(dirs)} disappeared while installing; "
                                  "re-run hermes-install --desktop-bar.")
+            new = hashlib.sha256(blob).hexdigest()
+            # Replace only what still holds the bytes we recorded (or already the new ones):
+            # a file edited since, or one we never wrote, is the user's and is kept.
+            if _regular(d, entry) is not None and hashlib.sha256(_read(d, entry)).hexdigest() not in (owned.get(rel), new):
+                kept.append(rel)
+                continue
             _write(d, entry, blob, stat.S_IMODE((payload / rel).stat().st_mode) & 0o755)
+            # Recorded after each write: a run cut short leaves the new bytes, which the next run accepts.
+            record[rel] = new
+            _write_record(hermes_root, record)
     except OSError as exc:
         raise ValueError(f"Could not install the Hermes Desktop bar into {target}: {exc}.") from exc
     finally:
         _close(opened)
+    if kept:
+        return {**details, "bar_action": "installed", "bar_kept": kept,
+                "bar_detail": f"kept {', '.join(kept)} in {target}: changed since Token Optimizer wrote it. "
+                              "Move it aside and re-run hermes-install --desktop-bar to take the new version."}
     return {**details, "bar_action": "installed"}
 
 

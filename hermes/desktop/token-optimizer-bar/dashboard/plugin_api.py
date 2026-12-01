@@ -97,14 +97,21 @@ def _home():
     ``hermes_constants.get_hermes_home()`` reads; ``HERMES_HOME`` names only the
     launch profile. Same rule as the hook bridge's ``active_hermes_home``.
     A Hermes without ``hermes_constants`` has one profile, ``HERMES_HOME``; one
-    that has it but cannot resolve the requesting profile gets None (unavailable),
-    never the launch profile.
+    that has it but cannot resolve the requesting profile (the module fails to
+    import, or has no resolver) gets None (unavailable), never the launch profile.
     """
     try:
-        from hermes_constants import get_hermes_home
-    except ImportError:
-        get_hermes_home = None
-    if get_hermes_home is not None:
+        import hermes_constants
+    except ModuleNotFoundError as exc:
+        if exc.name != 'hermes_constants':
+            return None  # present, but something it imports is missing
+        hermes_constants = None
+    except Exception:
+        return None
+    get_hermes_home = getattr(hermes_constants, 'get_hermes_home', None)
+    if hermes_constants is not None:
+        if not callable(get_hermes_home):
+            return None
         try:
             home = get_hermes_home()
         except Exception:
@@ -413,6 +420,9 @@ def _session_details(home, session_id):
         uri = db_path.as_uri() + '?mode=ro'
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
             row = db.execute('SELECT started_at, tool_call_count, git_branch FROM sessions WHERE id = ?', (session_id,)).fetchone()
+            after = os.lstat(db_path)  # SQLite reopened the name: still the file that was checked?
+        if (after.st_dev, after.st_ino) != (info.st_dev, info.st_ino):
+            return None
     except (sqlite3.Error, OSError, ValueError):
         return None
     return {'started_at': row[0], 'tool_calls': row[1], 'branch': row[2]} if row else None

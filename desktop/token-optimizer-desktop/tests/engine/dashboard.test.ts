@@ -237,6 +237,21 @@ test('the savings pill shows the headline on a calm line, long in full and short
   expect(dashboardRuns(w).length).toBe(1)
 })
 
+for (const size of ['full', 'slim'] as const) {
+  test(`${size}: TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0 hides the savings chip and nothing else (#370)`, async ($, on) => {
+    const { ui } = await mounted($, on, { status: calmStatus(HEADLINE), env: { TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS: '0' } }, size)
+    expect(await ui.find({ key: 'savings-pill' })).toBeUndefined()
+    // The marks and the Dashboard link are untouched.
+    expect(await ui.find({ key: 'mark-cache' })).toBeDefined()
+    expect(await ui.find({ key: 'dashboard' })).toBeDefined()
+  })
+
+  test(`${size}: the savings chip stays on when the switch is unset (#370)`, async ($, on) => {
+    const unset = await mounted($, on, { status: calmStatus(HEADLINE) }, size)
+    expect(await unset.ui.find({ key: 'savings-pill' })).toBeDefined()
+  })
+}
+
 test('no pill when the status answer has no savings_headline (an older install)', async ($, on) => {
   const { ui } = await mounted($, on)
   expect(await ui.find({ key: 'savings-pill' })).toBeUndefined()

@@ -386,17 +386,25 @@ def open_regular(home: Path, target: Path, *, max_bytes: int | None = None):
             raise _unreadable(target, "is not a regular file")
         if max_bytes is not None and st.st_size > max_bytes:
             raise _unreadable(target, f"is larger than {max_bytes} bytes")
-        if hasattr(os, "set_blocking"):
-            try:
-                os.set_blocking(fd, True)
-            except OSError:
-                pass
+        _restore_blocking(fd, flags)
     except BaseException as exc:
         os.close(fd)
         if isinstance(exc, (ContainmentError, UnreadableError)) or not isinstance(exc, OSError):
             raise
         raise _unreadable(target, f"cannot be inspected ({exc})") from exc
     return fd
+
+
+def _restore_blocking(fd: int, flags: int) -> None:
+    """Undo O_NONBLOCK after fstat proved a regular file. Only when it was set:
+    Windows has no O_NONBLOCK, and its os.set_blocking (Python 3.12+) works on
+    pipes only, so on a regular file it raises. Never raises."""
+    if not flags & getattr(os, "O_NONBLOCK", 0) or not hasattr(os, "set_blocking"):
+        return
+    try:
+        os.set_blocking(fd, True)
+    except OSError:
+        pass
 
 
 def read_file(home: Path, target: Path, *, max_bytes: int | None = None):
@@ -438,13 +446,17 @@ def remove_files(home: Path, target_dir: Path, names) -> dict:
 
     Everything runs relative to a handle on that folder opened level by level
     without following links, so nothing outside it can be removed. Files the
-    user added stay. Without that guarantee (no dir_fd: Windows, some POSIX
-    builds) nothing is removed and ``left_in_place`` is True."""
+    user added stay. Windows has no dir_fd: there the folder is pinned by an
+    open file inside it instead (see _remove_files_pinned). Without either
+    guarantee (a POSIX build without dir_fd) nothing is removed and
+    ``left_in_place`` is True."""
     out = {"removed": [], "kept": [], "dir_removed": False, "left_in_place": False}
     real = check_contained(home, target_dir, final="dir")
     if not os.path.lexists(real):
         return out
     if not HAS_DIR_FD:
+        if HAS_PIN_REMOVAL:
+            return _remove_files_pinned(home, Path(target_dir), names, out)
         out["left_in_place"] = True
         return out
     stems = tuple(n[:-3] + "." for n in names if n.endswith(".py"))
@@ -481,6 +493,76 @@ def remove_files(home: Path, target_dir: Path, names) -> dict:
         finally:
             os.close(pfd)
     return out
+
+
+# Windows has no dir_fd. There, a file held open inside a folder makes Windows
+# refuse to rename or remove that folder or any folder above it, so while a
+# pin file is open in the plugin folder the checked path cannot be swapped
+# for a junction. The pin is a fresh file with a random name, opened
+# exclusively by us: wherever it lands, removing it can only remove our own
+# file. Every unlink still re-checks the whole chain right before it.
+HAS_PIN_REMOVAL = os.name == "nt"
+
+
+def _remove_files_pinned(home: Path, target_dir: Path, names, out: dict) -> dict:
+    pin_name = f".to-uninstall.{secrets.token_hex(8)}.pin"
+    pin_path = check_contained(home, target_dir / pin_name, final="file")
+    flags = (os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+    pin = os.open(str(pin_path), flags, 0o600)
+    try:
+        # Our pin must sit in the folder as checked now (the random name is
+        # proof enough: file ids from fstat and lstat differ across Windows
+        # Pythons, so they are not compared).
+        real = check_contained(home, target_dir, final="dir")
+        here = check_contained(home, target_dir / pin_name, final="file")
+        if not os.path.lexists(here):
+            raise _refuse(target_dir, "changed while it was being emptied")
+        stems = tuple(n[:-3] + "." for n in names if n.endswith(".py"))
+        for name in names:
+            if _unlink_checked(home, target_dir / name):
+                out["removed"].append(name)
+        cache = target_dir / "__pycache__"
+        try:
+            creal = check_contained(home, cache, final="dir")
+            entries = os.listdir(creal) if os.path.lexists(creal) else None
+        except (OSError, ContainmentError):
+            entries = None
+        if entries is not None:
+            for entry in entries:
+                if entry.startswith(stems) and entry.endswith(".pyc"):
+                    _unlink_checked(home, cache / entry)
+            try:
+                os.rmdir(check_contained(home, cache, final="dir"))
+            except OSError:
+                pass
+        out["kept"] = sorted(n for n in os.listdir(real) if n != pin_name)
+    finally:
+        os.close(pin)
+        try:
+            os.unlink(pin_path)  # random name, created by us: only ever our own file
+        except OSError:
+            pass
+    if not out["kept"]:
+        try:
+            os.rmdir(check_contained(home, target_dir, final="dir"))
+            out["dir_removed"] = True
+        except OSError:
+            pass
+    return out
+
+
+def _unlink_checked(home: Path, target: Path) -> bool:
+    """Path-based unlink of a regular file after re-checking every level."""
+    real = check_contained(home, target, final="any")
+    try:
+        st = os.lstat(real)
+    except FileNotFoundError:
+        return False
+    if is_link_stat(st) or not _stat.S_ISREG(st.st_mode):
+        return False
+    os.unlink(real)
+    return True
 
 
 def _unlink_regular(name: str, dfd: int) -> bool:
@@ -568,7 +650,10 @@ def append_jsonl(path: Path, row: dict, home: Path | None = None) -> bool:
     real folder (see check_contained); otherwise nothing is written."""
     try:
         line = (json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        # O_BINARY: a Windows text-mode fd turns "\n" into "\r\n" inside the
+        # CRT and may split one row over several writes.
+        flags = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_BINARY", 0))
         if home is not None:
             real = check_contained(home, path, final="file")
             if HAS_DIR_FD:
@@ -583,9 +668,9 @@ def append_jsonl(path: Path, row: dict, home: Path | None = None) -> bool:
                     return False
                 fd = os.open(str(real), flags, 0o600)
         else:
-            # O_NOFOLLOW does not exist on Windows; refuse a link explicitly so
-            # the ledger never writes through one there either.
-            if path.is_symlink():
+            # O_NOFOLLOW does not exist on Windows; refuse a link (a junction
+            # too, which is_symlink misses) so the ledger never writes through one.
+            if os.path.lexists(path) and is_link_stat(os.lstat(path)):
                 return False
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(path), flags, 0o600)
@@ -649,7 +734,7 @@ def read_jsonl(path: Path, home: Path | None = None) -> list:
             return []
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        if path.is_symlink():
+        if is_link_stat(os.lstat(path)):
             return []
         fd = os.open(str(path), flags)
     except OSError:
@@ -657,10 +742,10 @@ def read_jsonl(path: Path, home: Path | None = None) -> list:
     try:
         st = os.fstat(fd)
         ok = _stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_READ_BYTES
-        if ok and hasattr(os, "set_blocking"):
-            os.set_blocking(fd, True)
     except OSError:
         ok = False
+    if ok:
+        _restore_blocking(fd, flags)
     if not ok:
         os.close(fd)
         return []

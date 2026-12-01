@@ -396,3 +396,106 @@ def test_pythonw_is_not_used_when_unsafe_or_unavailable(tmp_path, case):
         py, windows=case != "posix", in_venv=case == "venv",
         trusted=(lambda p: not p.endswith("pythonw.exe")) if case == "untrusted" else (lambda p: True))
     assert got == py
+
+
+# --- Windows faults (pytest-windows, run 46668531282), faked on any OS -------
+
+def _windows_3_12_set_blocking(monkeypatch):
+    """Windows Python 3.12+: os has no O_NONBLOCK, and os.set_blocking exists
+    but works on pipes only, so on a regular file it raises."""
+    monkeypatch.delattr(os, "O_NONBLOCK", raising=False)
+
+    def set_blocking(fd, blocking):
+        raise OSError(22, "Invalid argument")  # SetNamedPipeHandleState on a file
+
+    monkeypatch.setattr(os, "set_blocking", set_blocking, raising=False)
+
+
+def test_events_read_back_where_set_blocking_rejects_files(home, monkeypatch):
+    _windows_3_12_set_blocking(monkeypatch)
+    assert bridge.handle("session_start", {"JCODE_HOOK_SESSION_ID": "s_abc", "JCODE_HOOK_SOURCE": "resume"})
+    events = state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME)
+    assert [e["source"] for e in events] == ["resume"]
+    assert [e["source"] for e in state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME, home=home)] \
+        == ["resume"]
+
+
+def test_journal_is_read_where_set_blocking_rejects_files(monkeypatch):
+    _windows_3_12_set_blocking(monkeypatch)
+    s = sess.read_session(FIX / "sessions" / "session_fox_1764547200000_42.json")
+    assert s["requests"] == 3 and s["journal_entries"] == 1
+
+
+@pytest.mark.parametrize("with_home", [False, True])
+def test_crlf_session_files_read_like_lf(home, with_home):
+    sdir = home / "sessions"
+    sdir.mkdir()
+    for p in (FIX / "sessions").iterdir():
+        raw = p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        (sdir / p.name).write_bytes(raw)
+    assert b"\r\n" in (sdir / "session_fox_1764547200000_42.journal.jsonl").read_bytes()
+    s = sess.read_session(sdir / "session_fox_1764547200000_42.json", home=home if with_home else None)
+    assert s["requests"] == 3 and s["journal_entries"] == 1
+    assert (s["input_tokens"], s["output_tokens"]) == (900, 280)
+
+
+def test_append_jsonl_opens_binary_so_windows_writes_one_lf_row(home, monkeypatch):
+    seen = []
+    real_open = os.open
+    monkeypatch.setattr(os, "O_BINARY", 0x40000000, raising=False)  # value only marks the flag
+
+    def recording_open(path, flags, *a, **kw):
+        seen.append(flags)
+        return real_open(path, flags & ~0x40000000, *a, **kw)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    for kw in ({}, {"home": home}):
+        seen.clear()
+        assert state.append_jsonl(state.data_dir(home) / "x.jsonl", {"a": 1}, **kw)
+        assert seen and seen[-1] & 0x40000000
+
+
+def test_no_home_jsonl_refuses_a_junction(tmp_path, monkeypatch):
+    """A Windows junction or WSL link has a plain st_mode: is_symlink misses it."""
+    from types import SimpleNamespace
+    target = tmp_path / "turns.jsonl"
+    target.write_text('{"a": 1}\n')
+    real_lstat = os.lstat
+
+    def lstat(p, *a, **kw):
+        st = real_lstat(p, *a, **kw)
+        if os.fspath(p) == str(target):
+            return SimpleNamespace(st_mode=0o100644, st_reparse_tag=0xA000001D, st_file_attributes=0x420,
+                                   st_size=st.st_size, st_mtime=st.st_mtime)
+        return st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert state.read_jsonl(target) == []
+    assert state.append_jsonl(target, {"b": 2}) is False
+    assert target.read_text() == '{"a": 1}\n'
+
+
+def _windows_removal(monkeypatch):
+    """No dir_fd (Windows): removal takes the pinned path branch."""
+    monkeypatch.setattr(state, "HAS_DIR_FD", False)
+    monkeypatch.setattr(state, "HAS_PIN_REMOVAL", True, raising=False)
+
+
+def test_windows_uninstall_round_trip_removes_the_plugin_folder(home, monkeypatch):
+    _windows_removal(monkeypatch)
+    test_install_preserves_foreign_hooks_and_round_trips(home)
+
+
+def test_windows_uninstall_removes_only_our_files(home, monkeypatch):
+    _windows_removal(monkeypatch)
+    inst.install(home=home)
+    plugin = state.plugin_dir(home)
+    (plugin / "__pycache__").mkdir()
+    (plugin / "__pycache__" / "jcode_state.cpython-312.pyc").write_bytes(b"x")
+    (plugin / "__pycache__" / "mine.cpython-312.pyc").write_bytes(b"x")
+    (plugin / "notes.txt").write_text("user's")
+    r = inst.uninstall(home=home)["plugin_removal"]
+    assert sorted(r["removed"]) == sorted(inst.PAYLOAD_MODULES)
+    assert r["kept"] == ["__pycache__", "notes.txt"] and not r["left_in_place"]
+    assert (plugin / "notes.txt").read_text() == "user's"
+    assert sorted(p.name for p in plugin.rglob("*")) == ["__pycache__", "mine.cpython-312.pyc", "notes.txt"]

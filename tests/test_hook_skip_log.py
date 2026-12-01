@@ -177,6 +177,7 @@ def test_real_runner_overrun_writes_the_row_end_to_end(tmp_path):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
            "CLAUDE_PLUGIN_ROOT": str(REPO), "CLAUDE_CONFIG_DIR": str(home),
            "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snap), "TOKEN_OPTIMIZER_HOOK_BUDGET_MS": "1",
+           "CODEX_HOME": str(home / ".codex"), "TOKEN_OPTIMIZER_PLUGIN_DATA": str(tmp_path / "plugin-data"),
            "PYTHONPYCACHEPREFIX": str(tmp_path / "pyc")}
     payload = dict(_bash(), hook_event_name="PostToolUse")
 
@@ -185,18 +186,31 @@ def test_real_runner_overrun_writes_the_row_end_to_end(tmp_path):
                               input=json.dumps(payload), capture_output=True, text=True,
                               env=environment, timeout=60)
 
+    def rows():
+        if not (snap / "trends.db").exists():
+            return []
+        with sqlite3.connect(snap / "trends.db") as conn:
+            return conn.execute("SELECT tier, original_tokens, compressed_tokens, detail "
+                                "FROM compression_events WHERE feature='bash_compress_skipped'").fetchall()
+
     # The skip row is written under a 0.2 s deadline (best effort, fail-open). A cold bytecode cache
-    # spends that on compiling the hook's modules, which a starved CI core (Python 3.9, 5.13.70)
-    # cannot do in time. Warm the cache in a throwaway run so this run measures the write, not the compiler.
-    run(dict(env, TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "warm-snap")))
-    proc = run(env)
-    assert proc.returncode == 0
-    assert "bash_compress_hook budget exceeded" in proc.stderr
-    assert "updatedToolOutput" not in proc.stdout
-    with sqlite3.connect(snap / "trends.db") as conn:
-        rows = conn.execute("SELECT tier, original_tokens, compressed_tokens, detail "
-                            "FROM compression_events WHERE feature='bash_compress_skipped'").fetchall()
-    assert len(rows) == 1
-    tier, orig, comp, detail = rows[0]
+    # or a brand-new trends.db (file + schema) spends that on one-time setup, which a starved CI core
+    # cannot always do in time (Python 3.9, 5.13.70; 3.11, 5.13.86). A user's trends.db exists after
+    # its first write, so warm both in a run against the same snapshot dir: the measured run then
+    # times the steady-state write a user gets. The warm run must keep the contract too.
+    def check(proc):
+        assert proc.returncode == 0
+        assert "bash_compress_hook budget exceeded" in proc.stderr
+        assert "updatedToolOutput" not in proc.stdout
+
+    for _ in range(3):  # one-time setup only; every run must still keep the contract
+        check(run(env))
+        if rows():
+            break
+    before = len(rows())
+    check(run(env))
+    got = rows()
+    assert len(got) == before + 1
+    tier, orig, comp, detail = got[-1]
     assert tier == "opportunity" and orig == comp > 0
     assert json.loads(detail)["budget_s"] == 0.001

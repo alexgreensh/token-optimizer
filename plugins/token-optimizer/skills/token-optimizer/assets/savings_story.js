@@ -287,7 +287,7 @@ function savingsStoryHtml(data, extras) {
     var capacity = s.capacity_gain ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
       '<h2 class="st-h">What Token Optimizer saved</h2>' +
-      '<div class="st-mega__row st-mega__row--hero' + (capacity ? ' st-mega__row--quad' : '') + '">' +
+      '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
           tipCard('st-tip-tokens', tok(totalTok) + ' tokens kept out of context', tipTokLines) +

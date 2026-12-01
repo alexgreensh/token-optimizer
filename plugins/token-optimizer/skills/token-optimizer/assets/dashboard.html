@@ -1791,6 +1791,7 @@ html { -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; 
 .st-mega__row--hero { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--s-4); }
 .st-mega__row--hero .st-mega { font-size: clamp(60px, 6.2vw, 96px); }
 .st-mega__row--quad { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-6, 48px) var(--s-4); }
+@media (min-width: 901px) { .st-mega__row--quad .st-mega__item:nth-child(even) .st-tipcard { left: auto; right: 0; } }
 button.st-mega { text-align: left; align-self: flex-start; }
 .st-mega__note { font: 600 17px/1.3 var(--font-sans); color: var(--c-savings); }
 .st-mega__note--worse { color: var(--c-waste); }

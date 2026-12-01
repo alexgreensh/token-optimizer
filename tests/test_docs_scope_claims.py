@@ -46,3 +46,14 @@ def test_n18_table_and_count_come_from_registry_plus_separate_checks():
     assert len(rows) == total
     assert '%d detectors' % total in sec and '%d in the session registry' % len(names) in sec
     assert any('Bash' in r for r in rows)
+
+
+def test_the_product_prints_no_network_or_daily_stop_claim_that_is_false():
+    import re
+    from pathlib import Path
+    measure = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts/_measure'
+    text = {n: (measure / n).read_text(encoding='utf-8') for n in ('lifecycle.py', 'keepwarm_auto.py', 'keepwarm_budget.py')}
+    assert not re.search('zero network calls|no data is transmitted externally', text['lifecycle.py'], re.I)
+    for name, count in (('keepwarm_auto.py', 1), ('keepwarm_budget.py', 2)):
+        assert 'stop for the day' not in text[name]
+        assert text[name].count('after which automatic pings pause for 24 hours') == count

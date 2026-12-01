@@ -3771,7 +3771,7 @@ def _show_v5_welcome():
     print("  - Tool output archives (auto-deleted after 24h)")
     print("  - Per-session file read cache (expires after 48h; read-cache-clear removes expired ones)")
     print()
-    print("No data is transmitted externally. Zero network calls. Zero telemetry.")
+    print("No telemetry. Network use: keep-warm, when on, sends a paused session to its model provider; an open dashboard loads Google Fonts and a GitHub star count; installs and updates download from GitHub.")
     print("Run 'measure.py consent --show' to check consent status.")
     print("Run 'measure.py purge --confirm' to delete all Token Optimizer data.")
     print()

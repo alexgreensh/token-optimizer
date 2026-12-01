@@ -280,8 +280,8 @@ def test_the_notice_is_one_line_true_for_both_kinds_of_billing(fresh, limit):
     fresh.f._write_config_flag(LIMIT, limit)
     line = show(fresh.f)
     assert '\n' not in line and 'Keep-warm is on' in line and 'keepwarm-decide set off' in line
-    assert (f'API billing: a ${limit:.2f} daily limit, checked before each ping; one unusually long reply '
-            'can pass it once, then pings stop for the day.') in line
+    assert (f'API billing: a ${limit:.2f} rolling 24-hour budget, checked before each ping; an in-flight reply '
+            'can run past it, after which automatic pings pause for 24 hours.') in line
     assert 'Subscription: it uses plan allowance, not dollars.' in line
     assert re.findall(r'\$[0-9.]+', line) == [f'${limit:.2f}']
 
@@ -390,7 +390,7 @@ def test_a_higher_default_limit_needs_a_new_notice(fresh, monkeypatch):
     assert paths(fresh.f) == (True, True)
     monkeypatch.setattr(budget, 'DEFAULT_DAILY_USD', 2.0)
     assert paths(fresh.f) == (False, False)
-    assert '$2.00 daily limit, checked before each ping' in show(fresh.f)
+    assert '$2.00 rolling 24-hour budget, checked before each ping' in show(fresh.f)
 
 
 # 2: money.

@@ -215,7 +215,7 @@ def default_blocked(facade):
 
 def notice_text(facade):
     return ('[Token Optimizer] Keep-warm is on: it refreshes paused sessions before their cache expires. '
-            f'API billing: a ${daily_limit(facade):.2f} daily limit, checked before each ping; one unusually long reply can pass it once, then pings stop for the day. '
+            f'API billing: a ${daily_limit(facade):.2f} rolling 24-hour budget, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. '
             'Subscription: it uses plan allowance, not dollars. '
             f'Turn it off: {facade._measure_cli()} keepwarm-decide set off')
 
@@ -271,6 +271,6 @@ def set_limit(facade, text):
     if facade._read_config_flag(LIMIT_KEY, None) != value:
         print('The daily limit was not saved. Try again.')
         return 1
-    print(f'API billing: automatic keep-warm is checked against ${value:.2f} a day before each ping; one unusually long reply can pass it once, then pings stop for the day. Subscription: it uses plan allowance, not dollars.'
+    print(f'API billing: automatic keep-warm is checked against ${value:.2f} per rolling 24 hours before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. Subscription: it uses plan allowance, not dollars.'
           if value else 'Automatic keep-warm is off in session and headless: its daily limit is $0.')
     return 0

@@ -608,7 +608,7 @@ def main(facade, args):
                   'Raise it: measure.py keepwarm-decide set budget 1')
         else:
             print('Automatic keep-warm is on, in session and headless. Each ping spends plan limits or API credits '
-                  f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing: ${limit:.2f} a day, checked before each ping; one unusually long reply can pass it once, then pings stop for the day). '
+                  f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing: ${limit:.2f} rolling 24-hour budget, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours). '
                   'Turn it off: measure.py keepwarm-decide set off')
     elif len(args) == 3 and args[:2] == ['set', 'budget']:
         return keepwarm_budget.set_limit(facade, args[2])

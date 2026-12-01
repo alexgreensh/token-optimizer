@@ -281,20 +281,19 @@ function savingsStoryHtml(data, extras) {
       ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-since">' + usd(SIh.all) + '</button>' +
         tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) +
         lifetimeLabel + soFar(soFarAll) + '</span></div>' : '';
-    var rolling = hasDailyClose
-      ? '<div class="st-mega__item"><strong>' + usd(bigTotal) + '</strong><span class="st-mega__unit">Last ' + days + ' days (moves as days roll off)</span></div>'
-      : '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
+    var rolling = '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
         tipCard('st-tip-total', 'What makes up ' + usd(bigTotal), tipTotalLines) +
-        '<span class="st-mega__unit">saved in the last ' + days + ' days' + soFar(soFar30) + '</span></div>';
+        '<span class="st-mega__unit">' + (hasDailyClose ? 'Last ' + days + ' days (moves as days roll off)' : 'saved in the last ' + days + ' days') + soFar(soFar30) + '</span></div>';
+    var capacity = s.capacity_gain ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
       '<h2 class="st-h">What Token Optimizer saved</h2>' +
-      '<div class="st-mega__row st-mega__row--hero">' +
+      '<div class="st-mega__row st-mega__row--hero' + (capacity ? ' st-mega__row--quad' : '') + '">' +
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
           tipCard('st-tip-tokens', tok(totalTok) + ' tokens kept out of context', tipTokLines) +
           '<span class="st-mega__unit">tokens kept out of context in ' + days + ' days' + soFar(cp.remeasuring === true) + '</span></div>' : '') +
+        capacity +
       '</div>' +
-      (s.capacity_gain ? '<div class="st-mega__row">' + savingsCapacityMega(s.capacity_gain) + '</div>' : '') +
       (soFar30 || soFarAll ? '<p class="st-lead st-progress">Updating your history after an upgrade' + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. These totals are in progress and will change when it finishes.</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
@@ -362,8 +361,9 @@ function savingsOverallFallback(data) {
   if (!overall) return '';
   var si = savingsSinceInstall(data), action = s.action_savings || {};
   return '<div class="card st-hero">' + savingsOverallAmount(overall) +
-    '<p>Last ' + (Number(s.period_days) || 30) + ' days (moves as days roll off) <strong>' +
-    f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))) + '</strong></p>' +
+    '<div class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--usd">' +
+    f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))) + '</span><span class="st-mega__unit">Last ' +
+    (Number(s.period_days) || 30) + ' days (moves as days roll off)</span></div>' +
     f.fold('How this is calculated', (si ? savingsSinceInstallBody(data, si) : '') + savingsCountedSplit(s)) + '</div>';
 }
 

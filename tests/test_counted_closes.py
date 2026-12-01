@@ -1,5 +1,6 @@
 """Stable savings ledgers, using only disposable fixture databases."""
 import json
+import re
 import random
 import sqlite3
 import sys
@@ -443,6 +444,9 @@ def test_stored_lifetime_total_leads_and_correction_is_visible():
     assert 'Counted since Nov 1, 2025 $310.00' in h.split('<details')[1]
     assert 'Could save (not saved yet)' in html
     assert '$3,812 saved since Nov 1, 2025' in html.split('st-limits-card')[1]
+    # The rolling total keeps the hero's big number (it shipped as plain bold text).
+    assert re.search(r'class="st-mega st-mega--usd[^"]*"[^>]*>\$145<', h)
     s.pop('session_effect')
     fallback = render_savings(s)
     assert '$3,812' in fallback and 'saved since you installed' in fallback
+    assert fallback.count('st-mega--usd') >= 2

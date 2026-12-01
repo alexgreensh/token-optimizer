@@ -12,7 +12,7 @@ It is read-only. It never sends a request to a model, never changes or compacts 
 
 ## Install
 
-Built and checked against Hermes v0.23.5 with the desktop app. Needs the Token Optimizer Hermes plugin.
+Needs the Token Optimizer Hermes plugin. The backend was run against the Hermes 0.19.0 dashboard; the desktop half follows the Hermes Desktop plugin API and has not been run inside the desktop app here.
 
 ```sh
 python3 skills/token-optimizer/scripts/measure.py hermes-install --enable --desktop-bar
@@ -24,7 +24,7 @@ Remove it with `hermes-install --uninstall` (this removes the main plugin too). 
 
 ## Limits
 
-- Local only. The backend answers only the desktop app on the same computer; a remote Hermes backend gets no data, and the bar says so.
+- Local only. The backend answers only a caller on the same computer that carries Hermes's dashboard session token and no foreign web-page Origin; a remote Hermes backend gets no data, and the bar says so. It only reads, so it has no POST route.
 - A Hermes Desktop without the APIs the bar reads shows a one-line message instead of the bar.
 - Not in this release, because the host calls could not be proven on Hermes v0.23.5: starting a fresh session from a checkpoint, one-click cleanup (compaction), and 5-hour / weekly quota windows.
 

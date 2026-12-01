@@ -89,3 +89,24 @@ def test_ci_runs_the_bar_tests():
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert "unittest discover -s hermes/desktop/tests" in workflow
     assert "node hermes/desktop/tests/renderer-integration.cjs" in workflow
+
+
+def test_the_bar_adds_no_dependency():
+    """Stdlib only, plus what Hermes itself provides in its own process (FastAPI, its modules)."""
+    hermes_provided = {"fastapi", "hermes_constants", "hermes_cli"}
+    for script in [BAR_SRC / "__init__.py", BAR_SRC / "dashboard" / "plugin_api.py", SCRIPTS / "hermes_desktop_bar.py"]:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.split(".")[0])
+        extra = names - set(sys.stdlib_module_names) - hermes_provided - {"__future__"}
+        assert not extra, f"{script.name} imports {sorted(extra)}"
+    plugin_js = (BAR_SRC / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    imports = sorted(set(__import__("re").findall(r"^import .* from '([^']+)'", plugin_js, flags=__import__("re").M)))
+    assert imports == ["@hermes/plugin-sdk", "react", "react/jsx-runtime"], imports
+    for manifest in ("package.json", "vscode-extension/package.json"):
+        text = (ROOT / manifest).read_text(encoding="utf-8")
+        assert "fastapi" not in text.lower() and '"react"' not in text, manifest

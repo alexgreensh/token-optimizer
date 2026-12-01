@@ -657,4 +657,5 @@ dollars. Lines left out name the line they overlap. Unpriced lines are listed la
 Overlapping pools (`change_list.OVERLAPS`): skill archives and the skill list; setup trims, earlier
 compaction, cold fresh starts and keep-warm (all priced on carried context); routing with targeted
 edits and stale re-reads (all priced on the same fresh input and output). When the safe plan's items
-do not add up to its total, the plan is one line that overlaps every carried-context pool.
+do not add up to its total, the plan is one line marked "(not in
+the total)" and is never added.

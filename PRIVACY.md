@@ -180,7 +180,7 @@ only per-hook call counts and last-call times, the Python version, and a
 12-character hash of the Hermes home key: no path, user name, session, tool
 input or output. It is rewritten at most once per hook and every 15 seconds,
 and is removed by `hermes-install` (stale evidence), `hermes-install --uninstall`
-and `measure.py purge`.
+(when the plugin is installed) and `measure.py purge`.
 
 ## Data Deletion
 

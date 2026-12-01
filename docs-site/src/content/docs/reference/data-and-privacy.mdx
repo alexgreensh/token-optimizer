@@ -131,7 +131,7 @@ For a deletion request or uninstall, `purge` is one cleanup step, not a guarante
 
 ## Cross-platform
 
-Normal measurement is local on every adapter, but data paths, consent, redaction, and retention mechanisms differ. Pi has separate opt-ins and purge; Cowork may use explicitly configured org telemetry/probes; the manual desktop refresh invokes the host. Do not infer identical architecture from shared branding. On Hermes, the adapter opens `state.db` read-only and immutable (`mode=ro&immutable=1` with `PRAGMA query_only = ON`) and never writes back to it. The Hermes plugin also keeps `<hermes-home>/token-optimizer/hook-delivery.json` (per-hook call counts and times, the Python version, and a short hash of the Hermes home key, no path or user name) so `hermes-doctor` can tell real hook delivery from registration; install, uninstall and purge remove it.
+Normal measurement is local on every adapter, but data paths, consent, redaction, and retention mechanisms differ. Pi has separate opt-ins and purge; Cowork may use explicitly configured org telemetry/probes; the manual desktop refresh invokes the host. Do not infer identical architecture from shared branding. On Hermes, the adapter opens `state.db` read-only and immutable (`mode=ro&immutable=1` with `PRAGMA query_only = ON`) and never writes back to it. The Hermes plugin also keeps `<hermes-home>/token-optimizer/hook-delivery.json` (per-hook call counts and times, the Python version, and a short hash of the Hermes home key, no path or user name) so `hermes-doctor` can tell real hook delivery from registration; install, purge, and an uninstall that finds the plugin remove it.
 
 ## Source available
 

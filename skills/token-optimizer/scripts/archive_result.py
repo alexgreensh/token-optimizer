@@ -1519,12 +1519,12 @@ def archive_result(quiet: bool = False) -> None:
 
     # Redact credential patterns before writing to disk.
     # Performed on the WHOLE response (stdin bounds it), so no secret can straddle
-    # the 5MB cut made after it. With nothing left to recover, leave the host
-    # result in place: no archive, no replacement, no savings credit.
+    # the 5MB cut made after it. Nothing useful in the part kept: the host result
+    # stays, with no archive, no replacement and no savings credit.
     try:
+        import path_privacy
         safe_response = _redact_credentials(tool_response)
-        if not safe_response.strip():
-            return
+        if not path_privacy.keeps_content(safe_response): return
         if truncated:
             safe_response = tool_response = (
                 safe_response[:_ARCHIVE_MAX_SIZE] + f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]")

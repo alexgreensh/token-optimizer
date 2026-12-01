@@ -95,6 +95,13 @@ ARCHIVE_CAP = 5_242_880
 ARCHIVE_CEILING = ARCHIVE_CAP + 262_144  # archive_result._STDIN_MAX_BYTES
 
 
+def keeps_content(safe):
+    """The part an archive keeps of `safe` holds something: not only padding, nor, when
+    it is cut, only the label archive_result puts before a stream."""
+    kept = safe[:ARCHIVE_CAP].strip()
+    return bool(kept) and (len(safe) <= ARCHIVE_CAP or kept not in ("stdout:", "stderr:", "error:"))
+
+
 def redact_for_archive(text, redact):
     """Redacted text for an archive that keeps ARCHIVE_CAP characters; raises when there
     is none to keep. Up to ARCHIVE_CEILING the whole text is redacted. A longer one is cut
@@ -108,7 +115,7 @@ def redact_for_archive(text, redact):
             raise ValueError("too long to redact")
         text = text[:end]
     safe = redact(text)
-    if not safe.strip():
+    if not keeps_content(safe):
         raise ValueError("nothing left to keep")
     return safe
 

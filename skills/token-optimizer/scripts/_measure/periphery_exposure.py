@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import time
 
 from path_privacy import redact_for_cut, safe_path
@@ -50,8 +51,10 @@ _WINDOW = 6
 
 def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
     """A placeholder can break the parse of redacted source. The map of the raw
-    source is kept only when it is a parsed map and holds no 6-character piece of
-    any value the redactor removed; otherwise the redacted digest stands."""
+    source is kept only when it is a parsed map and holds, in any letter case, no
+    6-character piece and no word of what the redactor changed on a line (two values
+    on one line make one span, names between them included); otherwise the redacted
+    digest stands."""
     raw_lines, safe_lines = raw_text.splitlines(), safe.splitlines()
     if len(raw_lines) != len(safe_lines):
         return fallback
@@ -67,10 +70,12 @@ def _raw_map_if_clean(path, raw_text, safe, fallback, summarize):
             end += 1
         removed.append(a[start:len(a) - end])
     result = summarize(path, content=raw_text)
-    text = result.replacement_text or ""
+    text = (result.replacement_text or "").casefold()
     if not result.eligible:
         return fallback
-    for piece in removed:
+    for piece in (r.casefold() for r in removed):
+        if any(word in text for word in re.findall(r"\w{3,}", piece)):
+            return fallback
         if any(piece[i:i + _WINDOW] in text for i in range(max(1, len(piece) - _WINDOW + 1))):
             return fallback
     return result

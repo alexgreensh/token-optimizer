@@ -100,3 +100,17 @@ def test_a_related_file_over_the_limit_is_skipped_unread(tmp_path, monkeypatch):
     block = structure_map.build_periphery_skeleton([str(proj / "big.py"), str(proj / "settings.py")], shown_paths=shown)
     assert "settings.py" in block and "big.py" not in block
     assert shown == [str(proj / "settings.py")] and len(seen) == 1
+
+
+def _kept(raw, safe, map_text):
+    class R:
+        eligible, replacement_text = True, map_text
+    out = periphery_exposure._raw_map_if_clean(Path("a.py"), raw, safe, "fallback", lambda p, content: R)
+    return out is R
+
+
+def test_raw_map_is_refused_when_it_holds_a_short_or_recased_removed_value():
+    raw, safe = 'A = "ab12"; B = "xy99"', 'A = "[X]"; B = "[Y]"'
+    assert not _kept(raw, safe, "def f(v='ab12')") and not _kept(raw, safe, "def f(v='xy99')")
+    assert not _kept('P = "MySecret123"', 'P = "[X]"', "def mysecret123()")
+    assert _kept(raw, safe, "def f(v)")

@@ -1,0 +1,16 @@
+sha=d407278ef84cb9880ac46d47415d582b23986fe4
+rc=127
+Verdict: CLEAN (manual pass + bandit) - but repo-forensics was NOT run (rc=127: scanner not installed, not on PyPI/npm, its repo is outside this session's GitHub scope), so the scan step is incomplete.
+Work head: cloud/to86-scan3, branched at d407278 with no product change; this RESULT commit and the READY commit are the only commits on top.
+Scan (git diff a384ce61..HEAD, 175 files):
+- bandit -lll on changed py (canonical tree): 4x B324 sha1 (continuity.py:2937, sessions.py:2744, trends.py:1235, deterministic_candidates.py:316) all on UNCHANGED lines, used as cache/id keys, not security. 2x B103 chmod in tests (test_env_fingerprint_matrix.py:1068 pre-existing; test_to86_fx7_herm.py:128 new 0o666 is a negative fixture proving py_trust rejects a foreign-writable module). Medium B608 SQL hits are on whole files, f-strings of fixed identifiers - not triaged line by line.
+- Mirrors cowork/ and plugins/ byte-identical to skills/ and hooks/ for every changed file.
+- No new network calls, eval/exec, pickle/yaml/marshal, shell=True. New subprocess only in tests (hook_wire.py, test helpers). plugin_api._run_engine unchanged argv (sys.executable -I -c); now re-checks engine trust fresh when private text is sent (guard raised).
+- No workflow, plugin.json, hooks.json, manifest or package file changed.
+- Path writes: own_price_card.keep_copy (O_CREAT|O_EXCL 0600, link-checked, verify-before-unlink, in snapshot dir); jcode_state.replace_if_unchanged (O_NOFOLLOW|O_EXCL temp + dir_fd + os.link follow_symlinks=False + os.replace, contained under home); quality_silence no longer mkdirs the score folder and refuses a symlinked one; hermes_desktop_bar keeps user-edited files. No writes outside data folders found. One documented residual race in replace_if_unchanged (compare-then-replace instant; backup keeps compared bytes).
+- py_trust: guard tightened (group-writable accepted only when every group writer is us/root; link chain no longer abspath-folds "link/..").
+- hermes redaction: URL userinfo pattern bounded to {1,256}:{1,768} for Hermes only (ReDoS fix). Note, low: userinfo longer than that is not redacted in Hermes. archive_result now redacts the whole response before the 5MB cut and fails closed; openclaw digest redacts whole text before excerpting; periphery redacts whole file, skips >400KB.
+- python-launcher.sh: exits 0 when hooks/run.py is unreadable (avoids host reading 2 as block) - fail-open by design, not a guard on untrusted input.
+- Secrets: none. Test tokens are split/fake (ghp_"+"..., S3cret@example.com, Tr0ub4dor3xyz, /Users/someone, /home/u).
+Tests (27 files = be3f6162..HEAD tests list minus test_hermes_bar_owned_files.py; fixture json and hook_wire.py are helpers), Linux, python 3.13, per-file fresh HOME/TMPDIR under /tmp/to86h-* (outside any git tree), niced, TO_TEST_RUNTIME=claude and =codex: claude 763 passed, codex 763 passed, 0 red, 0 skipped. No reds, so no be3f6162 comparison was needed.
+Not proven: repo-forensics findings; forbidden files not run (test_hermes_bar_owned_files.py diff read as text only, no risky calls); no macOS/Windows; no other runtimes; openclaw/opencode TS tests (.test.ts/.cjs) not run; bandit not run on JS/TS.

@@ -227,6 +227,75 @@ def session_write(conn, sql, parameters, budget_seconds=0.3, many=False):
         raw.execute("PRAGMA busy_timeout=" + str(int(previous)))
 
 
+STAMP_ROWS_PER_PASS = 500
+STAMP_CLAIMS_PER_PASS = 20000
+_STAMP_DONE, _STAMP_CURSOR = "messages_unshared_v1", "messages_unshared_cursor"
+
+
+def _shares_nothing(conn, owner):
+    """(whether the claims prove `owner` shares no request, claims read). No claim proves nothing."""
+    read = 0
+    for (shared,) in conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM usage_request_claims b WHERE b.request_hash=a.request_hash "
+            "AND b.owner_hash<>a.owner_hash) FROM usage_request_claims a WHERE a.owner_hash=?", (owner,)):
+        read += 1
+        if shared:
+            return False, read
+    return read > 0, read
+
+
+def stamp_unshared_messages(facade, conn):
+    """Stamp rows counted before the replay rule whose claims prove they share no request
+    with another session: such a count already follows the rule, transcript or not. Newest
+    row first, resuming at a stored row id, and only rows past the frozen baseline: the
+    current side never reads the others. A hook pass reads at most STAMP_ROWS_PER_PASS rows
+    and STAMP_CLAIMS_PER_PASS claims (plus the rest of the last row's); elsewhere it runs to
+    the end. The once marker is set only when no row is left. Returns the number stamped."""
+    from session_activity import MESSAGES_VERSION as version
+    total = 0
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)")
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE name=?", (_STAMP_DONE,)).fetchone():
+            return 0
+        conn.execute("CREATE TABLE IF NOT EXISTS token_optimizer_meta (key TEXT PRIMARY KEY, value TEXT)")
+        window = facade._pretool_window()
+        bounded = facade._collect_drain_mode() is None
+        while True:
+            saved = conn.execute("SELECT value FROM token_optimizer_meta WHERE key=?", (_STAMP_CURSOR,)).fetchone()
+            rows = conn.execute(
+                "SELECT rowid, jsonl_path, usage_parser_version, messages_version, COALESCE(last_activity_day, date) "
+                "FROM session_log WHERE rowid < ? ORDER BY rowid DESC LIMIT ?",
+                (int(saved[0]) if saved else 2 ** 62, STAMP_ROWS_PER_PASS)).fetchall()
+            ids, claims, cursor, left = [], 0, None, len(rows) == STAMP_ROWS_PER_PASS
+            for rowid, path, parser, stamped, day in rows:
+                if claims >= STAMP_CLAIMS_PER_PASS:
+                    left = True
+                    break
+                cursor = rowid
+                if (not path or parser is None or parser < facade._USAGE_PARSER_VERSION or (stamped or 0) >= version
+                        or (window and day and str(day)[:10] <= window[1])):
+                    continue
+                proven, read = _shares_nothing(conn, facade._stable_hash63(facade._usage_owner_id(path)))
+                claims += read
+                if proven:
+                    ids.append((version, rowid))
+            if ids and session_write(conn, "UPDATE session_log SET messages_version = ? WHERE rowid = ?",
+                                     ids, many=True) is None:
+                return total
+            if left:
+                conn.execute("INSERT OR REPLACE INTO token_optimizer_meta (key, value) VALUES (?, ?)",
+                             (_STAMP_CURSOR, str(cursor)))
+            else:
+                conn.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (_STAMP_DONE,))
+                conn.execute("DELETE FROM token_optimizer_meta WHERE key=?", (_STAMP_CURSOR,))
+            conn.commit()
+            total += len(ids)
+            if bounded or not left:
+                return total
+    except sqlite3.Error:
+        return total
+
+
 class DailyUpdates:
     """Commit each completed session in a drain; keep hook passes batched."""
     def __init__(self, conn, facade):

@@ -6,7 +6,7 @@ from datetime import date
 # Bump when a stored row's message count changes meaning. 1: replayed replies
 # (resume, fork, teleport copies) netted at collection. A row that shares no
 # request with another session had nothing to net, so collect stamps it at once
-# (see sessions._stamp_unshared_message_rows). A row that does share one is
+# (see upgrade_drain_control.stamp_unshared_messages). A row that does share one is
 # re-parsed a few at a time, newest first.
 MESSAGES_VERSION = 1
 # CURRENT side: an unstamped collector row's count may hold replayed replies,

@@ -69,8 +69,8 @@ The optional dashboard HTTP server:
 - Requires `X-TO-Token` header with a per-install 32-byte cryptographically random secret (`secrets.token_urlsafe(32)`) for all state-mutating POST endpoints
 - Token comparison uses `hmac.compare_digest()` (constant-time, prevents timing attacks)
 - Token file stored at `<plugin-data>/data/daemon-token` with `0600` permissions
-- Origin header must be a localhost prefix (DNS rebinding guard)
-- Host header must be a localhost form
+- With or without a LAN host, POST requires a local Origin header: a localhost address, or `file://` on the daemon (DNS rebinding guard)
+- With or without a LAN host, POST requires a localhost Host header
 - POST body capped at 64KB
 - Response headers: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy` set
 - JSONL path access restricted to `~/.claude/projects/` subtree

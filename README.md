@@ -762,7 +762,7 @@ No. Token Optimizer never touches content already in your context. It works on n
 <details>
 <summary><b>📡 Does it send any data anywhere?</b></summary>
 
-No analytics, no telemetry endpoint, no product data leaves your machine. Measurement events are local SQLite rows you own. Keep-warm pings, when on, are ordinary requests your host sends to its model provider.
+No analytics, no telemetry endpoint, no product data leaves your machine unless you open the dashboard to your network with a LAN host. Measurement events are local SQLite rows you own. Keep-warm pings, when on, are ordinary requests your host sends to its model provider.
 
 </details>
 

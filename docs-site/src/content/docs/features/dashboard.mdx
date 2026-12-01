@@ -110,7 +110,7 @@ The chosen host persists per-runtime across upgrades. Accepted values are `127.0
 
 ## Risk rating
 
-Low. The default localhost bind keeps the page private to your machine. The only material exposure is choosing `0.0.0.0`, which is opt-in and warned about. The page is read-mostly; its one write action is the Manage panel, covered on its own page.
+Low. The default localhost bind keeps the page private to your machine. The only material exposure is choosing a host that is not loopback (`0.0.0.0` for the daemon, any such address for `--serve --host`), which is opt-in. The page is read-mostly; its one write action is the Manage panel, covered on its own page.
 
 ## Related environment variables
 

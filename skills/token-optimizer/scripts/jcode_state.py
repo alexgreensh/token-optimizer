@@ -212,9 +212,19 @@ def check_contained(home: Path, target: Path, *, final: str = "any") -> Path:
             raise _refuse(shown, "is not a regular file")
         deepest = cur
     real = os.path.realpath(deepest)
-    if os.path.commonpath([real, str(rhome)]) != str(rhome):
+    if not is_inside(real, rhome):
         raise _refuse(home.joinpath(*parts), f"resolves outside the jcode home ({real})")
     return rhome.joinpath(*parts)
+
+
+def is_inside(path, root) -> bool:
+    """``path`` is ``root`` or below it. normcase on both sides: NTFS is
+    case-insensitive and realpath can return the on-disk casing."""
+    path, root = os.path.normcase(str(path)), os.path.normcase(str(root))
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives, or relative vs absolute
+        return False
 
 
 def open_dir_chain(home: Path, target_dir: Path, *, create: bool = False) -> int:
@@ -468,11 +478,16 @@ def read_jsonl(path: Path, home: Path | None = None) -> list:
                 return rows
             finally:
                 os.close(dfd)
-            st = os.fstat(fd)
-            if not _stat.S_ISREG(st.st_mode) or st.st_size > _MAX_READ_BYTES:
-                os.close(fd)
+            try:
+                st = os.fstat(fd)
+                ok = _stat.S_ISREG(st.st_mode) and st.st_size <= _MAX_READ_BYTES
+                fh = os.fdopen(fd, "r", encoding="utf-8", errors="replace") if ok else None
+            except OSError:
+                ok, fh = False, None
+            if fh is None:
+                os.close(fd)  # fstat failed, not a regular file, or too big
                 return rows
-            return _parse_lines(os.fdopen(fd, "r", encoding="utf-8", errors="replace"))
+            return _parse_lines(fh)
         path = real
     try:
         if path.is_symlink() or not path.is_file():

@@ -104,7 +104,7 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
     snapshots = sess.iter_snapshots(home)
     with_usage = 0
     for snapshot in snapshots[-50:]:
-        summary = sess.read_session(snapshot)
+        summary = sess.read_session(snapshot, home=home)
         if summary and summary["requests"]:
             with_usage += 1
     checks.append(_check("session store", bool(snapshots),

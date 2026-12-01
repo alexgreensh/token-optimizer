@@ -11,6 +11,7 @@ Run: python3 -m pytest tests/test_jcode_containment.py -v
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -280,3 +281,130 @@ def test_write_file_without_dir_fd_still_refuses_links(env, monkeypatch):
 def test_windows_reparse_tags(tag, attrs, is_link):
     st = SimpleNamespace(st_mode=0o040755, st_reparse_tag=tag, st_file_attributes=attrs)
     assert state.is_link_stat(st) is is_link
+
+
+# --- follow-up: session store, normcase, fd leak, config link ---------------
+
+def _fake_reparse_lstat(monkeypatch, target: Path, tag: int, mode: int):
+    """Make os.lstat report ``target`` as a Windows reparse point whose st_mode
+    is a plain dir/file: how a junction or a WSL symlink looks to Python on
+    Windows, where Path.is_symlink() (S_ISLNK) does not see it."""
+    real_lstat = os.lstat
+    want = os.path.realpath(target)
+
+    def lstat(path, *a, **kw):
+        st = real_lstat(path, *a, **kw)
+        if os.path.abspath(os.fspath(path)) == want and not a and not kw:
+            return SimpleNamespace(st_mode=mode, st_reparse_tag=tag, st_file_attributes=0x410,
+                                   st_size=st.st_size, st_mtime=st.st_mtime)
+        return st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def _seed_session(folder: Path, sid: str = "s1") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    snap = folder / f"{sid}.json"
+    snap.write_text(json.dumps({"id": sid, "messages": [
+        {"role": "assistant", "id": "m1", "token_usage": {"input_tokens": 7, "output_tokens": 3}}]}))
+    return snap
+
+
+def test_session_store_refuses_a_junction_sessions_folder(env, monkeypatch):
+    _seed_session(env.home / "sessions")
+    _fake_reparse_lstat(monkeypatch, env.home / "sessions", 0xA0000003, 0o040755)
+    assert sess.iter_snapshots(env.home) == []
+    assert sess.collect(env.home) == []
+
+
+def test_session_store_refuses_a_symlinked_sessions_folder(env, capsys):
+    _seed_session(env.outside / "store")
+    (env.home / "sessions").symlink_to(env.outside / "store", target_is_directory=True)
+    before = snapshot(env.outside)
+    assert sess.collect(env.home) == []
+    assert capsys.readouterr().err == ""  # quiet
+    assert snapshot(env.outside) == before  # read-only
+
+
+def test_session_store_skips_a_linked_session_file(env, monkeypatch):
+    good = _seed_session(env.home / "sessions", "good")
+    bad = _seed_session(env.home / "sessions", "bad")
+    _fake_reparse_lstat(monkeypatch, bad, 0xA000001D, 0o100644)  # WSL symlink, S_IFREG mode
+    assert sess.iter_snapshots(env.home) == [good]
+    assert [s["session_id"] for s in sess.collect(env.home)] == ["good"]
+
+
+def test_session_store_skips_a_symlinked_session_file_and_journal(env):
+    folder = env.home / "sessions"
+    _seed_session(folder, "good")
+    outside = _seed_session(env.outside / "store", "evil")
+    (folder / "evil.json").symlink_to(outside)
+    journal = env.outside / "store" / "good.journal.jsonl"
+    journal.write_text(json.dumps({"append_messages": [{"role": "user", "id": "x"}]}) + "\n")
+    (folder / "good.journal.jsonl").symlink_to(journal)
+    got = sess.collect(env.home)
+    assert [s["session_id"] for s in got] == ["good"]
+    assert got[0]["journal_entries"] == 0  # linked journal not read
+
+
+def test_containment_compares_paths_case_insensitively_on_windows(env, monkeypatch):
+    import ntpath
+    (env.home / "token-optimizer").mkdir()
+    rhome = os.path.realpath(env.home)
+    real_realpath = os.path.realpath
+
+    def mixed_case_realpath(p, *a, **kw):
+        out = real_realpath(p, *a, **kw)
+        # NTFS hands back the on-disk casing, which can differ from the
+        # casing the home was spelled with.
+        return out.replace(rhome, rhome.upper(), 1) if out.startswith(rhome + os.sep) else out
+
+    # Patches are scoped to the call so pytest's own reporting is unaffected.
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "realpath", mixed_case_realpath)
+        m.setattr(os.path, "normcase", ntpath.normcase)
+        m.setattr(os.path, "commonpath", ntpath.commonpath)
+        try:
+            got = state.check_contained(env.home, env.home / "token-optimizer" / "x.json",
+                                        final="file")
+        except state.ContainmentError as exc:
+            got = exc
+    assert got == Path(rhome) / "token-optimizer" / "x.json", got
+
+
+def test_read_jsonl_closes_fd_when_fstat_raises(env, monkeypatch):
+    if not state.HAS_DIR_FD or not os.path.isdir("/proc/self/fd"):
+        pytest.skip("needs the dir_fd read path and /proc/self/fd")
+    ledger = state.data_dir(env.home) / state.LEDGER_NAME
+    state.append_jsonl(ledger, {"event": "turn_end", "ts": 1}, home=env.home)
+    opened = []
+    real_open = os.open
+
+    def tracking_open(*a, **kw):
+        fd = real_open(*a, **kw)
+        opened.append(fd)
+        return fd
+
+    def broken_fstat(fd):
+        raise OSError(5, "I/O error")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", tracking_open)
+        m.setattr(os, "fstat", broken_fstat)
+        try:
+            rows = state.read_jsonl(ledger, home=env.home)
+        except OSError as exc:
+            rows = exc
+    assert rows == [], rows
+    still_open = [fd for fd in opened if os.path.exists(f"/proc/self/fd/{fd}")]
+    assert still_open == []
+
+
+def test_symlinked_config_is_refused_by_the_containment_check(env, capsys):
+    (env.home / "config.toml").rename(env.outside / "config.toml")
+    (env.home / "config.toml").symlink_to(env.outside / "config.toml")
+    before = snapshot(env.outside)
+    assert inst.main(["install", "--home", str(env.home)]) == 1
+    err = capsys.readouterr().err
+    assert "config.toml is a symlink or junction" in err
+    assert snapshot(env.outside) == before

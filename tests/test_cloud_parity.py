@@ -1191,9 +1191,8 @@ def _foreign_job(account_home, monkeypatch, platform, exists=True):
 
 @pytest.mark.parametrize("platform", ["Darwin", "Linux", "Windows"])
 def test_job_of_another_install_blocks_writes_not_uninstall(account_home, monkeypatch, platform):
-    """Real HOME, but the account's job was installed by a different install
-    that still exists (a scratch CLAUDE_CONFIG_DIR e2e run would otherwise
-    re-point it): the writers refuse; uninstall and status stay allowed."""
+    """Real HOME, but another existing install owns the account's job (a scratch
+    CLAUDE_CONFIG_DIR e2e run): the writers refuse; uninstall and status stay allowed."""
     monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the Claude scheduler job
     foreign = _foreign_job(account_home, monkeypatch, platform)
     assert str(foreign) in measure._scheduler_job_points_elsewhere()

@@ -220,3 +220,48 @@ def test_no_active_home_writes_no_heartbeat_into_the_working_directory(clean, mo
     monkeypatch.chdir(tmp_path)
     bridge.counted_hook("pre_tool_call", lambda **kw: None)(tool_name="terminal")
     assert not (tmp_path / bridge.DELIVERY_FILE).exists()
+
+
+def test_no_temp_file_is_left_behind_when_the_replace_fails(clean, monkeypatch):
+    def boom(*a, **k):
+        raise PermissionError("held open")
+
+    monkeypatch.setattr(bridge.os, "replace", boom)
+    assert bridge.counted_hook("pre_tool_call", lambda **kw: "ok")(tool_name="terminal") == "ok"
+    assert list(clean.iterdir()) == []
+
+
+def test_live_check_reports_how_old_the_last_real_call_is(host, monkeypatch):
+    import time
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    (host / bridge.DELIVERY_FILE).write_text(json.dumps({
+        "home_key": str(host), "python": "3.12.1",
+        "hooks": {"pre_tool_call": {"calls": 2, "last": time.time() - 3 * 3600}}}), encoding="utf-8")
+    live = _delivery(hermes_doctor._delivery_checks())["Hook delivery (live)"]
+    assert live["status"] == "OK"
+    assert "180 min ago" in live["detail"] or "179 min ago" in live["detail"]
+
+
+def test_doctor_warns_when_hermes_resolves_a_different_home_than_the_one_inspected(host, monkeypatch):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    monkeypatch.setenv("HOST_KEY", "/elsewhere/hermes")
+    got = {c["name"]: c for c in hermes_doctor._delivery_checks()}
+    assert got["Hermes home"]["status"] == "WARN"
+    assert "/elsewhere/hermes" in got["Hermes home"]["detail"]
+
+
+def test_doctor_reports_no_home_warning_when_both_agree(host, monkeypatch):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    assert "Hermes home" not in {c["name"] for c in hermes_doctor._delivery_checks()}
+
+
+@pytest.mark.parametrize("content", [
+    "not json", "[]", json.dumps({"hooks": []}), json.dumps({"hooks": {"pre_tool_call": "x"}}),
+    json.dumps({"home_key": 5, "hooks": {"pre_tool_call": {"calls": "many", "last": "never"}}}),
+])
+def test_a_corrupt_heartbeat_never_crashes_the_doctor(host, monkeypatch, content):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    (host / bridge.DELIVERY_FILE).write_text(content, encoding="utf-8")
+    got = _delivery(hermes_doctor._delivery_checks())
+    assert got["Hook delivery"]["status"] == "OK"
+    assert got["Hook delivery (live)"]["status"] in {"WARN", "FAIL", "OK"}

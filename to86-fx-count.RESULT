@@ -1,0 +1,32 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=1
+model: claude-opus-5-5. Fix head: ffaa8c6 on cloud/to86-fx-count (code ec76c32 + fixture follow-up ffaa8c6).
+Red checks (pytest exit 1). Each fails with the same counts at the base sha a3e2d65, run in a separate worktree:
+  tests/test_measure_split_lane1.py (claude and codex): 2-3 failed, 9 errors (mutation replay "old" text not found; pricing mock call)
+  tests/test_compact_advice.py (codex lane): 14 failed
+  tests/test_dashboard_build_repeats.py (codex lane): 1 failed
+
+Findings
+12 fixed. _measure/pilot_report.py:303 _capacity_alt no longer scales the saving up to 30 days. Saving and pooled actual come from the same window as recorded; compared_from only prorates down (min(days, compared)/days).
+   Tests: tests/test_baseline_window_overlap.py (7-day /0 gives +10%, not +43%; a baseline that ended before the window does not inflate).
+   tests/test_pilot_report_consistency.py: young-install test corrected from 54 to 18, because it asserted the monthly-bill premise the finding refutes (savings.py:5233/5368 price the same window).
+14 fixed. _measure/weekly_activity.py:102-130 adds each child's ledger-netted api_calls to the weekly row; messages stay the parent's own.
+   Tests: tests/test_weekly_full_savings.py (new: 1 parent + 3 billed children = 4 calls, 2 messages). Two existing expectations, 1->2 and 0->1, encoded the mismatch.
+15 fixed. session_activity.py:55-80: window_messages counts messages only on billed days after dedup. An undated count is used only when billed requests fall on one day; a multiday one returns None, so it counts as missing. _measure/own_price_card.py:27 MESSAGES_BASIS=3 for new builds; lend_messages re-counts basis-2 rows from the ledger. A resumed half-built anchor keeps its old basis and is re-counted too.
+   Tests: tests/test_pretool_parent_messages.py (+3).
+16 fixed. session_activity.py:8-14 MESSAGES_VERSION/MESSAGES_SQL and a messages_version column; _measure/sessions.py _stale_usage_row_paths, _stamp_usage_parser_version and the upsert stamp it.
+   Stale rows are re-parsed only within collect's existing per-pass caps (hook: _COLLECT_MAX_PER_RUN newest first; inline: 15 s). The usage parser version is NOT bumped, so the upgrade-drain key is unchanged and no detached full rescan starts.
+   Until a row is re-counted (for good if its transcript is gone), its messages count as 0 and its tokens as message-less in _price_parent_window (savings.py, 1 line, via own_price_card.messages_sql) and ledger_window_units, so it cannot corroborate the headline.
+   Tests: tests/test_message_rule_recount.py (bounded two-pass recount reaches fresh-install counts; an unrecountable row is missing and messages_complete is False).
+docs/METHODOLOGY.md updated in the code commit. Mirrors are byte-identical (check-mirror-sync OK). File-size ratchet OK. check_measure_split and check_measure_split_payload --mirrors OK. check_docs_claims OK. Mutation "old" strings: same naive miss count as base (71).
+
+Tests run (HOME/CLAUDE_CONFIG_DIR/CODEX_HOME pinned to temp dirs, one file at a time, niced). 28 files under claude and under codex (TO_TEST_RUNTIME=codex). All pass except the pre-existing reds above.
+Each new test was confirmed to fail with the base source restored.
+Claude lane passed counts include, among others: weekly_full_savings 23, pilot_report_consistency 19, baseline_window_overlap 19, pretool_parent_messages 7 (after the fixture follow-up), message_rule_recount 2, usage_counted_once 54, anchor_runtime_gate 102, upgrade_drain_and_remeasure 21, concurrency_upgrade_drain 30.
+
+Not proven
+- The billed-day rule is unit-tested on synthetic transcripts only; no real ledger was compared.
+- The 16 drain is bounded per pass but costs up to 150 extra re-parses per hook flush until done. Its wall time on a large history is unmeasured.
+- Proration under compared_from still assumes savings accrue evenly across the window.
+- Hermes/desktop and payload-import suites were not run, per the rules.
+Grade: B+. All four findings fixed with failing-first tests; three red files predate this work.

@@ -54,8 +54,8 @@ def _marker(home, sid=SID):
 RECORD = ("import spawn_utils, pathlib\n"
           "def spawn(argv, **kw):\n"
           "    data = pathlib.Path(os.environ['TOKEN_OPTIMIZER_SNAPSHOT_DIR'])\n"
-          "    pathlib.Path(os.environ['HOME'], 'spawn.json').write_text(json.dumps(\n"
-          "        {'argv': argv, 'marker': any(data.glob('kw2-ended-*')), 'stdout': kw.get('stdout')}))\n"
+          "    with open(os.environ['HOME'] + '/spawn.json', 'x') as out:  # the first spawn, and only one\n"
+          "        json.dump({'argv': argv, 'marker': any(data.glob('kw2-ended-*')), 'stdout': kw.get('stdout')}, out)\n"
           "    return object()\n"
           "spawn_utils.spawn_detached = spawn\n")
 

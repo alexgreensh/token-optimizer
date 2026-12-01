@@ -411,3 +411,19 @@ def test_symlinked_config_is_refused_by_the_containment_check(env, capsys):
     err = capsys.readouterr().err
     assert "config.toml is a symlink or junction" in err
     assert snapshot(env.outside) == before
+
+
+def test_windows_pinned_removal_refuses_a_folder_swapped_after_the_check(env, monkeypatch):
+    """Windows branch (no dir_fd): a swap after the check is refused before any
+    delete, and the pin file never stays behind anywhere."""
+    plugin = state.plugin_dir(env.home)
+    _payload_in(plugin)
+    _payload_in(env.outside / "plugin")
+    monkeypatch.setattr(state, "HAS_DIR_FD", False)
+    monkeypatch.setattr(state, "HAS_PIN_REMOVAL", True, raising=False)
+    _swap_data_dir_after_check(env, monkeypatch)
+    before = snapshot(env.outside)
+    with pytest.raises(state.ContainmentError):
+        state.remove_files(env.home, plugin, inst.PAYLOAD_MODULES)
+    assert_untouched(env, before, CONFIG)
+    assert sorted(p.name for p in (env.tmp / "moved-away" / "plugin").iterdir()) == sorted(inst.PAYLOAD_MODULES)

@@ -4,6 +4,7 @@
 *.sh text eol=lf
 *.py text eol=lf
 *.json text eol=lf
+*.jsonl text eol=lf
 *.jsonc text eol=lf
 *.md text eol=lf
 *.ts text eol=lf

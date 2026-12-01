@@ -45,6 +45,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import secrets
@@ -64,6 +66,7 @@ import jcode_state as state  # noqa: E402
 EVENTS = ("turn_end", "session_start", "session_end")
 BRIDGE_NAME = "jcode_hook_bridge.py"
 PAYLOAD_MODULES = ("jcode_hook_bridge.py", "jcode_state.py", "runtime_env.py")
+MANIFEST_NAME = "plugin-manifest.json"  # sha256 of each payload file as installed
 ENV_OVERRIDES = {e: "JCODE_HOOK_" + e.upper() for e in EVENTS}
 
 _HEADER_RE = re.compile(r"^\s*\[\s*hooks\s*\]\s*(#.*)?$")
@@ -346,6 +349,52 @@ def _check_tree(home: Path) -> None:
         state.check_contained(home, target, final=final)
     for name in PAYLOAD_MODULES:
         state.check_contained(home, state.plugin_dir(home) / name, final="file")
+    state.check_contained(home, _manifest_path(home), final="file")
+
+
+def _manifest_path(home: Path) -> Path:
+    return state.data_dir(home) / MANIFEST_NAME
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_manifest(home: Path) -> dict:
+    try:
+        got = state.read_file(home, _manifest_path(home), max_bytes=1 << 16)
+        data = json.loads(got[0]) if got else {}
+    except (state.UnreadableError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if k in PAYLOAD_MODULES and isinstance(v, str)} \
+        if isinstance(data, dict) else {}
+
+
+def _payload_state(home: Path) -> tuple[dict, dict]:
+    """(manifest, {name: digest of the file there now}) for the payload names
+    present in the plugin folder. A file is ours only when its digest is the
+    one recorded when we installed it; a matching name proves nothing."""
+    present = {}
+    for name in PAYLOAD_MODULES:
+        try:
+            got = state.read_file(home, state.plugin_dir(home) / name, max_bytes=_MAX_CONFIG_BYTES)
+        except state.UnreadableError as exc:
+            raise RuntimeError(f"cannot read {exc}; nothing was changed") from exc
+        if got is not None:
+            present[name] = _digest(got[0])
+    return _read_manifest(home), present
+
+
+def _install_conflicts(home: Path) -> None:
+    """Refuse before anything is written when a payload name holds bytes we did
+    not install (a user's own file, or our file edited since): those are kept."""
+    manifest, present = _payload_state(home)
+    foreign = [n for n, d in present.items()
+               if d != manifest.get(n) and d != _digest((_SCRIPT_DIR / n).read_bytes())]
+    if foreign:
+        raise RuntimeError(
+            f"{state.plugin_dir(home)} holds {', '.join(foreign)} that Token Optimizer did not "
+            "install or that changed since; nothing was changed. Move them aside and re-run.")
 
 
 _MAX_CONFIG_BYTES = 16 * 1024 * 1024
@@ -427,10 +476,17 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
         # Validate and plan the config edit before touching disk, so a refused
         # config leaves no orphaned plugin/ payload behind.
         _plan(home, command_for)
+        _install_conflicts(home)
         with _lock(home):
             plan = _plan(home, command_for)  # re-read under the lock
+            _install_conflicts(home)
+            digests = {}
             for name in PAYLOAD_MODULES:
-                state.write_file(home, plugin / name, (_SCRIPT_DIR / name).read_bytes(), 0o644)
+                data = (_SCRIPT_DIR / name).read_bytes()
+                state.write_file(home, plugin / name, data, 0o644)
+                digests[name] = _digest(data)
+            state.write_file(home, _manifest_path(home),
+                             json.dumps(digests, sort_keys=True).encode("utf-8"), 0o600)
             result = _apply(home, command_for, False, plan)
     result.update({"dry_run": dry_run, "copied": list(PAYLOAD_MODULES), "plugin_dir": str(plugin)})
     return result
@@ -449,9 +505,16 @@ def uninstall(*, dry_run: bool = False, home: Path | None = None) -> dict:
         with _lock(home):
             plan = _plan(home, lambda e: None)  # re-check under the lock
             result = _apply(home, lambda e: None, False, plan)
-            # Only the installed modules, by name, through a held folder
-            # handle; see state.remove_files.
-            removal = state.remove_files(home, plugin, PAYLOAD_MODULES)
+            # Only the installed modules whose bytes are still the ones we
+            # recorded, by name, through a held folder handle; see
+            # state.remove_files. An edited or foreign file stays.
+            manifest, present = _payload_state(home)
+            ours = [n for n, d in present.items() if d == manifest.get(n)]
+            removal = state.remove_files(home, plugin, ours)
+            left = {n: d for n, d in manifest.items() if n not in removal["removed"]}
+            if manifest:
+                state.write_file(home, _manifest_path(home),
+                                 json.dumps(left, sort_keys=True).encode("utf-8"), 0o600)
     result.update({"dry_run": dry_run, "plugin_dir": str(plugin), "plugin_removal": removal})
     return result
 
@@ -483,8 +546,8 @@ def main(argv=None) -> int:
         print(f"  Plugin files left in {r['plugin_dir']}: this platform cannot remove them "
               "without a link race. The hooks are gone; delete the folder by hand if you like.")
     elif removal.get("kept"):
-        print(f"  Kept {r['plugin_dir']}: it holds files Token Optimizer did not install "
-              f"({', '.join(removal['kept'])}).")
+        print(f"  Kept {r['plugin_dir']}: it holds files Token Optimizer did not install or that changed "
+              f"since ({', '.join(removal['kept'])}).")
     if args.action == "install":
         print(f"  Check it: python3 {shlex.quote(str(_SCRIPT_DIR / 'jcode_doctor.py'))}")
     return 0

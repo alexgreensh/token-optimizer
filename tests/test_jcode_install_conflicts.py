@@ -102,3 +102,43 @@ def test_plain_install_still_backs_up_and_writes(tmp_home):
     r = inst.install(home=home)
     assert Path(r["backup"]).read_text() == original
     assert "turn_end" in inst._toml_loads((home / "config.toml").read_text())["hooks"]
+
+
+# --- H19: a matching name is not proof of ownership ----------------------------
+
+@posix_only
+def test_install_preserves_a_users_file_with_a_payload_name(tmp_home):
+    home = _profile(tmp_home)
+    plugin = state.plugin_dir(home)
+    plugin.mkdir(parents=True)
+    (plugin / "runtime_env.py").write_bytes(b"# my own helper\n")
+    with pytest.raises(RuntimeError, match="runtime_env.py"):
+        inst.install(home=home)
+    assert (plugin / "runtime_env.py").read_bytes() == b"# my own helper\n"
+    assert not (home / "config.toml").exists()
+
+
+@posix_only
+def test_edited_bridge_survives_reinstall_and_uninstall(tmp_home):
+    home = _profile(tmp_home)
+    inst.install(home=home)
+    bridge = state.plugin_dir(home) / inst.BRIDGE_NAME
+    bridge.write_bytes(bridge.read_bytes() + b"# my local tweak\n")
+    mine = bridge.read_bytes()
+    with pytest.raises(RuntimeError, match=inst.BRIDGE_NAME):
+        inst.install(home=home)
+    assert bridge.read_bytes() == mine
+    r = inst.uninstall(home=home)
+    assert bridge.read_bytes() == mine
+    assert inst.BRIDGE_NAME in r["plugin_removal"]["kept"]
+    assert not (state.plugin_dir(home) / "jcode_state.py").exists()
+
+
+@posix_only
+def test_unchanged_install_upgrades_and_uninstalls(tmp_home):
+    home = _profile(tmp_home)
+    inst.install(home=home)
+    inst.install(home=home)  # our own unchanged files are replaced
+    r = inst.uninstall(home=home)
+    assert sorted(r["plugin_removal"]["removed"]) == sorted(inst.PAYLOAD_MODULES)
+    assert not state.plugin_dir(home).exists()

@@ -114,7 +114,7 @@ def _open_dashboard(fallback_filepath):
     _measure_facade._open_in_browser(fallback_filepath)
 
 def _serve_dashboard(filepath, port=None, host=None):
-    """Serve the dashboard over HTTP for headless/remote access."""
+    """Serve the dashboard over HTTP. The page is served only at localhost."""
     _measure_facade = _compat.facade()
     import http.server
     import socketserver
@@ -141,11 +141,9 @@ def _serve_dashboard(filepath, port=None, host=None):
 
     class DashboardHandler(handler):
         def __init__(self, *a, **kw):
-            _measure_facade = _compat.facade()
             super().__init__(*a, directory=serve_dir, **kw)
 
         def log_message(self, *args):
-            _measure_facade = _compat.facade()
             pass  # suppress per-request logs (overrides BaseHTTPRequestHandler)
 
         def end_headers(self):
@@ -159,12 +157,25 @@ def _serve_dashboard(filepath, port=None, host=None):
             super().end_headers()
 
         def _is_dashboard_request(self):
-            _measure_facade = _compat.facade()
-            requested = self.path.lstrip("/").split("?")[0]
-            return requested in ("", "token-optimizer", filename)
+            return self.path.lstrip("/").split("?")[0] in ("", "token-optimizer", filename)
+
+        def _local_origin(self):
+            import re
+            return bool(re.fullmatch(r"http://(localhost|127\.0\.0\.1|\[::1\]):[0-9]+", self.headers.get("Origin", "")))
+
+        def _require_loopback_peer(self):
+            """The token and every change are for this machine only."""
+            import ipaddress
+            try:
+                ip = ipaddress.ip_address(self.client_address[0])
+                ok = "%" not in self.client_address[0] and (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+            except ValueError:
+                ok = False
+            if not ok:
+                self._json_response(403, {"ok": False, "msg": "loopback-only"})
+            return ok
 
         def _redirect_root(self):
-            _measure_facade = _compat.facade()
             if self._is_dashboard_request():
                 if self.path.lstrip("/").split("?")[0] != filename:
                     self.send_response(302)
@@ -175,7 +186,6 @@ def _serve_dashboard(filepath, port=None, host=None):
 
         def _check_allowed(self):
             """Only serve the dashboard file itself, nothing else."""
-            _measure_facade = _compat.facade()
             if not self._is_dashboard_request():
                 self.send_error(403, "Forbidden")
                 return False
@@ -195,12 +205,10 @@ def _serve_dashboard(filepath, port=None, host=None):
             # v5.4.19 per-install token endpoint (H-2/M-4). Only served to
             # localhost Origin+Host so a foreign site cannot exfiltrate it.
             if path_only == "/api/token":
-                origin = self.headers.get("Origin", "")
-                host = self.headers.get("Host", "")
-                origin_ok = (not origin) or any(
-                    origin.startswith(p) for p in ("http://127.0.0.1:", "http://localhost:", "http://[::1]:")
-                )
-                if not origin_ok or not _measure_facade._is_localhost_host_header(host):
+                if not self._require_loopback_peer():
+                    return
+                origin_ok = not self.headers.get("Origin", "") or self._local_origin()
+                if not origin_ok or not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
                     self.send_error(403, "Forbidden")
                     return
                 self._json_response(200, {"token": _measure_facade._read_daemon_token()})
@@ -221,9 +229,7 @@ def _serve_dashboard(filepath, port=None, host=None):
                     return
                 self._json_response(200, payload)
                 return
-            if self._redirect_root():
-                return
-            if not self._check_allowed():
+            if self._redirect_root() or not self._check_allowed():
                 return
             # H-1 DNS rebinding defense: GETs to static assets must come from localhost Host
             if not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
@@ -233,9 +239,7 @@ def _serve_dashboard(filepath, port=None, host=None):
 
         def do_HEAD(self):
             _measure_facade = _compat.facade()
-            if self._redirect_root():
-                return
-            if not self._check_allowed():
+            if self._redirect_root() or not self._check_allowed():
                 return
             if not _measure_facade._is_localhost_host_header(self.headers.get("Host", "")):
                 self.send_error(421, "Misdirected Request")
@@ -250,10 +254,11 @@ def _serve_dashboard(filepath, port=None, host=None):
               - Enforce Host allowlist (defeats DNS rebinding).
               - Require X-TO-Token matching per-install secret.
             """
-            # C-2 fix: require a non-empty, localhost-prefixed Origin.
             _measure_facade = _compat.facade()
-            origin = self.headers.get("Origin", "")
-            if not origin or not any(origin.startswith(p) for p in ("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
+            if not self._require_loopback_peer():
+                return
+            # C-2 fix: require a non-empty localhost Origin.
+            if not self._local_origin():
                 self.send_error(403, "Forbidden: invalid origin")
                 return
 
@@ -404,40 +409,35 @@ def _serve_dashboard(filepath, port=None, host=None):
                 {"ok": ok, "message": msg, "manage": fresh_manage}
             )
 
+        def _send_allowed_origin(self):
+            origin = self.headers.get("Origin", "")
+            server_port = self.server.server_address[1]
+            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}", f"http://[::1]:{server_port}"):
+                self.send_header("Access-Control-Allow-Origin", origin)
+
         def _json_response(self, code, data):
             _measure_facade = _compat.facade()
             body = _measure_facade.json.dumps(data, default=str).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            origin = self.headers.get("Origin", "")
-            server_port = getattr(self.server, "server_port", None)
-            if server_port is None and getattr(self.server, "server_address", None):
-                server_port = self.server.server_address[1]
-            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}"):
-                self.send_header("Access-Control-Allow-Origin", origin)
+            self._send_allowed_origin()
             self.end_headers()
             self.wfile.write(body)
 
         def do_OPTIONS(self):
             """Handle CORS preflight."""
-            _measure_facade = _compat.facade()
             self.send_response(204)
-            origin = self.headers.get("Origin", "")
-            server_port = getattr(self.server, "server_port", None)
-            if server_port is None and getattr(self.server, "server_address", None):
-                server_port = self.server.server_address[1]
-            if origin in (f"http://127.0.0.1:{server_port}", f"http://localhost:{server_port}"):
-                self.send_header("Access-Control-Allow-Origin", origin)
+            self._send_allowed_origin()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TO-Token")
             self.end_headers()
 
-    display_host = "localhost" if host == "127.0.0.1" else host
+    display_host = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
     print("\n  Serving dashboard at:")
     print(f"    http://{display_host}:{port}/")
-    if host == "0.0.0.0":
-        print("    (accessible from any machine on your network)")
+    if host not in ("127.0.0.1", "localhost"):
+        print("    (the page opens only at localhost on this machine; for another device use setup-daemon)")
     print("\n  Press Ctrl+C to stop.\n")
 
     with socketserver.TCPServer((host, port), DashboardHandler) as httpd:

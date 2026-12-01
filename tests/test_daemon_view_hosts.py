@@ -92,7 +92,7 @@ def test_a_refused_host_starts_no_refresh_and_an_accepted_one_does(start, tmp_pa
 
 @pytest.mark.parametrize("name,good,bad", [
     ("desk.local", ["desk", "desk.local"], ["desk.local.local", "local"]),
-    ("Desk.Corp.Example", ["desk", "desk.local", "desk.corp.example"], ["corp.example", "x.desk.corp.example"]),
+    ("Desk.Corp.Example", ["desk", "desk.local"], ["desk.corp.example", "DESK.corp.example", "corp.example", "x.desk.corp.example"]),
     ("desk.", ["desk", "desk.local"], ["desk."]),
     ("", ["localhost"], [".local", "local", "desk"]),
 ])

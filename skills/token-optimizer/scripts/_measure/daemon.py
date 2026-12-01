@@ -2443,26 +2443,12 @@ def _persist_dashboard_host(persist=None):
 
 
 def _is_localhost_host_header(host_header):
-    """True iff the Host header is a recognised localhost form (DNS rebinding guard).
+    """True iff the Host header is localhost, 127.0.0.1 or [::1], with or without a numeric port.
 
-    Accepts: 'localhost', 'localhost:<port>', '127.0.0.1', '127.0.0.1:<port>',
-    '[::1]', '[::1]:<port>'. Rejects anything else, closing the DNS-rebinding
-    leak path where an attacker-controlled hostname resolves to 127.0.0.1
-    and the browser sends same-origin requests whose Host is the attacker's
-    domain (H-1, 2026-04-16).
+    DNS rebinding guard (H-1, 2026-04-16): any other name is refused.
     """
-    _measure_facade = _compat.facade()
-    if not host_header:
-        return False
-    h = host_header.strip().lower()
-    # Strip port if present (bracketed IPv6 is handled below)
-    if h.startswith("["):
-        # [::1] or [::1]:port
-        return h.startswith("[::1]") and (h == "[::1]" or h.startswith("[::1]:"))
-    # bare or ipv4-with-port
-    base = h.split(":", 1)[0]
-    return base in ("localhost", "127.0.0.1")
-
+    import re
+    return bool(re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?", (host_header or "").strip().lower()))
 
 def _generate_daemon_script():
     """Generate a minimal Python HTTP server script for the dashboard daemon.
@@ -2875,32 +2861,31 @@ def _read_token():
 
 
 def _is_localhost_host(host_header):
-    """True iff Host header is a localhost form. Defeats DNS rebinding."""
-    if not host_header:
-        return False
-    h = host_header.strip().lower()
-    if h.startswith("["):
-        return h.startswith("[::1]") and (h == "[::1]" or h.startswith("[::1]:"))
-    base = h.split(":", 1)[0]
-    return base in ("localhost", "127.0.0.1")
+    """True iff Host header is a localhost form, port digits only. Defeats DNS rebinding."""
+    import re
+    return bool(re.fullmatch(r"(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?", (host_header or "").strip().lower()))
+
 
 
 def _is_localhost_origin(origin):
     """True iff Origin header is http(s)://localhost|127.0.0.1|[::1] or file://.
 
-    v5.4.19 S-2 tightening: require the host to terminate (end-of-string,
-    ':', or '/') so a malicious Origin like 'http://127.0.0.1.evil.com'
-    cannot masquerade as localhost.
+    v5.4.19 S-2 tightening: the host ends the value, or a numeric port or a '/' follows.
     """
-    if not origin:
+    import re
+    local = re.fullmatch(r"https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/.*)?", origin or "")
+    return bool(local) or (origin or "").startswith("file://")
+
+
+def _is_loopback_peer(address):
+    """True iff the peer is in 127.0.0.0/8, is ::1, or is an IPv4-mapped 127.0.0.0/8 address."""
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
         return False
-    for prefix in ("http://localhost", "http://127.0.0.1", "http://[::1]",
-                   "https://localhost", "https://127.0.0.1", "https://[::1]"):
-        if origin.startswith(prefix):
-            tail = origin[len(prefix):]
-            if tail == "" or tail.startswith(":") or tail.startswith("/"):
-                return True
-    return origin.startswith("file://")
+    return "%" not in address and (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
 
 
 def _is_viewable_host(hosts):
@@ -2914,9 +2899,8 @@ def _is_viewable_host(hosts):
         ipaddress.IPv6Address(name[1:-1]) if name[0] == "[" else ipaddress.IPv4Address(name)
         return True
     except ValueError:
-        own = socket.gethostname().lower().rstrip(".")
-    label = own.split(".")[0]
-    return (name == "localhost" or bool(label) and name in (own, label, label + ".local")
+        label = socket.gethostname().lower().split(".")[0]
+    return (name == "localhost" or bool(label) and name in (label, label + ".local")
             or bool(re.fullmatch(r"(?:[0-9a-z](?:[0-9a-z-]*[0-9a-z])?\\.)+ts\\.net", name)))
 
 
@@ -2986,6 +2970,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_error(421, "Misdirected Request")
         return ok
 
+    def _require_loopback_peer(self):
+        """v5.11.1: on a network bind, the token and every change are for this machine only."""
+        ok = not NETWORK_MODE or _is_loopback_peer(self.client_address[0])
+        if not ok:
+            self._json_response(403, {{"ok": False, "msg": "loopback-only"}})
+        return ok
+
     def _serve_or_redirect(self, method):
         if self._is_identity_request():
             self._respond_identity()
@@ -2995,11 +2986,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json_response(200, {{"ok": True, "server": "token-optimizer-daemon", "version": TOKEN_OPTIMIZER_DAEMON_VERSION}})
             return
         if clean == "api/token":
-            # v5.11.1: the token endpoint is loopback-locked in BOTH modes, so a LAN
-            # visitor can view but never change anything. Both modes also require a
-            # localhost Host and no Origin or a localhost one.
-            if NETWORK_MODE and self.client_address[0] not in ("127.0.0.1", "::1"):
-                self._json_response(403, {{"ok": False, "msg": "token endpoint is loopback-only"}})
+            # A localhost Host and no Origin or a localhost one, in both modes.
+            if not self._require_loopback_peer():
                 return
             origin = self.headers.get("Origin", "")
             if (origin and not _is_localhost_origin(origin)) or not _is_localhost_host(self.headers.get("Host", "")):
@@ -3105,7 +3093,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        # Layered defense: Host allowlist, then Origin, then token, in both modes.
+        # Layered defense: peer, then Host allowlist, then Origin, then token.
+        if not self._require_loopback_peer():
+            return
         if not _is_localhost_host(self.headers.get("Host", "")):
             self.send_error(421, "Misdirected Request")
             return

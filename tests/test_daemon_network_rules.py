@@ -29,7 +29,8 @@ PEER_SERVER = """
     class _PeerServer(_DaemonServer):
         def get_request(self):
             sock, addr = super().get_request()
-            return sock, (os.environ["TEST_PEER"], addr[1])
+            peer = os.environ["TEST_PEER"]
+            return sock, (open(peer[1:]).read() if peer[0] == "@" else peer, addr[1])
 
 """
 

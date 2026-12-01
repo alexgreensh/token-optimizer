@@ -200,3 +200,55 @@ def test_a_hermes_reset_still_lets_the_hooks_that_only_drop_data_run(tmp_path):
     out = json.loads(tool.ask(HERMES, SCRIPTS, REPO))
     assert set(out["ran"]) == DROPS_ONLY & set(out["names"])
     assert not (tool.dir / "token-optimizer" / "hook-delivery.json").exists()
+
+
+@pytest.mark.parametrize("name", ["antigravity", "copilot", "cursor", "grok"])
+def test_a_large_payload_after_a_reset_never_meets_a_closed_pipe(tmp_path, name):
+    home = {"antigravity": ".gemini", **HOMES}[name]
+    box = Box(tmp_path, name)
+    config = box.home / home / "token-optimizer" / "config.json"
+    flags = {"antigravity_consent": True} if name == "antigravity" else {}
+    box.put(config, **{KEY: True}, **flags)
+    box.consent("--reset")
+    before = {p for p in box.home.rglob("*") if p.is_file()}
+    event = {"antigravity": "pre-invocation", **EVENTS}[name]
+    payload = json.dumps({**PAYLOAD, "filler": "x" * (1 << 20)}).encode()
+    child = subprocess.Popen(
+        [sys.executable, str(SCRIPTS / f"{name}_hook_bridge.py"), event], env=box.env, bufsize=0,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sent, broken = 0, None
+    try:
+        while sent < len(payload):      # by hand: communicate() hides a broken pipe
+            sent += child.stdin.write(payload[sent:])
+        child.stdin.close()
+    except OSError as error:
+        broken = error
+    out, err = child.stdout.read(), child.stderr.read()
+    code = child.wait(timeout=60)
+    for stream in (child.stdin, child.stdout, child.stderr):
+        try:
+            stream.close()
+        except OSError:
+            pass
+    assert broken is None and sent == len(payload), (broken, sent)
+    assert (code, out.strip(), err) == (0, b"{}" if name == "antigravity" else b"", b"")
+    assert {p for p in box.home.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("stdin", ["nested", "not utf-8", "empty", "closed"])
+@pytest.mark.parametrize("name", ["copilot", "cursor", "grok"])
+def test_an_unreadable_payload_after_a_reset_is_still_a_silent_exit_0(tmp_path, name, stdin):
+    tool = Tool(tmp_path, name)
+    tool.consent("--reset")
+    before = tool._files()
+    bridge = str(SCRIPTS / f"{name}_hook_bridge.py")
+    data = {"nested": b"[" * 200_000, "not utf-8": b"\xff\xfe{", "empty": b"", "closed": b""}[stdin]
+    cmd = [sys.executable, bridge, EVENTS[name]]
+    if stdin == "closed":           # the interpreter starts with no stdin at all
+        cmd = [sys.executable, "-c",
+               "import runpy, sys; sys.stdin = None; sys.argv = sys.argv[1:]; "
+               "sys.path.insert(0, sys.argv[0].rpartition('/')[0]); "
+               "runpy.run_path(sys.argv[0], run_name='__main__')", bridge.replace("\\", "/"), EVENTS[name]]
+    done = subprocess.run(cmd, input=data, env=tool.env, capture_output=True, timeout=60)
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+    assert tool._files() == before

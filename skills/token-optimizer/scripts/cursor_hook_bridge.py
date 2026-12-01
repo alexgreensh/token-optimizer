@@ -938,13 +938,19 @@ def main(argv=None):
     if not args or args[0] not in _HANDLERS:
         return 0
     os.environ.setdefault("TOKEN_OPTIMIZER_RUNTIME", "cursor")
+    payload = unreadable = None
+    try:
+        payload = _read_stdin_payload()
+    except Exception as exc:
+        unreadable = exc  # an opt-out answers first
     try:
         from plugin_env import runtime_opted_out
         if runtime_opted_out("cursor"):  # consent --reset
             return 0
     except Exception:
         pass
-    payload = _read_stdin_payload()
+    if unreadable is not None:
+        raise unreadable
     if payload is None:
         payload = {}
     try:

@@ -1,0 +1,64 @@
+sha=5d7542f6ae2404554b254a3c51aa55768ae4c103
+rc=0
+to86-p352c: work head 1969454 (code), branch cloud/to86-p352c on base cloud/to86-p352b (5d7542f6).
+Model id: claude-opus-5-5.
+
+A. Routes. The bar now has no POST route: /status and /checkpoint-recovery are GETs
+   (both only read). Every route runs one guard: Hermes's own _require_token
+   (hermes_cli/web_server.py:359-386, hermes-agent 0.19.0), loopback peer, loopback Host
+   header, no foreign or null Origin. No Hermes auth function loaded -> refused.
+   Unit tests send missing / wrong / empty token, foreign / null origin, rebound Host,
+   network peer and no request to every route the router lists (test_api.py).
+B. Engine calls. Absolute sys.executable only (no PATH or current-folder lookup, Windows
+   included); cwd = the engine's own scripts folder; the locator must be an absolute,
+   non-link measure.py; the probe runs -I and keeps only absolute sys.path entries;
+   status-bar runs -E -s; no PYTHON* variable passed. The home comes only from
+   hermes_constants.get_hermes_home() (hermes_constants.py:107); the HERMES_HOME
+   fallback of ours is gone. An over-long session id is dropped, not truncated.
+   Mutation check: 16 of 16 guard mutants killed.
+C. Dependencies: none added. FastAPI comes from Hermes's own environment
+   (hermes-agent 0.19.0 METADATA: Requires-Dist fastapi<1,>=0.104.0; the plugin runs
+   in Hermes's process). Test: test_the_bar_adds_no_dependency.
+D. Lists. Found and fixed: devin_source.REPO_MODULES lacked hermes_desktop_bar (the
+   existing test_devin_closedset::test_v3_repo_name_policy failed on the base 5d7542f).
+   New tests/test_hermes_desktop_bar_lists.py: bar folder == BAR_FILES, doctor and
+   installer share BAR_FILES, the installer/doctor import closure is in the Devin closed
+   set and in both mirrors byte-for-byte, install.sh --hermes materializes hermes/,
+   CI runs the bar tests. It fails on the base (1 failed) and passes now.
+   CHECKSUMS.sha256 is regenerated at release from git ls-files (sign-release.sh); not edited.
+
+E. Ran for real (this sandbox):
+ - Hermes 0.19.0 from PyPI (wheel, NousResearch hermes-agent; newest on PyPI; 0.23.5 is
+   not on PyPI) in a throwaway venv and HOME, no keys, after a static audit of the wheel
+   (no .pth, no obfuscated exec, wheels run no install hooks). Our real installer
+   (measure.py hermes-install --enable --desktop-bar) installed the bar; Hermes's real
+   dashboard app (uvicorn on 127.0.0.1, random port) mounted it:
+     no token 401, wrong token 401 (Hermes middleware); token + Origin evil 200
+     {"error":"forbidden"}, token + Origin null forbidden (ours); rebound Host 400 (Hermes);
+     token, no Origin -> quality 74.0 B, dashboard_port 24844, checkpoint_at set;
+     checkpoint-recovery -> fenced text; POST on either route 405.
+ - `hermes plugins list` (0.19.0) lists token-optimizer-bar enabled, source user;
+   plugins.py:1843 confirms the loader needs __init__.py.
+ - hermes-doctor (real, throwaway home): [OK] bar installed and allow-listed; after
+   deleting plugin_api.py: [FAIL] missing file; --uninstall removed the bar folder.
+ Static only / not run by me:
+ - Hermes 0.23.5 and Hermes Desktop source: GitHub codeload/raw for NousResearch is
+   blocked here and add_repo needed an approval nobody answered. Every 0.23.5 file:line
+   in the earlier commits (canonical-protocol.ts, sdk/composer.ts, desktop-plugins-root.ts,
+   plugins_loader.py:847) is the earlier session's claim, not re-checked.
+ - The desktop renderer: never run in Electron. That ctx.rest sends the session token
+   and accepts a GET path with a query string is unverified; if not, the bar fails
+   closed and shows its plain "refused" message.
+ - The earlier session's "ran real Hermes 0.23.5" and screenshot claims: not re-checked.
+   Shots kept (to86-p352b-shots/); the UI did not change, only the transport.
+
+Tests (all passed):
+ - hermes/desktop/tests/test_api.py: 25 OK under TO_TEST_RUNTIME=claude, codex, antigravity.
+ - renderer-integration.cjs: 18/18 (+ node --check).
+ - tests/test_hermes_desktop_bar_lists.py + test_hermes_desktop_bar_install.py: 16 passed x3 runtimes.
+ - tests/test_devin_closedset.py: 226 passed (failed before the fix).
+ - test_hermes_parity.py 90, test_hermes_profiles.py 13, test_measure_split_packaging.py 37 passed.
+ - check-mirror-sync OK; check_file_size OK vs 5d7542f and vs c2effe22.
+ - Full suite not run (left to CI per the contract).
+Not done: no PR (task says not to open one in the original brief); to86-p352b.* report
+files: none existed. Grade: 7/10 (backend proven on real Hermes 0.19.0; desktop half unproven).

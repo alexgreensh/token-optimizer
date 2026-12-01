@@ -24,7 +24,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from . import _compat, dated_cards, structural_dedupe as dedupe
+from . import _compat, dated_cards, structural_dedupe as dedupe, run_memo
 
 
 def _hash63(text):
@@ -117,9 +117,9 @@ def load_sessions(conn, canonical=None):
 
 def load_requests(conn, start_day, end_day):
     try:
-        return conn.execute(
+        return run_memo.conn_memo("requests", conn, (start_day, end_day), lambda: tuple(conn.execute(
             "SELECT owner_hash, day, model, calls, cr, cc, cc_1h, cc_5m, inp FROM usage_request_claims "
-            "WHERE day >= ? AND day <= ?", (start_day, end_day)).fetchall()
+            "WHERE day >= ? AND day <= ?", (start_day, end_day)).fetchall()), latest=True)
     except Exception:
         return []
 

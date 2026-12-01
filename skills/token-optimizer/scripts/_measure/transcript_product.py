@@ -5,6 +5,7 @@ approximation, not provider billing. Missing evidence never becomes a saving.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -35,10 +36,17 @@ def _time(value):
 # Per-file events keyed by (path, mtime_ns, size). A dashboard build asks for
 # this check more than once; an unchanged transcript is read only the first
 # time, and a file that grew is read again on its own. Entries hold only the
-# small records the check needs (sizes, stamps, call ids), never transcript text.
+# small records the check needs (sizes, stamps, hashed call ids), never transcript text.
 _EVENTS = {}
 _EVENTS_MAX = 20000
 _TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"')
+
+
+def _call(call_id):
+    """Call ids are only compared with each other: keep a hash, not the id."""
+    if not isinstance(call_id, str) or not call_id:
+        return call_id
+    return hashlib.sha256(call_id.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _delta(kind, a):
@@ -62,14 +70,29 @@ def _delta(kind, a):
         return type(exc), False, []
 
 
+def _tagged(stream):
+    """The text lines that hold a tag. Filtering happens on bytes (every tag is
+    ASCII), so the transcript text nobody reads is never decoded."""
+    tool, listing, deferred, mcp = (tag.encode('ascii') for tag in _TAGS)
+    for raw in stream:
+        if not (tool in raw or listing in raw or deferred in raw or mcp in raw):
+            continue
+        line = raw.decode('utf-8', errors='replace')
+        if '\r' not in line:
+            yield line
+            continue
+        # Text mode also ends a line at a bare carriage return.
+        for part in line.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+            if any(tag in part for tag in _TAGS):
+                yield part
+
+
 def _read_events(source):
     """One pass over a transcript: the records scan() weighs against `now`."""
     ev = {'bad': False, 'error': False, 'listings': [], 'ops': [], 'calls': []}
     try:
-        with source.open(encoding='utf-8', errors='replace') as stream:
-            for line in stream:
-                if not any(tag in line for tag in _TAGS):
-                    continue
+        with source.open('rb') as stream:
+            for line in _tagged(stream):
                 try:
                     record = json.loads(line)
                 except (ValueError, TypeError):
@@ -97,13 +120,13 @@ def _read_events(source):
                         continue
                     server = _server(item.get('name'))
                     if server:
-                        ev['calls'].append((stamp, item.get('id'), _normalize(server)))
+                        ev['calls'].append((stamp, _call(item.get('id')), _normalize(server)))
     except OSError:
         ev['error'] = True
     return ev
 
 
-def _events(source):
+def _events(source, cache=None):
     try:
         st = os.stat(source)
         key = (str(source), st.st_mtime_ns, st.st_size)
@@ -111,7 +134,11 @@ def _events(source):
         key = None
     if key is not None and key in _EVENTS:
         return _EVENTS[key]
-    ev = _read_events(source)
+    ev = cache.get(*key) if cache is not None and key is not None else None
+    if ev is None:
+        ev = _read_events(source)
+        if cache is not None and key is not None:
+            cache.put(*key, ev)
     if key is not None and not ev['error']:
         if len(_EVENTS) >= _EVENTS_MAX:
             _EVENTS.clear()
@@ -119,7 +146,7 @@ def _events(source):
     return ev
 
 
-def scan(paths, budget=None, now=None, days=30):
+def scan(paths, budget=None, now=None, days=30, cache=None):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     week = now - timedelta(days=7)
@@ -130,7 +157,7 @@ def scan(paths, budget=None, now=None, days=30):
         tools, instructions = {}, {}
         files = [path] + sorted((path.parent / path.stem / 'subagents').glob('*.jsonl'))
         for source in files:
-            ev = _events(source)
+            ev = _events(source, cache)
             incomplete = incomplete or ev['bad'] or ev['error']
             if source == path:
                 for stamp, size, count in ev['listings']:
@@ -200,10 +227,16 @@ def from_facade(facade, days=30):
             budget = (settings.get('env') or {}).get('SLASH_COMMAND_TOOL_CHAR_BUDGET')
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+    from . import connector_cache
+    cache, complete = connector_cache.Cache(facade.SNAPSHOT_DIR, __file__), False
     try:
-        return scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget, days=days)
+        result = scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget, days=days, cache=cache)
+        complete = bool(cache.used) and not result.get('incomplete')
+        return result
     except (OSError, ValueError, TypeError):
         return {'listing': {'at_cap': None}, 'unused_connectors': [], 'incomplete': True}
+    finally:
+        cache.finish(complete)
 
 
 def listing_message(check):

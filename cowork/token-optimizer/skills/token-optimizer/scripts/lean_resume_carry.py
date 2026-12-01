@@ -15,11 +15,12 @@ weakness and is disclosed in every payload.
 """
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from _measure import lean_resume_threshold
+from _measure import lean_resume_threshold, run_memo
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
@@ -103,7 +104,7 @@ def _transcript_for(sid, m):
         pass
     try:
         base = m.CLAUDE_DIR / "projects"
-        candidates = list(base.glob("*/" + sid + ".jsonl")) if base.exists() else []
+        candidates = run_memo.project_transcripts(base, sid) if base.exists() else []
         return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
     except (OSError, PermissionError):
         return None
@@ -486,6 +487,28 @@ def _score_verified_event(row, m, tier_data, compactions=None):
     return result
 
 
+def _run_score(row, m, tier_data, compactions):
+    """_score_verified_event, once per unchanged row and transcripts in a report command."""
+    paths = run_memo.memo('lean_paths', (row.get('session_uuid'), row.get('session_id'), row.get('detail')),
+                          lambda: _score_paths(row, m))
+    signs = tuple(run_memo.signature(p) if p else None for p in paths)
+    when = _event_dt(m, row.get('timestamp'))
+    if None in signs or when is None:
+        return _score_verified_event(row, m, tier_data, compactions)
+    from _measure import compaction_survival
+    # The scorer reads only the compactions in the window before its own event.
+    seen = compaction_survival.for_event(compactions, when, 0).sizes
+    key = (tuple(sorted((k, repr(v)) for k, v in row.items())), signs, repr(tier_data), tuple(seen))
+    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _score_verified_event(row, m, tier_data, compactions)))
+
+
+def _score_paths(row, m):
+    import re
+    target = _sid_for(row, m)
+    match = re.search(r'(?:^|\s)receiver=([0-9a-fA-F-]{36})(?:\s|$)', row.get('detail') or '')
+    return tuple(_transcript_for(sid, m) if sid else None for sid in (target, match and match.group(1)))
+
+
 def verified_summary(days=30, since=None, db_path=None):
     """Estimated reload and carry only for receiver-linked, stopped sessions."""
     m = _m()
@@ -508,7 +531,7 @@ def verified_summary(days=30, since=None, db_path=None):
             if not receiver:
                 continue
             row = dict(row, detail=(row.get('detail') or '') + ' receiver=' + receiver)
-        score = _score_verified_event(row, m, tier_data, compactions)
+        score = _run_score(row, m, tier_data, compactions)
         if not score['eligible']:
             continue
         out['events'] += 1

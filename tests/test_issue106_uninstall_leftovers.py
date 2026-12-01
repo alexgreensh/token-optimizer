@@ -195,7 +195,10 @@ def test_script_install_cleanup_leaves_only_documented_files(tmp_path):
     assert len(added) == 1, sorted(added)
     (backup,) = added
     assert backup.startswith(".claude/_backups/token-optimizer/") and backup.endswith("/settings.json")
-    assert before - after == set(), sorted(before - after)
+    # Deleted: 1 file. The session's own data is 0 of them; the 1 is the connector
+    # records, derived from the transcripts and named in docs/uninstall.md.
+    assert before - after == {".claude/_backups/token-optimizer/connector-records-v1.db"}, sorted(before - after)
+    assert "connector-records-v1.db" in DOCS
 
     # Every Token Optimizer file still on disk is under a root the docs name.
     for rel in after:

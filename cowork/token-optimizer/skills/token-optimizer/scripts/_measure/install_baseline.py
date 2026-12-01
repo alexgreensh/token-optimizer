@@ -4,7 +4,7 @@ import json
 import math
 import shutil
 
-from . import _compat, baseline_provenance
+from . import _compat, baseline_provenance, run_memo
 
 
 def compute():
@@ -13,11 +13,11 @@ def compute():
         conn = f._init_trends_db()
         f.ensure_activity_view(conn)
         try:
-            rows = conn.execute(
+            rows = run_memo.conn_memo('baseline_rows', conn, None, lambda: tuple(conn.execute(
                 "SELECT date,id,input_tokens,output_tokens,cache_create_5m_tokens,"
                 "cache_create_1h_tokens,cache_hit_rate FROM session_activity "
                 "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 ORDER BY date,id"
-            ).fetchall()
+            ).fetchall()))
             if not rows:
                 return None
             evidence = baseline_provenance.install_evidence(f)

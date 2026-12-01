@@ -1,8 +1,9 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, coverage_report, poc_commands
+from . import run_memo, _compat, coverage_report, poc_commands
 
 
+@run_memo.closed_after
 def main():
     _measure_facade = _compat.facade()
     # On a non-UTF-8 host locale, re-exec under Python UTF-8 mode FIRST so every
@@ -28,8 +29,7 @@ def main():
         else:
             _measure_facade._filtered_args.append(_measure_facade.args[_measure_facade.i])
             _measure_facade.i += 1
-    _measure_facade.args = _measure_facade._filtered_args
-
+    _measure_facade.args = run_memo.begin(_measure_facade._filtered_args)
     # Windows Codex: hooks saved by older versions start with a quote, which
     # cmd.exe mangles, so they fail before reaching this script and cannot
     # fix themselves (issue #276). Any Token Optimizer run on that machine

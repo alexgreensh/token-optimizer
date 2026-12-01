@@ -79,7 +79,9 @@ only want this one gone. Host config and manifest cleanup still run
 
 Session data, compaction checkpoints, trend aggregates, and the quality-bar
 cache are NOT removed by `cleanup`. They are yours. The `--dry-run` report
-lists every retained path with its on-disk status. To also purge them
+lists every retained path with its on-disk status. The one data file
+`cleanup` does remove is `connector-records-v1.db`, which is derived from your
+transcripts and rebuilt when needed. To also purge them
 (optional, full wipe):
 
 ```bash

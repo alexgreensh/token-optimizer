@@ -310,13 +310,15 @@ def test_windows_checkpoint_timeout_warns(guard, monkeypatch):
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
     worker_calls = []
 
-    def timeout(args, **kwargs):
-        assert 0 < kwargs["timeout"] < 2.0
-        assert hook_input["prompt"] not in kwargs["input"]
-        worker_calls.append(kwargs)
-        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+    class TimesOut(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            assert 0 < timeout < 2.0
+            assert hook_input["prompt"] not in input
+            assert all(hook_input["prompt"] not in str(arg) for arg in self.args)
+            worker_calls.append(input)
+            raise subprocess.TimeoutExpired(self.args, timeout)
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(subprocess, "Popen", TimesOut)
     result = cold_guard.bounded_evaluate(facade, hook_input, time.time(), 2.0)
     assert len(worker_calls) == 1
     assert result["kind"] == "warn"
@@ -335,6 +337,57 @@ def test_windows_slow_checkpoint_is_killed_and_other_hooks_continue(guard, monke
     assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
     assert json.loads(marker.read_text())["kind"] == "warn"
     assert len(calls) == 6
+
+
+def test_windows_slow_process_start_is_inside_the_deadline(guard, monkeypatch, capsys):
+    """subprocess starts its own timeout only after the process exists, so a stalled
+    start (a busy Windows machine) used to hold the prompt for as long as it took."""
+    runner, _, cold_guard, _, _, marker, calls = guard
+    monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
+    monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
+    real = subprocess.Popen
+
+    class SlowStart(real):
+        def __init__(self, *args, **kwargs):
+            time.sleep(4)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", SlowStart)
+    started = time.monotonic()
+    assert runner.main() == 0
+    # Guard budget 2.0s; 2.8 is the same ceiling as the slow-checkpoint test.
+    assert time.monotonic() - started < 2.8
+    assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
+    assert json.loads(marker.read_text())["kind"] == "warn"
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("start_delay", [1.0, 0])
+def test_windows_no_write_lands_after_a_timed_out_checkpoint(guard, monkeypatch, tmp_path, start_delay):
+    """The worker is its own process: giving up on it must also stop it."""
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    wrote = tmp_path / "late-write"
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, sys, time\n"
+        "json.load(sys.stdin)\n"
+        f"time.sleep({0 if start_delay else 1.5})\n"
+        f"open({str(wrote)!r}, 'w').close()\n"
+        "print('true')\n"))
+    real, started = subprocess.Popen, []
+
+    class SlowStart(real):
+        def __init__(self, *args, **kwargs):
+            time.sleep(start_delay)
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", SlowStart)
+    began = time.monotonic()
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 0.5) is False
+    assert time.monotonic() - began < 0.9
+    time.sleep(3)  # longer than the delayed start plus the write
+    assert started and all(child.poll() is not None for child in started)
+    assert not wrote.exists()
 
 
 @pytest.mark.parametrize("case", ["exception", "overrun"])

@@ -400,7 +400,7 @@ def _one_build(tmp_path, monkeypatch, arm, resets_at):
     m._AFTER_MIN_SESSIONS = 1
     if arm == "before":
         monkeypatch.setattr(transcript_product, "scan",
-                            lambda paths, budget=None, now=None, days=30: _reference_scan(
+                            lambda paths, budget=None, now=None, days=30, cache=None: _reference_scan(
                                 transcript_product, paths, budget=budget, now=now, days=days))
         monkeypatch.setattr(weekly_activity, "_settled_before", lambda paths, start: False, raising=False)
     returns = collections.defaultdict(list)

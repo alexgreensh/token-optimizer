@@ -36,7 +36,7 @@ import os
 import re
 import time
 
-from . import _compat, transcript_stream
+from . import _compat, run_memo, transcript_stream
 
 SCANNER_VERSION = 4
 _MARKER = b'[Token Optimizer'
@@ -269,10 +269,8 @@ def _counted_excluded(conn, facade):
     excluded = set()
     try:
         if facade is not None and facade._ensure_counted_views(conn):
-            excluded.update(r[0] for r in conn.execute(
-                "SELECT 'se:'||id FROM main.savings_events EXCEPT SELECT 'se:'||id FROM counted_savings_events"))
-            excluded.update(r[0] for r in conn.execute(
-                "SELECT 'ce:'||id FROM main.compression_events EXCEPT SELECT 'ce:'||id FROM counted_compression_events"))
+            excluded.update(run_memo.counted_excluded(conn, "se", "savings_events"))
+            excluded.update(run_memo.counted_excluded(conn, "ce", "compression_events"))
     except Exception:
         pass
     return excluded

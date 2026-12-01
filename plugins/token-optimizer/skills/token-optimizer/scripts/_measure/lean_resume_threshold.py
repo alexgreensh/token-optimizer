@@ -15,6 +15,9 @@ def _scan(path, prompt_tokens):
     model = None
     with open(path, encoding="utf-8", errors="replace") as stream:
         for line in stream:
+            # Both record kinds name themselves; the rest need no JSON parse.
+            if '"assistant"' not in line and "compact_boundary" not in line:
+                continue
             try:
                 record = json.loads(line)
             except (ValueError, TypeError):

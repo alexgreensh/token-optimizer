@@ -8,6 +8,8 @@ import os
 import sqlite3
 import sys
 
+from . import run_memo
+
 _HELD_KEY = "counted_held_since"
 _OVERALL_EVIDENCE_KEY = "overall_close_evidence"
 _RECOUNT = "A recount could not reproduce the earlier figure for this day."
@@ -19,11 +21,9 @@ def selected_rows(facade, conn):
     excluded = set()
     if facade._ensure_counted_views(conn):
         for prefix, table in (("se", "savings_events"), ("ce", "compression_events")):
-            excluded.update(row[0] for row in conn.execute(
-                f"SELECT '{prefix}:'||id FROM main.{table} EXCEPT "
-                f"SELECT '{prefix}:'||id FROM counted_{table}"))
+            excluded.update(run_memo.counted_excluded(conn, prefix, table))
     stored = facade._counted_stored_rows(conn)
-    candidates = facade._counted_candidate_events(conn)
+    candidates = run_memo.candidate_events(facade, conn)
     orphaned = facade._counted_pricing_v5.orphaned_keys(
         stored.values(), {event[0] for event in candidates}, conn)
     from . import counted_foreign

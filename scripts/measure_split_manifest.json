@@ -27631,7 +27631,9 @@
     "counted_foreign",
     "refetch_credit",
     "same_era",
-    "dated_cards"
+    "dated_cards",
+    "run_memo",
+    "connector_cache"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

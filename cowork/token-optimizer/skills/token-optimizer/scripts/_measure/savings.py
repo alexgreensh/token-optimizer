@@ -1,7 +1,7 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
 import session_activity
-from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, run_memo
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -15,7 +15,7 @@ def _counted_event_utc(ts):
 def _counted_walk_transcript(path, collect_markers=None):
     """Parent-transcript walk for the counted engine; see counted_subagents.walk.
     Returns (turns, compacts, markers); never raises."""
-    return _compat.facade()._counted_subagents.walk(_compat.facade(), path, collect_markers)
+    return counted_subagents.run_walk(_compat.facade(), path, collect_markers)
 
 def _claude_image_tokens(width, height):
     """Image input tokens on Claude: about width*height/750, after the API
@@ -337,7 +337,7 @@ def _counted_window_summary(conn, window_start, window_end):
         coverage = dict.fromkeys(_measure_facade._COUNTED_COVERAGE_KEYS, 0)
         missing = dict(unmeasured_events=0, unmeasured_removed_tokens=0,
                        unmeasured_removed_credit_tokens=0, unmeasured_removed_debit_tokens=0)
-        candidates, direct = counted_orphans.window_events(_measure_facade, conn, _measure_facade._counted_candidate_events(conn)); scopes = {}
+        candidates, direct = counted_orphans.window_events(_measure_facade, conn, run_memo.candidate_events(_measure_facade, conn)); scopes = {}
         for _key, session_uuid, ts, tokens, _logged_cost, _model in candidates:
             ev_dt = _measure_facade._counted_event_utc(ts)
             if ev_dt is None or ev_dt < start or ev_dt > end:
@@ -440,7 +440,7 @@ def _counted_session_path(conn, session_uuid):
     try:
         base = _measure_facade.CLAUDE_DIR / "projects"
         if base.exists():
-            cands = list(base.glob(f"*/{session_uuid}.jsonl"))
+            cands = run_memo.project_transcripts(base, session_uuid)
             if cands:
                 return max(cands, key=lambda p: ((_measure_facade := _compat.facade()), p.stat().st_mtime)[1])
     except (OSError, PermissionError):

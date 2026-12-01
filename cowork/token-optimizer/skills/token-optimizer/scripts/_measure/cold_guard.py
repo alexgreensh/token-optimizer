@@ -31,6 +31,7 @@ _RETENTION = 14 * 86400
 _CHECKPOINT_BUDGET = 5.0
 _WARNING_BUDGET = 0.25
 _OUTPUT_BUDGET = 0.10
+_KILL_GRACE = 0.10
 _TAIL_BYTES = 1024 * 1024
 _MARKER_NAME = re.compile(r"[0-9a-f]{64}\.json\Z")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
@@ -94,21 +95,78 @@ def bounded_evaluate(facade, hook_input, now, seconds):
         return evaluate(facade, hook_input, now, expires)
 
 
-def _checkpoint_in_worker(facade, path, session_id, seconds):
-    """Give only checkpoint capture a killable process on Windows."""
-    import subprocess
-    import sys
+class _Worker:
+    """One checkpoint process that cannot outlive its deadline."""
 
-    try:
-        child = subprocess.run(
-            [sys.executable, "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
-            input=json.dumps([str(path), session_id, str(facade.CHECKPOINT_DIR)]),
-            capture_output=True, text=True,
-            encoding="utf-8", timeout=seconds, check=True,
-        )
-        return json.loads(child.stdout) is True
-    except (subprocess.SubprocessError, OSError, ValueError):
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.child = None
+        self.saved = False
+
+    def adopt(self, child):
+        """False when the hook gave up before this process existed."""
+        with self.lock:
+            self.child = child
+            return not self.cancelled
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            if self.child is not None and self.child.poll() is None:
+                self.child.kill()
+
+    def run(self, facade, path, session_id, seconds):
+        import subprocess
+        import sys
+
+        try:
+            child = subprocess.Popen(
+                [sys.executable, "-c", _WIN_WORKER, str(Path(__file__).resolve().parents[1]), str(seconds)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8",
+            )
+        except (OSError, ValueError):
+            return
+        try:
+            # The process reads what to save from stdin, so one that starts late
+            # is killed before it has anything to write.
+            if self.adopt(child):
+                out, _err = child.communicate(
+                    json.dumps([str(path), session_id, str(facade.CHECKPOINT_DIR)]), timeout=seconds)
+                self.saved = child.returncode == 0 and json.loads(out) is True
+        except (subprocess.SubprocessError, OSError, ValueError):
+            pass
+        finally:
+            if child.poll() is None:
+                child.kill()
+            for pipe in (child.stdin, child.stdout, child.stderr):
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+            child.wait()
+
+
+def _checkpoint_in_worker(facade, path, session_id, seconds):
+    """Give only checkpoint capture a killable process on Windows.
+
+    The process starts on its own thread, so a slow start cannot outlast the
+    deadline. At the deadline a running process is killed, and one that has not
+    started yet is killed by the thread as soon as it exists.
+    """
+    import threading
+
+    worker = _Worker()
+    thread = threading.Thread(target=worker.run, args=(facade, path, session_id, seconds), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        worker.cancel()
+        thread.join(_KILL_GRACE)
         return False
+    return worker.saved
 
 
 def _configured_mode(facade):

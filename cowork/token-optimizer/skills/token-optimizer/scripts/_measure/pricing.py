@@ -2,7 +2,7 @@
 from __future__ import annotations
 from . import _compat
 from . import dated_cards
-from . import model_families
+from . import model_families, run_memo
 
 
 def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_create=None, tier=None,
@@ -319,7 +319,7 @@ def _load_pricing_tier():
     layer via _read_config_flag). Defaults to 'anthropic'."""
     _measure_facade = _compat.facade()
     try:
-        tier = _measure_facade._read_config_flag("pricing_tier", "anthropic")
+        tier = run_memo.memo("tier", None, lambda: _measure_facade._read_config_flag("pricing_tier", "anthropic"))
         if isinstance(tier, str) and tier in _measure_facade.PRICING_TIERS:
             return tier
     except Exception:
@@ -337,6 +337,7 @@ def _pricing_tier_label(tier):
 def _save_pricing_tier(tier):
     """Persist pricing tier preference via the atomic+locked config writer."""
     _measure_facade = _compat.facade()
+    run_memo.forget()
     _measure_facade._write_config_flag("pricing_tier", tier)
 
 
@@ -1285,7 +1286,7 @@ def _model_mix_shares(days=None, since=None, *, until=None):
             cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
         conn = _measure_facade._init_trends_db()
         try:
-            out["activity_coverage"] = _measure_facade.activity_coverage(conn)
+            out["activity_coverage"] = run_memo.activity_coverage(_measure_facade, conn)
             rows = conn.execute(
                 "SELECT model, COALESCE(SUM(total_tokens),0) FROM model_daily "
                 "WHERE date >= ? AND (? IS NULL OR date < ?) GROUP BY model",

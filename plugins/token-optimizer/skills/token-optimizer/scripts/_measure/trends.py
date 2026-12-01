@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control
+from . import _compat, dated_cards, fixture_context, counted_cap, archive_void_evidence, compression_fixture_void, upgrade_drain_control, run_memo
 
 
 def _classify_jsonl_is_sidechain(filepath, max_lines=None):
@@ -771,6 +771,8 @@ def _init_trends_db():
     Uses Total Recall's DB-lock pattern: WAL mode + 5s busy_timeout + retry.
     """
     _measure_facade = _compat.facade()
+    if (conn := run_memo.ready(_measure_facade)) is not None:
+        return conn
     _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     conn = _measure_facade._connect_trends_db()
     conn.executescript(_measure_facade._SCHEMA)
@@ -1055,11 +1057,6 @@ def _init_trends_db():
     # like a UUID (8-4-4-4-12 hex pattern). Short agent_ids (<=17 chars without
     # dashes) are flagged unjoinable=1 rather than silently treated as Sonnet.
     try:
-        import re as _re
-        _UUID_PAT = _re.compile(
-            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            _re.IGNORECASE,
-        )
         rows = conn.execute(
             "SELECT id, session_id FROM savings_events "
             "WHERE session_uuid IS NULL AND session_id IS NOT NULL"
@@ -1152,11 +1149,6 @@ def _init_trends_db():
         _measure_facade._log_migration_error("compression_events columns", _e)
     # Backfill session_uuid on compression_events from session_id where UUID pattern.
     try:
-        import re as _re
-        _UUID_PAT2 = _re.compile(
-            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            _re.IGNORECASE,
-        )
         ce_rows = conn.execute(
             "SELECT id, session_id FROM compression_events "
             "WHERE session_uuid IS NULL AND session_id IS NOT NULL"
@@ -1202,7 +1194,7 @@ def _init_trends_db():
             conn.close()
         _measure_facade._log_migration_error("activity_dating_v1 migration", _e)
         return _measure_facade._connect_trends_db()
-    return conn
+    return run_memo.initialized(_measure_facade, conn)
 
 
 def _compute_call_gap_stats(api_call_timestamps):
@@ -1423,18 +1415,13 @@ def _extract_session_uuid(session_id):
       (None, False)     — empty/unknown/test id, not an error, just no UUID.
     """
     _measure_facade = _compat.facade()
-    import re as _re
-    _UUID_PAT = _re.compile(
-        r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        _re.IGNORECASE,
-    )
     if not session_id or session_id in ("unknown", "test-123", "perf_test", "regtest", "demo"):
         return None, False
     if session_id.startswith('rollout-'):
         match = _measure_facade.re.search(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$', session_id, _measure_facade.re.I)
         if match:
             return match.group(1), False
-    if _UUID_PAT.match(session_id):
+    if run_memo.UUID.match(session_id):
         return session_id, False
     # Short opaque hex without dashes (17-char agent_ids from Claude Code)
     if len(session_id) <= 20 and "-" not in session_id:

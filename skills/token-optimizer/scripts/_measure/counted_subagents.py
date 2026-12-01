@@ -26,7 +26,7 @@ import-time state and imports nothing from measure.
 """
 
 import hashlib
-from . import transcript_stream
+from . import transcript_stream, run_memo
 import json
 import re
 import sqlite3
@@ -158,6 +158,19 @@ def walk(facade, path, collect_markers=None, sidechain=False):
     return turns, compacts, markers
 
 
+def run_walk(facade, path, collect_markers=None):
+    """walk() of a parent transcript, once per file state in a report command.
+
+    A large transcript still being indexed yields more on every read, so it is
+    walked each time, as before. Callers get their own lists.
+    """
+    if transcript_stream.needs_resume(path):
+        return walk(facade, path, collect_markers)
+    turns, compacts, markers = run_memo.file_memo(
+        "walk", path, bool(collect_markers), lambda: walk(facade, path, collect_markers))
+    return list(turns), list(compacts), list(markers)
+
+
 def subagent_files(path):
     """Sub-agent transcripts of a parent session transcript, sorted. Never raises."""
     try:
@@ -218,6 +231,12 @@ def index_results(path, sidechain):
     except (OSError, PermissionError):
         return []
     return results
+
+
+def _run_results(path, sidechain):
+    if transcript_stream.needs_resume(path):
+        return index_results(path, sidechain)
+    return list(run_memo.file_memo("results", path, sidechain, lambda: tuple(index_results(path, sidechain))))
 
 
 def _stored_command(command):
@@ -286,9 +305,9 @@ class SessionScope:
         if not self.files:
             self.stats["unlocated"] += len(self.required_subagents)
             return
-        results = [(dt, -1, tid, name, cmd, size) for dt, tid, name, cmd, size in index_results(path, False)]
+        results = [(dt, -1, tid, name, cmd, size) for dt, tid, name, cmd, size in _run_results(path, False)]
         for index, sub in enumerate(self.files):
-            results += [(dt, index, tid, name, cmd, size) for dt, tid, name, cmd, size in index_results(sub, True)]
+            results += [(dt, index, tid, name, cmd, size) for dt, tid, name, cmd, size in _run_results(sub, True)]
         by_id = {r[2]: r for r in results if r[2]}
         used = set()
         stored_commands = {}

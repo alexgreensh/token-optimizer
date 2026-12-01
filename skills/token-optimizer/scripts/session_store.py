@@ -267,10 +267,9 @@ class SessionStore(ResetEpochMixin):
         # U6/fix-1: probe + setup the external-content FTS5 mirror (LIKE
         # fallback). Backfills legacy rows once, gated on prior_version < 2.
         self._ensure_fts5_index(conn, prior_version)
-        conn.execute(
-            "INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, ?)",
-            ("_schema_version", str(_SCHEMA_VERSION)),
-        )
+        if prior_version != _SCHEMA_VERSION:
+            conn.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, ?)",
+                         ("_schema_version", str(_SCHEMA_VERSION)))
         conn.commit()
 
     @staticmethod
@@ -403,8 +402,8 @@ class SessionStore(ResetEpochMixin):
             return
         if SessionStore._fts5_available is None:
             try:
-                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _fts5_probe USING fts5(x)")
-                conn.execute("DROP TABLE IF EXISTS _fts5_probe")
+                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp._fts5_probe USING fts5(x)")
+                conn.execute("DROP TABLE IF EXISTS temp._fts5_probe")
                 SessionStore._fts5_available = True
             except sqlite3.OperationalError as exc:
                 if _is_real_fts_absence(exc):

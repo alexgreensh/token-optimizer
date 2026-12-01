@@ -39,6 +39,14 @@ SQLite database containing per-session aggregates: token counts, model usage, co
 - **Retention:** Configurable via `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default: unlimited)
 - **Sensitive content:** Contains JSONL file paths which embed the local username as a path component
 
+### Connector Records (connector-records-v1.db)
+
+SQLite database that saves the dashboard from reading every transcript again. For each recent transcript it holds connector and tool names, timestamps, sizes and hashed tool-call ids. It holds no transcript text, tool arguments or results, and transcript paths are hashed. A transcript whose records are anything but names and sizes is not stored.
+
+- **Path:** `<plugin-data>/data/connector-records-v1.db` (owner-only, mode 0600)
+- **Retention:** Capped at 32 MB of records; the oldest transcripts are dropped first. After a complete scan, records of transcripts outside the dashboard's window are removed; a scan that was incomplete (for example, an unreadable line) removes nothing else. A corrupt or foreign file is deleted and rebuilt. `purge` and `cleanup` delete it, and it can be deleted at any time
+- **Sensitive content:** Names of the connectors you use
+
 ### Per-Session File Cache (session stores)
 
 SQLite databases with file read records, content hashes, token estimates, and cached file content (up to 50KB per file). **Cached content is credential-redacted before storage** using 23 pattern types (AWS keys, API tokens, URL query/fragment auth params, etc.).

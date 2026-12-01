@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup
+from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup, connector_cache
 
 
 def _int_env(key: str, default: int) -> int:
@@ -3475,14 +3475,12 @@ def _purge_all_data(confirm=None, force=None):
 
     def _dir_size_bytes(p):
         """Return total size in bytes of all regular files under p."""
-        _measure_facade = _compat.facade()
         try:
-            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+            return sum(f.stat().st_size for f in (p.rglob("*") if p.is_dir() else [p]) if f.is_file())
         except OSError:
             return 0
 
     def _fmt_size(n):
-        _measure_facade = _compat.facade()
         if n >= 1_048_576:
             return f"{n / 1_048_576:.1f} MB"
         if n >= 1_024:
@@ -3533,6 +3531,8 @@ def _purge_all_data(confirm=None, force=None):
             except ValueError:
                 display = str(plugin_data)
             candidates.append((plugin_data, display + "/", details))
+
+    candidates += [(p, str(p), []) for p in connector_cache.stored(_measure_facade, inside=[c[0] for c in candidates])]
 
     # --- Daemon guard ---
     pid_file = _measure_facade.DAEMON_LOG_DIR / "daemon.pid"
@@ -3640,7 +3640,7 @@ def _purge_all_data(confirm=None, force=None):
             if path.is_symlink():
                 print(f"  Skipped (symlink): {label}")
                 continue
-            shutil.rmtree(str(path))
+            path.unlink() if path.is_file() else shutil.rmtree(str(path))
             print(f"  Deleted: {label}")
             deleted += 1
         except OSError as e:

@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, connector_cache
 
 def _parse_elapsed_time(elapsed_str):
     """Parse ps elapsed time format (dd-HH:MM:SS or HH:MM:SS or MM:SS) to seconds."""
@@ -5634,10 +5634,8 @@ def cleanup(dry_run=None, this_install_only=None):
     if not dry_run:
         _measure_facade._unlink_if_exists(_measure_facade.PLIST_PATH)
         # Same reasoning for the other platforms' per-identity daemon files:
-        # each platform's uninstaller sweeps only its own launcher, so a HOME
-        # synced or migrated from another OS kept dashboard-launcher.cmd /
-        # .schtasks-daemon.xml (Windows) or the Linux launcher after cleanup
-        # (#106). They are plain files once the scheduler job is gone.
+        # each platform sweeps only its own launcher, so a HOME synced from another OS
+        # kept dashboard-launcher.cmd / .schtasks-daemon.xml or the Linux launcher (#106).
         if not _measure_facade._daemon_snapshot_sandboxed():
             for _snap in _measure_facade._daemon_identity_snapshot_dirs(this_install_only):
                 _gone, _ = _measure_facade._sweep_identity_daemon_files(
@@ -5651,6 +5649,7 @@ def cleanup(dry_run=None, this_install_only=None):
                     pass
                 for _path in _gone:
                     print(f"  Deleted: {_path}")
+    connector_cache.remove(_measure_facade, this_install_only, dry_run)  # derived data
     print()
 
     # 2. settings.json

@@ -75,6 +75,8 @@ from pathlib import Path
 
 import pytest
 
+from hook_wire import run_hook, run_shell
+
 REPO = Path(__file__).resolve().parent.parent
 HOOKS_JSON = REPO / "hooks" / "hooks.json"
 PY_DIR = str(Path(sys.executable).resolve().parent)
@@ -194,14 +196,6 @@ def claude_hook_commands(event: str, tool: str | None = None, hooks_json: Path =
             if h.get("type") == "command":
                 out.append(h["command"])
     return out
-
-
-def run_shell(command: str, env: dict, cwd: Path, payload: dict | None = None,
-              timeout: int = 90) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["/bin/sh", "-c", command], input=json.dumps(payload or {}, ensure_ascii=False),
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=env, cwd=str(cwd), timeout=timeout)
 
 
 def probe(env: dict, cwd: Path, scripts: Path) -> dict:
@@ -398,6 +392,10 @@ def transcript_for(m: Machine, h: Host, project: Path) -> Path:
     return m.path(h.transcript_root) / enc / f"{SID}.jsonl"
 
 
+def hooks_json_of(h: Host) -> Path:
+    return (REPO / h.plugin_src / "hooks" / "hooks.json") if h.plugin_src else HOOKS_JSON
+
+
 def run_session(m: Machine, h: Host, env: dict, project: Path, transcript: Path,
                 prompt: str = "fix the failing login test") -> dict:
     """Drive the host's hook events the way Claude Code does. Returns the raw
@@ -413,11 +411,11 @@ def run_session(m: Machine, h: Host, env: dict, project: Path, transcript: Path,
                         "tool_input": {"command": "find . -name '*.py'"},
                         "tool_response": {"stdout": find_out, "stderr": "", "interrupted": False}},
     }
-    hooks_json = (REPO / h.plugin_src / "hooks" / "hooks.json") if h.plugin_src else HOOKS_JSON
+    hooks_json = hooks_json_of(h)
     for event in h.events:
         tool = "Bash" if event == "PostToolUse" else None
         for cmd in claude_hook_commands(event, tool, hooks_json):
-            proc = run_shell(cmd, env, project, payloads[event])
+            proc = run_hook(cmd, env, project, payloads[event])
             assert proc.returncode == 0, f"{h.name} {event} exit {proc.returncode}: {proc.stderr[-800:]}"
             out.setdefault(event, []).append(proc.stdout)
     return out

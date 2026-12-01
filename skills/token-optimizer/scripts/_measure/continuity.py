@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, checkpoint_direction, checkpoint_retention, upgrade_drain_control, pt_resume_cues; import path_privacy
+from . import _compat, transcript_stream, checkpoint_direction, checkpoint_retention, upgrade_drain_control, pt_resume_cues
 
 
 def _iter_tail_lines(filepath, tail_lines, chunk_size=None):
@@ -4300,6 +4300,7 @@ def dynamic_compact_instructions(session_id=None):
         except Exception:
             pass
 
+        import path_privacy
         text = path_privacy.redacted("\n".join(parts)) or _measure_facade._STATIC_COMPACT_FALLBACK
         if len(text) > _measure_facade._DYNAMIC_COMPACT_CAP:
             text = text[:_measure_facade._DYNAMIC_COMPACT_CAP - 3] + "..."

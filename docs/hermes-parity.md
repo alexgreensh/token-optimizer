@@ -77,7 +77,7 @@ Status key: **Yes** works, **Part** partly works (reason given), **No** not avai
 | Read an archived result | `measure.py expand` | Same | No | terminal, `register_command` | Yes: the printed command, or `/token-optimizer expand <id>` |
 | Credential redaction in archives, checkpoints and logs | Yes | Yes | n/a | shared engines | Yes |
 | Credential patterns shared with the host | n/a | n/a | No | `register_redaction_patterns` | Yes. Token Optimizer's patterns (and your custom file) also mask secrets in Hermes's own output and logs. |
-| Doctor | `doctor` | `codex-doctor` | Checked 4 hooks | n/a | `hermes-doctor` loads the installed plugin and reports all 17 hooks by name, the engine scripts, redaction, and stale installed copies. |
+| Doctor | `doctor` | `codex-doctor` | Checked 4 hooks | n/a | `hermes-doctor` loads the installed plugin and reports all 17 hooks by name, checks that Hermes actually delivers hooks to the plugin, the engine scripts, redaction, and stale installed copies. |
 | Install, uninstall | Plugin | `codex-install` | Yes | n/a | Yes; install now fails early if an engine script is missing. |
 | Session state cleanup | n/a | n/a | n/a | `on_session_reset`, `on_session_delete` | Yes (in-memory state only; files follow normal retention). |
 

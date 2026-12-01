@@ -162,7 +162,7 @@ def test_a_reinstall_replaces_our_unchanged_files_and_keeps_edited_ones(hermes):
     bar.install_bar(ROOT, hermes)
     target, payload = _installed(hermes), bar.bar_payload_dir(ROOT)
     # plugin.yaml as an earlier version wrote it (recorded); plugin.js edited by hand since.
-    (target / "plugin.yaml").write_text("name: earlier\n", encoding="utf-8")
+    (target / "plugin.yaml").write_bytes(b"name: earlier\n")
     owned = bar._read_record(hermes)
     bar._write_record(hermes, {**owned, "plugin.yaml": hashlib.sha256(b"name: earlier\n").hexdigest()})
     (target / "desktop" / "plugin.js").write_text("// edited", encoding="utf-8")

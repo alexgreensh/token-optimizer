@@ -4111,8 +4111,13 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     install_baseline.drop_leaked(_measure_facade)
     if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
         # It may have been frozen from rows this rebuild drops; the next figure freezes it again.
-        try: (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").unlink(missing_ok=True)
-        except OSError: pass
+        # Only this runtime's file: one stamped by another runtime stays on disk.
+        try:
+            anchor = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
+            frozen = _measure_facade.json.loads(anchor.read_text(encoding="utf-8"))
+            if not isinstance(frozen, dict) or frozen.get("runtime") in (None, _measure_facade.detect_runtime()):
+                anchor.unlink(missing_ok=True)
+        except (OSError, ValueError): pass
     if _measure_facade._use_hermes_session_adapter():
         return _measure_facade._collect_hermes_sessions(days=days, quiet=quiet, rebuild=rebuild)
 

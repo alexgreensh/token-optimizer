@@ -98,3 +98,19 @@ def test_a_day_whose_rows_retention_removed_is_left_as_closed(ledger, monkeypatc
     closes.refresh(measure, ledger, NOW + timedelta(hours=1))
     assert dict(ledger.execute("SELECT day, usd FROM counted_day_close"))["2025-02-03"] == 64.0
     assert ledger.execute("SELECT COUNT(*) FROM counted_corrections WHERE day='2025-02-03'").fetchone()[0] == 0
+
+
+def test_a_closed_day_of_unpriced_foreign_rows_loses_its_tokens(ledger, monkeypatch, tmp_path):
+    """Both dollar amounts are zero, so only the token balance changes; it is still recorded."""
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
+    monkeypatch.setattr(measure, "CLAUDE_DIR", tmp_path / "claude")
+    add(ledger, "mk:u:0", "2025-03-05", 0.0, 0.0)   # an unpriced Claude marker row
+    closes.refresh(measure, ledger, NOW)
+    closed = dict((d, (u, t)) for d, u, t in ledger.execute("SELECT day, usd, tokens FROM counted_day_close"))
+    assert closed.get("2025-03-05") == (0.0, 2000)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "codex")
+    result = closes.refresh(measure, ledger, NOW + timedelta(hours=1))
+    assert ledger.execute("SELECT usd, tokens FROM counted_day_close WHERE day='2025-03-05'").fetchone() == (0.0, 0)
+    assert ledger.execute("SELECT from_usd, to_usd, reason_code FROM counted_corrections WHERE day='2025-03-05'"
+                          ).fetchall() == [(0.0, 0.0, "foreign_runtime")]
+    assert result["tokens"] == 0 and result["corrections_written"] == 1

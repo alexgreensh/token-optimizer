@@ -55,12 +55,13 @@ def compute():
     try:
         conn = f._init_trends_db()
         f.ensure_activity_view(conn)
+        # Only this runtime's own rows may meet the threshold or pick the window.
+        own = own_price_card.own_rows_sql(f)
         try:
             rows = run_memo.conn_memo('baseline_rows', conn, None, lambda: tuple(conn.execute(
                 "SELECT date,id,input_tokens,output_tokens,cache_create_5m_tokens,"
                 "cache_create_1h_tokens,cache_hit_rate FROM session_activity "
-                "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 "
-                + own_price_card.own_rows_sql(f) + "ORDER BY date,id"
+                "WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 " + own + "ORDER BY date,id"
             ).fetchall()))
             if not rows:
                 return None
@@ -97,7 +98,7 @@ def compute():
                 try:
                     raw_rows = conn.execute(
                         'SELECT model_usage_json, all_model_usage_json FROM session_activity '
-                        'WHERE date >= ? AND date < ? AND COALESCE(is_sidechain,0)=0 ' + own_price_card.own_rows_sql(f),
+                        'WHERE date >= ? AND date < ? AND COALESCE(is_sidechain,0)=0 ' + own,
                         (start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d'))).fetchall()
                     for parent, combined in raw_rows:
                         usage = f._safe_json_dict(parent) or f._safe_json_dict(combined)
@@ -115,7 +116,7 @@ def compute():
         shares = {k: v / grand for k, v in totals.items()} if grand else (f._pretool_baseline_mix() or {})
         source = 'robust_earliest' if grand else ('pretool_baseline' if shares else 'unavailable')
         snap = baseline_provenance._read_json(f.SNAPSHOT_DIR / 'snapshot_before.json') or {}
-        return {'version': f._BASELINE_VERSION, 'activity_basis': 1,
+        return {'version': f._BASELINE_VERSION, 'activity_basis': 1, 'runtime': getattr(f, 'detect_runtime', lambda: 'claude')(),
                 'typical_session': dict(zip(('fresh_input', 'cache_write', 'cache_read', 'output'), (round(x, 1) for x in vec))),
                 'opus_share': round(float(shares.get('opus', 0)), 4), 'opus_share_source': source,
                 'model_shares': {k: round(float(v), 4) for k, v in shares.items() if v},
@@ -130,10 +131,14 @@ def compute():
 def get(freeze=True):
     f = _compat.facade()
     path = f.SNAPSHOT_DIR / 'baseline_state.json'
+    foreign = None
     if freeze:
         drop_leaked(f)
     try:
         old = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(old, dict) and not own_price_card.owner_ok(f, old):
+            # Another runtime's, or legacy state whose source cannot be established: rebuild.
+            foreign, old = old, None
         if isinstance(old, dict) and old.get('version') == f._BASELINE_VERSION and old.get('activity_basis') == 1:
             return old
     except (OSError, ValueError, TypeError):
@@ -147,7 +152,8 @@ def get(freeze=True):
         if isinstance(old, dict) and old.get('activity_basis') == 1 and old.get('typical_session'):
             return old
         adopted = f._adopt_orphaned_baseline() if old is None else None
-        if adopted and adopted.get('activity_basis') == 1 and _may_adopt(f, adopted):
+        if (adopted and adopted.get('activity_basis') == 1 and _may_adopt(f, adopted)
+                and own_price_card.owner_ok(f, adopted)):
             return adopted
         return state
     # A shrinking baseline means the HISTORY thinned, not that the user got cheaper.
@@ -167,8 +173,10 @@ def get(freeze=True):
         return incumbent
     if freeze and state['window']['elapsed']:
         try:
-            if isinstance(old, dict):
-                backup = path.with_name('baseline_state.v%s.json' % old.get('version', 'unknown'))
+            prior = old if isinstance(old, dict) else foreign
+            if isinstance(prior, dict):
+                own_price_card.park_foreign(f, path)
+                backup = path.with_name('baseline_state.v%s.json' % prior.get('version', 'unknown'))
                 if not backup.exists():
                     shutil.copy2(path, backup)
             state['captured_at'] = datetime.now().isoformat()
@@ -183,7 +191,7 @@ def workload_anchor(f, conn, tier):
     """Price the frozen window when its transcript-based anchor is unavailable."""
     try:
         state = json.loads((f.SNAPSHOT_DIR / 'baseline_state.json').read_text(encoding='utf-8'))
-        if state.get('version') != f._BASELINE_VERSION:
+        if state.get('version') != f._BASELINE_VERSION or not own_price_card.owner_ok(f, state):
             return None
         window = state.get('window') or {}
         start, end = window.get('start'), window.get('end')
@@ -199,6 +207,6 @@ def workload_anchor(f, conn, tier):
 def has_install_anchor(f):
     try:
         state = json.loads((f.SNAPSHOT_DIR / 'baseline_state.json').read_text(encoding='utf-8'))
-        return state.get('version') == f._BASELINE_VERSION
+        return state.get('version') == f._BASELINE_VERSION and own_price_card.owner_ok(f, state)
     except (OSError, ValueError, TypeError, AttributeError):
         return False

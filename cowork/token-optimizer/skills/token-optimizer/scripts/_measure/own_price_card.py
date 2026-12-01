@@ -385,6 +385,9 @@ def anchor_step(facade, budget_seconds=None, tier=None):
             # State written before activity dating (or surviving an archive
             # collision) was computed on session-date windows; rebuild it.
             state = {}
+        if state and not owner_ok(facade, state):
+            # Another runtime's anchor, or one whose source the ledger cannot vouch for.
+            state = {}
         window = facade._pretool_window()
         if window and state.get("window") != list(window):
             state = {}
@@ -416,7 +419,59 @@ def anchor_step(facade, budget_seconds=None, tier=None):
                      "rates": facade._WEIGHT_POOL_FLAT_RATES, "activity_basis": 1, "metrics": m,
                      "label": f"your earliest tracked month ({start} to {end})",
                      "pinned_at": facade.datetime.now().isoformat()}
+        state["runtime"] = facade.detect_runtime()
+        park_foreign(facade, path)
         facade._write_baseline_state(path, state)
         return state["status"]
     except Exception:
         return "error"
+
+
+def ledger_is_native(facade):
+    """True when the ledger holds only this runtime's own rows (own_rows_sql).
+
+    An unstamped baseline written next to such a ledger can only have come from
+    it, so its owner is established. A ledger that also holds rows booked from
+    another runtime, or that cannot be read, establishes nothing."""
+    own = own_rows_sql(facade)
+    if not own:
+        return True
+    try:
+        if not facade.TRENDS_DB.exists():
+            return True
+        conn = facade.sqlite3.connect(str(facade.TRENDS_DB))
+        try:
+            return conn.execute("SELECT 1 FROM session_log WHERE jsonl_path IS NOT NULL AND NOT (1=1 "
+                                + own + ") LIMIT 1").fetchone() is None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def owner_ok(facade, state):
+    """True when a stored baseline belongs to the running runtime: its stamp
+    matches exactly, or it is unstamped and the ledger establishes its owner."""
+    if not isinstance(state, dict):
+        return False
+    stamp = state.get("runtime")
+    if stamp is not None:
+        return stamp == getattr(facade, "detect_runtime", lambda: "claude")()
+    return ledger_is_native(facade)
+
+
+def park_foreign(facade, path):
+    """Before a baseline file is replaced, copy one stamped by another runtime
+    beside it (never over an earlier copy), so its owner's figures are kept."""
+    try:
+        state = facade.json.loads(path.read_text(encoding="utf-8"))
+        stamp = state.get("runtime") if isinstance(state, dict) else None
+        if stamp is None or stamp == getattr(facade, "detect_runtime", lambda: "claude")():
+            return
+        safe = "".join(c for c in str(stamp) if c.isalnum() or c in "-_")[:32] or "unknown"
+        keep = path.with_name("%s.%s%s" % (path.stem, safe, path.suffix))
+        if not keep.exists():
+            import shutil
+            shutil.copy2(path, keep)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass

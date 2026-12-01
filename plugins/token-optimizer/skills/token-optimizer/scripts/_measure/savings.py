@@ -4357,7 +4357,7 @@ def _pinned_workload_anchor():
         data = _measure_facade.json.loads(path.read_text(encoding="utf-8"))
         m = data.get("metrics") if isinstance(data, dict) else None
         if (data.get("status") == "pinned" and data.get("activity_basis") == 1
-                and isinstance(m, dict)
+                and isinstance(m, dict) and own_price_card.owner_ok(_measure_facade, data)
                 and data.get("rates") == _measure_facade._WEIGHT_POOL_FLAT_RATES and (not _measure_facade._pretool_window() or all(d in str(data.get("label") or "") for d in _measure_facade._pretool_window()))
                 and all(isinstance(m.get(k), (int, float)) and _measure_facade.math.isfinite(m[k]) and m[k] >= 0
                         for k in ("sessions", "usd", "tokens", "flat_usd", "api_calls", "messages"))
@@ -4374,6 +4374,8 @@ def _pretool_window():
     _measure_facade = _compat.facade()
     try:
         data = _measure_facade.json.loads((_measure_facade.SNAPSHOT_DIR / "baseline_state.json").read_text(encoding="utf-8"))
+        if not own_price_card.owner_ok(_measure_facade, data):
+            return None
         w = data.get("window") or {}
         start, end = str(w.get("start") or "")[:10], str(w.get("end") or "")[:10]
         _measure_facade.datetime.strptime(start, "%Y-%m-%d")
@@ -4433,8 +4435,8 @@ def _stable_workload_anchor(before, month):
             if (isinstance(metrics, dict) and str(frozen.get("month") or "") <= month
                     and frozen.get("rates") == _measure_facade._WEIGHT_POOL_FLAT_RATES
                     and frozen.get("activity_basis") == 1
-                    # Elsewhere an unstamped or foreign anchor may hold another runtime's rows.
-                    and (runtime in ("claude", "codex") or frozen.get("runtime") == runtime)
+                    # A foreign anchor, or an unstamped one the ledger cannot vouch for, holds another runtime's rows.
+                    and own_price_card.owner_ok(_measure_facade, frozen)
                     and all(isinstance(metrics.get(k), (int, float))
                             and _measure_facade.math.isfinite(metrics[k]) and metrics[k] >= 0
                             for k in ("sessions", "usd", "tokens", "flat_usd", "api_calls", "messages"))
@@ -4445,6 +4447,7 @@ def _stable_workload_anchor(before, month):
                 return metrics, str(frozen["month"])
         if (before and before["sessions"] >= _measure_facade._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS
                 and before["api_calls"] > 0 and before["flat_usd"] > 0):
+            own_price_card.park_foreign(_measure_facade, path)
             _measure_facade._write_baseline_state(path, {"month": month, "metrics": before, "runtime": runtime,
                                         "rates": _measure_facade._WEIGHT_POOL_FLAT_RATES,
                                         "activity_basis": 1,

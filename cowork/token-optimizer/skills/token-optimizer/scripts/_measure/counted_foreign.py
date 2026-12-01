@@ -57,7 +57,6 @@ def correct_closes(facade, conn, closes, stamp):
             own_usd, own_tokens = keep.get(day, (0.0, 0))
             to_usd = max(own_usd, round(usd - remove[day][0], 6))
             to_tokens = max(own_tokens, tokens - remove[day][1])
-        if closes.register_correction(conn, day, to_usd, REASON_CODE, _REASON, stamp=stamp):
-            conn.execute("UPDATE counted_day_close SET tokens = ? WHERE day = ?", (to_tokens, day))
+        if closes.register_correction(conn, day, to_usd, REASON_CODE, _REASON, stamp=stamp, to_tokens=to_tokens):
             written += 1
     return written

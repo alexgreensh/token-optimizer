@@ -364,10 +364,12 @@ def corrections(conn, now, *, overall=False):
         return []
 
 
-def register_correction(conn, day, to_usd, reason_code, reason_text, *, stamp=None):
+def register_correction(conn, day, to_usd, reason_code, reason_text, *, stamp=None, to_tokens=None):
     """Explicitly restate an existing counted day, atomically with the audit row.
 
     Days restated together pass one ``stamp``: it marks them as one batch.
+    With ``to_tokens`` the pair is restated: a token-only change (equal
+    dollars, zero included) is still recorded with its reason.
     """
     stamp = stamp or datetime.now(timezone.utc).isoformat()
     to_usd = float(to_usd)
@@ -375,11 +377,12 @@ def register_correction(conn, day, to_usd, reason_code, reason_text, *, stamp=No
         raise ValueError("a correction needs a finite amount and a reason")
     with _transaction(conn):
         _create_counted(conn)
-        row = conn.execute("SELECT usd FROM counted_day_close WHERE day = ?", (day,)).fetchone()
-        if row is None or row[0] == to_usd:
+        row = conn.execute("SELECT usd, tokens FROM counted_day_close WHERE day = ?", (day,)).fetchone()
+        if row is None or (row[0] == to_usd and (to_tokens is None or row[1] == to_tokens)):
             return False
         _write_correction(conn, "counted", day, stamp, row[0], to_usd, (reason_code, reason_text))
-        conn.execute("UPDATE counted_day_close SET usd = ?, updated_at = ? WHERE day = ?", (to_usd, stamp, day))
+        conn.execute("UPDATE counted_day_close SET usd = ?, tokens = COALESCE(?, tokens), updated_at = ? WHERE day = ?",
+                     (to_usd, to_tokens, stamp, day))
         held = _held(conn)
         if day in held:
             del held[day]

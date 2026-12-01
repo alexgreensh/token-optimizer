@@ -533,3 +533,15 @@ def test_live_warning_names_the_checked_file_and_profiles_with_a_record(host, mo
     assert live["status"] == "WARN"
     assert str(host / bridge.DELIVERY_FILE) in live["detail"]
     assert "work" in live["detail"]
+
+
+@posix_only
+def test_heartbeat_never_writes_through_a_planted_temp_name(clean, tmp_path, monkeypatch):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (clean / "token-optimizer").mkdir()
+    monkeypatch.setattr(bridge, "_TMP_SEQ", iter([7]))
+    name = ".hook-delivery-{}-{}-7.tmp".format(os.getpid(), threading.get_ident())
+    (clean / "token-optimizer" / name).symlink_to(victim)
+    bridge.counted_hook("pre_tool_call", lambda **kw: "ok")(tool_name="terminal")
+    assert victim.read_text(encoding="utf-8") == "keep"

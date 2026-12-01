@@ -24,6 +24,7 @@ import functools
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -513,26 +514,45 @@ _DELIVERY_LAST_WRITE = [0.0]
 _DELIVERY_LOCK = threading.Lock()
 
 
+_HOME_HASHES: dict[str, str] = {}
+_TMP_SEQ = iter(range(1 << 62))
+
+
 def home_hash(key: Any) -> str:
     """Short, stable hash of a Hermes home key: comparable, not reversible to a path."""
-    import hashlib  # noqa: PLC0415
+    key = str(key)
+    found = _HOME_HASHES.get(key)
+    if found is None:
+        import hashlib  # noqa: PLC0415
 
-    return hashlib.sha256(str(key).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        found = _HOME_HASHES[key] = hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return found
 
 
 def _write_delivery(home: Path, payload: dict) -> None:
-    """Atomic, private write: unique temp file (O_EXCL, 0600), never through a symlink."""
-    import tempfile  # noqa: PLC0415
-
+    """Atomic, private write: a temp name unique per process, thread and call, created
+    O_EXCL with mode 0600 (never follows a planted file), never through a symlink."""
     folder = home / Path(DELIVERY_FILE).parent
     target = home / DELIVERY_FILE
-    if folder.is_symlink() or target.is_symlink():
-        return
-    folder.mkdir(mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".hook-delivery-", suffix=".tmp", dir=str(folder))
+    # One lstat: a symlinked folder could point the write anywhere, so refuse it. A
+    # symlinked target is safe: os.replace swaps the link itself, never its target.
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
+        mode = os.lstat(folder).st_mode
+    except FileNotFoundError:
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:  # another hook or process made it first
+            pass
+        mode = os.lstat(folder).st_mode
+    if stat.S_ISLNK(mode):
+        return
+    tmp = folder / ".hook-delivery-{}-{}-{}.tmp".format(os.getpid(), threading.get_ident(), next(_TMP_SEQ))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            os.write(fd, json.dumps(payload).encode("utf-8"))
+        finally:
+            os.close(fd)
         os.replace(tmp, target)
     finally:
         try:
@@ -549,7 +569,7 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             entry = _DELIVERY.setdefault(hook, {"calls": 0, "last": 0.0})
             entry["calls"] += 1
             entry["last"] = now
-            if tool_name == DELIVERY_PROBE_TOOL or (entry["calls"] != 1 and now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP):
+            if (now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP and entry["calls"] != 1) or tool_name == DELIVERY_PROBE_TOOL:
                 return
             _DELIVERY_LAST_WRITE[0] = now
             snapshot = {name: dict(value) for name, value in _DELIVERY.items()}

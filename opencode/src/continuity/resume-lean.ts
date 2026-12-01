@@ -452,7 +452,8 @@ export function buildLeanResumeContext(
   cwd: string = "",
 ): string {
   const dateStr = new Date(cp.created_at * 1000).toISOString().slice(0, 10);
-  const shortId = safeScalar(sessionId, 8).slice(0, 8);
+  // Redact BEFORE the cut: an 8-char prefix of a token matches no pattern.
+  const shortId = safeScalar(redact(sessionId), 8).slice(0, 8);
 
   const header = [
     `[Token Optimizer] Cold-resume-lean reconstruction (session ${shortId}, ${dateStr}):`,

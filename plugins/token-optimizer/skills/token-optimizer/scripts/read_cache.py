@@ -69,16 +69,15 @@ def _redact_for_storage(text: str) -> Optional[str]:
         return None
 
 def _marker_key(kind: str, file_path: str) -> Optional[str]:
-    """``<kind>:<redacted path>`` meta key for a first-read ledger marker.
+    """``<kind>:sha256:<hex>`` meta key for a first-read ledger marker.
 
-    The key is persisted in the session store, and a path can embed a token (a
-    URL-ish checkout dir, a credential in a cache folder name). Writer and
-    lookup both build the key here, so they always agree; a path with no
-    credential shape keeps its plain key. None means "do not persist": the
-    redactor is missing or refused, and the marker is simply not armed.
+    The key is persisted in the session store, and a path can embed a token, so
+    it is a digest of the path: no path text reaches disk, and two paths that
+    redact alike keep separate markers. Writer and lookup both build it here; an
+    older redacted-path marker just misses, never matches a different file.
     """
-    safe = _redact_for_storage(file_path)
-    return None if safe is None else f"{kind}:{safe}"
+    import hashlib
+    return f"{kind}:sha256:" + hashlib.sha256(file_path.encode("utf-8", "surrogatepass")).hexdigest()
 
 from structure_map import (
     StructureMapResult,
@@ -1677,6 +1676,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                         if (
                             safe_new_content != new_content
                             or "[CREDENTIAL REDACTED:" in old_content
+                            or _redact_for_storage(old_content) != old_content  # legacy raw row
                         ):
                             delta_text, delta_stats = None, None
                         else:

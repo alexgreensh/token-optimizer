@@ -1,6 +1,5 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-import session_activity
 from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, run_memo
 
 def _counted_event_utc(ts):
@@ -4403,6 +4402,7 @@ def _pretool_session_row(filepath, start, end, ledger):
     own = parsed.get("request_usage") or {}
     raw = {key: usage for key, usage in merged.items() if key in own}
     merged, _ = _measure_facade._net_and_record(merged, ledger)
+    import session_activity
     messages = session_activity.window_messages(
         parsed, raw, merged, start, end, _measure_facade._request_base_key)
     parsed = _measure_facade._parsed_with_requests(parsed, merged)
@@ -4764,18 +4764,6 @@ def _price_parent_activity_window(conn, start, end, tier):
     """Price in-window activity and disclose incomplete transcript coverage."""
     from . import weekly_activity
     return weekly_activity.price(_compat.facade(), conn, start, end, tier)
-
-
-def _print_other_units(ba):
-    """The same comparison under every other unit; printed wherever the headline unit is."""
-    for other in ((ba or {}).get("session_weight_pool") or {}).get("other_units") or []:
-        unit = pilot_report.unit_name(other.get("unit"))
-        if other.get("missing"):
-            print(f"    Same comparison per {unit}: not recorded in both periods.")
-            continue
-        print(f"    Same comparison per {unit}: "
-              f"{float(other.get('capacity_pct') or 0):+.0f}% work for the same budget"
-              + (" (some days have no call counts)." if other.get("partial") else "."))
 
 
 def _weekly_full_savings(resets_at=None, now=None):
@@ -6549,7 +6537,7 @@ def savings_report(days=None, as_json=None):
                     print(f"    Cross-check on {cross_unit}: "
                           f"{_measure_facade._signed_usd(cross_usd)} this period "
                           f"(independent unit, does not agree{gap_txt}).")
-            _print_other_units(ba)
+            pilot_report.print_other_units(ba)
             print("    A difference between two periods, not attributed to Token Optimizer.")
         else:
             print(f"    At the model mix and context of your baseline "
@@ -6591,7 +6579,7 @@ def savings_report(days=None, as_json=None):
               f"${ba.get('counterfactual_monthly_usd', 0):,.0f} this period at the baseline's cost "
               f"per {_unit}), so there is no whole-workload saving to headline. "
               f"The measured savings below are real and counted.")
-        _print_other_units(ba)
+        pilot_report.print_other_units(ba)
     elif ba.get("reason") == "flat":
         print()
         print("  YOUR TRANSFORMATION: no measurable change this period")
@@ -6599,7 +6587,7 @@ def savings_report(days=None, as_json=None):
               f"(est. ${ba.get('actual_monthly_usd', 0):,.0f} now vs "
               f"${ba.get('counterfactual_monthly_usd', 0):,.0f} this period the old way). "
               f"The savings below are counted action by action.")
-        _print_other_units(ba)
+        pilot_report.print_other_units(ba)
     elif ba.get("reason") == "methods_disagree":
         # The two independent work-unit methods could not be reconciled, so the
         # transformation is not headlined. Both figures stay visible.
@@ -6618,7 +6606,7 @@ def savings_report(days=None, as_json=None):
               f"({_measure_facade._signed_usd(main_usd)} vs {_measure_facade._signed_usd(cross_usd)} this period), "
               f"so neither is headlined. The measured savings below are real "
               f"and counted.")
-        _print_other_units(ba)
+        pilot_report.print_other_units(ba)
 
     print("  Pricing: known model rates, API equivalent")
 

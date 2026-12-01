@@ -2,8 +2,6 @@
 
 import os
 
-from session_activity import replayed_replies
-
 # Transcripts are append-only, so a file last modified before the window opened
 # holds no record stamped inside it. One day of slack covers clock adjustments.
 _SETTLED_SLACK_SECONDS = 86400
@@ -83,6 +81,7 @@ def price(facade, conn, start, end, tier):
         if parsed:
             raw = parsed.get('request_usage')
             parsed = facade._parsed_net_of_ledger(parsed, request_ledger)
+            from session_activity import replayed_replies
             replayed = replayed_replies(raw, parsed.get('request_usage'), facade._request_base_key)
             if replayed:
                 parsed = dict(parsed, message_count=max(0, parsed['message_count'] - sum(replayed.values())))

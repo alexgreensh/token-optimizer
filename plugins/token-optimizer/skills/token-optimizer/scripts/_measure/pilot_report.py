@@ -163,6 +163,18 @@ def unit_disclosure(before_after):
     return out
 
 
+def print_other_units(ba):
+    """The same comparison under every other unit; printed wherever the headline unit is."""
+    for other in ((ba or {}).get("session_weight_pool") or {}).get("other_units") or []:
+        unit = unit_name(other.get("unit"))
+        if other.get("missing"):
+            print(f"    Same comparison per {unit}: not recorded in both periods.")
+            continue
+        print(f"    Same comparison per {unit}: "
+              f"{float(other.get('capacity_pct') or 0):+.0f}% work for the same budget"
+              + (" (some days have no call counts)." if other.get("partial") else "."))
+
+
 def _unit_tail(report):
     units = report.get("capacity_units") or {}
     tail = "; ".join(

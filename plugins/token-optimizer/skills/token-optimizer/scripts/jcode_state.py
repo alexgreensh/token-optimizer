@@ -430,7 +430,10 @@ def write_new_file(home: Path, target: Path, data: bytes, mode: int) -> None:
         finally:
             os.close(dfd)
     else:
-        _mkdirs_checked(home, Path(target).parent)
+        if Path(target).parent == Path(home):
+            os.makedirs(real.parent, exist_ok=True)
+        else:
+            _mkdirs_checked(home, Path(target).parent)
         fd = os.open(str(real), flags, mode)
     try:
         view = memoryview(data)
@@ -438,6 +441,76 @@ def write_new_file(home: Path, target: Path, data: bytes, mode: int) -> None:
             view = view[os.write(fd, view):]
     finally:
         os.close(fd)
+
+
+class SwapConflict(RuntimeError):
+    """``target`` was not the expected bytes at the swap; nothing was lost."""
+
+
+def swap_file(home: Path, target: Path, backup: Path, expect, data: bytes, mode: int) -> None:
+    """Replace ``target`` with ``data`` only if it still holds ``expect``
+    (None: absent). The live file is first renamed to ``backup`` (atomic, so a
+    save racing us lands in one of the two names), then checked, and the new
+    file is hard-linked in, which never replaces a file created meanwhile. On a
+    mismatch the displaced bytes stay in ``backup`` and go back to ``target``
+    unless a newer file is already there; SwapConflict says which. Links are
+    never followed: dir_fd handles where available, re-checked paths otherwise."""
+    target, backup = Path(target), Path(backup)
+    tmp = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
+    write_new_file(home, tmp, data, mode)
+    fds = []
+    try:
+        if HAS_DIR_FD:
+            fds.append(open_dir_chain(home, target.parent))
+            fds.append(open_dir_chain(home, backup.parent, create=True) if expect is not None else fds[0])
+            loc = {target: (target.name, fds[0]), tmp: (tmp.name, fds[0]), backup: (backup.name, fds[1])}
+        else:
+            if expect is not None:
+                _mkdirs_checked(home, backup.parent)
+            loc = {p: (str(check_contained(home, p, final="file")), None) for p in (target, tmp, backup)}
+
+        def move(src, dst, op):
+            (sn, sfd), (dn, dfd) = loc[src], loc[dst]
+            if sfd is None:
+                return op(sn, dn) if op is os.rename else op(sn, dn, follow_symlinks=False)
+            kw = {} if op is os.rename else {"follow_symlinks": False}
+            return op(sn, dn, src_dir_fd=sfd, dst_dir_fd=dfd, **kw)
+
+        if expect is not None:
+            bn, bfd = loc[backup]
+            try:
+                os.stat(bn, dir_fd=bfd, follow_symlinks=False) if bfd is not None else os.lstat(bn)
+                raise SwapConflict(f"{backup} already exists")
+            except FileNotFoundError:
+                pass
+            try:
+                move(target, backup, os.rename)
+            except FileNotFoundError:
+                raise SwapConflict(f"{target} was removed while this ran; nothing was written") from None
+            got = read_file(home, backup)
+            if got is None or got[0] != expect:
+                try:
+                    move(backup, target, os.link)
+                    where = f"it is back in place and also saved in {backup}"
+                except OSError:
+                    where = f"a newer one is in place; the displaced one is saved in {backup}"
+                raise SwapConflict(f"{target} changed while this ran; {where}")
+        try:
+            move(tmp, target, os.link)
+        except FileExistsError:
+            raise SwapConflict(f"{target} was created while this ran; it was kept"
+                               + (f", the previous one is saved in {backup}" if expect is not None else "")) from None
+    finally:
+        tn, tfd = loc[tmp] if "loc" in locals() else (None, None)
+        try:
+            if tfd is not None:
+                os.unlink(tn, dir_fd=tfd)
+            else:
+                os.unlink(check_contained(home, tmp, final="file"))
+        except OSError:
+            pass
+        for fd in set(fds):
+            os.close(fd)
 
 
 def remove_files(home: Path, target_dir: Path, names) -> dict:

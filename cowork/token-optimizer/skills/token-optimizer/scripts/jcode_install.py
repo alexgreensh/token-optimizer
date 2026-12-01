@@ -394,11 +394,16 @@ def _apply(home: Path, command_for, dry_run: bool, plan: dict | None = None) -> 
         # never write over that edit (or its backup) from the older snapshot.
         if _config_raw(home, cfg)[0] != plan["raw"]:
             raise RuntimeError(f"{cfg} changed while this ran; it was not modified. Re-run.")
-        if text:
-            name = f"config.toml.{int(time.time())}.{secrets.token_hex(4)}"
-            backup = state.data_dir(home) / "backups" / name
-            state.write_new_file(home, backup, plan["raw"], 0o600)
-        state.write_file(home, cfg, new_text.encode("utf-8"), mode)
+        # A save after that check is caught by the swap itself: the live file
+        # is moved aside and compared, so neither version is ever dropped.
+        name = f"config.toml.{int(time.time())}.{secrets.token_hex(4)}"
+        backup = state.data_dir(home) / "backups" / name
+        try:
+            state.swap_file(home, cfg, backup, plan["raw"], new_text.encode("utf-8"), mode)
+        except state.SwapConflict as exc:
+            raise RuntimeError(f"{exc}. Re-run.") from exc
+        if plan["raw"] is None:
+            backup = None
     return {"config": str(cfg), "changed": changed, "backup": str(backup) if backup else None,
             "hooks": wanted}
 

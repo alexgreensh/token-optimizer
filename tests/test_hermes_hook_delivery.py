@@ -4,8 +4,8 @@ register() against a stand-in context proves nothing about whether the host late
 calls the callbacks. Each registered hook is now counted, a heartbeat records the
 Hermes home key a real call ran under, and hermes_doctor drives one real dispatch
 through the host's own invoke_hook, for the plugin's callback only. The host here is a minimal
-stand-in for hermes_cli.plugins / hermes_constants, written to a temp dir and put
-on the child's PYTHONPATH; no real Hermes is imported (see the PR for what was run
+stand-in for hermes_cli.plugins / hermes_constants, installed in a temp venv's
+site-packages (the probe runs with -E); no real Hermes is imported (see the PR for what was run
 against a real Hermes).
 """
 
@@ -36,7 +36,9 @@ import hermes_hook_bridge as bridge  # noqa: E402
 @pytest.fixture()
 def clean(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge, "_DELIVERY", {})
-    monkeypatch.setattr(bridge, "_DELIVERY_LAST_WRITE", [0.0])
+    monkeypatch.setattr(bridge, "_DELIVERY_PROBES", {})
+    monkeypatch.setattr(bridge, "_DELIVERY_LAST_WRITE", {})
+    monkeypatch.setattr(bridge, "_HOME_KEYS", {})
     home = tmp_path / "hermes-home"
     home.mkdir()
     monkeypatch.setattr(bridge, "active_hermes_home", lambda: str(home))
@@ -60,7 +62,7 @@ def test_wrapper_keeps_signature_result_and_counts(clean):
     wrapped = bridge.counted_hook("pre_tool_call", on_pre_tool_call)
     assert inspect.signature(wrapped) == inspect.signature(on_pre_tool_call)
     assert wrapped(tool_name="read_file") == {"seen": "read_file"}
-    assert bridge._DELIVERY["pre_tool_call"]["calls"] == 1
+    assert bridge.delivery_counts()["pre_tool_call"]["calls"] == 1
 
 
 def test_wrapper_never_breaks_the_hook_when_the_heartbeat_cannot_be_written(clean, monkeypatch):
@@ -80,13 +82,14 @@ def test_first_call_of_each_hook_writes_the_heartbeat_then_it_is_throttled(clean
     pre(tool_name="terminal")
     pre(tool_name="terminal")
     assert _beat(clean)["hooks"]["pre_tool_call"]["calls"] == 1  # throttled
-    assert bridge._DELIVERY["pre_tool_call"]["calls"] == 3  # still counted
+    assert bridge.delivery_counts()["pre_tool_call"]["calls"] == 3  # still counted
 
 
 def test_doctor_probe_call_is_counted_but_never_written_as_a_real_call(clean):
     pre = bridge.counted_hook("pre_tool_call", lambda **kw: None)
     pre(tool_name=bridge.DELIVERY_PROBE_TOOL)
-    assert bridge._DELIVERY["pre_tool_call"]["calls"] == 1
+    assert bridge._DELIVERY_PROBES["pre_tool_call"]["calls"] == 1
+    assert bridge._DELIVERY == {}  # never mixed into the real-call counters
     assert not (clean / bridge.DELIVERY_FILE).exists()
 
 
@@ -133,7 +136,13 @@ CONSTANTS = textwrap.dedent('''
 
 @pytest.fixture()
 def host(tmp_path, monkeypatch, pinned_sys_executable):
-    pkg = tmp_path / "fakehost"
+    # The probe runs with -E, so PYTHONPATH never reaches it: the stand-in host is
+    # installed in a venv made from the pinned interpreter, as a real Hermes would be.
+    venv = tmp_path / "hermes-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    venv_py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
+    pkg = Path(subprocess.run([str(venv_py), "-E", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                              check=True, capture_output=True, text=True).stdout.strip())
     (pkg / "hermes_cli").mkdir(parents=True)
     (pkg / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "hermes_cli" / "plugins.py").write_text(HOST, encoding="utf-8")
@@ -151,9 +160,10 @@ def host(tmp_path, monkeypatch, pinned_sys_executable):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HERMES_HOME", str(hermes))
-    monkeypatch.setenv("PYTHONPATH", str(pkg))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("TO_TEST_FAKEHOST", str(pkg))
     monkeypatch.setenv("TO_SCRIPTS", str(SCRIPTS))
-    monkeypatch.setenv("TOKEN_OPTIMIZER_HERMES_PYTHON", sys.executable)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_HERMES_PYTHON", str(venv_py))
     for key in ("HOST_KEY", "HOST_LOADS_PLUGIN", "HOST_LOADS_OTHER", "HOST_SKIPS_DELIVERY"):
         monkeypatch.delenv(key, raising=False)
     return hermes
@@ -233,7 +243,7 @@ def test_doctor_live_ok_when_the_recorded_home_matches(host, monkeypatch):
 
 
 def test_doctor_warns_instead_of_failing_when_hermes_is_not_importable(host, monkeypatch):
-    monkeypatch.setenv("PYTHONPATH", str(host.parent))  # fakehost not on the path
+    monkeypatch.setenv("TOKEN_OPTIMIZER_HERMES_PYTHON", sys.executable)  # no fakehost installed there
     got = _delivery(hermes_doctor._delivery_checks())
     assert got[PROBE]["status"] == "WARN"
     assert "TOKEN_OPTIMIZER_HERMES_PYTHON" in got[PROBE]["detail"]
@@ -242,7 +252,7 @@ def test_doctor_warns_instead_of_failing_when_hermes_is_not_importable(host, mon
 def test_probe_does_not_hand_the_synthetic_call_to_other_plugins(host, monkeypatch, tmp_path):
     monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
     marker = tmp_path / "other-plugin-saw-it"
-    host_py = Path(os.environ["PYTHONPATH"]) / "hermes_cli" / "plugins.py"
+    host_py = Path(os.environ["TO_TEST_FAKEHOST"]) / "hermes_cli" / "plugins.py"
     host_py.write_text(HOST.replace(
         'mgr._hooks["pre_tool_call"] = [bridge.counted_hook("pre_tool_call", lambda **kw: None)]',
         'mgr._hooks["pre_tool_call"] = [lambda **kw: open(%r, "w").write("x"), '
@@ -365,13 +375,13 @@ def test_concurrent_first_writes_use_distinct_temp_files(clean, monkeypatch):
     seen = []
     gate = threading.Barrier(2, timeout=5)
 
-    def slow_replace(src, dst):
+    def slow_replace(src, dst, **kw):  # kw: the folder handle the writer replaces through
         seen.append(str(src))
         try:
             gate.wait()
         except threading.BrokenBarrierError:
             pass
-        real_replace(src, dst)
+        real_replace(src, dst, **kw)
 
     monkeypatch.setattr(bridge.os, "replace", slow_replace)
     threads = [threading.Thread(target=bridge.counted_hook(h, lambda **kw: None), kwargs={"tool_name": "t"})
@@ -481,7 +491,7 @@ def test_purge_covers_the_heartbeat(clean, tmp_path):
 
 # Finding 5: Requires-Python from installed metadata; silent inside the range.
 def _dist_info(host, spec):
-    pkg = Path(os.environ["PYTHONPATH"])
+    pkg = Path(os.environ["TO_TEST_FAKEHOST"])
     meta = pkg / "hermes_agent-0.0.0.dist-info"
     meta.mkdir(exist_ok=True)
     (meta / "METADATA").write_text(
@@ -520,7 +530,7 @@ def test_async_callback_stays_a_coroutine_function_and_is_counted(clean):
     wrapped = bridge.counted_hook("pre_tool_call", on_pre_tool_call)
     assert inspect.iscoroutinefunction(wrapped)
     assert asyncio.run(wrapped(tool_name="read_file")) == "read_file"
-    assert bridge._DELIVERY["pre_tool_call"]["calls"] == 1
+    assert bridge.delivery_counts()["pre_tool_call"]["calls"] == 1
 
 
 def test_live_warning_names_the_checked_file_and_profiles_with_a_record(host, monkeypatch):
@@ -577,3 +587,124 @@ def test_an_unresolvable_env_shebang_is_named_and_env_is_never_run(host, monkeyp
     assert "shebang" in why
     got = _delivery(hermes_doctor._delivery_checks())
     assert "shebang" in got[PROBE]["detail"]
+
+
+# ---- 5.13.86 final review ---------------------------------------------------
+
+# Finding 9: the probe ignores the invoking shell's Python startup overrides.
+def test_probe_never_imports_from_the_invoking_shells_pythonpath(host, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    marker = tmp_path / "project-module-ran"
+    project = tmp_path / "project"
+    (project / "hermes_cli").mkdir(parents=True)
+    (project / "hermes_cli" / "__init__.py").write_text("open(%r, 'w').write('x')\n" % str(marker), encoding="utf-8")
+    (project / "startup.py").write_text("open(%r, 'w').write('x')\n" % str(marker), encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(project))
+    monkeypatch.setenv("PYTHONSTARTUP", str(project / "startup.py"))
+    got = _delivery(hermes_doctor._delivery_checks())
+    assert got[PROBE]["status"] == "INFO", got[PROBE]
+    assert not marker.exists()
+
+
+# Finding 23: only the real pre_tool_call's own, sane timestamp counts.
+def test_a_fresh_session_start_never_vouches_for_a_stale_tool_hook(host, monkeypatch):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    _recent_beat(host, hooks={"pre_tool_call": {"calls": 9, "last": time.time() - 2 * 86400},
+                              "on_session_start": {"calls": 1, "last": time.time() - 60}})
+    live = _delivery(hermes_doctor._delivery_checks())[LIVE]
+    assert live["status"] != "OK"
+    assert "predates" in live["detail"]
+
+
+@pytest.mark.parametrize("last", [float("inf"), float("nan"), 1e300, -5.0])
+def test_a_non_finite_or_future_tool_hook_stamp_is_never_ok(host, monkeypatch, last):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    _recent_beat(host, hooks={"pre_tool_call": {"calls": 3, "last": last},
+                              "on_session_start": {"calls": 1, "last": time.time() - 60}})
+    assert _delivery(hermes_doctor._delivery_checks())[LIVE]["status"] != "OK"
+
+
+def test_counters_and_throttle_are_scoped_per_home(clean, monkeypatch, tmp_path):
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    pre = bridge.counted_hook("pre_tool_call", lambda **kw: None)
+    pre(tool_name="terminal")
+    pre(tool_name="terminal")
+    monkeypatch.setattr(bridge, "active_hermes_home", lambda: str(other))
+    pre(tool_name="terminal")  # same process, another home, inside the write gap
+    assert _beat(other)["hooks"]["pre_tool_call"]["calls"] == 1
+    assert _beat(other)["home_hash"] == bridge.home_hash(str(other))
+    assert bridge.delivery_counts(clean)["pre_tool_call"]["calls"] == 2
+    assert bridge.delivery_counts(other)["pre_tool_call"]["calls"] == 1
+
+
+# Finding 2: one profile never touches another profile's delivery record.
+def _linked_profiles(tmp_path, host):
+    other = tmp_path / "profile-b"
+    _recent_beat(other)
+    (host / "token-optimizer").symlink_to(other / "token-optimizer", target_is_directory=True)
+    return other / bridge.DELIVERY_FILE
+
+
+@posix_only
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+def test_install_and_uninstall_never_follow_a_linked_data_folder(host, monkeypatch, tmp_path, action):
+    theirs = _linked_profiles(tmp_path, host)
+    getattr(_installer(monkeypatch, host), action)()
+    assert theirs.is_file()
+
+
+def test_uninstall_without_the_plugin_leaves_the_record_alone(host, monkeypatch):
+    import shutil
+    _recent_beat(host)
+    shutil.rmtree(host / "plugins" / "token-optimizer")
+    _, status, _ = _installer(monkeypatch, host).uninstall()
+    assert status == "not-found"
+    assert (host / bridge.DELIVERY_FILE).is_file()
+
+
+def test_heartbeat_refuses_a_windows_junction_folder(clean, monkeypatch):
+    folder = clean / "token-optimizer"
+    folder.mkdir()
+    real_lstat = os.lstat
+
+    class _Junction:
+        def __init__(self, st):
+            self.st_mode, self.st_dev, self.st_ino = st.st_mode, st.st_dev, st.st_ino
+            self.st_file_attributes = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+
+    monkeypatch.setattr(bridge.os, "lstat", lambda p, *a, **k: _Junction(real_lstat(p)) if Path(p) == folder
+                        else real_lstat(p, *a, **k))
+    bridge.counted_hook("pre_tool_call", lambda **kw: None)(tool_name="terminal")
+    assert list(folder.iterdir()) == []
+
+
+@posix_only
+def test_heartbeat_never_follows_a_folder_swapped_after_its_check(clean, monkeypatch, tmp_path):
+    victim = tmp_path / "victim-profile"
+    victim.mkdir()
+    folder = clean / "token-optimizer"
+    folder.mkdir()
+    real_lstat, swapped = os.lstat, []
+
+    def _swap_after(p, *a, **k):
+        st = real_lstat(p, *a, **k)
+        if Path(p) == folder and not swapped:
+            swapped.append(1)
+            os.rename(folder, clean / "moved")
+            os.symlink(victim, folder, target_is_directory=True)
+        return st
+
+    monkeypatch.setattr(bridge.os, "lstat", _swap_after)
+    bridge.counted_hook("pre_tool_call", lambda **kw: None)(tool_name="terminal")
+    assert swapped and list(victim.iterdir()) == []
+
+
+# Finding 33: exact release constraints.
+@pytest.mark.parametrize("version,spec,outside", [
+    ("3.11.0", "<=3.11", False), ("3.11.8", "==3.11", True), ("3.11.0", "==3.11", False),
+    ("3.11.8", "==3.11.*", False), ("3.12.0", "==3.11.*", True), ("3.11.1", ">3.11", False), ("3.11.0", ">3.11", True),
+    ("3.12.0", "===3.12.0", False), ("3.12.0", ">=3.13a1", False),
+])
+def test_requires_python_pads_releases_and_keeps_prefixes_for_wildcards(version, spec, outside):
+    assert hermes_doctor._outside_requires_python(version, spec) is outside

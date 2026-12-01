@@ -99,6 +99,8 @@ _ENGINE_SCRIPTS = (
     "hook_provenance.py",
     "shipped_hook_templates.py",
     "hook_runtime.py",
+    # measure.py imports the top-level module at load; _measure/ has its own of the same name.
+    "session_activity.py",
     "path_privacy.py",
     "plugin_env.py",
     "recovery_output.py",
@@ -448,15 +450,24 @@ _DELIVERY_FILES = ("token-optimizer/hook-delivery.json", ".token-optimizer-hook-
 
 
 def _clear_delivery_evidence(hermes_root: Path) -> list[str]:
+    """Remove this home's records only: the heartbeat goes through a verified handle on
+    the token-optimizer folder, so a folder linked or junctioned to another profile is
+    left alone; the legacy name sits in the home itself and unlink never follows it."""
+    from hermes_hook_bridge import clear_delivery_file  # noqa: PLC0415
+
     removed = []
-    for rel in _DELIVERY_FILES:
-        path = hermes_root / rel
-        try:
-            if path.is_file() or path.is_symlink():
-                path.unlink()
-                removed.append(rel)
-        except OSError:
-            pass
+    try:
+        if clear_delivery_file(hermes_root):
+            removed.append(_DELIVERY_FILES[0])
+    except OSError:
+        pass
+    legacy = hermes_root / _DELIVERY_FILES[1]
+    try:
+        if legacy.is_symlink() or legacy.is_file():
+            legacy.unlink()
+            removed.append(_DELIVERY_FILES[1])
+    except OSError:
+        pass
     return removed
 
 
@@ -704,14 +715,13 @@ def uninstall(*, dry_run: bool = False) -> tuple[Path, str, dict]:
         ),
     }
 
-    if not dry_run:
-        details["cleared_delivery_evidence"] = _clear_delivery_evidence(hermes_root)
-
     details.update(uninstall_bar(hermes_root, dry_run=dry_run))
     if details["bar_existed"]:
         details["activation_note"] += f" The same applies to '- {BAR_NAME}'."
     if not install_dir.exists():
-        return install_dir, "not-found", details
+        return install_dir, "not-found", details  # no plugin here: its delivery record is left alone
+    if not dry_run:
+        details["cleared_delivery_evidence"] = _clear_delivery_evidence(hermes_root)
 
     if not dry_run:
         # v5.11.1: a running Hermes can hold file locks (notably on

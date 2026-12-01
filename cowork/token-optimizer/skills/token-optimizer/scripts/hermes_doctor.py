@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import socket
 import sqlite3
@@ -103,7 +104,7 @@ REQUIRED_ENGINE_SCRIPTS = (
     "hint_paths.py",
     "hook_io.py",
     "hook_provenance.py", "shipped_hook_templates.py",
-    "hook_runtime.py",
+    "hook_runtime.py", "session_activity.py",  # measure.py imports the top-level one at load
     "path_privacy.py",
     "plugin_env.py",
     "recovery_output.py",
@@ -445,7 +446,7 @@ try:
         and "_DELIVERY" not in getattr(cb, "__globals__", {}))
     out["token_optimizer_callbacks"] = len(callbacks)
     if callbacks:
-        counters = callbacks[0].__globals__["_DELIVERY"]
+        counters = callbacks[0].__globals__.get("_DELIVERY_PROBES", callbacks[0].__globals__["_DELIVERY"])
         before = counters.get("pre_tool_call", {}).get("calls", 0)
         # Only our own callback runs: this throwaway process must not hand a synthetic tool call
         # to other plugins' policy hooks (a guard could block it or ask a human to approve it).
@@ -490,20 +491,22 @@ def _live_delivery(home: Path, plugin_dir: Path) -> tuple[dict[str, str], str | 
             return cast(0)
 
     calls = {str(k): _num(v.get("calls"), int) for k, v in hooks.items() if isinstance(v, dict)}
-    last = max((_num(v.get("last"), float) for v in hooks.values() if isinstance(v, dict)), default=0.0)
+    pre = hooks.get("pre_tool_call") if isinstance(hooks.get("pre_tool_call"), dict) else {}
+    last = _num(pre.get("last"), float)  # only the real tool hook's own stamp, finite and not ahead
+    last = last if math.isfinite(last) and 0 < last <= time.time() + 300 else 0.0
     recorded = beat.get("home_hash") if isinstance(beat.get("home_hash"), str) else None
     age = f"{max(0, int((time.time() - last) // 60))} min ago" if last else "unknown time"
     detail = (f"last real hook call {age}, home hash {recorded or '?'}, python {beat.get('python', '?')}, "
               + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
-    if not last or last < installed:
+    if calls.get("pre_tool_call", 0) <= 0 or not last:
+        return (_check("WARN", name, f"{detail}; no pre_tool_call from a real session yet, "
+                       "so tool hooks are unconfirmed"), recorded, False)
+    if last < installed:
         return (_check("WARN", name, f"{detail}; that call predates the current install, so it proves nothing "
                        "about this one. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, True)
     if time.time() - last > _LIVE_MAX_AGE_DAYS * 86400:
         return (_check("WARN", name, f"{detail}; older than {_LIVE_MAX_AGE_DAYS} days, so hooks may have stopped "
                        "since. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, False)
-    if calls.get("pre_tool_call", 0) <= 0:
-        return (_check("WARN", name, f"{detail}; no pre_tool_call from a real session yet, "
-                       "so tool hooks are unconfirmed"), recorded, False)
     if not recorded:
         return (_check("WARN", name, f"{detail}; the record has no home hash, so it cannot be tied to this "
                        "home. Next step: run one Hermes tool call, then re-run hermes-doctor"), None, False)
@@ -564,16 +567,13 @@ def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, s
 
 
 def _probe_run(name: str, home: Path, bad: str, nxt: str, python: str) -> list[dict[str, str]]:
-    # The environment is passed as is: Hermes must resolve its own home the way a real run does.
-    env = dict(os.environ, PYTHONUTF8="1")
     try:
-        # `python -c` puts the working folder first on sys.path: run it in an empty private
-        # folder, so a json.py in the folder the doctor was started from is never imported.
+        # Empty private cwd (`python -c` puts it first on sys.path); -E drops the shell's PYTHON* overrides.
         with tempfile.TemporaryDirectory(prefix="to-hermes-probe-") as cwd:
             result = subprocess.run(
-                [python, "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
+                [python, "-E", "-X", "utf8", "-c", _DELIVERY_PROBE, "token_optimizer_doctor_probe"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=60, env=env, creationflags=_NO_WINDOW, cwd=cwd,
+                timeout=60, creationflags=_NO_WINDOW, cwd=cwd,
             )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return [_check("WARN", name, f"could not run the Hermes hook probe with {python}: {exc}")]

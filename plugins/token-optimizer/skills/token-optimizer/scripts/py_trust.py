@@ -72,15 +72,39 @@ def py_trust_reason(p: str) -> str | None:
         return f"stat failed: {exc}"
 
 
-def _dir_reason(d: str, euid: int) -> str | None:
-    """Owner and write rules for a folder that holds an interpreter or a link to it."""
+def _group_writers_ok(gid: int, euid: int) -> bool:
+    """True when every account that can write through group `gid` is us or root:
+    the group's listed members plus accounts whose primary group it is. An unknown
+    group is trusted only when it is our own primary group (no one else is known)."""
+    try:
+        import grp  # noqa: PLC0415
+        import pwd  # noqa: PLC0415
+    except ImportError:
+        return False
+    try:
+        me = pwd.getpwuid(euid).pw_name
+    except KeyError:
+        return False
+    try:
+        writers = set(grp.getgrgid(gid).gr_mem)
+    except KeyError:
+        writers = set() if gid == os.getegid() else {"?"}
+    writers |= {pw.pw_name for pw in pwd.getpwall() if pw.pw_gid == gid}
+    return writers <= {me, "root"}
+
+
+def _dir_reason(d: str, euid: int, child_uid: int | None = None) -> str | None:
+    """Owner and write rules for a folder on the way to an interpreter. With child_uid
+    (the next entry is a real folder, not the file or a link), a sticky world-writable
+    folder such as /tmp is accepted when that entry is ours or root's: no one else can
+    rename it."""
     st = os.stat(d)
     if st.st_uid not in (euid, 0):
         return f"{d} is owned by uid {st.st_uid}, not by us or root"
-    if st.st_mode & _stat.S_IWOTH:  # sticky or not: the link owner can still swap it
+    if st.st_mode & _stat.S_IWOTH and not (st.st_mode & _stat.S_ISVTX and child_uid in (euid, 0)):
         return f"{d} is world-writable"
-    if st.st_mode & _stat.S_IWGRP and not (st.st_uid == 0 or st.st_gid == os.getegid()):
-        return f"{d} is group-writable by a group the user does not control (gid {st.st_gid})"
+    if st.st_mode & _stat.S_IWGRP and not _group_writers_ok(st.st_gid, euid):
+        return f"{d} is group-writable by a group with other members (gid {st.st_gid})"
     return None
 
 
@@ -89,25 +113,43 @@ def py_link_chain_reason(p: str) -> str | None:
 
     py_trust_reason checks the symlink's target, but exec() follows the path
     given. A venv's python is a symlink, and running its realpath would lose the
-    venv, so callers run the unresolved path. Then the folder holding that path
-    and every symlink hop's folder must pass the owner and write rules, and each
-    link must be owned by us or root, or someone else could swap a link between
-    this check and the exec. POSIX only (Windows: see py_trust_reason)."""
+    venv, so callers run the unresolved path. Every folder exec() passes through,
+    from the root down and through every symlink hop (file or folder), must pass
+    the owner and write rules, and each link must be owned by us or root, or
+    someone else could swap a component between this check and the exec. POSIX
+    only (Windows: see py_trust_reason)."""
     if os.name == "nt" or not hasattr(os, "geteuid"):
         return None
     try:
-        euid, cur = os.geteuid(), os.path.abspath(p)
-        for _ in range(40):
-            why = _dir_reason(os.path.realpath(os.path.dirname(cur)), euid)
+        euid, hops = os.geteuid(), 0
+        cur, todo = os.sep, os.path.abspath(p).split(os.sep)[1:]
+        while todo:
+            name = todo.pop(0)
+            if name in ("", "."):
+                continue
+            if name == "..":
+                cur = os.path.dirname(cur)
+                continue
+            nxt = os.path.join(cur, name)
+            st = os.lstat(nxt)
+            why = _dir_reason(cur, euid, st.st_uid if _stat.S_ISDIR(st.st_mode) else None)
             if why:
-                return f"{cur}: {why}"
-            st = os.lstat(cur)
-            if not _stat.S_ISLNK(st.st_mode):
-                return None
-            if st.st_uid not in (euid, 0):
-                return f"symlink {cur} is owned by uid {st.st_uid}, not by us or root"
-            cur = os.path.join(os.path.dirname(cur), os.readlink(cur))
-        return f"{p}: too many symlink hops"
+                return f"{p}: {why}"
+            if _stat.S_ISLNK(st.st_mode):
+                hops += 1
+                if hops > 40:
+                    return f"{p}: too many symlink hops"
+                if st.st_uid not in (euid, 0):
+                    return f"symlink {nxt} is owned by uid {st.st_uid}, not by us or root"
+                target = os.readlink(nxt)
+                if os.path.isabs(target):
+                    cur = os.sep
+                todo[:0] = target.split(os.sep)
+                continue
+            if todo and not _stat.S_ISDIR(st.st_mode):
+                return f"{p}: {nxt} is not a folder"
+            cur = nxt
+        return None
     except (OSError, ValueError) as exc:
         return f"stat failed: {exc}"
 

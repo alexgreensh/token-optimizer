@@ -6,6 +6,8 @@ import tracemalloc
 import time
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'
 sys.path.insert(0, str(SCRIPTS))
 from _measure import transcript_stream as stream
@@ -149,15 +151,17 @@ def test_slice_stops_at_its_budget_on_a_fake_clock(tmp_path, monkeypatch):
     assert not info['incomplete'] and all(1 <= n <= 16 for n in steps), steps
 
 
-def test_a_large_record_mid_slice_opens_the_next_slice(tmp_path, monkeypatch):
+@pytest.mark.parametrize('eol', ['\n', '\r\n'])
+def test_a_large_record_mid_slice_opens_the_next_slice(tmp_path, monkeypatch, eol):
     """A record is parsed in one step, so one met mid-slice whose parse cannot
     end by the deadline waits for the next slice, where it is read first."""
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
-    small = json.dumps({'type': 'assistant', 'message': {'content': []}}) + '\n'
-    big = json.dumps({'type': 'user', 'message': {'content': 'y' * (6 * 1024 * 1024)}}) + '\n'
+    small = json.dumps({'type': 'assistant', 'message': {'content': []}}) + eol
+    big = json.dumps({'type': 'user', 'message': {'content': 'y' * (6 * 1024 * 1024)}}) + eol
     assert len(big) / stream.PARSE_BYTES_PER_SECOND > 0.15
     path = tmp_path / 'session.jsonl'
-    path.write_text(small * 50 + big + small)
+    # Exact bytes: write_text on Windows adds a byte per line that the offsets below miss.
+    path.write_bytes((small * 50 + big + small).encode())
     big_start, big_end = len(small) * 50, len(small) * 50 + len(big)
     offset = 0
     for _ in range(100):

@@ -1,0 +1,61 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=0
+to86-fx-gate: fix commit bdfdc87 on cloud/to86-fx-gate (RESULT and READY commits follow it).
+Model: claude-opus-5-5 (medium effort).
+
+Findings (checked against base a3e2d65)
+- 10 High, fixed. A missing second method is no longer agreement: _crosscheck_verdict returns False
+  with no cross-check (skills/token-optimizer/scripts/_measure/savings.py:4503). Under an API-call
+  lead, the message cross-check now needs complete messages in both periods (savings.py:4696). The legacy
+  per-session path (no work-unit pool) and a missing cross-check return insufficient_coverage
+  (savings.py:5496). The weekly figure uses the same verdict (savings.py:4806). CLI branch at savings.py:6596,
+  pilot line at _measure/pilot_report.py:493, dashboard card at assets/savings_story.js:488. Counted savings stay
+  in front; the signed pool figures stay on session_weight_pool.
+- 11 High, fixed. Disagreement is decided before net_negative (savings.py:5491-5509), so opposite signs
+  give methods_disagree ("not headlined") and never "each message carries more context". Both signed
+  estimates and the itemized floor are kept.
+- 13 High, not real at this base. savings.py:2273 sets weekly_full = None (only a boolean signal is
+  kept), so windows[].full_value and weekly_full_value are always None. The selection at savings.py:2425
+  never fires, and the dashboard (dashboard.html:4262) always takes the "counted savings" caption.
+  Guard test: test_weekly_counterfactual_never_reaches_the_dashboard.
+- 18 Medium, fixed. The weekly result adds compared_start/compared_end (the clipped comparison) and
+  resets_at, and keeps start/end as the subscription week (savings.py:4818). Cache basis bumped to 3. The
+  dashboard "Since" reads compared_start (dashboard.html:4269-4270, 4313). Not visible today for the
+  same reason as 13.
+- 7 High, fixed. The passage and two related comments in _session_weight_pool_savings now use invented
+  figures (savings.py:4523, 4535, 4647). Guard: tests/test_source_synthetic_examples.py across skills/,
+  plugins/ and cowork/. Git history still holds the old text (not rewritten).
+- 28 Medium, already fixed in 271ebbc. print_other_units lives in _measure/pilot_report.py:166, and
+  `import session_activity` sits inside its function (savings.py:4405). scripts/check_measure_split.py
+  returns rc=0 on the base and on my head.
+
+Changed test assertions (old order / old rule)
+- test_crosscheck_verdict.py::test_verdict_recomputes_ignoring_stored_flag: verdict(None) and
+  verdict({}) were True, now False; added a pool with no cross-check, which is False.
+- test_crosscheck_verdict.py::test_net_negative_takes_precedence_over_disagreement was renamed to
+  test_disagreement_takes_precedence_over_net_negative. reason was net_negative, now methods_disagree;
+  it also asserts the state and that net_shortfall_usd is absent. The signed-figure asserts are unchanged.
+- Some tests checked legacy or weekly arithmetic with only one recorded unit. They now patch
+  _crosscheck_verdict to True, which states the assumption that a second method corroborates. No assertion
+  changed: test_baseline_savings.py (fixture), test_transformation_undercount.py (fixture),
+  test_card_harness_parity.py (2 tests), test_transformation_card_fix.py
+  (test_net_negative_still_reports_the_real_arms), test_weekly_full_savings.py (2 DB tests).
+  test_weekly_full_savings.py _pool() now carries an agreeing cross-check.
+- New tests that fail on base: 6 in test_crosscheck_verdict.py, 1 in test_before_after_gate_words.py,
+  1 in test_pilot_report_consistency.py and test_source_synthetic_examples.py, 11 failures in all against
+  the base sources.
+
+Tests run (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders, niced, one file at a time)
+- 31 affected files: claude 553 passed, 0 failed; codex (TOKEN_OPTIMIZER_RUNTIME=codex) 553 passed, 0 failed.
+- check_measure_split.py rc=0; check_measure_split_payload.py --mirrors rc=0; check_file_size.py rc=0;
+  check_fixture_ratchet.py rc=0; check-mirror-sync.sh rc=0 (after commit); check_docs_claims.py rc=0.
+- Mutations: all 206 collected entries are unaffected by this diff (0 changed occurrences in the
+  edited files). The 2 guarded by edited tests were run with check_regression_guards.py --only:
+  both caught.
+
+Not proven
+- Full suites, and the excluded hermes desktop and payload-load-time tests (left to PR CI).
+- The dashboard card was checked through the story renderer tests, not in a browser.
+- CHECKSUMS.sha256 is regenerated at release signing; it was already stale at base for savings.py.
+
+Grade: A- (all real findings fixed with failing-first tests; 13 is closed on evidence, not code).

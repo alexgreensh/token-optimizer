@@ -1,0 +1,6 @@
+sha=be3f6162a3182fe0046ff3fd7a693980605b709c
+rc=1
+Work complete; head ad19cddc. H11 REAL (3d325d9b), H19 REAL (3312b9af), N9 REAL (ad19cddc); all new in 5.13.86 (v5.13.85 ships no JCode installer and no py_link_chain_reason).
+Red on base / green on head: tests/test_jcode_install_conflicts.py 5 failed -> 10 passed; jcode_adapter 53, jcode_containment 33, jcode_install_ownership 11, bridges_no_window 131, hermes_probe_python 32, py_trust_shared_gate 12, grok_adapter 36 all pass.
+rc=1 because two checks I ran are red on base and head alike: test_cursor_safe_python.py and test_copilot_safe_python.py ::test_gate_rejects_foreign_group_writable_dir (container runs as root, so a root-owned group-writable folder is trusted by rule); untouched.
+Left: H11 leaves config.toml absent for a moment between the move-aside and the link-in; H19 still has a digest-check-to-unlink window and keeps a small plugin-manifest.json after uninstall; N9 jcode_doctor not changed.

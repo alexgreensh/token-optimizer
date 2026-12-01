@@ -89,3 +89,43 @@ def test_primary_group_writable_interpreter_needs_the_user_as_only_writer(tmp_pa
     reason = py_trust.py_trust_reason(str(exe))
     assert (reason is None) is trusted, reason
 
+
+# --- Hermes backend fixtures ---
+
+def _engine(tmp_path):
+    """A profile home with a locator naming an engine folder of this user's files."""
+    home = tmp_path / "hermes"
+    (home / "plugins" / "token-optimizer").mkdir(parents=True)
+    engine = tmp_path / "engine"
+    engine.mkdir(mode=0o755)
+    for name in ("measure.py", "credential_patterns.py"):
+        (engine / name).write_text("# engine\n", encoding="utf-8")
+        os.chmod(engine / name, 0o644)
+    locator = home / "plugins" / "token-optimizer" / "measure-path"
+    locator.write_text(str(engine / "measure.py"), encoding="utf-8")
+    os.chmod(locator, 0o600)
+    return home, engine
+
+
+class _Launches:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(kw)
+        return types.SimpleNamespace(stdout='{"texts": ["redacted"]}\n')
+
+
+# --- H4: a cached tree approval must not cover a launch that receives private text ---
+
+@posix_only
+def test_engine_tree_is_rechecked_before_each_launch_with_private_text(tmp_path, monkeypatch):
+    api = _load_plugin_api()
+    home, engine = _engine(tmp_path)
+    launches = _Launches()
+    monkeypatch.setattr(api.subprocess, "run", launches)
+    assert api._run_engine(str(home), 0, 0, "", ("secret one",)).get("texts") == ["redacted"]
+    os.chmod(engine / "credential_patterns.py", 0o666)  # another account can now change an imported module
+    assert api._run_engine(str(home), 0, 0, "", ("secret two",)) == {}
+    assert len(launches.calls) == 1
+

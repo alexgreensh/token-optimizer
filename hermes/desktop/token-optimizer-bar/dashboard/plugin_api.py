@@ -245,7 +245,7 @@ def _raise(error):
     raise error
 
 
-def _locate_measure(home):
+def _locate_measure(home, fresh=False):
     """The engine's measure.py, from the locator our Hermes installer writes.
 
     The locator decides which script runs, so it must be a regular file (not a
@@ -254,6 +254,8 @@ def _locate_measure(home):
     reports 0o100666 for any writable file, so the bits prove nothing there:
     the file is protected by the NTFS ACL of the user's own profile folder,
     which by default grants only the user, SYSTEM and Administrators.
+    ``fresh`` re-checks the engine tree instead of using this minute's approval:
+    a launch that receives private text must not run on a stale one.
     """
     locator = home / 'plugins' / 'token-optimizer' / 'measure-path'
     try:
@@ -264,7 +266,8 @@ def _locate_measure(home):
             return None
     except (OSError, ValueError):
         return None
-    if hasattr(os, 'getuid') and not _engine_trusted(str(measure.parent), int(time.time() // 60)):
+    trusted = _engine_trusted.__wrapped__ if fresh else _engine_trusted
+    if hasattr(os, 'getuid') and not trusted(str(measure.parent), int(time.time() // 60)):
         return None
     return measure
 
@@ -283,7 +286,7 @@ def _finite(value):
 
 
 def _run_engine(home, used, window, model, texts=(), timeout=10):
-    measure = _locate_measure(Path(home))
+    measure = _locate_measure(Path(home), fresh=bool(texts))
     if measure is None:
         return {}
     try:

@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="컨텍스트 낭비 절감">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="압축 생존">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="매 세션 실제 달러 절감">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="절감액은 API 환산 가치로 표시">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="실시간 대시보드">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="실시간 컨텍스트 품질 점수">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="테스트 통과">
@@ -51,7 +51,7 @@
 
 Token Optimizer는 AI 코딩 보조 도구가 낭비하는 토큰을 줄이고, 세션과 압축(compaction) 사이에서 작업을 살려두며, 모든 달러가 어디에 쓰였는지 실시간 대시보드로 보여줍니다. **대부분은 자동으로 실행됩니다. 설치하고 감사를 한 번 실행하면, 나머지는 훅(hook)이 처리합니다.**
 
-**왜 그냥 Headroom이나 RTK를 쓰지 않나요?** 둘 다 명령 출력을 압축하는데, 이는 컨텍스트의 15~25%만 다룹니다. Token Optimizer는 그 부분과 나머지 75%까지 다룹니다: 부풀려진 설정, 사용하지 않는 스킬, 오래된 메모리, 압축 손실, 모델 잘못된 라우팅, 행동적 낭비. 모든 절감은 캐시에 안전하고 측정됩니다. 대시보드는 매 세션 후 자동으로 갱신됩니다.
+**왜 그냥 Headroom이나 RTK를 쓰지 않나요?** 둘 다 명령 출력을 압축하는데, 이는 컨텍스트의 15~25%만 다룹니다. Token Optimizer는 그 부분과 나머지 75%까지 다룹니다: 부풀려진 설정, 사용하지 않는 스킬, 오래된 메모리, 압축 손실, 모델 잘못된 라우팅, 행동적 낭비. 절감은 캐시에 안전하며 대상 세션에서 API 환산 달러로 집계됩니다. 정액제에서는 환급이 아니라 사용 한도 절감입니다. 일부 행은 추정치이며 그렇게 표시됩니다. 대시보드는 매 세션 후 자동으로 갱신됩니다.
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>

@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="コンテキストの無駄を削減">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="圧縮を生き残る">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="毎セッション実際のドルを節約">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="節約額はAPI換算の価値で表示">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="ライブダッシュボード">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="ライブコンテキスト品質スコア">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="テスト合格">
@@ -51,7 +51,7 @@
 
 Token Optimizerは、AIコーディングアシスタントが無駄にするトークンを削り、セッションと圧縮(compaction)をまたいで仕事を生かし、毎ドルがどこに行ったかをライブダッシュボードで示します。**ほとんどは自動で動きます。インストールして監査を一度実行すれば、あとはフックが処理します。**
 
-**なぜHeadroomやRTKで済ませないのか?** どちらもコマンド出力を圧縮しますが、それはコンテキストの15〜25%しかカバーしません。Token Optimizerはそれに加えて残り75%をカバーします:膨張した設定、未使用のスキル、古いメモリ、圧縮ロス、モデルの誤ルーティング、振る舞いの無駄。すべての節約はキャッシュセーフで測定されます。ダッシュボードは毎セッション後に自動更新されます。
+**なぜHeadroomやRTKで済ませないのか?** どちらもコマンド出力を圧縮しますが、それはコンテキストの15〜25%しかカバーしません。Token Optimizerはそれに加えて残り75%をカバーします:膨張した設定、未使用のスキル、古いメモリ、圧縮ロス、モデルの誤ルーティング、振る舞いの無駄。節約はキャッシュセーフで、対象となるセッションについてAPI換算のドルで集計されます。定額プランでは返金ではなく利用枠の節約です。一部の行は推定値で、その旨を表示します。ダッシュボードは毎セッション後に自動更新されます。
 
 <p align="center">
   <a href="https://alexgreensh.github.io/token-optimizer/platforms/claude-code/"><img src="skills/token-optimizer/assets/platforms/claude-code.svg" width="96" alt="Claude Code"></a>

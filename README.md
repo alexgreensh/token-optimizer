@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/cuts%20context%20waste-3fb950" alt="Cuts context waste">
   <img src="https://img.shields.io/badge/survives%20compaction-checkpoint%20%2B%20restore-58a6ff" alt="Survives compaction">
-  <img src="https://img.shields.io/badge/saves%20real%20%24-every%20session-2ea043" alt="Saves real dollars every session">
+  <img src="https://img.shields.io/badge/savings-API--equivalent%20value-2ea043" alt="Savings shown as API-equivalent value">
   <img src="https://img.shields.io/badge/live%20dashboard-tokens%20%2B%20%24%20%2B%20turns-8B5CF6?logo=chartdotjs&logoColor=white" alt="Live dashboard">
   <img src="https://img.shields.io/badge/context%20quality-live%20score-blue" alt="Live context quality score">
   <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="Tests passing">
@@ -51,7 +51,7 @@
 
 Token Optimizer cuts the tokens your AI coding assistant wastes, keeps your work alive across sessions and compactions, and shows you where every dollar went on a live dashboard. **Most of it runs automatically. You install it, run the audit once, and the hooks do the rest.**
 
-**Why not just use Headroom or RTK?** They compress command output, which covers 15-25% of your context. Token Optimizer covers that plus the other 75%: bloated configs, unused skills, stale memory, compaction loss, model misrouting, behavioral waste. Every saving is cache-safe and measured. The dashboard updates after every session, automatically.
+**Why not just use Headroom or RTK?** They compress command output, which covers 15-25% of your context. Token Optimizer covers that plus the other 75%: bloated configs, unused skills, stale memory, compaction loss, model misrouting, behavioral waste. Savings are cache-safe and counted on eligible sessions, in API-equivalent dollars: on a flat plan that is capacity, not cash back. Some rows are estimates, and they are labeled. The dashboard updates after every session, automatically.
 
 Works on the AI coding tools below, with a [Devin output-filter beta](https://github.com/alexgreensh/token-optimizer/blob/main/devin/README.md) (manual skill, or `install.sh --devin --auto` for automatic compression) and a [JCode beta](https://github.com/alexgreensh/token-optimizer/blob/main/jcode/README.md) (token accounting only: no compression, dollars or dashboard yet):
 

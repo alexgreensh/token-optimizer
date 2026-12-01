@@ -180,12 +180,21 @@ def test_next_lists_record_only_changes_instead_of_nothing_to_do(tmp_path, capsy
     [item('unused_skill', 10.0), item('new_safe_kind', 15.0)],
     [item('unused_skill', 25.0), item('new_safe_kind', None)],
     [dict(item('unused_skill', 25.0), kind=None)],
+    [dict(item('unused_skill', 25.0), kind=['unused_skill'])],
+    [dict(item('unused_skill', 25.0), kind={'a': 1})],
+    [dict(item('unused_skill', 25.0), label=['x'])],
 ])
 def test_unknown_plan_kind_keeps_the_whole_plan_as_one_line(tmp_path, items):
-    # Every case sums to 25 (25; 10 + 15; 25 + unpriced; 25): no dollar may vanish.
+    # Every case sums to 25 (25; 10 + 15; 25 + unpriced; 25 for the rest): no dollar may vanish.
     result = change_list.build(facade(tmp_path), report(items, apply_safe=25.0), NOW)
     assert [(line['id'], line['usd_month']) for line in result['lines']] == [('apply_safe', 25.0)]
     assert result['total_usd_month'] == 25.0
+
+
+@pytest.mark.parametrize('items', [7, 'text', {'a': 1}])
+def test_unreadable_plan_items_keep_the_plan_as_one_line(tmp_path, items):
+    result = change_list.build(facade(tmp_path), dict(report(apply_safe=25.0), items=items), NOW)
+    assert [(line['id'], line['usd_month']) for line in result['lines']] == [('apply_safe', 25.0)]
 
 
 def test_plan_whose_items_all_filter_out_still_lists_the_plan(tmp_path):

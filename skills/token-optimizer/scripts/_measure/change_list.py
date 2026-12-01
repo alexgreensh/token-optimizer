@@ -40,9 +40,11 @@ def _line(ident, pool, label, usd, bound, how):
 
 def _plan_lines(report):
     """One line per safe change, or None when the items do not match the plan total."""
-    items = [item for item in report.get('items') or () if isinstance(item, dict)]
+    items = report.get('items')
+    items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
     # An unlisted kind has no known pool: show the plan as one line, not part of it.
-    if any(not item.get('label') or item.get('kind') not in KIND_POOL for item in items):
+    if any(not item.get('label') or not isinstance(item['label'], str)
+           or not isinstance(item.get('kind'), str) or item['kind'] not in KIND_POOL for item in items):
         return None
     total = next((next_actions._number(row[2]) for row in report['candidates']
                   if row[0] == 'apply_safe'), None)

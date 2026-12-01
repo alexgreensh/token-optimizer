@@ -172,12 +172,15 @@ def test_scoped_pool_really_starts_workers_with_the_chosen_interpreter(tmp_path)
     from _measure import evidence_parallel
     if os.name == 'nt':
         import pytest
-        pytest.skip('symlinked interpreter stand-in is POSIX only')
-    twin = tmp_path / 'pythonw'
-    twin.symlink_to(sys.executable)
+        pytest.skip('wrapper-script interpreter stand-in is POSIX only')
+    # A framework Python reports its real path even when launched through a symlink,
+    # so the stand-in records its own start instead of relying on sys.executable.
+    twin, started = tmp_path / 'pythonw', tmp_path / 'started'
+    twin.write_text('#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' % (started, sys.executable))
+    twin.chmod(0o755)
     before = spawn.get_executable()
     with ProcessPoolExecutor(max_workers=1, mp_context=evidence_parallel._ScopedSpawnContext(str(twin)),
                              initializer=evidence_parallel.watch_parent) as pool:
-        child = pool.submit(eval, '__import__("sys").executable').result(timeout=60)
-    assert child == str(twin)
+        assert pool.submit(eval, '1 + 1').result(timeout=60) == 2
+    assert started.read_text().split()
     assert spawn.get_executable() == before

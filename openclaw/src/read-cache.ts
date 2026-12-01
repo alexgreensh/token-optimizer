@@ -20,6 +20,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { createHash } from "crypto";
 import { isV5Enabled } from "./v5-features";
 import { logCompressionEvent } from "./telemetry";
 import { computeDelta } from "./delta-diff";
@@ -142,6 +143,21 @@ const HINT_FOLLOW_MAX_AGE_SECONDS = 4 * 60 * 60; // 4 hours, mirrors Python
 const HINT_FOLLOW_TOKEN_CREDIT = 5_000;           // mirrors Python _HINT_FOLLOW_AVOIDED_TOKENS
 const HINT_SERVE_MAX_PATHS = 25;
 
+/**
+ * Persisted lookup key: a digest of the canonical path. Two paths that differ
+ * only in credential-shaped parts redact alike, so a redacted key could hand
+ * one file's record to the other; the digest keeps them apart and stores no
+ * raw name. Keys without the prefix are from older versions and are dropped.
+ */
+const PATH_KEY_PREFIX = "sha256:";
+function pathKey(filePath: string): string {
+  return PATH_KEY_PREFIX + createHash("sha256").update(filePath).digest("hex");
+}
+function dropLegacyKeys<T>(records: Record<string, T>): Record<string, T> {
+  for (const key of Object.keys(records)) if (!key.startsWith(PATH_KEY_PREFIX)) delete records[key];
+  return records;
+}
+
 interface HintServeEntry {
   filePath: string;
   servedAt: number; // unix seconds
@@ -160,7 +176,7 @@ function loadHintServes(sessionId: string): Record<string, HintServeEntry> {
   try {
     const data = JSON.parse(fs.readFileSync(p, "utf-8"));
     if (!data || typeof data !== "object") return {};
-    return data as Record<string, HintServeEntry>;
+    return dropLegacyKeys(data as Record<string, HintServeEntry>);
   } catch {
     try { fs.unlinkSync(p); } catch { /* ignore */ }
     return {};
@@ -197,13 +213,14 @@ export function recordHintServe(sessionId: string, filePaths: string[]): void {
     const capped = filePaths.slice(0, HINT_SERVE_MAX_PATHS);
     let changed = false;
     for (const rawPath of capped) {
-      const fp = redact(rawPath.trim());
-      if (!fp) continue;
+      const trimmed = rawPath.trim();
+      if (!trimmed) continue;
+      const key = pathKey(trimmed);
       // Only insert if no existing uncredited entry for this path.
-      if (serves[fp] && !serves[fp].credited) continue;
+      if (serves[key] && !serves[key].credited) continue;
       // If previously credited, skip (can't resurrect).
-      if (serves[fp] && serves[fp].credited) continue;
-      serves[fp] = { filePath: fp, servedAt: now, credited: false };
+      if (serves[key] && serves[key].credited) continue;
+      serves[key] = { filePath: redact(trimmed), servedAt: now, credited: false };
       changed = true;
     }
     if (changed) saveHintServes(sessionId, serves);
@@ -224,9 +241,8 @@ export function claimHintFollow(sessionId: string, filePath: string): boolean {
   if (!sessionId || !filePath) return false;
   try {
     const serves = loadHintServes(sessionId);
-    // Keys are stored redacted (recordHintServe), so normalize the lookup the
-    // same way — a credential-shaped path is never persisted OR queried raw.
-    const key = redact(filePath);
+    // Keys are path digests (recordHintServe); the raw path is never persisted.
+    const key = pathKey(filePath);
     const entry = serves[key];
     if (!entry || entry.credited) return false;
     const ageSecs = Date.now() / 1000 - entry.servedAt;
@@ -476,6 +492,7 @@ function loadCache(agentId: string, sessionId: string): ReadCache {
   try {
     const data = JSON.parse(fs.readFileSync(cp, "utf-8"));
     if (!data || !data.files) throw new Error("invalid");
+    dropLegacyKeys(data.files);
     return data as ReadCache;
   } catch {
     try { fs.unlinkSync(cp); } catch { /* ignore */ }
@@ -583,10 +600,10 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
 
   const filePath = path.resolve(rawPath);
   const { agentId, sessionId } = event;
-  // Cache keys are persisted to a JSON file — a credential-shaped file name
-  // would land on disk verbatim. All cache.files access uses this redacted
-  // key; filePath itself stays raw for real fs operations below.
-  const persistPath = redact(filePath);
+  // Cache keys are persisted to a JSON file, so they are path digests: no raw
+  // name on disk, and no two files share one identity. filePath itself stays
+  // raw for real fs operations below.
+  const persistPath = pathKey(filePath);
 
   // .contextignore check (hard block)
   if (isContextignored(filePath)) {
@@ -765,7 +782,8 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
   if (!entry.digest) {
     try {
       const content = fs.readFileSync(filePath, "utf-8");
-      entry.digest = generateDigest(filePath, content);
+      // Excerpts (first/last lines) are persisted and shown to the model: redact first.
+      entry.digest = redact(generateDigest(filePath, content));
       contentForTelemetry = content;
     } catch {
       entry.digest = "(unable to generate digest)";
@@ -801,7 +819,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
     logDecision("block", filePath, `redundant_read_${entry.readCount}`, sessionId);
     return {
       block: true,
-      message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${redact(path.basename(filePath))}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
+      message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${redact(path.basename(filePath))}:\n${redact(entry.digest)}\n\nTo re-read, edit the file first or use a different offset/limit.`,
     };
   }
 
@@ -820,7 +838,7 @@ export function handleWriteAfter(event: ToolEventData): void {
 
   const filePath = path.resolve(rawPath);
   const cache = loadCache(event.agentId, event.sessionId);
-  const persistPath = redact(filePath);
+  const persistPath = pathKey(filePath);
   if (cache.files[persistPath]) {
     delete cache.files[persistPath];
     saveCache(event.agentId, event.sessionId, cache);

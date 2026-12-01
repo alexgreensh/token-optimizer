@@ -545,3 +545,38 @@ def test_heartbeat_never_writes_through_a_planted_temp_name(clean, tmp_path, mon
     (clean / "token-optimizer" / name).symlink_to(victim)
     bridge.counted_hook("pre_tool_call", lambda **kw: "ok")(tool_name="terminal")
     assert victim.read_text(encoding="utf-8") == "keep"
+
+
+# Peer scan: env shebangs, including `env -S` and VAR=value, resolve by the trusted
+# rule; when they cannot be resolved the doctor says so and never runs /usr/bin/env.
+def _launcher(tmp_path, monkeypatch, shebang):
+    monkeypatch.delenv("TOKEN_OPTIMIZER_HERMES_PYTHON")
+    bindir, pydir = tmp_path / "bin", tmp_path / "pybin"
+    bindir.mkdir()
+    pydir.mkdir()
+    (pydir / "python3-hermes").symlink_to(sys.executable)
+    (bindir / "hermes").write_text(shebang + "\n", encoding="utf-8")
+    (bindir / "hermes").chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bindir), str(pydir), os.environ.get("PATH", "")]))
+    return pydir / "python3-hermes"
+
+
+@posix_only
+@pytest.mark.parametrize("shebang", ["#!/usr/bin/env -S python3-hermes -u",
+                                     "#!/usr/bin/env -S PYTHONUTF8=1 python3-hermes"])
+def test_env_split_shebangs_resolve_the_named_interpreter(host, monkeypatch, tmp_path, shebang):
+    want = _launcher(tmp_path, monkeypatch, shebang)
+    monkeypatch.setattr(hermes_doctor.sys, "executable", "/nonexistent/python")
+    python, why = hermes_doctor._hermes_python()
+    assert python == str(want), why
+
+
+@posix_only
+def test_an_unresolvable_env_shebang_is_named_and_env_is_never_run(host, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOST_LOADS_PLUGIN", "1")
+    _launcher(tmp_path, monkeypatch, "#!/usr/bin/env no-such-python-xyz")
+    python, why = hermes_doctor._hermes_python()
+    assert os.path.realpath(python) == os.path.realpath(sys.executable)
+    assert "shebang" in why
+    got = _delivery(hermes_doctor._delivery_checks())
+    assert "shebang" in got[PROBE]["detail"]

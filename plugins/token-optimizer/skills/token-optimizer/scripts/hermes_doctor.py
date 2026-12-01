@@ -443,11 +443,15 @@ def _hermes_python() -> tuple[str | None, str]:
         except (OSError, IndexError):
             first = ""
         words = first[2:].split() if first.startswith("#!") else []
-        if words and Path(words[0]).name == "env":
-            words = [w for w in words[1:] if not w.startswith("-")][:1]
+        if words and Path(words[0]).name == "env":  # also `env -S` and `env VAR=value`
+            words = [w for w in words[1:] if not w.startswith("-") and "=" not in w][:1]
             words = [shutil.which(words[0]) or ""] if words else []
         if words and Path(words[0]).name.lower().startswith("python") and Path(words[0]).is_file():
             cands.append(words[0])
+        elif words and not cands:
+            picked, why = _first_trusted([sys.executable])
+            return picked, why or (f"could not resolve the `hermes` launcher's shebang ({first[2:].strip()[:80]}) "
+                                   f"to a Python safely, so the probe used {picked}")
     return _first_trusted(cands + [sys.executable])
 
 
@@ -462,18 +466,12 @@ def _outside_requires_python(version: str, spec: Any) -> bool:
     """True only when `version` clearly violates a simple Requires-Python spec
     (>=, >, <=, <, ==, != clauses). Anything unparsed reads as inside (fail-open)."""
     have = _version_tuple(version)
-    if not have or not isinstance(spec, str):
-        return False
-    for clause in spec.split(","):
-        clause = clause.strip()
-        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.startswith(o)), None)
-        want = _version_tuple(clause[len(op):]) if op else ()
-        if not want or "*" in clause:
-            continue
+    for clause in (spec.split(",") if have and isinstance(spec, str) else []):
+        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.strip().startswith(o)), None)
+        want = _version_tuple(clause.strip()[len(op):]) if op and "*" not in clause else ()
         a = have[:len(want)] if op in ("==", "!=") else have + (0,) * max(0, len(want) - len(have))
-        ok = {">=": a >= want, "<=": a <= want, ">": a > want, "<": a < want,
-              "==": a == want, "!=": a != want}[op]
-        if not ok:
+        if want and not {">=": a >= want, "<=": a <= want, ">": a > want, "<": a < want,
+                         "==": a == want, "!=": a != want}[op]:
             return True
     return False
 
@@ -559,6 +557,14 @@ def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, s
     python, why = _hermes_python()
     if python is None:
         return [_check("WARN", name, f"{why}; set TOKEN_OPTIMIZER_HERMES_PYTHON to a trusted Python that runs Hermes")]
+    checks = _probe_run(name, home, bad, nxt, python)
+    for check in checks if why else []:
+        if check["name"] == name:
+            check["detail"] = f"{why}; {check['detail']}"
+    return checks
+
+
+def _probe_run(name: str, home: Path, bad: str, nxt: str, python: str) -> list[dict[str, str]]:
     # The environment is passed as is: Hermes must resolve its own home the way a real run does.
     env = dict(os.environ, PYTHONUTF8="1")
     try:

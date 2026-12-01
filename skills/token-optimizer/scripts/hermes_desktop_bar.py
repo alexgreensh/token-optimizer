@@ -64,6 +64,11 @@ def _walk(root: Path, parts, create: bool, opened: list):
     """The folder root/parts..., each component verified; None when one is absent."""
     cur = _Dir(root, os.open(root, os.O_RDONLY | os.O_DIRECTORY) if _FDS else None)
     opened.append(cur)
+    return _walk_from(cur, parts, create, opened)
+
+
+def _walk_from(cur: _Dir, parts, create: bool, opened: list):
+    """Like _walk, but below a folder already held open: no step re-resolves its path."""
     for entry in parts:
         path = cur.path / entry
         if create:
@@ -161,6 +166,21 @@ def _write_record(hermes_root: Path, files: dict) -> None:
         _close(opened)
 
 
+def _entries(d: _Dir) -> list:
+    """What the folder holds, listed through its open handle (by path only off POSIX)."""
+    return os.listdir(d.fd if d.fd is not None else d.path)
+
+
+def _refuse_unowned(pkg: _Dir, owned: dict) -> None:
+    """An existing, non-empty package folder with no ownership record is not ours to fill."""
+    if owned or not _entries(pkg):
+        return
+    raise ValueError(
+        f"{pkg.path} already exists, is not empty, and has no Token Optimizer ownership record, "
+        "so nothing was written. It may be another package or a copy from an earlier Token Optimizer "
+        "version. Move or remove that folder by hand, then re-run hermes-install --desktop-bar.")
+
+
 def install_bar(repo_root: Path, hermes_root: Path, *, dry_run: bool = False) -> dict:
     """Copy the bar package into Hermes's plugins dir. Raises ValueError on failure."""
     payload = bar_payload_dir(repo_root)
@@ -171,16 +191,28 @@ def install_bar(repo_root: Path, hermes_root: Path, *, dry_run: bool = False) ->
     details = {"bar_dir": str(target), "bar_files": list(BAR_FILES)}
     opened: list = []
     try:
+        owned = _read_record(hermes_root)
         if dry_run:
-            _walk(hermes_root, ("plugins", BAR_NAME), False, opened)
+            pkg = _walk(hermes_root, ("plugins", BAR_NAME), False, opened)
+            if pkg is not None:
+                _refuse_unowned(pkg, owned)
             return {**details, "bar_action": "would-install"}
         blobs = {rel: (payload / rel).read_bytes() for rel in BAR_FILES}
+        # The package folder is opened once (created only when absent, which writes no file)
+        # and checked through that handle; every later write names an entry below the same
+        # handle, so a folder swapped in at that path after the check is never written to.
+        pkg = _walk(hermes_root, ("plugins", BAR_NAME), True, opened)
+        if pkg is None:
+            raise ValueError(f"{target} disappeared while installing; re-run hermes-install --desktop-bar.")
+        _refuse_unowned(pkg, owned)
         # Recorded first: a run cut short still leaves every file it wrote owned.
-        _write_record(hermes_root, {**_read_record(hermes_root),
-                                    **{rel: hashlib.sha256(b).hexdigest() for rel, b in blobs.items()}})
+        _write_record(hermes_root, {**owned, **{rel: hashlib.sha256(b).hexdigest() for rel, b in blobs.items()}})
         for rel, blob in blobs.items():
             *dirs, entry = rel.split("/")
-            d = _walk(hermes_root, ("plugins", BAR_NAME, *dirs), True, opened)
+            d = _walk_from(pkg, dirs, True, opened)
+            if d is None:
+                raise ValueError(f"{target / '/'.join(dirs)} disappeared while installing; "
+                                 "re-run hermes-install --desktop-bar.")
             _write(d, entry, blob, stat.S_IMODE((payload / rel).stat().st_mode) & 0o755)
     except OSError as exc:
         raise ValueError(f"Could not install the Hermes Desktop bar into {target}: {exc}.") from exc
@@ -227,7 +259,9 @@ def uninstall_bar(hermes_root: Path, *, dry_run: bool = False) -> dict:
         owned = _read_record(hermes_root)
         if not owned:
             return {**details, "bar_action": "not-owned",
-                    "bar_detail": f"{target} was not installed by Token Optimizer; left as is."}
+                    "bar_detail": f"{target} has no Token Optimizer ownership record, so it was left as is. "
+                                  "It may come from an earlier Token Optimizer version that kept no record; "
+                                  "if you no longer want it, remove that folder by hand."}
         if dry_run:
             return {**details, "bar_action": "would-remove"}
         kept = [rel for rel, digest in sorted(owned.items())

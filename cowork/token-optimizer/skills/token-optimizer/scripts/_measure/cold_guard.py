@@ -115,7 +115,8 @@ def _late_decision(facade, pending):
     current = _maybe_marker(path)
     if all(current.get(key) == state[key] for key in ("gap_key", "told_at")):
         kind = current.get("kind")
-        return {"kind": kind, "text": pending["text"][kind]}
+        text = pending["text"].get(kind)
+        return {"kind": kind, "text": text} if text else None
     if not pending["tried"]:
         return None
     state["kind"] = "warn"

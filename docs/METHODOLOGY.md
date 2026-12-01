@@ -578,7 +578,7 @@ fit: a full one-hour rewrite of the prefix with 5% headroom, 1,000 fresh input t
 `OUTPUT_ALLOWANCE_TOKENS`). A large prefix whose reservation is above the limit is not pinged.
 The limit is checked before each ping; it is not a cap on one reply, which the host cannot set.
 One unusually long reply can pass it once. Its receipt is booked in full, and a receipt above
-its reservation stops automatic pings in that billing lane (dollars or plan) for 24 hours
+its reservation stops automatic pings on API billing for 24 hours; plan pings are not affected
 (`keepwarm_budget.overrun`, reason `cap-overrun`). The headless `--max-budget-usd` is the larger of
 the full rewrite and the reservation, capped at what is left of the day, with no floor. Billing counts as a subscription
 only when an account sign-in is recorded, fresh 5-hour and weekly meters exist, and no API key,

@@ -535,7 +535,7 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
                   'dollars': decision['dollars']}
         reserve = max(fallback, decision['reserve_usd'])
         # The host checks this after a request, so it cannot cap one reply. A receipt past the reservation
-        # is booked in full and stops automatic pings in this billing lane for a day.
+        # is booked in full and stops automatic pings on API billing for a day.
         command = facade._keepwarm_build_ping_cmd(sid, model, binary,
                    budget_usd=min(reserve, decision['day_usd_left']))
         # Ask rules preserve the tool definitions while unattended prompts deny tool calls.

@@ -1,4 +1,4 @@
-"""A paid miss reserves a realistic reply, and a reply past its reservation stops that lane for a day."""
+"""A paid miss reserves a realistic reply, and a reply past its reservation stops paid pings for a day."""
 import json
 from types import SimpleNamespace
 
@@ -102,15 +102,17 @@ def test_a_receipt_within_its_reservation_does_not_stop_the_lane(fresh, monkeypa
     assert decide(fresh.f, fresh.now, rows)['action'] == 'ping'
 
 
-def test_an_overrun_stops_only_its_own_billing_lane(fresh, monkeypatch):
+def test_an_overrun_never_stops_a_subscription(fresh, monkeypatch):
     told(fresh.f)
     raise_limit(fresh.f)
     plan = overrun_rows(fresh.now, fresh.now - 600, dollars=False, reserved=.04, billed=.5)
-    # A proven subscription stops on its own overrun.
-    assert decide(fresh.f, fresh.now, plan)['reason'] == 'cap-overrun'
+    # A plan reservation is the read price: an ordinary reply passes it and must not end the day.
+    assert decide(fresh.f, fresh.now, plan)['action'] == 'ping'
+    paid = overrun_rows(fresh.now, fresh.now - 600)
+    assert decide(fresh.f, fresh.now, paid)['action'] == 'ping'
     api_key(fresh.f, monkeypatch)
     assert decide(fresh.f, fresh.now, plan)['action'] == 'ping'
-    # A row from before the lane was recorded stops both.
+    # A row from before the lane was recorded still stops paid pings.
     legacy = [{k: v for k, v in row.items() if k != 'dollars'} for row in plan]
     assert decide(fresh.f, fresh.now, legacy)['reason'] == 'cap-overrun'
 
@@ -124,7 +126,7 @@ def test_a_missing_receipt_keeps_holding_the_full_reservation(fresh, monkeypatch
     assert 'cost_usd' not in rows[-1]
     for later in (60, auto.DAY - 60):
         assert budget.spent(fresh.f, rows, fresh.now + later) == pytest.approx(SONNET_120K)
-    assert not budget.overrun(rows, fresh.now + 60, True)
+    assert not budget.overrun(rows, fresh.now + 60)
 
 
 def test_two_racing_sessions_cannot_both_reserve_the_last_dollar(fresh, monkeypatch):

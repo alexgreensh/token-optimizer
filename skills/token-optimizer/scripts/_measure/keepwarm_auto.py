@@ -306,7 +306,7 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
                    or keepwarm_budget.bills_dollars(facade, facade.os.environ if env is None else env, cwd))
         out['dollars'] = bool(dollars)
         try:
-            if keepwarm_budget.overrun(rows, now, out['dollars']):
+            if dollars and keepwarm_budget.overrun(rows, now):
                 return stop('cap-overrun')
         except (KeyError, ValueError, TypeError):
             return stop('accounting-unavailable')

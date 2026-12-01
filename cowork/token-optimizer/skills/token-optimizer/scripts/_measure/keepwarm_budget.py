@@ -86,8 +86,8 @@ def bills_dollars(facade, env, cwd=None):
 # answer a model can write: reserving that (128,000) skipped every paid Sonnet and Opus ping at the
 # $1 default. The host cannot cap one reply (--max-budget-usd is checked after a request, and a
 # smaller output limit changes the thinking settings, which rewrites the cached messages), so a
-# reply past this allowance is booked in full and stops automatic pings in its billing lane for
-# a day (overrun below).
+# reply past this allowance is booked in full and stops automatic pings on API billing for a day
+# (overrun below).
 OUTPUT_ALLOWANCE_TOKENS = 4_096
 
 
@@ -149,25 +149,26 @@ def spent(facade, rows, now):
     return total
 
 
-def overrun(rows, now, dollars):
-    """True when a receipt in the last 24 hours came in above its reservation, in this billing lane.
+def overrun(rows, now):
+    """True when a receipt in the last 24 hours came in above its reservation, on API billing.
 
-    Rows from before the lane was recorded count for both lanes."""
+    A subscription pays no dollars and its reservation is the plain read price, which any reply
+    passes, so plan pings never count here. Rows from before the lane was recorded do count."""
     from .keepwarm_auto import DAY, _attempt_id, _auto_rows
 
     cancelled = {_attempt_id(row) for row in rows if row.get('status') == 'cancelled'}
-    reserved, lane, receipts = {}, {}, {}
+    reserved, plan, receipts = {}, set(), {}
     for row in _auto_rows(rows):
         ident = _attempt_id(row)
         if ident in cancelled:
             continue
         if row.get('status') == 'firing':
             reserved[ident] = max(reserved.get(ident, 0.0), _cost(row['est_cost_usd']))
-            if 'dollars' in row:
-                lane[ident] = row['dollars'] is True
+            if row.get('dollars') is False:
+                plan.add(ident)
         elif 'cost_usd' in row and float(row['ts']) >= now - DAY:
             receipts[ident] = max(receipts.get(ident, 0.0), _cost(row['cost_usd']))
-    return any(ident in reserved and cost > reserved[ident] and lane.get(ident, dollars) == dollars
+    return any(ident in reserved and ident not in plan and cost > reserved[ident]
                for ident, cost in receipts.items())
 
 

@@ -25,7 +25,7 @@ Native Python plugin. Reads Hermes's own `~/.hermes/state.db` read-only. Model-a
 
 **Tracking**
 - **Per-turn usage** (`post_api_request`) and a **session rollup** into the shared `trends.db` at session end, with skill usage (`on_skill_lifecycle`) and every compression saving attributed to the session.
-- **Credential safety**: archives, checkpoints and logs are redacted, and Token Optimizer's credential patterns (plus your custom pattern file) are registered with Hermes's own redactor.
+- **Credential safety**: archives, checkpoints and logs are redacted, and Token Optimizer's credential patterns (plus your custom pattern file) are registered with Hermes's own redactor when they meet its rules (for example, at least two literal characters at the start). The `mysql -p`, `sshpass -p` and database URL patterns do not, so they are not shared. The `http://user:password@` pattern is shared with a user name of up to 256 characters and a password of up to 768 characters; a longer one is not matched, and neither is one before an ordinary host name.
 - **`/token-optimizer`** slash command and **`hermes token-optimizer`** CLI subcommand (dashboard).
 
 The full feature-by-feature comparison with Claude Code and Codex is in [`docs/hermes-parity.md`](../docs/hermes-parity.md).

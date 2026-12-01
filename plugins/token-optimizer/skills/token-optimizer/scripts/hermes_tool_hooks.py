@@ -231,6 +231,14 @@ def run_clear_reads(payload: dict) -> dict:
     return {}
 
 
+# Hermes runs these regexes inside its own process, where no timeout of ours applies,
+# and the URL userinfo form is quadratic in a line's length. Bounded for Hermes only:
+# the engines keep the unbounded form, which their own matcher runs in linear time.
+_HERMES_FORMS = {
+    r"https?://[^:\s/@]+:[^@\s]+@": r"https?://[^:\s/@]{1,256}:[^@\s]{1,768}@",
+}
+
+
 def run_redaction_patterns(_payload: dict) -> dict:
     """Credential regexes (built-in + the user's custom file for this runtime).
 
@@ -248,6 +256,7 @@ def run_redaction_patterns(_payload: dict) -> dict:
     seen: list[str] = []
     for pat in compiled:
         text = getattr(pat, "pattern", None)
+        text = _HERMES_FORMS.get(text, text)
         if isinstance(text, str) and text not in seen:
             seen.append(text)
     return {"patterns": seen}

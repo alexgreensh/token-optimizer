@@ -53,9 +53,15 @@ UNDERSELL_RATIO = 1.5
 # --------------------------------------------------------------------------
 
 def count_detectors() -> int:
-    """Behavioral waste detectors. registry.py and __init__.py are plumbing."""
+    """The README's detector set: entries in registry.ALL_DETECTORS plus the
+    detector modules the registry does not import (separate entry points)."""
     d = SCRIPTS / "detectors"
-    return len([p for p in d.glob("*.py") if p.name not in ("registry.py", "__init__.py")])
+    reg = (d / "registry.py").read_text(encoding="utf-8")
+    block = re.search(r"^ALL_DETECTORS = \[(.*?)^\]", reg, re.M | re.S)
+    registry = len(re.findall(r'\{"name":', block.group(1))) if block else 0
+    separate = [p for p in d.glob("*.py") if p.name not in ("registry.py", "__init__.py")
+                and "detectors." + p.stem + " " not in reg]
+    return registry + len(separate)
 
 
 def count_compressors() -> int:

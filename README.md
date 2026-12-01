@@ -677,12 +677,12 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 ### Waste detectors
 
-11 automated detectors analyze your session patterns:
+12 detectors: the 10 in the session registry (`detectors/registry.py`) and 2 separate checks that run where the content arrives, PDF ingestion in the Read hook and web search in the audit.
 
 | Detector | What it catches |
 |---|---|
-| PDF/binary ingestion | Large files consuming context |
-| Web search overhead | Too many web results dumped into context |
+| PDF/binary ingestion (separate check) | Large files consuming context |
+| Web search overhead (separate check) | Too many web results dumped into context |
 | Retry churn | Same tool retried 3+ times with errors |
 | Tool cascade | 3+ consecutive tool errors |
 | Looping | Repeated similar messages |
@@ -692,6 +692,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 | Wasteful thinking | Extended thinking >2x output for small edits |
 | Output waste | Verbose responses to simple operations |
 | Cache instability | CLAUDE.md patterns that break the prompt cache |
+| Bash replies | A model reply after every `!bash` or slash-command output (`respondToBashCommands`) |
 
 ### Keep-Warm
 

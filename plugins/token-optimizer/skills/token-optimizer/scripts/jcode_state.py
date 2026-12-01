@@ -521,8 +521,9 @@ def turn_record(env, payload=None, now=None) -> dict:
 
     ``env`` maps ``JCODE_HOOK_*`` names to strings. ``payload`` is the parsed
     ``JCODE_HOOK_PAYLOAD`` object (lower-case keys, string values), used only
-    when an env var is absent. The assistant text and error text are not
-    stored: they can carry user data and no figure depends on them.
+    when an env var is absent. The assistant text, error text and working
+    directory are not stored: they can carry user data or credentials (a
+    checkout path can embed a token) and no figure depends on them.
     """
     payload = payload if isinstance(payload, dict) else {}
 
@@ -546,9 +547,6 @@ def turn_record(env, payload=None, now=None) -> dict:
     duration = parse_count(get("DURATION_MS"))
     if duration is not None:
         row["duration_ms"] = duration
-    cwd = get("CWD")
-    if isinstance(cwd, str) and cwd:
-        row["cwd"] = cwd[:1024]
     usage = {}
     for suffix, key in TOKEN_FIELDS:
         count = parse_count(get(suffix))

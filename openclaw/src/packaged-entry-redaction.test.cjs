@@ -14,7 +14,7 @@ test('packaged entry point redacts a legacy checkpoint and a blocked file name',
   try {
     const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, 'cc'), CODEX_HOME: path.join(home, 'cx') };
     delete env.TOKEN_OPTIMIZER_READ_CACHE;
-    const proc = spawnSync('node', [path.join(__dirname, 'packaged-entry-probe.cjs'), ENTRY], { cwd: home, env, encoding: 'utf-8', timeout: 60000 });
+    const proc = spawnSync('node', [path.join(__dirname, 'packaged-entry-probe.cjs'), ENTRY], { cwd: home, env, encoding: 'utf-8', timeout: 60000, windowsHide: true });
     assert.equal(proc.status, 0, proc.stdout + proc.stderr);
     const out = JSON.parse(proc.stdout.trim().split('\n').pop());
     assert.ok(out.restoredLen > 0 && out.restoredRedacted && !out.restoredHasSecret, proc.stdout);

@@ -325,21 +325,51 @@ def test_a_folder_link_on_the_path_is_checked_where_it_lands(tmp_path):
         ww.chmod(0o755)
 
 
+@pytest.fixture
+def fresh_groups():
+    py_trust._group_writers_ok.cache_clear()
+    yield
+    py_trust._group_writers_ok.cache_clear()
+
+
 @posix_only
-def test_a_group_writable_folder_with_other_members_is_refused(tmp_path, monkeypatch):
+def test_a_group_writable_folder_with_other_members_is_refused(tmp_path, monkeypatch, fresh_groups):
     import grp
     import pwd
     held = tmp_path / "held"
     held.mkdir()
     held.chmod(0o775)
-    gid = os.stat(held).st_gid
-    me = pwd.getpwuid(os.geteuid()).pw_name
+    euid, gid = os.geteuid(), 424242
+    real = os.stat(held)
+
+    def in_group(path):
+        st = list(real[:10])
+        st[5] = gid  # a fixed gid: the temp folder's own may be root's group
+        return os.stat_result(st)
+
+    monkeypatch.setattr(py_trust.os, "stat", in_group)
+    me = pwd.getpwuid(euid).pw_name
     monkeypatch.setattr(grp, "getgrgid", lambda g: grp.struct_group(("g", "x", g, [me, "someone-else"])))
-    assert "group-writable" in py_trust._dir_reason(str(held), os.geteuid())
+
+    def no_walk():
+        raise AssertionError("another member already decides; the account list is not walked")
+
+    monkeypatch.setattr(pwd, "getpwall", no_walk)
+    assert "group-writable" in py_trust._dir_reason(str(held), euid)
+    py_trust._group_writers_ok.cache_clear()
     monkeypatch.setattr(grp, "getgrgid", lambda g: grp.struct_group(("g", "x", g, [me])))
-    monkeypatch.setattr(pwd, "getpwall", lambda: [pwd.getpwuid(os.geteuid())])
-    assert py_trust._dir_reason(str(held), os.geteuid()) is None
-    assert gid == os.stat(held).st_gid
+    monkeypatch.setattr(pwd, "getpwall", lambda: [pwd.getpwuid(euid)])
+    assert py_trust._dir_reason(str(held), euid) is None
+
+
+@posix_only
+@pytest.mark.parametrize("platform, gid, ok", [
+    ("darwin", 80, True), ("linux", 80, False), ("darwin", 20, False), ("darwin", 0, True), ("linux", 0, True)])
+def test_only_groups_that_can_become_root_pass_with_other_members(monkeypatch, fresh_groups, platform, gid, ok):
+    import grp
+    monkeypatch.setattr(py_trust.sys, "platform", platform)
+    monkeypatch.setattr(grp, "getgrgid", lambda g: grp.struct_group(("g", "x", g, ["someone-else"])))
+    assert py_trust._group_writers_ok(gid, os.geteuid()) is ok
 
 
 @posix_only

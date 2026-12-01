@@ -98,13 +98,15 @@ def _scoped_popen(executable):
             from multiprocessing import popen_spawn_posix as module
             method = '_launch'
         function = module.Popen.__dict__[method]
-        if 'spawn' not in function.__code__.co_names:
+        needed = 'get_executable' if sys.platform == 'win32' else 'get_command_line'
+        if not {'spawn', needed} <= set(function.__code__.co_names):
             return None
     except (ImportError, AttributeError, KeyError):
         return None
     namespace = dict(module.__dict__, spawn=_SpawnView(executable))
     bound = types.FunctionType(function.__code__, namespace, function.__name__,
                                function.__defaults__, function.__closure__)
+    bound.__kwdefaults__ = function.__kwdefaults__
     return type('ScopedPopen', (module.Popen,), {method: bound})
 
 

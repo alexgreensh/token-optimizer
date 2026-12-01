@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import os
 import stat as _stat
+import sys
+from functools import lru_cache
 
 
 def py_trust_reason(p: str) -> str | None:
@@ -72,10 +74,15 @@ def py_trust_reason(p: str) -> str | None:
         return f"stat failed: {exc}"
 
 
+@lru_cache(maxsize=64)
 def _group_writers_ok(gid: int, euid: int) -> bool:
     """True when every account that can write through group `gid` is us or root:
     the group's listed members plus accounts whose primary group it is. An unknown
-    group is trusted only when it is our own primary group (no one else is known)."""
+    group is trusted only when it is our own primary group (no one else is known).
+    Root's group, and admin (80) on macOS, pass: their members can already become
+    root, and Homebrew and python.org folders are admin-writable on every Mac."""
+    if gid == 0 or (sys.platform == "darwin" and gid == 80):
+        return True
     try:
         import grp  # noqa: PLC0415
         import pwd  # noqa: PLC0415
@@ -89,6 +96,8 @@ def _group_writers_ok(gid: int, euid: int) -> bool:
         writers = set(grp.getgrgid(gid).gr_mem)
     except KeyError:
         writers = set() if gid == os.getegid() else {"?"}
+    if not writers <= {me, "root"}:
+        return False  # before getpwall(), which can walk a company directory
     writers |= {pw.pw_name for pw in pwd.getpwall() if pw.pw_gid == gid}
     return writers <= {me, "root"}
 

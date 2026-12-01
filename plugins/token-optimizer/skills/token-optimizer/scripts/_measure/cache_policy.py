@@ -3382,7 +3382,7 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
         st = r.get("status")
         sid = r.get("session_id") or "unknown"
         if st in ("ok", "error", "timeout"):
-            c = float(r.get("cost_usd", 0.0) or 0.0)
+            c = float(r.get("cost_usd", 0.0) or r.get("fallback_cost_usd", 0.0) or 0.0)
             if c <= 0 and r.get("prefix_proxy"):
                 c = _measure_facade._keepwarm_ping_cost_est(r["prefix_proxy"], r.get("model"))
             spend += c

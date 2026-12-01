@@ -438,18 +438,46 @@ def _set_flag(facade, enabled):
     return previous
 
 
+CHOICE_KEYS = ('keepwarm_auto', 'v5_keepwarm', 'keepwarm_consent')
+_ABSENT = object()
+
+
+def _choice_state(facade):
+    """Each setting an approval can write, as [saved, value]."""
+    state = {}
+    for key in CHOICE_KEYS:
+        value = facade._read_config_flag(key, _ABSENT)
+        state[key] = [False, None] if value is _ABSENT else [True, value]
+    return state
+
+
 def apply_item(facade, item):
     if item.get('id') != 'keepwarm_auto:on':
         raise ValueError('Invalid keep-warm approval')
+    before = _choice_state(facade)
     previous = _set_flag(facade, True)
-    return {'ok': True, 'before': previous, 'after': True}
+    return {'ok': True, 'before': previous, 'after': True,
+            'settings': {'before': before, 'after': _choice_state(facade)}}
 
 
 def undo_item(facade, receipt):
     if receipt.get('ok') is not True or facade._read_config_flag('keepwarm_auto', False) is not receipt.get('after'):
         return False
-    before = receipt.get('before')
-    _set_flag(facade, before if isinstance(before, bool) else False)
+    settings = receipt.get('settings')
+    if settings is None:
+        # A receipt from before 5.13.86 holds only the old switch.
+        before = receipt.get('before')
+        _set_flag(facade, before if isinstance(before, bool) else False)
+        return True
+    # Restore exactly what the approval replaced, and only if nothing changed since.
+    if _choice_state(facade) != settings.get('after'):
+        return False
+    before = settings['before']
+    for key in CHOICE_KEYS:
+        # A setting that was never saved reads the same as a saved null.
+        facade._write_config_flag(key, before[key][1])
+    if [_choice_state(facade)[key][1] for key in CHOICE_KEYS] != [before[key][1] for key in CHOICE_KEYS]:
+        raise OSError('Keep-warm preference could not be restored')
     return True
 
 

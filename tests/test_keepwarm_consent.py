@@ -43,8 +43,11 @@ YES = [('enabled', None, None), ('unasked', True, None)]
 
 def set_state(facade, monkeypatch, consent, flag, env):
     monkeypatch.setattr(facade, 'keepwarm_consent', lambda: consent)
+    read = facade._read_config_flag
+    # The daily limit stays whatever the install saved: these cases are about the yes, not money.
     monkeypatch.setattr(facade, '_read_config_flag',
-                        lambda key, default=None: flag if key == 'keepwarm_auto' and flag is not None else default)
+                        lambda key, default=None: flag if key == 'keepwarm_auto' and flag is not None
+                        else read(key, default) if key == 'keepwarm_daily_usd' else default)
     monkeypatch.delenv(HEADLESS, raising=False)
     facade.os.environ.pop(HEADLESS, None)
     if env is not None:

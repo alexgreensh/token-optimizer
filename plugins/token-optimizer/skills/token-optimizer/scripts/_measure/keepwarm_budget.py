@@ -82,10 +82,18 @@ def bills_dollars(facade, env, cwd=None):
         return True
 
 
+# Neither the Claude Code command line nor the in-session send can cap one request's output:
+# --max-budget-usd is checked after a request, and a smaller output limit changes the thinking
+# settings, which rewrites the cached messages. So a paid miss reserves the largest output a
+# Claude model writes in one request (128,000 tokens, an assumption for cards not yet published).
+WORST_OUTPUT_TOKENS = 128_000
+
+
 def worst_case(facade, tokens, model):
-    """A ping that finds no cache: the whole prefix written for an hour, 5% headroom, 1,000 fresh tokens."""
-    return facade._get_model_cost(model, 1000, 0, 0, tokens * 21 // 20, cache_create_1h=tokens * 21 // 20,
-                                  cache_create_5m=0, per_request=True)
+    """A ping that finds no cache: the whole prefix written for an hour, 5% headroom, 1,000 fresh tokens,
+    and the longest answer the model can write."""
+    return facade._get_model_cost(model, 1000, WORST_OUTPUT_TOKENS, 0, tokens * 21 // 20,
+                                  cache_create_1h=tokens * 21 // 20, cache_create_5m=0, per_request=True)
 
 
 def daily_limit(facade):

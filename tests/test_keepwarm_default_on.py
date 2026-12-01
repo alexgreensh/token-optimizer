@@ -554,12 +554,22 @@ def test_api_billing_without_meters_is_bound_by_the_limit(fresh, monkeypatch):
     def api(spend):
         return auto.decide(fresh.f, SID, TOKENS, 3310, MODEL, 3600, None, None, fresh.now, headless=True,
                            rows=[ping(1, fresh.now, spend)])
-    # Worst case $0.759 (see WORST): $0.241 spent fits, $0.2411 does not.
-    assert api(.241)['action'] == 'ping' and api(.2411)['reason'] == 'cap-money'
+    # Worst case $2.679 (see WORST) does not fit the $1 default even with nothing spent.
+    assert api(.001)['reason'] == 'cap-money'
+    raise_limit(fresh.f)
+    # At $3: $0.321 spent fits, $0.3211 does not.
+    assert api(.321)['action'] == 'ping' and api(.3211)['reason'] == 'cap-money'
 
 
-# Sonnet 4.5 card: $3 input, 1h write $6 per MTok. 120,000 x 1.05 x $6/M + 1,000 x $3/M = $0.756 + $0.003.
-WORST = .759
+# Sonnet 4.5 card: $3 input, 1h write $6, output $15 per MTok. The host cannot cap one answer, so a miss
+# reserves the longest: 120,000 x 1.05 x $6/M + 1,000 x $3/M + 128,000 x $15/M = $0.756 + $0.003 + $1.92.
+WORST = 2.679
+RAISED = 3.0
+
+
+def raise_limit(f):
+    """The owner raised the daily limit so one paid miss fits."""
+    f._write_config_flag(LIMIT, RAISED)
 
 
 def api_key(f, mp):
@@ -603,12 +613,13 @@ DOLLARS = {
 @pytest.mark.parametrize('kind', list(DOLLARS))
 def test_dollars_or_unknown_billing_must_afford_the_whole_miss(fresh, monkeypatch, path, kind):
     told(fresh.f)
-    over = [ping(1, fresh.now, 1.0 - WORST + 1e-6)]
+    raise_limit(fresh.f)
+    over = [ping(1, fresh.now, RAISED - WORST + 1e-6)]
     assert path(fresh.f, fresh.now, over)['action'] == 'ping'
     DOLLARS[kind](fresh.f, monkeypatch)
     result = path(fresh.f, fresh.now, over)
     assert (result['action'], result['reason']) == ('stop', 'cap-money')
-    fits = path(fresh.f, fresh.now, [ping(1, fresh.now, 1.0 - WORST - 1e-6)])
+    fits = path(fresh.f, fresh.now, [ping(1, fresh.now, RAISED - WORST - 1e-6)])
     assert fits['action'] == 'ping' and fits['reserve_usd'] == pytest.approx(WORST)
 
 
@@ -646,16 +657,20 @@ def test_a_rewrite_above_the_limit_is_never_risked_on_dollars(fresh, monkeypatch
     assert run()['action'] == 'ping'
     api_key(fresh.f, monkeypatch)
     result = run()
-    # Opus 5.5: 1h write $8, input $4 per MTok. 1M: 1,050,000 x 8/M + 0.004 = $8.404. 200K: 210,000 x 8/M + 0.004 = $1.684.
+    # Opus 5.5: 1h write $8, input $4, output $20 per MTok. 1M: 1,050,000 x 8/M + 0.004 + 128,000 x 20/M
+    # = $8.404 + $2.56 = $10.964. 200K: 210,000 x 8/M + 0.004 + $2.56 = $4.244.
     assert result['reason'] == 'cap-money'
-    assert result['reserve_usd'] == pytest.approx({1_000_000: 8.404, 200_000: 1.684}[tokens])
-    auto.main(fresh.f, ['set', 'budget', '8.41' if tokens == 1_000_000 else '1.69'])
+    assert result['reserve_usd'] == pytest.approx({1_000_000: 10.964, 200_000: 4.244}[tokens])
+    auto.main(fresh.f, ['set', 'budget', '10.96' if tokens == 1_000_000 else '4.24'])
+    assert run()['reason'] == 'cap-money'
+    auto.main(fresh.f, ['set', 'budget', '10.97' if tokens == 1_000_000 else '4.25'])
     assert run()['action'] == 'ping'
 
 
 def test_on_dollars_a_miss_stays_inside_the_limit(fresh, monkeypatch):
     """The real reservation, then a receipt that says the whole prefix was rewritten."""
     told(fresh.f)
+    raise_limit(fresh.f)
     api_key(fresh.f, monkeypatch)
     fresh.f._keepwarm_ledger_path().write_text(json.dumps(ping(1, fresh.now, .24)) + '\n', encoding='utf-8')
 
@@ -696,6 +711,7 @@ def test_a_row_ahead_of_the_clock_counts(fresh):
 def test_the_in_session_reservation_holds_the_worst_case(fresh, monkeypatch, tmp_path, billing, est):
     event, now = prepared(tmp_path)
     told(fresh.f)
+    raise_limit(fresh.f)
     if billing == 'api':
         api_key(fresh.f, monkeypatch)
     from _measure import mod_action_booking
@@ -707,11 +723,12 @@ def test_the_in_session_reservation_holds_the_worst_case(fresh, monkeypatch, tmp
 def test_the_in_session_worst_case_uses_the_larger_context(fresh, monkeypatch, tmp_path):
     event, now = prepared(tmp_path)
     told(fresh.f)
+    raise_limit(fresh.f)
     api_key(fresh.f, monkeypatch)
     from _measure import mod_action_booking
-    # The session says 130,000 while the transcript shows 120,000: 136,500 x 6/M + 0.003 = $0.822.
+    # The session says 130,000 while the transcript shows 120,000: 136,500 x 6/M + 0.003 + 128,000 x 15/M = $2.742.
     assert mod_action_booking.record(fresh.f, dict(event, context_tokens=130_000))['ok'] is True
-    assert fresh.f._keepwarm_load_ledger_rows()[-1]['est_cost_usd'] == pytest.approx(.822)
+    assert fresh.f._keepwarm_load_ledger_rows()[-1]['est_cost_usd'] == pytest.approx(2.742)
 
 
 def test_the_forecast_obeys_the_daily_limit(fresh, monkeypatch):
@@ -726,9 +743,10 @@ def test_the_forecast_obeys_the_daily_limit(fresh, monkeypatch):
         return auto.capped_forecast(fresh.f, 30, fresh.now, files=list(turns), parse_fn=turns.get)['pings']
     # Three sessions, two pings each at $0.40: $1 a day holds two ($0.80), $2 holds five ($2.00), $10 all six.
     assert (pings(1), pings(2.01), pings(10), pings(0)) == (2, 5, 6, 0)
-    # On dollars the worst case must fit too: $0.759 x 2 rules out the second ping at $1 (0.40 + 0.759 > 1).
+    # On dollars the worst case must fit too: $2.679 rules out every ping at $1, and at $3
+    # the second (0.40 + 2.679 > 3).
     api_key(fresh.f, monkeypatch)
-    assert pings(1) == 1
+    assert (pings(1), pings(RAISED)) == (0, 1)
 
 
 # 5: what the surfaces say.

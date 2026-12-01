@@ -15,6 +15,7 @@ from plugin_env import resolve_snapshot_dir
 
 PASS_BYTES = 64 * 1024 * 1024
 LINE_BYTES = 16 * 1024 * 1024
+CHUNK_BYTES = 1024 * 1024  # a read between two clock checks
 PASS_SECONDS = 1.0
 LARGE_BYTES = 96 * 1024 * 1024
 # A record is parsed in one uninterruptible step. Past the first record of a
@@ -79,6 +80,29 @@ def _project(record):
         'toolUseResult', 'snapshot', 'fileHistorySnapshot', 'data')}
 
 
+def _line(handle, deadline):
+    """One line of at most LINE_BYTES + 1 bytes, read in bounded chunks. Past a
+    given deadline the read stops early and the line comes back unended."""
+    parts, size = [], 0
+    while size <= LINE_BYTES:
+        chunk = handle.readline(min(CHUNK_BYTES, LINE_BYTES + 1 - size))
+        parts.append(chunk)
+        size += len(chunk)
+        if not chunk or chunk.endswith(b'\n') or (deadline is not None and time.monotonic() >= deadline):
+            break
+    return b''.join(parts)
+
+
+def _drain(handle, deadline):
+    """Skip to just past the next line end; False when time or input ran out first."""
+    while True:
+        chunk = handle.readline(65536)
+        if chunk.endswith(b'\n'):
+            return True
+        if not chunk or time.monotonic() >= deadline:
+            return False
+
+
 def records(filepath, seconds=None, raw=False):
     """Advance a durable offset and return a cursor over the indexed prefix.
 
@@ -105,6 +129,12 @@ def records(filepath, seconds=None, raw=False):
                 conn.execute('DELETE FROM records WHERE path=?', (key,))
             else:
                 offset, skipped = row[1], row[5]
+            # A saved offset follows a line end, except inside an oversized record
+            # that a slow pass could not finish skipping: skipping resumes there.
+            draining = False
+            if offset:
+                handle.seek(offset - 1)
+                draining = handle.read(1) != b'\n'
             handle.seek(offset)
             stop = min(stat.st_size, offset + PASS_BYTES)
             # Start the scan budget after SQLite setup so a slow DB open/WAL init
@@ -115,18 +145,25 @@ def records(filepath, seconds=None, raw=False):
             while handle.tell() < stop and (time.monotonic() < deadline or (budget > 0 and not progressed)):
                 first, progressed = not progressed, True
                 start = handle.tell()
-                line = handle.readline(LINE_BYTES + 1)
+                if draining:
+                    # Already counted as skipped. The position reached is kept,
+                    # so every pass advances however slow the storage is.
+                    draining = not _drain(handle, deadline)
+                    offset = handle.tell()
+                    if draining:
+                        break
+                    continue
+                line = _line(handle, None if first else deadline)
                 if not line:
                     break
                 if len(line) > LINE_BYTES:
                     # A pathological single record is explicit missing coverage.
-                    # Keep its offset until the full record can be drained.
-                    while line and not line.endswith(b'\n') and time.monotonic() < deadline:
-                        line = handle.readline(65536)
-                    if not line.endswith(b'\n'):
-                        handle.seek(start)
-                        break
                     skipped += 1
+                    draining = not _drain(handle, deadline)
+                    offset = handle.tell()
+                    if draining:
+                        break
+                    continue
                 elif not line.endswith(b'\n'):
                     handle.seek(start)
                     break

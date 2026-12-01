@@ -41,7 +41,7 @@ def begin(args):
 def end():
     global _run
     run, _run = _run, None
-    for conn in (run.watchers.values() if run else ()):
+    for _identity, conn in (run.watchers.values() if run else ()):
         try:
             conn.close()
         except sqlite3.Error:
@@ -115,15 +115,24 @@ def file_memo(table, path, key, compute):
 
 
 def _version(run, db):
-    """data_version seen by an idle connection, or None when it cannot be read."""
+    """(file identity, data_version) seen by an idle connection, or None when it
+    cannot be read. A database replaced under the same name is another file: its
+    watcher is opened again, and nothing remembered for the old one matches."""
     db = str(db)
     try:
-        if db not in run.watchers:
-            if not os.path.exists(db):
-                return None
-            run.watchers[db] = sqlite3.connect(db, timeout=1.0)
-        return run.watchers[db].execute("PRAGMA data_version").fetchone()[0]
-    except sqlite3.Error:
+        # Stat before connecting: a swap in between leaves the watcher tagged
+        # with the old identity, so the next call reopens it.
+        stat = os.stat(db)
+        identity = (stat.st_dev, stat.st_ino)
+        watcher = run.watchers.get(db)
+        if watcher is not None and watcher[0] != identity:
+            del run.watchers[db]
+            watcher[1].close()
+            watcher = None
+        if watcher is None:
+            watcher = run.watchers[db] = (identity, sqlite3.connect(db, timeout=1.0))
+        return identity + (watcher[1].execute("PRAGMA data_version").fetchone()[0],)
+    except (OSError, sqlite3.Error):
         return None
 
 
@@ -228,8 +237,12 @@ def project_transcripts(base, name):
             found = None
         # A different spelling may or may not be the same file here: ask the
         # filesystem, as the glob does.
-        if found is not None and all(entry.name == filename for entry in found):
-            return [base / os.path.basename(os.path.dirname(entry.path)) / entry.name for entry in found]
+        # A miss asks the filesystem: a hook may have started the session after
+        # the index was taken. A hit is checked to still be there.
+        if found and all(entry.name == filename for entry in found):
+            paths = [base / os.path.basename(os.path.dirname(entry.path)) / entry.name for entry in found]
+            if all(os.path.lexists(path) for path in paths):
+                return paths
     return list(base.glob("*/" + filename))
 
 

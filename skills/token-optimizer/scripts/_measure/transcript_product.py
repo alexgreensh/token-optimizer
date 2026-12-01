@@ -10,6 +10,8 @@ import json
 import os
 import re
 import statistics
+import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -133,6 +135,8 @@ def _events(source, cache=None):
     except OSError:
         key = None
     if key is not None and key in _EVENTS:
+        if cache is not None:
+            cache.seen(source)  # still listed: a full pass must not forget it
         return _EVENTS[key]
     ev = cache.get(*key) if cache is not None and key is not None else None
     if ev is None:
@@ -229,6 +233,8 @@ def from_facade(facade, days=30):
             pass
     from . import connector_cache
     cache, complete = connector_cache.Cache(facade.SNAPSHOT_DIR, __file__), False
+    for path in cache.skipped:
+        print(f'Token Optimizer: left alone, not its connector cache: {path}', file=sys.stderr)
     try:
         result = scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget, days=days, cache=cache)
         complete = bool(cache.used) and not result.get('incomplete')
@@ -236,7 +242,8 @@ def from_facade(facade, days=30):
     except (OSError, ValueError, TypeError):
         return {'listing': {'at_cap': None}, 'unused_connectors': [], 'incomplete': True}
     finally:
-        cache.finish(complete)
+        # The listing kept every transcript stamped since its own, earlier cutoff.
+        cache.finish(complete, time.time_ns() - days * 86_400 * 10**9)
 
 
 def listing_message(check):

@@ -3514,15 +3514,13 @@ def _write_config_flag(key, value):
     with _measure_facade._config_lock() as acquired:
         if not acquired:
             return
-        cfg = {}
-        if _measure_facade.CONFIG_PATH.exists():
-            try:
-                loaded = _measure_facade.json.loads(_measure_facade.CONFIG_PATH.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cfg = loaded
-            except (_measure_facade.json.JSONDecodeError, OSError):
-                pass
         from . import config_cache
+        cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
+        try:
+            loaded = _measure_facade.json.loads(held)
+            cfg = loaded if isinstance(loaded, dict) else {}
+        except (ValueError, TypeError):
+            pass
         config_cache.put(cfg, key, value)
         tmp_path = None
         try:
@@ -3534,6 +3532,8 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
+            if config_cache.raw(_measure_facade.CONFIG_PATH) != held:
+                return  # our lease expired and another writer saved
             _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
             config_cache.clear()
             tmp_path = None

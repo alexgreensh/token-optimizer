@@ -7,7 +7,7 @@ import pytest
 from test_keepwarm_arm_dedup import m, REPO  # noqa: F401
 from test_keepwarm_auto import ready_install  # noqa: F401
 from test_keepwarm_default_on import fresh, told, paths  # noqa: F401
-from test_keepwarm_undo_stops import saved, Memory, ABSENT
+from test_keepwarm_undo_stops import saved, settings_of, Memory, ABSENT
 from test_keepwarm_undo_race import OFFS
 from _measure import keepwarm_auto as auto
 
@@ -69,7 +69,7 @@ def test_no_state_is_turned_on_and_no_other_setting_moves(fresh, monkeypatch, no
         done = auto.undo_item(f, {**OLD, 'before': before})
         assert done is (switch is True), start
         wanted = {**start, 'keepwarm_auto': False} if done and before is not True else start
-        assert memory.flags == wanted, start
+        assert settings_of(memory.flags) == wanted, start
         assert all(not on or was for on, was in zip(paths(f), begun)), start
         if done and before is not True:
             assert paths(f)[0] is False, start

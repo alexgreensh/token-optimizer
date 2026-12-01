@@ -23,13 +23,13 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 import measure
 from _measure import keepwarm_auto as auto
-real = auto._set_flag
+real = auto._choose
 def pause(*args, **kw):
     result = real(*args, **kw)
     print('WRITTEN', flush=True)
     sys.stdin.readline()
     return result
-auto._set_flag = pause
+auto._choose = pause
 print('RECEIPT=' + json.dumps(auto.apply_item(measure, {'id': 'keepwarm_auto:on'})), flush=True)
 """
 
@@ -71,15 +71,14 @@ def test_two_processes_an_off_between_the_write_and_the_receipt_survives_undo(fr
 
 @pytest.mark.parametrize('off', list(OFFS))
 @pytest.mark.parametrize('after', [False, True])
-@pytest.mark.parametrize('count', [0, 1, 2])
 @pytest.mark.parametrize('name', list(CASES))
-def test_an_off_at_any_write_of_the_approval_stands(fresh, project, monkeypatch, name, count, after, off):
+def test_an_off_at_any_write_of_the_approval_stands(fresh, project, monkeypatch, name, after, off):
     begin(fresh, project, name)
-    f, real, seen, changed = fresh.f, fresh.f._write_config_flag, [], []
+    f, real, seen = fresh.f, fresh.f._write_config_flag, []
 
     def write(key, value):
         seen.append(key)
-        now = len(seen) == count + 1
+        now = len(seen) == 1
         if now and not after:
             real_off()
         real(key, value)
@@ -88,9 +87,7 @@ def test_an_off_at_any_write_of_the_approval_stands(fresh, project, monkeypatch,
 
     def real_off():
         monkeypatch.setattr(f, '_write_config_flag', real)
-        before = saved(f)
         contextvars.Context().run(OFFS[off], f)
-        changed.append(saved(f) != before)
         monkeypatch.setattr(f, '_write_config_flag', write)
     monkeypatch.setattr(f, '_write_config_flag', write)
     try:
@@ -98,25 +95,23 @@ def test_an_off_at_any_write_of_the_approval_stands(fresh, project, monkeypatch,
     except (OSError, config_cache.Changed):
         receipt = None
     monkeypatch.setattr(f, '_write_config_flag', real)
-    if len(seen) > count:
-        # An off that saved nothing new leaves nothing to see: the approval is over that very off, and undo restores it.
-        assert not changed[0] or paths(f) == (False, False), 'the approval won over the off'
-        undo(f, receipt)
-        assert paths(f) == (False, False) and saved(f)['keepwarm_auto'] is False
+    assert seen and paths(f) == (False, False), 'the approval won over the off'
+    undo(f, receipt)
+    assert paths(f) == (False, False) and saved(f)['keepwarm_auto'] is False
 
 
 @pytest.mark.parametrize('off', list(OFFS))
 def test_an_off_during_a_read_before_the_write_stands(fresh, monkeypatch, off):
     told(fresh.f)
-    f, real, raced = fresh.f, fresh.f._read_config_flag, []
+    f, real, raced = fresh.f, config_cache.read, []
 
-    def read(key, default=None):
-        value = real(key, default)
-        if key == 'keepwarm_auto' and not raced:
-            raced.append(key)
+    def read(path, json_module):
+        value = real(path, json_module)
+        if not raced:
+            raced.append(path)
             contextvars.Context().run(OFFS[off], f)
         return value
-    monkeypatch.setattr(f, '_read_config_flag', read)
+    monkeypatch.setattr(config_cache, 'read', read)
     try:
         receipt = auto.apply_item(f, ITEM)
     except (OSError, config_cache.Changed):
@@ -197,14 +192,14 @@ def test_a_process_ended_right_after_the_write_is_undone_exactly(fresh, project,
 @pytest.mark.parametrize('name', list(CASES))
 def test_an_off_between_the_write_and_the_receipt_stands(fresh, project, monkeypatch, name, off):
     begin(fresh, project, name)
-    f, real = fresh.f, auto._set_flag
+    f, real = fresh.f, auto._choose
 
     def then_off(*args, **kw):
         result = real(*args, **kw)
-        monkeypatch.setattr(auto, '_set_flag', real)
+        monkeypatch.setattr(auto, '_choose', real)
         contextvars.Context().run(OFFS[off], f)
         return result
-    monkeypatch.setattr(auto, '_set_flag', then_off)
+    monkeypatch.setattr(auto, '_choose', then_off)
     receipt = auto.apply_item(f, ITEM)
     assert paths(f) == (False, False)
     undo(f, receipt)

@@ -19,7 +19,12 @@ class Stop(Exception):
 
 
 def saved(f):
-    return json.loads(f.CONFIG_PATH.read_text(encoding='utf-8'))
+    return settings_of(json.loads(f.CONFIG_PATH.read_text(encoding='utf-8')))
+
+
+def settings_of(flags):
+    """Everything but the mark, which is new for every choice, an undo included."""
+    return {key: value for key, value in flags.items() if key != auto.MARK}
 
 
 def stop_after(f, monkeypatch, count, drop=False):
@@ -78,20 +83,16 @@ def approved(fresh, project, name):
 
 
 @pytest.mark.parametrize('drop', [False, True])
-@pytest.mark.parametrize('count', [1, 2])
 @pytest.mark.parametrize('name', list(BEFORE))
-def test_a_stopped_undo_is_already_off_and_a_retry_finishes_it(fresh, project, monkeypatch, name, count, drop):
+def test_a_stopped_undo_changed_nothing_and_a_retry_finishes_it(fresh, project, monkeypatch, name, drop):
     before, receipt = approved(fresh, project, name)
-    resume = stop_after(fresh.f, monkeypatch, count, drop)
-    try:
-        assert auto.undo_item(fresh.f, receipt) is True
-        finished = True
-    except (Stop, OSError):
-        finished = False
-    assert paths(fresh.f) == OFF
+    held = saved(fresh.f)
+    resume = stop_after(fresh.f, monkeypatch, 0, drop)
+    with pytest.raises((Stop, OSError)):
+        auto.undo_item(fresh.f, receipt)
+    assert saved(fresh.f) == held
     resume()
-    if not finished:
-        assert auto.undo_item(fresh.f, receipt) is True
+    assert auto.undo_item(fresh.f, receipt) is True
     assert saved(fresh.f) == before and paths(fresh.f) == OFF
 
 
@@ -111,23 +112,20 @@ def test_a_first_write_that_is_dropped_changes_nothing_and_can_be_retried(fresh,
 @pytest.mark.parametrize('key,value', [
     ('keepwarm_auto', False), ('v5_keepwarm', True), ('keepwarm_consent', 'enabled'),
     ('keepwarm_consent', 'unasked'), ('keepwarm_auto', None)])
-def test_a_persons_own_edit_after_a_stopped_undo_still_refuses(fresh, project, monkeypatch, key, value):
+def test_a_persons_own_edit_after_the_approval_refuses_the_undo(fresh, project, monkeypatch, key, value):
     """Every value here is neither what the approval replaced nor what it wrote."""
     before, receipt = approved(fresh, project, 'declined')
-    resume = stop_after(fresh.f, monkeypatch, 1)
-    with pytest.raises(Stop):
-        auto.undo_item(fresh.f, receipt)
-    resume()
     fresh.f._write_config_flag(key, value)
     held = saved(fresh.f)
     assert auto.undo_item(fresh.f, receipt) is False
     assert saved(fresh.f) == held
 
 
-def test_a_finished_undo_is_not_done_twice(fresh, project):
+def test_a_finished_undo_is_not_done_twice(fresh, project, monkeypatch):
     before, receipt = approved(fresh, project, 'declined')
     assert auto.undo_item(fresh.f, receipt) is True
-    assert auto.undo_item(fresh.f, receipt) is False
+    monkeypatch.setattr(fresh.f, '_write_config_flag', lambda *a: pytest.fail('wrote again'))
+    assert auto.undo_item(fresh.f, receipt) is True
     assert saved(fresh.f) == before
 
 
@@ -147,7 +145,7 @@ class Memory:
 @pytest.mark.parametrize('drop', [False, True])
 @pytest.mark.parametrize('project_then', ['no project', 'project false', 'project false removed', 'project false added'])
 @pytest.mark.parametrize('notice', [False, True])
-def test_every_before_state_stopped_after_every_write(fresh, monkeypatch, notice, project_then, drop):
+def test_every_before_state_is_restored_whole_or_not_at_all(fresh, monkeypatch, notice, project_then, drop):
     f = fresh.f
     memory = Memory(f, monkeypatch, notice)
     base = dict(memory.flags)
@@ -164,21 +162,16 @@ def test_every_before_state_stopped_after_every_write(fresh, monkeypatch, notice
         begun = paths(f)
         memory.flags = dict(start)
         target = paths(f)
-        writes = sum(receipt['settings']['before'][k] != receipt['settings']['after'][k] for k in auto.CHOICE_KEYS)
-        for count in range(1, writes):
-            where = (start, project_then, count)
-            memory.flags = dict(approved_flags)
-            with monkeypatch.context() as patch:
-                stop_after(f, patch, count, drop)
-                with pytest.raises((Stop, OSError)):
-                    auto.undo_item(f, receipt)
-            now = paths(f)
-            assert all(not on or was for on, was in zip(now, begun)), where
-            if target == OFF:
-                assert now == OFF, where
-            assert auto.undo_item(f, receipt) is True, where
-            assert memory.flags == start and paths(f) == target, where
-            checked += 1
+        where = (start, project_then)
+        memory.flags = dict(approved_flags)
+        with monkeypatch.context() as patch:
+            stop_after(f, patch, 0, drop)
+            with pytest.raises((Stop, OSError)):
+                auto.undo_item(f, receipt)
+        assert memory.flags == approved_flags and paths(f) == begun, where
+        assert auto.undo_item(f, receipt) is True, where
+        assert settings_of(memory.flags) == start and paths(f) == target, where
+        checked += 1
     assert checked
 
 
@@ -194,7 +187,7 @@ def test_turning_off_never_turns_anything_on_wherever_it_stops(fresh, monkeypatc
             (ABSENT, None, False, True), (ABSENT, None, False, True),
             (ABSENT, 'unasked', 'asked', 'declined', 'enabled')):
         start = dict(base, **{k: v for k, v in zip(auto.CHOICE_KEYS, (auto_value, v5, consent)) if v is not ABSENT})
-        for count in range(4):
+        for count in range(2):
             memory.flags = dict(start)
             begun = paths(f)
             with monkeypatch.context() as patch:

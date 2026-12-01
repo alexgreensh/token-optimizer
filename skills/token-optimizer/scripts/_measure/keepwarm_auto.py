@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import uuid
 
-from . import keepwarm_budget, keepwarm_economics
+from . import config_cache, keepwarm_budget, keepwarm_economics
 
 MAX_PER_PAUSE = 2
 MAX_PER_SESSION_DAY = 4
@@ -414,6 +415,7 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
 
 def plan_item(facade):
     try:
+        choice = _choice_state(facade)
         # An unreadable limit stops pings, but it is not a reason to offer keep-warm again.
         if _enabled(facade) or _chosen(facade) or not _mod_active(facade, facade.time.time()):
             return None
@@ -422,7 +424,7 @@ def plan_item(facade):
             return None
         return {'id': 'keepwarm_auto:on', 'kind': 'keepwarm_auto',
                 'label': 'Keep big sessions warm automatically, in session and headless (spends usage; at most 2 per pause, 8 per day, inside the daily limit)',
-                'tokens_per_request': None, 'net_usd_month': estimate['net_usd'],
+                'choice': choice, 'tokens_per_request': None, 'net_usd_month': estimate['net_usd'],
                 'own_cost_usd_month': estimate['ping_cost_usd'],
                 'basis': f"replay of your last 30 days: {estimate['avoided_writes']} returns within the hour, {estimate['pings']} pings",
                 'undo': 'measure.py keepwarm-decide set off', 'default_selected': True}
@@ -430,125 +432,113 @@ def plan_item(facade):
         return None
 
 
-def _set_flag(facade, enabled, expected=None, record=None):
-    """Save the choice in one write. What it replaced, what it wrote and the receipt of both
-    (given to `record` before the write) are taken under that write's lock."""
-    from . import config_cache
-    receipts = []
-    # The newest choice wins: 'on' clears a decline, 'off' clears a yes. 'asked' is neither.
-    stale = not enabled
-    answer = 'enabled' if stale else 'declined'
-
-    def edit(cfg):
-        def value(key, default=None):
-            if key in cfg:
-                return cfg[key]
-            try:
-                team = getattr(facade, 'project_config_value', lambda key: None)(key)
-            except Exception:
-                team = None
-            return default if team is None else team
-        changed = {'keepwarm_auto': enabled}
-        if value('v5_keepwarm') is stale:
-            changed.update(v5_keepwarm=None, keepwarm_consent='asked')
-        elif value('keepwarm_consent') == answer:
-            changed['keepwarm_consent'] = 'asked'
-        before = {key: [key in cfg, cfg.get(key)] for key in CHOICE_KEYS}
-        after = {key: [True, changed[key]] if key in changed else before[key] for key in CHOICE_KEYS}
-        receipt = {'ok': True, 'before': value('keepwarm_auto', False), 'after': enabled,
-                   'settings': {'before': before, 'after': after}}
-        if record is not None:
-            record(receipt)
-        cfg.update(changed)
-        receipts.append(receipt)
-    with config_cache.only_if(expected or {}), config_cache.editing(edit):
-        facade._write_config_flag('keepwarm_auto', enabled)
-    if (not receipts or facade._read_config_flag('keepwarm_auto', None) is not enabled
-            or facade._read_config_flag('v5_keepwarm', None) is stale
-            or facade._read_config_flag('keepwarm_consent', None) == answer):
-        raise OSError('Keep-warm preference could not be saved')
-    return receipts[0]
-
-
 CHOICE_KEYS = ('keepwarm_auto', 'v5_keepwarm', 'keepwarm_consent')
+MARK = 'keepwarm_choice'
+
+
+def _state(cfg):
+    return {key: [key in cfg, cfg.get(key)] for key in (*CHOICE_KEYS, MARK)}
 
 
 def _choice_state(facade):
-    """Each setting an approval can write, as [saved, value], from the user's own file only:
+    """Each choice setting as [saved, value], from the user's own file only:
     a repository's value was never this person's to restore."""
-    from . import config_cache
-    project = getattr(facade, 'project_config_value', lambda key: None)
-    state = {}
-    for key in CHOICE_KEYS:
-        value = facade._read_config_flag(key, config_cache.DELETE)
-        if value is config_cache.DELETE or (
-                project(key) is not None and key not in config_cache.read(facade.CONFIG_PATH, facade.json)):
-            state[key] = [False, None]
-        else:
-            state[key] = [True, value]
-    return state
+    return _state(config_cache.read(facade.CONFIG_PATH, json))
 
 
-def apply_item(facade, item, record=None):
+def _choose(facade, change, mark=None, expected=None):
+    """The one way a choice is saved: one locked write, with a mark no other choice has.
+    False when it did not land; Changed when the choice is no longer the expected one."""
+    mark = mark or uuid.uuid4().hex
+
+    def edit(cfg):
+        if expected is not None and _state(cfg) != expected:
+            raise config_cache.Changed
+        change(cfg)
+        cfg[MARK] = mark
+    facade._write_config_flag('keepwarm_auto', edit)
+    return facade._read_config_flag(MARK, None) == mark
+
+
+def _turn(facade, cfg, enabled):
+    """The newest choice wins: 'on' clears a decline, 'off' clears a yes. 'asked' is neither."""
+    def value(key):
+        return cfg[key] if key in cfg else facade.project_config_value(key)
+    if value('v5_keepwarm') is (not enabled):
+        cfg.update(v5_keepwarm=None, keepwarm_consent='asked')
+    elif value('keepwarm_consent') == ('declined' if enabled else 'enabled'):
+        cfg['keepwarm_consent'] = 'asked'
+    cfg['keepwarm_auto'] = enabled
+
+
+def _set_flag(facade, enabled):
+    if not _choose(facade, lambda cfg: _turn(facade, cfg, enabled)):
+        raise OSError('Keep-warm preference could not be saved')
+
+
+def disable(facade):
+    return _choose(facade, lambda cfg: cfg.update(v5_keepwarm=False, keepwarm_auto=False))
+
+
+def apply_item(facade, item, record=None, ident=None):
     if item.get('id') != 'keepwarm_auto:on':
         raise ValueError('Invalid keep-warm approval')
-    # A choice saved since this read wins over the approval: the write compares under its lock.
-    return _set_flag(facade, True, _choice_state(facade), record)
+    before = item.get('choice') or _choice_state(facade)
+    new = {key: value for key, (saved, value) in before.items() if saved}
+    _turn(facade, new, True)
+    new[MARK] = ident or uuid.uuid4().hex
+    receipt = {'ok': True, 'before': before['keepwarm_auto'][1] or False, 'after': True,
+               'settings': {'before': before, 'after': _state(new)}}
+    if record is not None:
+        record(receipt)
+    if not _choose(facade, lambda cfg: cfg.update(new), new[MARK], before):
+        raise OSError('Keep-warm preference could not be saved')
+    return receipt
 
 
-def _undo_order(facade, before):
-    """CHOICE_KEYS, the ones whose earlier value turns keep-warm off first: an undo that
-    stops after any write is then already off, whatever the approval had cleared."""
-    project = getattr(facade, 'project_config_value', lambda key: None)
-    saved, yes = before['v5_keepwarm']
-    off = {'keepwarm_auto': before['keepwarm_auto'][1] is False,
-           'v5_keepwarm': (yes if saved else project('v5_keepwarm')) is False,
-           # A v5 answer outranks the older key, so a decline under a yes turns nothing off.
-           'keepwarm_consent': before['keepwarm_consent'][1] == 'declined' and yes is not True}
-    return sorted(CHOICE_KEYS, key=lambda key: not off[key])
+def landed(facade, receipt):
+    """Whether the config carries this approval. A config we cannot read may."""
+    try:
+        mark = json.loads(facade.CONFIG_PATH.read_text(encoding='utf-8')).get(MARK)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):
+        return True
+    ident = receipt['settings']['after'].get(MARK, [False, None])[1]
+    return ident is not None and mark in (ident, 'undone:' + ident)
 
 
 def undo_item(facade, receipt):
     if receipt.get('ok') is not True:
         return False
-    settings = receipt.get('settings')
+    now, settings = _choice_state(facade), receipt.get('settings')
     if settings is None:
-        if facade._read_config_flag('keepwarm_auto', False) is not receipt.get('after'):
+        # A receipt from before 5.13.86 records only the switch, and any marked choice is newer.
+        if now['keepwarm_auto'][1] is not receipt.get('after') or now[MARK][0]:
             return False
-        # A receipt from before 5.13.86 holds only the old switch.
-        # The switch is already at a recorded True, and writing it could undo an off saved since the read.
-        # No other setting is touched: a yes or a decline saved since is not this receipt's to clear.
-        if receipt.get('before') is not True:
-            from . import config_cache
-            try:
-                with config_cache.only_if({'keepwarm_auto': [True, receipt.get('after')]}):
-                    facade._write_config_flag('keepwarm_auto', False)
-            except config_cache.Changed:
-                return False
-            if facade._read_config_flag('keepwarm_auto', None) is not False:
-                raise OSError('Keep-warm preference could not be restored')
-        return True
-    # Restore exactly what the approval replaced, and only if nothing else changed since. A
-    # setting already back at its earlier value is an undo that stopped: finish it.
-    before, after, now = settings['before'], settings['after'], _choice_state(facade)
-    if now != after and (now == before or any(now[key] not in (before[key], after[key]) for key in CHOICE_KEYS)):
-        return False
-    from . import config_cache
-    for key in _undo_order(facade, before):
-        saved, value = before[key]
-        if now[key] != before[key]:
+        if receipt.get('before') is True:
+            return True
+        mark, after, before = None, now, {'keepwarm_auto': [True, False]}
+    else:
+        before, after = settings['before'], settings['after']
+        if MARK not in after:
+            return False
+        mark = 'undone:' + after[MARK][1]
+        if now[MARK] == [True, mark]:
+            return True
+
+    def restore(cfg):
+        for key in CHOICE_KEYS:
+            saved, value = before.get(key, now[key])
             # A saved null would hide a repository's false, so a setting never saved is removed.
-            # A choice saved since `now` was read wins: the write compares under the config lock.
-            try:
-                with config_cache.only_if(dict(now)):
-                    facade._write_config_flag(key, value if saved else config_cache.DELETE)
-            except config_cache.Changed:
-                return False
-            now[key] = before[key]
-            if _choice_state(facade)[key] != before[key]:
-                raise OSError('Keep-warm preference could not be restored')
-    if _choice_state(facade) != before:
-        raise OSError('Keep-warm preference could not be restored')
+            cfg.pop(key, None)
+            if saved:
+                cfg[key] = value
+    try:
+        if not _choose(facade, restore, mark, after):
+            raise OSError('Keep-warm preference could not be restored')
+    except config_cache.Changed:
+        return False
     return True
 
 

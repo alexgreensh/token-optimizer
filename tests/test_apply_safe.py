@@ -29,6 +29,8 @@ def test_apply_receipts_append_without_fchmod(tmp_path, monkeypatch):
 def test_lane_apply_and_undo_restore_value(overlaps, monkeypatch, kind, ident, key, old, new):
     from contextlib import nullcontext
     flags = {key: old}
+    monkeypatch.setattr(config_cache, 'read', lambda path, _: dict(flags))
+    monkeypatch.setattr(measure, 'project_config_value', lambda key, default=None: default)
     monkeypatch.setattr(measure, '_read_config_flag', lambda k, default=None: flags.get(k, default))
     monkeypatch.setattr(measure, '_write_config_flag', lambda k, v: config_cache.put(flags, k, v))
     monkeypatch.setattr(measure, '_settings_lock', lambda **kw: nullcontext(True))
@@ -71,7 +73,8 @@ def test_lane_undo_refuses_a_later_edit(monkeypatch, kind, key, initial, applied
     from importlib import import_module
     from types import SimpleNamespace
     flags = {key: initial}
-    facade = SimpleNamespace(_read_config_flag=lambda k, default=None: flags.get(k, default),
+    monkeypatch.setattr(config_cache, 'read', lambda path, _: dict(flags))
+    facade = SimpleNamespace(CONFIG_PATH=None, project_config_value=lambda key, default=None: default, _read_config_flag=lambda k, default=None: flags.get(k, default),
                              _write_config_flag=lambda k, v: config_cache.put(flags, k, v))
     module = import_module('_measure.' + kind)
     receipt = module.apply_item(facade, {'id': kind + (':on' if kind == 'keepwarm_auto' else ':ask')})

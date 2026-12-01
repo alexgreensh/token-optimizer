@@ -44,6 +44,8 @@ def test_newest_choice_wins(m, state, first, second):
     CHOICES[first][0](facade)
     CHOICES[second][0](facade)
     expected = (CHOICES[second][1],) * 2
+    if second == 'plan undo' and CHOICES[first][1]:
+        expected = (True, True)  # an old receipt, and a newer marked yes
     if first == second == 'plan undo':
         # With no plan yes to undo, undo does nothing: an earlier saved yes still covers headless only.
         expected = (state == 'enabled', False)

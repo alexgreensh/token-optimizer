@@ -925,9 +925,8 @@ def keepwarm_disable():
     and is never pinged regardless of billing mode. Returns (True, message).
     """
     _measure_facade = _compat.facade()
-    _measure_facade._keepwarm_set_consent("declined")
-    _measure_facade._write_config_flag("keepwarm_auto", False)
-    if (_measure_facade.keepwarm_consent() != "declined"
+    from . import keepwarm_auto
+    if (not keepwarm_auto.disable(_measure_facade) or _measure_facade.keepwarm_consent() != "declined"
             or _measure_facade._read_config_flag("keepwarm_auto", None) is not False):
         return (False, "Keep-warm could not be disabled: the choice was not saved. Try again.")
     return (True, (

@@ -185,7 +185,7 @@ def test_undo_refuses_after_any_choice_setting_changed(fresh, later):
 # A setting that was never saved is removed again, not saved as null.
 
 def saved(f):
-    return json.loads(f.CONFIG_PATH.read_text(encoding='utf-8'))
+    return {key: value for key, value in json.loads(f.CONFIG_PATH.read_text(encoding='utf-8')).items() if key != auto.MARK}
 
 
 @pytest.fixture
@@ -285,26 +285,26 @@ def test_undo_swaps_the_file_in_one_step(fresh, monkeypatch):
         return real(source, target)
     monkeypatch.setattr(fresh.f.os, 'replace', replace)
     assert auto.undo_item(fresh.f, receipt) is True
-    assert swapped and swapped[-1] == saved(fresh.f)
+    assert swapped and swapped[-1] == json.loads(fresh.f.CONFIG_PATH.read_text(encoding='utf-8'))
     assert not set(swapped[-1]) & set(auto.CHOICE_KEYS)
 
 
 @pytest.mark.parametrize('before', [False, True])
 def test_a_receipt_from_an_older_version_keeps_its_undo(fresh, before):
     told(fresh.f)
-    auto.apply_item(fresh.f, {'id': 'keepwarm_auto:on'})
+    fresh.f._write_config_flag('keepwarm_auto', True)
     assert auto.undo_item(fresh.f, {'ok': True, 'before': before, 'after': True}) is True
     assert saved(fresh.f)['keepwarm_auto'] is before
 
 
-def test_a_receipt_written_before_deletion_existed_still_undoes(fresh):
-    """The exact shape the previous commit stored: merged values, null for a setting never saved."""
+def test_a_receipt_with_settings_but_no_mark_cannot_prove_its_write(fresh):
+    """An unreleased shape: the config carries a choice this receipt does not name."""
     told(fresh.f)
-    before = saved(fresh.f)
     approve(fresh.f)
+    before = saved(fresh.f)
     receipt = {'ok': True, 'before': False, 'after': True, 'settings': {
         'before': {key: [False, None] for key in auto.CHOICE_KEYS},
         'after': {'keepwarm_auto': [True, True], 'v5_keepwarm': [False, None],
                   'keepwarm_consent': [False, None]}}}
-    assert auto.undo_item(fresh.f, receipt) is True
+    assert auto.undo_item(fresh.f, receipt) is False
     assert saved(fresh.f) == before

@@ -215,7 +215,7 @@ def test_the_score_names_its_transcript_the_way_the_bar_does(measure_home):
         for i, role in enumerate(["user", "assistant", "user", "assistant"])))
     measure.quality_cache(session_jsonl=str(log), force=True, quiet=True)
     written = [json.loads(p.read_text()) for p in Path(measure.QUALITY_CACHE_DIR).glob(f"quality-cache-*{OTHER}*.json")]
-    assert [d["transcript_hash"] for d in written] == [_hash(str(log))]
+    assert [d["transcript_hash"] for d in written] == [_hash(log.as_posix())]  # the bar writes "\\" as "/" too
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")

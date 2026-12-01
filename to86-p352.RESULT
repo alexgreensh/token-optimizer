@@ -1,0 +1,3 @@
+sha=b35e1e51973dbeca5a926350cc34ce0bb3fb3959
+rc=1
+INTERIM: full fast suite still running (52%, no failures yet). Fixes at 9057d3c. Verdict: mergeable after fixes (fixes applied); NOT YET merged-ready while PR is a draft and Hermes host APIs are unverified end to end.

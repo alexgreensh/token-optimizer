@@ -15,6 +15,8 @@ import json
 import time
 from typing import Any, Optional
 
+from path_privacy import safe_path
+
 
 def bump_reset_epoch(conn) -> None:
     """Increment the reset epoch inside the caller's open transaction."""
@@ -175,5 +177,5 @@ def refresh_message(file_path: str, written: Any) -> str:
     """
     if written is False:
         return (f"[Read Cache] Refresh skipped (reset-epoch guard dropped the write: "
-                f"context reset or unreadable epoch since the edit): {file_path}")
-    return f"[Read Cache] Refreshed after edit: {file_path}"
+                f"context reset or unreadable epoch since the edit): {safe_path(file_path)}")
+    return f"[Read Cache] Refreshed after edit: {safe_path(file_path)}"

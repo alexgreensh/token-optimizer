@@ -18,6 +18,8 @@ from math import ceil
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from path_privacy import safe_path
+
 PYTHON_SUFFIX = ".py"
 JS_TS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
 
@@ -1734,7 +1736,7 @@ def _rank_sort_triples(
 
 
 def _render_digest_lines(*, path: str, line_count: int) -> List[str]:
-    lines = [f"digest fallback for {Path(path).name or path}"]
+    lines = [f"digest fallback for {safe_path(Path(path).name or path)}"]
     lines.append(f"lines: {line_count}")
     return lines
 
@@ -2027,8 +2029,7 @@ def _summarize_markdown(
             file_tokens_est=file_tokens_est, file_size_bytes=file_size_bytes,
         )
 
-    name = Path(file_path).name
-    rendered = f"Markdown outline for {name} ({line_count} lines):\n"
+    rendered = f"Markdown outline for {safe_path(Path(file_path).name)} ({line_count} lines):\n"
     rendered += "\n".join(headings)
     if len(headings) == MAX_MD_HEADINGS:
         rendered += f"\n... (truncated at {MAX_MD_HEADINGS} headings)"
@@ -2120,8 +2121,7 @@ def _summarize_json(
             file_tokens_est=file_tokens_est, file_size_bytes=file_size_bytes,
         )
 
-    name = Path(file_path).name
-    rendered = f"JSON structure for {name}:\n" + "\n".join(keys)
+    rendered = f"JSON structure for {safe_path(Path(file_path).name)}:\n" + "\n".join(keys)
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["key_tree"]
     if len(rendered) > cap:
         rendered = rendered[:cap - 3] + "..."
@@ -2175,8 +2175,7 @@ def _summarize_yaml(
             file_tokens_est=file_tokens_est, file_size_bytes=file_size_bytes,
         )
 
-    name = Path(file_path).name
-    rendered = f"YAML key tree for {name} ({line_count} lines):\n" + "\n".join(keys)
+    rendered = f"YAML key tree for {safe_path(Path(file_path).name)} ({line_count} lines):\n" + "\n".join(keys)
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["key_tree"]
     if len(rendered) > cap:
         rendered = rendered[:cap - 3] + "..."
@@ -2218,8 +2217,7 @@ def _summarize_toml(
             file_tokens_est=file_tokens_est, file_size_bytes=file_size_bytes,
         )
 
-    name = Path(file_path).name
-    parts = [f"TOML structure for {name} ({line_count} lines):"]
+    parts = [f"TOML structure for {safe_path(Path(file_path).name)} ({line_count} lines):"]
     if sections:
         parts.append("Sections:")
         parts.extend(f"  {s}" for s in sections[:15])
@@ -2290,13 +2288,13 @@ def _build_fallback_result(
 def _render_digest(*, source: str, file_path: str, line_count: int) -> str:
     lines = source.splitlines()
     if not lines:
-        return f"digest fallback for {Path(file_path).name or file_path}\nlines: 0"
+        return f"digest fallback for {safe_path(Path(file_path).name or file_path)}\nlines: 0"
 
     non_empty = [line.rstrip() for line in lines if line.strip()]
     head = non_empty[:MAX_DIGEST_HEAD_LINES]
     tail = non_empty[-MAX_DIGEST_TAIL_LINES:] if len(non_empty) > MAX_DIGEST_HEAD_LINES + MAX_DIGEST_TAIL_LINES else []
 
-    parts = [f"digest fallback for {Path(file_path).name or file_path}", f"lines: {line_count}"]
+    parts = [f"digest fallback for {safe_path(Path(file_path).name or file_path)}", f"lines: {line_count}"]
     if head:
         parts.append("head:")
         parts.extend(f"  - {line[:160]}" for line in head)

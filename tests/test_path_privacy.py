@@ -213,7 +213,9 @@ def test_no_module_rebinds_the_imported_helper():
     # its fail-open hid that: the feature went off with no error.
     import ast
     users = [p for p in SCRIPTS.rglob("*.py") if "from path_privacy import" in p.read_text(encoding="utf-8")]
-    assert len(users) == 6  # read_cache, delta_serve, big_noncode_read, cursor_read_cache, codemap_ledger, codemap_reread
+    # 6 (read_cache, delta_serve, big_noncode_read, cursor_read_cache, codemap_ledger, codemap_reread)
+    # + 4 (structure_map, pipe_file_compress, reset_epoch, _measure/periphery_exposure) = 10
+    assert len(users) == 10
     for path in users:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             assert not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "safe_path"), path

@@ -5,6 +5,8 @@ import json
 import os
 import time
 
+from path_privacy import safe_path
+
 
 def build(paths, limit, budget, summarize, shown_paths=None):
     parts = []
@@ -19,7 +21,7 @@ def build(paths, limit, budget, summarize, shown_paths=None):
             continue
         if not result.replacement_text:
             continue
-        chunk = f"# periphery: {path.name} ({result.replacement_type})\n{result.replacement_text}"
+        chunk = f"# periphery: {safe_path(path.name)} ({result.replacement_type})\n{result.replacement_text}"
         if total + len(chunk) > budget:
             break
         parts.append(chunk)

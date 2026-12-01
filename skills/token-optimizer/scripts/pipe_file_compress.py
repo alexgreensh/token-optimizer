@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from path_privacy import safe_path
+
 FEATURE_PIPE_COMPRESS = "pipe_compress"
 FEATURE_BASH_REREAD = "bash_reread_unchanged"
 
@@ -649,6 +651,12 @@ def parse_unranged_cat(command: str, cwd: str = "") -> str | None:
         return None
 
 
+def _unchanged_note(file_path: str, line_count: int, size: int) -> str:
+    return (f"[Token Optimizer: {safe_path(Path(file_path).name)} ({line_count} lines, "
+            f"lines 1-{line_count}, {size} bytes) is unchanged since your earlier "
+            f"full read in this session.]")
+
+
 def _entry_proves_full_unchanged_in_context(
     entry: dict[str, Any] | None,
     st: os.stat_result,
@@ -764,14 +772,7 @@ def try_bash_reread_unchanged(
             if _entry_proves_full_unchanged_in_context(
                 entry, st, tool_use_id=tool_use_id, now=now
             ):
-                basename = Path(file_path).name
-                line_count = len(stdout.splitlines())
-                note = (
-                    f"[Token Optimizer: {basename} ({line_count} lines, lines 1-{line_count}, "
-                    f"{st.st_size} bytes) is unchanged since your earlier "
-                    f"full read in this session.]"
-                )
-                return note
+                return _unchanged_note(file_path, len(stdout.splitlines()), st.st_size)
 
             # Record this unranged full `cat` in file_reads so a subsequent
             # unchanged `cat` in the same session (with no edits or compaction)

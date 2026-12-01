@@ -502,17 +502,19 @@ function savingsDisagreeHtml(data) {
     .replace(/^compared with /i, '').replace(/\.$/, '').replace(/^your own baseline from /i, '');
   if (parts.length) parts[0] += ' than ' + (/^before /i.test(since) ? '' : 'in ') + since;
   if (parts.length && /unchanged than/.test(parts[0])) parts[0] = parts[0].replace('unchanged than', 'unchanged from');
-  (wp.other_units || []).forEach(function(o) {
+  // A unit the sentence states is not listed again below; the rest of the list stays.
+  var rest = (wp.other_units || []).filter(function(o) {
     var cap = Number(o && o.capacity_pct);
-    if (!o || o.missing || (o.unit !== 'api_call' && o.unit !== 'message') || o.unit === unit || !(cap > -100)) return;
-    parts.push(words(SAVINGS_UNIT[o.unit], 1 / (1 + cap / 100) - 1));
+    if (!o || o.missing || (o.unit !== 'api_call' && o.unit !== 'message') || o.unit === unit || !(cap > -100)) return true;
+    parts.push(words(SAVINGS_UNIT[o.unit], 1 / (1 + cap / 100) - 1) + (o.partial ? ' (some days have no call counts)' : ''));
+    return false;
   });
   var line = parts.join(', ');
   line = line ? line.charAt(0).toUpperCase() + line.slice(1) + '.' : 'Your two ways of counting work do not agree.';
   return '<div class="card st-card st-transform"><h2 class="st-h">What the same work used to cost</h2>' +
     '<p class="st-unsure">Can&rsquo;t tell yet whether your budget goes further.</p>' +
     '<p class="st-lead">' + esc(line) + ' This is a difference between two periods, not attributed to Token Optimizer.</p>' +
-    savingsOtherUnits(wp.other_units) +
+    savingsOtherUnits(rest) +
     '</div>';
 }
 

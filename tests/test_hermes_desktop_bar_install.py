@@ -135,3 +135,14 @@ def test_doctor_reports_the_bar_honestly(home, monkeypatch):
     (home / ".hermes" / "plugins" / "token-optimizer-bar" / "dashboard" / "plugin_api.py").unlink()
     status, detail = check()
     assert status == "FAIL" and "dashboard/plugin_api.py" in detail
+
+
+def test_doctor_checks_every_script_the_installer_imports():
+    import ast
+    import hermes_doctor
+    tree = ast.parse((SCRIPTS / "hermes_install.py").read_text(encoding="utf-8"))
+    local = {node.module for node in tree.body if isinstance(node, ast.ImportFrom) and node.module
+             and (SCRIPTS / f"{node.module}.py").is_file()}
+    assert "hermes_desktop_bar" in local
+    for name in local:
+        assert f"scripts/{name}.py" in hermes_doctor.SKILL_INSTALL_FILES, name

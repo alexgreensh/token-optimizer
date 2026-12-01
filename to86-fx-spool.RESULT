@@ -1,0 +1,39 @@
+sha=b809782451d11290d5faa1de60dcd1d0029cfcf0
+rc=1
+Head: b3aa2a3 (fix + tests). Model: claude-opus-5-5.
+rc=1 because measure-split lane suites I ran are red. They are red the same way on the untouched base b809782 (same counts, see below), so the cause is not this change. By the rule, a red check is still never rc=0.
+
+Findings (checked against b809782, not 39aba75d)
+(a) Capture reads session_decisions without draining the spool: REAL. Fixed.
+  - The only session_decisions reads are in dynamic_compact_instructions (PreCompact): _measure/continuity.py:4091 (_build_anchor_state) and :4183. The post-compact intel digest reads context_intel_events at :1820. Checkpoint captures take decisions from the transcript, not from the store.
+  - New session_store_spool.drain_for_read(store, seconds=0.2), _measure/session_store_spool.py:209-246. It loops drain() until no *.pending remain or the deadline passes. Anything left stays durable on disk.
+  - Called before the reads at _measure/continuity.py:4140 and :1820.
+  - Hook time added: 0.005 ms when no spool exists (one scandir); 2.3 ms to drain 20 queued events; worst case under lock contention 0.2 s plus at most 10 ms sleep granularity, per call site.
+(b) Prune may drop a session with undrained *.pending files: REAL in part.
+  - At base, prune_old_stores deleted only .db/.db-shm (session_store_guard.py:68-89 at base). The .pending files survived, so nothing was lost outright. But they were stranded: the next drain landed them in a fresh store with no history, and spool folders, never-draining .deferred files and receipts were never removed, so disk grew without end.
+  - Fixed in session_store_guard.py:82-89, 93-104 and 110-143.
+    * An old store is kept while its spool holds a .pending file younger than MAX_RETENTION_HOURS (720 h, i.e. 30 days), or the spool folder was touched since the retention cutoff. The next collect (lifecycle.py:585, drain_collect) drains it; the drained writes refresh the store, and it is pruned one retention window later.
+    * Past 720 h the queue is abandoned with its store. When a store is pruned, its spool folder (.pending/.deferred/.writing leftovers) is removed. Stale spool folders with no store (left by older releases) are removed under the same rule.
+    * Disk is bounded: each event lives at most max(retention, 720 h). The guard takes the same exclusive flock as before; symlinks are never followed.
+  - lifecycle.py needed no change: drain_collect already runs before collect.
+
+Tests (each file alone, niced; HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders)
+  New: tests/test_spool_drain_before_read.py has 7 tests. All 7 fail on base code and pass with the fix.
+  claude (default runtime):
+    test_spool_drain_before_read 7 passed; test_session_store_contention_lossless 23 passed; test_parallel_store_retention 14 passed;
+    test_cache_retention_hours 29 passed; test_read_cache_clear_compacted 19 passed; test_checkpoint_task_state 53 passed;
+    test_measure_registration 35 passed; test_measure_split_compat 14 passed; test_measure_split_packaging 37 passed;
+    test_measure_split_tooling 34 passed; test_path_privacy 67 passed.
+  codex (TO_TEST_RUNTIME=codex): the same 8 directly relevant files: 7/23/14/29/19/53/35/67 passed.
+  RED, identical on base b809782 (claude):
+    lane1 2F/32P/9E; lane2 26F/17P; lane4_replay 35F/6P; lane5_mover 12F/88P; lane6 4F/37P (on base, test_providers_hold_definitions_only_within_budget[continuity] and [quality_archive] fail with the same assertion; the full base lane6 run had not finished at commit time); lane7 4F/21P; lane8 8F/10P.
+    lane7_replay was run only with -x (1 failed, on both base and head).
+  Other checks: scripts/check-mirror-sync.sh rc=0. plugins/ and cowork/ copies are byte-identical to skills/. All 206 scripts/mutations entries still apply (0 stale).
+  Not run, as instructed: tests/test_payload_load_time_imports.py, tests/test_hermes_desktop_bar_install.py, hermes/desktop/tests/*.
+
+Not proven
+  - No dedicated test covers the drain added to the post-compact intel digest (continuity.py:1820). It uses the same helper as the tested PreCompact path.
+  - Measure-split lane suites were not run under codex.
+  - Guard files (<sid>.db.guard) still stay after a prune. This was already so at base; they are empty files, so the waste is inodes only. Not changed.
+  - continuity.py (4,659 lines) was already over 1,000 lines at base; this change adds 2 lines to it. session_store.py was left untouched (1,008 lines).
+Grade: B+. Both findings fixed with tests that fail without the fix. The lane suites are red on base, so the run is not green.

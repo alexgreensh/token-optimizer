@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards"
+UNDATED = ""  # as_of for historical usage that names no day: the cheaper card, never the clock
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _OFFSET = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$")
 
@@ -34,6 +35,58 @@ def day_of(value):
     except (TypeError, ValueError, OverflowError, OSError):
         pass
     return None
+
+
+def utc_day(value):
+    """UTC YYYY-MM-DD of a request stamp, the day a provider bills it on.
+
+    A bare day, or a stamp with no offset, is already UTC. None names no day."""
+    try:
+        if isinstance(value, str):
+            if len(value) > 10 and _OFFSET.search(value[10:]):
+                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            else:
+                day = value[:10]
+                return day if _DAY.fullmatch(day) and datetime.strptime(day, "%Y-%m-%d") else None
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            ok = math.isfinite(value) and value > 0
+            return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d") if ok else None
+        if isinstance(value, datetime):
+            return (value.astimezone(timezone.utc) if value.tzinfo else value).strftime("%Y-%m-%d")
+        if isinstance(value, date):
+            return value.isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def request_basis(facade, parts, when):
+    """UNKNOWN_DAY_BASIS when a request on a dated model names no billing day."""
+    dated = any(steps(facade, model) for model, _buckets in parts or ())
+    return UNKNOWN_DAY_BASIS if dated and utc_day(when) is None else None
+
+
+def span_cost(facade, models, first, last, price):
+    """(usd, basis) for usage known only to fall between two stamps.
+
+    `price(as_of)` prices all of it on one day. No dated model: price(first), as
+    always. A span whose UTC days share one card: that card. A span across a
+    step: the cheaper card, with the range in basis. No usable stamp: the
+    cheaper card overall, with UNKNOWN_DAY_BASIS."""
+    dated = [s for model in models for s in steps(facade, model)]
+    if not dated:
+        return price(first), None
+    a, b = utc_day(first) or utc_day(last), utc_day(last) or utc_day(first)
+    if a is None:
+        days = sorted({d for model in models if steps(facade, model) for d in _days(steps(facade, model))})
+        return min(price(d) for d in days), UNKNOWN_DAY_BASIS
+    a, b = min(a, b), max(a, b)
+    costs = [price(d) for d in [a] + sorted({s["before"] for s in dated if a < s["before"] <= b})]
+    low, high = min(costs), max(costs)
+    if high - low < 1e-9:
+        return costs[0], None
+    return low, (f"usage between {a} and {b} UTC spans a price step: priced at the cheaper card, "
+                 f"{low:.4f} USD; up to {high:.4f} USD at the dearer one")
 
 
 def today(facade):

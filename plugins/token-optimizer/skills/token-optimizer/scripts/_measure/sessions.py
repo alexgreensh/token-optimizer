@@ -245,9 +245,12 @@ def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
                         cr = _measure_facade._safe_int(usage.get("cache_read_input_tokens", 0))
                         cc = _measure_facade._safe_int(usage.get("cache_creation_input_tokens", 0))
                         model = _measure_facade._record_model(msg)
+                        billed = _measure_facade._billed_usage_parts(usage, model, tier=tier)
                         cost = _measure_facade._price_usage_parts(
-                            _measure_facade._billed_usage_parts(usage, model, tier=tier),
-                            tier=tier, per_request=True, ttl_split=False, as_of=record.get("timestamp"))
+                            billed, tier=tier, per_request=True, ttl_split=False, as_of=record.get("timestamp"))
+                        from . import dated_cards  # noqa: PLC0415
+                        if dated_cards.request_basis(_measure_facade, billed, record.get("timestamp")):
+                            pending_prompt["price_basis"] = dated_cards.UNKNOWN_DAY_BASIS
                         pending_prompt["tokens_in"] = inp + cr + cc
                         pending_prompt["tokens_out"] = out
                         pending_prompt["fresh_input"] = inp
@@ -1071,6 +1074,8 @@ def parse_session_turns(filepath):
                         pass
                 parts = _measure_facade._billed_usage_parts(usage, model, tier=tier)
                 cost = _measure_facade._price_usage_parts(parts, tier=tier, per_request=True, as_of=ts_str)
+                from . import dated_cards  # noqa: PLC0415
+                basis = dated_cards.request_basis(_measure_facade, parts, ts_str)
 
                 turn = {
                     "turn_index": turn_index,
@@ -1089,6 +1094,7 @@ def parse_session_turns(filepath):
                     # Stable across copies of one transcript: cache health
                     # dedupes a synced or copied session by it.
                     "request_id": req_key,
+                    **({"price_basis": basis} if basis else {}),
                 }
                 ctx_usage = _measure_facade._context_usage(usage)
                 if ctx_usage is not usage:
@@ -3004,12 +3010,18 @@ def _price_antigravity_session(session):
     _measure_facade = _compat.facade()
     if session.get("cost_source") != "antigravity_list_price_estimate":
         return
+    from . import dated_cards  # noqa: PLC0415
     breakdown = session.get("model_usage_breakdown") or {}
-    session["cost_usd"] = sum(
+    # A generation carries no time of its own, only the session's first and last
+    # step: priced exactly when that span sits on one card, else disclosed.
+    session["cost_usd"], basis = dated_cards.span_cost(_measure_facade, list(breakdown), session.get("first_ts"),
+                                                       session.get("last_ts"), lambda as_of: sum(
         _measure_facade._get_model_cost(model, part.get("fresh_input", 0), part.get("output", 0),
-                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")), as_of=session.get("first_ts"))
+                        cache_read=part.get("cache_read", 0), per_request=bool(parts.get("requests")), as_of=as_of)
         for model, parts in breakdown.items() for part in (parts.get("requests") or [parts])
-    )
+    ))
+    if basis:
+        session["price_basis"] = basis
     if any(not _measure_facade._is_priced_model(model) for model in breakdown):
         session["cost_source"] = "antigravity_list_price_partial"
 

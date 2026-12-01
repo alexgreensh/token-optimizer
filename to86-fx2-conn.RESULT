@@ -1,0 +1,65 @@
+sha=c7760be7982f4f20a887196d77bcb8a972a46181
+rc=0
+to86-fx2-conn: fixes on head 92a0800 (cloud/to86-fx2-conn), base release/5.13.86 @ c7760be7.
+model: claude-opus-5-5 (effort medium)
+
+Findings (all real on the base; none already fixed). Paths are under skills/token-optimizer/scripts/_measure/:
+ 1 High   FIXED  connector_cache.py:134-175 (_mine, _marked, _private), :260-301 (Cache._open), :306-324 (_failed).
+          The cache now carries an ownership mark (SQLite application_id 0x544F4343) from the moment it is created (O_EXCL).
+          It is re-moded, opened for writing, rebuilt or deleted only when it is a plain single-link file of this user that
+          carries the mark, in a folder no one else can write. Anything else is left byte-identical and reported on stderr
+          by path; the transcripts are then read directly. transcript_product.py:236-237 prints that report.
+ 4 High   FIXED  connector_cache.py:177-244 (_owned, stored, unlink, purge_candidates, delete); quality_archive.py:3535, :3643.
+          Purge and cleanup unlink only plain files of ours, sidecars only next to a marked records file. A folder or an
+          unknown entry at a cache name is skipped and reported by path. delete() checks again at the moment of deletion,
+          so a folder swapped in after listing raises and is never passed to rmtree. quality_archive.py has zero net lines.
+21 Medium FIXED  run_memo.py:117-136 (_version). The watcher and every memo key carry (st_dev, st_ino). When that identity
+          changes, the watcher is reopened, cached values stop matching, and ready() runs initialization again.
+22 Medium FIXED  run_memo.py:229-244 (project_transcripts). A miss asks the filesystem through the glob. A hit is returned
+          only when every cached path still exists.
+23 Medium FIXED  transcript_product.py:137-140 (memory hit calls cache.seen), connector_cache.py:326-328 (seen),
+          :380-397 (finish since_ns). transcript_product.py:246 passes the scan window. A full pass forgets only records
+          stamped inside the window, which the listing would have returned if their file still existed.
+24 Medium FIXED  transcript_stream.py:83-104 (_line reads in 1 MiB chunks with a deadline; _drain), :130-165. An oversized
+          record is counted once and the position reached is saved. A saved offset that does not follow a newline resumes
+          the skip, so every pass makes progress. No schema change.
+25 Medium FIXED  connector_cache.py:85-98 (_clean), :107. If the shared credential scrubber (credential_patterns.redact_credentials,
+          built-in and custom patterns) would change any stored name, the record is not stored. If the scrubber is
+          unavailable or misconfigured, nothing is stored.
+
+Tests: each new test fails on the base and passes on the head (13/13 fail on base, re-checked with the source stashed).
+  New file tests/test_report_cache_ownership.py (13 tests).
+  Changed for the stricter ownership rule, with no assertion loosened:
+    test_connector_cache_rules.py: the corrupt and foreign cases now require the file to stay byte- and mode-identical.
+      The link case now requires the link to stay. A truncated file of ours is still rebuilt. The purge seed is a real
+      marked cache.
+    test_run_memo.py: the "known difference" in which a new session stayed invisible is now required to be found.
+      The finish() stub takes since_ns.
+  Run niced, one file at a time, with HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders (counts are passed, claude / codex):
+    test_report_cache_ownership 13/13 | test_connector_cache_rules 21/21 | test_run_memo 31/31
+    test_transcript_product_checks 8/8 | test_big_transcripts 14/14 | test_dashfix_binary_stream 4/4
+    test_run_memo_parity 8/8 (memo-on and memo-off report output byte-identical, un-normalised, both runtimes)
+    test_cleanup_command 3/3 | test_issue106_uninstall_leftovers 7/7 | test_windows_pid_liveness 3/3
+    test_cleanup_settings_write_safety 8/8 | test_apply_safe 34/34
+  Checks: check_file_size OK (18 files), check-mirror-sync OK (plugins/ and cowork/ identical),
+    check_regression_guards --only on the purge mutation: caught. No mutation entry targets the changed files.
+  Not run, per the rules: test_hermes_desktop_bar_install, hermes/desktop/tests/*, test_payload_load_time_imports, full suites.
+
+Warm cost (same micro-benchmark, base -> head):
+  Cache open+close, once per command: 329 -> 549 us. Ownership checks are 57 us; the rest is the application_id read.
+  _clean: about 39 us per stored record (20 names), on a cache write (a miss) only.
+  seen(): 5.6 us per in-memory hit.
+  run_memo._version: 4.0 -> 6.6 us per call (one extra stat).
+  project_transcripts: hit 4.4 -> 13.9 us (one lexists per path). Miss 2.4 -> 16.5 us here; a miss globs the base folder,
+    so its cost grows with the number of project folders.
+  transcript_stream: one extra 1-byte read per pass. A line over 1 MiB costs extra clock reads only.
+
+Not proven:
+  - Windows: no geteuid, so the private-folder and owner checks reduce to the type, link-count and mark checks. Not run on Windows.
+  - A crash between creating the file (O_EXCL) and committing the mark leaves an empty unmarked file. From then on it is
+    treated as foreign: skipped and reported, never reused, until the user deletes it.
+  - A cache written by an earlier unreleased 5.13.86 build has no mark. It is left alone and reported on every report.
+  - A hit in project_transcripts does not find a second file with the same name created in another project folder mid-report.
+  - Records of deleted transcripts older than the scan window stay until the 32 MiB cap evicts them. They hold names only, scrubbed.
+  - The credential filter catches only the shapes the shared scrubber knows.
+Grade: A- (all 7 fixed with failing-first tests; Windows paths unexercised).

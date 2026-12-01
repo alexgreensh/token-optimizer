@@ -158,6 +158,33 @@ class StatusTests(unittest.TestCase):
         finally:
             api._ENGINE_PROBE = real_probe
 
+    def test_locator_must_be_an_owner_only_regular_file(self):
+        self._install_engine()
+        locator = self.home / 'plugins/token-optimizer/measure-path'
+        self.assertIsNotNone(api.status({'session_id': 'wanted'}, LOCAL)['dashboard_port'])
+        for mode in (0o664, 0o646, 0o666):
+            os.chmod(locator, mode)
+            api._engine_probe.cache_clear()
+            self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], oct(mode))
+        os.chmod(locator, 0o600)
+        real = locator.with_name('real-locator')
+        locator.rename(real)
+        locator.symlink_to(real)
+        api._engine_probe.cache_clear()
+        self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], 'a linked locator is refused')
+        locator.unlink()
+        os.mkfifo(locator, 0o600)
+        api._engine_probe.cache_clear()
+        import signal
+        class Hung(BaseException):  # not an OSError, so the code under test cannot swallow it
+            pass
+        signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Hung('read a FIFO locator')))
+        signal.alarm(5)
+        try:
+            self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], 'a FIFO locator is refused, never read')
+        finally:
+            signal.alarm(0)
+
     def test_missing_and_bad_context(self):
         self._install_engine()
         for body in ({'context_used': 'invalid', 'context_max': 0}, {'context_used': True, 'context_max': 1000},

@@ -116,9 +116,19 @@ def _local_caller(request):
 
 
 def _locate_measure(home):
-    """The engine's measure.py, from the locator our Hermes installer writes."""
+    """The engine's measure.py, from the locator our Hermes installer writes.
+
+    The locator decides which script runs, so it must be a regular file (not a
+    link) owned by this user and writable by no one else.
+    """
+    locator = home / 'plugins' / 'token-optimizer' / 'measure-path'
     try:
-        measure = Path((home / 'plugins' / 'token-optimizer' / 'measure-path').read_text(encoding='utf-8').strip())
+        info = os.lstat(locator)
+        getuid = getattr(os, 'getuid', None)
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022
+                or (getuid is not None and info.st_uid != getuid())):
+            return None
+        measure = Path(locator.read_text(encoding='utf-8').strip())
     except (OSError, ValueError):
         return None
     return measure if measure.name == 'measure.py' and measure.is_file() else None

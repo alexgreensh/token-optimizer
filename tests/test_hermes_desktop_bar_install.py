@@ -20,8 +20,16 @@ ROOT = SCRIPTS.parents[2]
 BAR_SRC = ROOT / "hermes" / "desktop" / "token-optimizer-bar"
 
 
+def _env(home: Path) -> dict:
+    """Child env pinned inside the test's tree: HOME, CLAUDE_CONFIG_DIR and HERMES_HOME."""
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    return {**_clean_env(home), "HOME": str(home), "CLAUDE_CONFIG_DIR": str(claude_dir),
+            "HERMES_HOME": str(home / ".hermes")}
+
+
 def _run(home: Path, *args: str) -> dict:
-    env = {**_clean_env(home), "HERMES_HOME": str(home / ".hermes")}
+    env = _env(home)
     out = subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "hermes-install", *args, "--json"],
                          check=True, env=env, capture_output=True, text=True, timeout=120)
     return json.loads(out.stdout)
@@ -51,6 +59,8 @@ def test_desktop_bar_install_copies_exactly_the_package(home):
     for rel in _files(BAR_SRC):
         assert (target / rel).read_bytes() == (BAR_SRC / rel).read_bytes(), rel
     assert not (home / ".hermes" / "desktop-plugins").exists(), "Hermes Desktop makes its own copy"
+    locator = home / ".hermes" / "plugins" / "token-optimizer" / "measure-path"
+    assert locator.stat().st_mode & 0o022 == 0, "the bar refuses a group- or world-writable locator"
     assert "activation_result" in payload["details"] and "bar_activation_result" not in payload["details"]
 
 
@@ -96,7 +106,7 @@ def test_uninstall_refuses_a_linked_bar_folder(home, tmp_path):
     plugins = home / ".hermes" / "plugins"
     plugins.mkdir(parents=True)
     (plugins / "token-optimizer-bar").symlink_to(outside, target_is_directory=True)
-    env = {**_clean_env(home), "HERMES_HOME": str(home / ".hermes")}
+    env = _env(home)
     out = subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "hermes-install", "--uninstall"],
                          env=env, capture_output=True, text=True, timeout=120)
     assert out.returncode == 1

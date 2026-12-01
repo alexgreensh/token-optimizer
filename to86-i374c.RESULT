@@ -1,0 +1,62 @@
+sha=e48ead247f5468b59d554bbd9a4b6855d5a34c4b
+rc=1
+task: to86-i374c  branch: cloud/to86-i374c  work head (fix): 0a61d7db (RESULT and READY land in two later commits)
+model: claude-opus-5-5
+
+Grade: in-scope fix DONE and verified; rc=1 only because 2 out-of-scope files I also ran are red at base (below).
+
+Readings taken (no-questions lane):
+- RESULT line 1: the brief says sha=<head>, the contract says the pinned commit; I followed the contract. Head is named above.
+- Pushed only to cloud/to86-i374c, as the brief says (the session default branch claude/token-optimizer-ci-interpreter-3xfvuj was not used).
+- Commits have no attribution lines (brief). No PR, no Actions run, no subagents.
+
+Cause (evidence): py_trust.py_link_chain_reason (added in e48ead24) refuses the
+interpreter because its bin folder is world-writable, and setup-python's
+hostedtoolcache bin folder is world-writable. The gate is correct. Tests
+compared against or ran sys.executable. The hermes host fixture patched
+py_trust_reason, but that did not cover the link-chain rule. Cursor's probe test bypassed
+_py_path_is_trusted but not py_link_chain_reason.
+
+Reproduction (evidence): a hostedtoolcache-shaped copy at
+/opt/wwtool/Python/3.13.18/x64/bin (0777, owned by the non-root user runner, outside /tmp),
+run as runner: the gate says ".../x64/bin is world-writable" (same text as CI).
+At base: 28 failed, 59 passed across test_hermes_probe_python.py, test_hermes_hook_delivery.py and test_cursor_doctor.py.
+CI logs for e48ead24 show the same 28 per Linux Python 3.11-3.14 (21 in group 2, 6 in group 3, 1 in group 7).
+The brief said "24, group 2 or 5". Group 5 failures are a different cause (below). All 20 named tests are among the 28 and were reached.
+Python 3.9/3.10 jobs do not show the hermes failures in the CI logs. Not investigated (not proven why).
+
+Fix (tests only; py_trust.py and every gate unchanged, no skip, no env switch):
+- conftest: session fixture pinned_real_python copies the running CPython's bytes into a 0755 folder
+  the fixture owns, with its stdlib and libpython linked under lib/, so it is a real install with prefix = that folder
+  (checked: sys.prefix == the fixture folder). The fixture asserts the real gate accepts it.
+  A --copies venv is a fallback only for layouts getpath does not honour (e.g. a macOS framework; not exercised here).
+  pinned_sys_executable pins sys.executable to it for one test.
+- hermes host fixture: py_trust monkeypatch removed. It now pins sys.executable and TOKEN_OPTIMIZER_HERMES_PYTHON.
+- cursor test_probe_fires_all_installed_events: gate bypass removed, uses the pinned python.
+
+Product question (step 3): the exemption code is present and reached (hermes_probe_python.py:135/138
+append sys.executable without untrusted_location). The docstring says it must still pass the trust gate.
+So the code is right and the test assumed the CI interpreter is trusted. I changed the test, not the code:
+it now asserts the folder rule would apply, then that sys.executable is still picked.
+New test_sys_executable_in_a_world_writable_folder_is_still_refused shows the exemption never
+reaches the gate. Mutation check: exempting sys.executable from the gate in a scratch copy turns that test red.
+
+Step 4 (cursor/grok): same cause, shown in the CI log for group 7 and locally. No grok test of that name exists
+(grok had no CI failure). Added test_cursor_and_grok_probes_run_the_pinned_trusted_python (ok for both).
+The existing refuse test now links to the pinned python, so only the world-writable folder can refuse it.
+
+Verification (evidence):
+- Fail-first: with my changes stashed, the world-writable folder gives 28 failed / 59 passed. With the fix: 90 passed (87 + 3 new).
+- Ran the 3 touched test files 3 times for each of TOKEN_OPTIMIZER_RUNTIME = claude, codex and antigravity, with HOME pinned,
+  both with the normal interpreter (root, /usr/local/bin/python3 3.13.18) and in the world-writable folder (runner).
+  All 18 runs: 90 passed.
+- Also 90 passed on Python 3.11 and 3.12 (uv venvs over /usr/bin/python3.x; normal folder only, not world-writable).
+- scripts/check_file_size.py --base e48ead24: OK (4 files). scripts/check-mirror-sync.sh: OK (no script changes).
+
+Not fixed, out of scope, pre-existing (files untouched by my diff); these set rc=1:
+- tests/test_before_after_like_for_like.py: 3 failed (also CI group 5 on every Linux Python, Windows group 2).
+- tests/test_transformation_card_fix.py: 4 failed (also CI group 2 on every Linux Python, Windows group 3).
+  The CI asserts look date- or model-generation dependent (e.g. 'claude-opus-5-5' vs 'claude-opus-4-8'; not proven).
+- Windows 3.14 group 6 test_explicit_command_reclaims_a_released_cohort_lease: not run (no Windows here).
+Not proven: the hostedtoolcache libpython layout (shared build). The fixture links LIBDIR/libpython*
+and checks the copy runs, but it was not run on a real GitHub runner (no Actions run allowed).

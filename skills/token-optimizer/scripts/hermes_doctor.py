@@ -385,6 +385,12 @@ except Exception as exc:
 try:
     manager = (getattr(P, "_delivery_manager", None) or P.get_plugin_manager)()
     out["home_key"] = str(hermes_home_key())
+    out["python"] = "%d.%d.%d" % sys.version_info[:3]
+    try:
+        from importlib.metadata import metadata
+        out["requires_python"] = metadata("hermes-agent").get("Requires-Python")
+    except Exception:
+        out["requires_python"] = None
     callbacks = [cb for cb in manager._hooks.get("pre_tool_call", [])
                  if "_DELIVERY" in getattr(cb, "__globals__", {})]
     out["pre_tool_call_callbacks"] = len(manager._hooks.get("pre_tool_call", []))
@@ -412,25 +418,64 @@ print(json.dumps(out))
 """
 
 
-def _hermes_python() -> str:
-    """Interpreter that can import hermes_cli: TOKEN_OPTIMIZER_HERMES_PYTHON, the
-    interpreter next to the `hermes` launcher, else the one running the doctor."""
+def _hermes_python() -> tuple[str | None, str]:
+    """(interpreter, note) for the probe: TOKEN_OPTIMIZER_HERMES_PYTHON, else the
+    interpreter next to the `hermes` launcher or named by its shebang (also
+    `#!/usr/bin/env python3`), else the one running the doctor. Every candidate must
+    pass py_trust; an untrusted one is never run. None when nothing is trusted."""
+    from py_trust import py_trust_reason  # noqa: PLC0415
+
+    def _first_trusted(cands: list[str]) -> tuple[str | None, str]:
+        reasons = [(c, py_trust_reason(c)) for c in cands]
+        ok = [c for c, r in reasons if r is None]
+        return (ok[0], "") if ok else (None, f"refused untrusted interpreter ({reasons[0][1]})")
+
     override = os.environ.get("TOKEN_OPTIMIZER_HERMES_PYTHON", "").strip()
     if override:
-        return override
+        return _first_trusted([override])
+    cands: list[str] = []
     launcher = shutil.which("hermes")
     if launcher:
         bindir = Path(launcher).resolve().parent
-        for name in ("python.exe", "python3", "python"):
-            if (bindir / name).is_file():
-                return str(bindir / name)
+        cands += [str(bindir / n) for n in ("python.exe", "python3", "python") if (bindir / n).is_file()]
         try:
             first = Path(launcher).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
-            if first.startswith("#!") and Path(first[2:].strip().split()[0]).is_file():
-                return first[2:].strip().split()[0]
         except (OSError, IndexError):
-            pass
-    return sys.executable
+            first = ""
+        words = first[2:].split() if first.startswith("#!") else []
+        if words and Path(words[0]).name == "env":
+            words = [w for w in words[1:] if not w.startswith("-")][:1]
+            words = [shutil.which(words[0]) or ""] if words else []
+        if words and Path(words[0]).name.lower().startswith("python") and Path(words[0]).is_file():
+            cands.append(words[0])
+    return _first_trusted(cands + [sys.executable])
+
+
+def _version_tuple(text: str) -> tuple[int, ...]:
+    import re  # noqa: PLC0415
+
+    found = re.match(r"\s*(\d+(?:\.\d+)*)", str(text))
+    return tuple(int(x) for x in found.group(1).split(".")) if found else ()
+
+
+def _outside_requires_python(version: str, spec: Any) -> bool:
+    """True only when `version` clearly violates a simple Requires-Python spec
+    (>=, >, <=, <, ==, != clauses). Anything unparsed reads as inside (fail-open)."""
+    have = _version_tuple(version)
+    if not have or not isinstance(spec, str):
+        return False
+    for clause in spec.split(","):
+        clause = clause.strip()
+        op = next((o for o in (">=", "<=", "==", "!=", ">", "<") if clause.startswith(o)), None)
+        want = _version_tuple(clause[len(op):]) if op else ()
+        if not want or "*" in clause:
+            continue
+        a = have[:len(want)] if op in ("==", "!=") else have + (0,) * max(0, len(want) - len(have))
+        ok = {">=": a >= want, "<=": a <= want, ">": a > want, "<": a < want,
+              "==": a == want, "!=": a != want}[op]
+        if not ok:
+            return True
+    return False
 
 
 def _last_json_line(text: str) -> dict | None:
@@ -444,13 +489,76 @@ def _last_json_line(text: str) -> dict | None:
     return None
 
 
+_LIVE_MAX_AGE_DAYS = 7
+
+
+def _live_delivery(home: Path, plugin_dir: Path) -> tuple[dict[str, str], str | None, bool]:
+    """(live check, recorded home hash, fresh). Only a real call recorded after the
+    current install, within _LIVE_MAX_AGE_DAYS, can be OK. fresh = none such yet."""
+    from hermes_hook_bridge import DELIVERY_FILE  # noqa: PLC0415
+
+    name = "Hook delivery (live)"
+    path = home / DELIVERY_FILE
+    installed = max((p.stat().st_mtime for p in (plugin_dir / "__init__.py", plugin_dir / "measure-path")
+                     if p.is_file()), default=0.0)
+    beat, _ = _load_json(path)
+    hooks = beat.get("hooks") if isinstance(beat, dict) else None
+    if not isinstance(hooks, dict) or not hooks:
+        others = [n for n, root in _profile_homes(home) if root != home and (root / DELIVERY_FILE).is_file()]
+        hint = f"; profiles with a recorded call: {', '.join(others)}" if others else ""
+        return (_check("WARN", name, f"no real hook call recorded yet in {path}{hint}. Next step: start a Hermes "
+                       "session in this home, let it run one tool call, then re-run hermes-doctor"), None, True)
+
+    def _num(value: Any, cast: Any) -> Any:
+        try:
+            return cast(value or 0)
+        except (TypeError, ValueError, OverflowError):
+            return cast(0)
+
+    calls = {str(k): _num(v.get("calls"), int) for k, v in hooks.items() if isinstance(v, dict)}
+    last = max((_num(v.get("last"), float) for v in hooks.values() if isinstance(v, dict)), default=0.0)
+    recorded = beat.get("home_hash") if isinstance(beat.get("home_hash"), str) else None
+    age = f"{max(0, int((time.time() - last) // 60))} min ago" if last else "unknown time"
+    detail = (f"last real hook call {age}, home hash {recorded or '?'}, python {beat.get('python', '?')}, "
+              + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
+    if not last or last < installed:
+        return (_check("WARN", name, f"{detail}; that call predates the current install, so it proves nothing "
+                       "about this one. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, True)
+    if time.time() - last > _LIVE_MAX_AGE_DAYS * 86400:
+        return (_check("WARN", name, f"{detail}; older than {_LIVE_MAX_AGE_DAYS} days, so hooks may have stopped "
+                       "since. Next step: run one Hermes tool call, then re-run hermes-doctor"), recorded, False)
+    if "pre_tool_call" not in calls:
+        return (_check("WARN", name, f"{detail}; no pre_tool_call from a real session yet, "
+                       "so tool hooks are unconfirmed"), recorded, False)
+    return _check("OK", name, detail), recorded, False
+
+
 def _delivery_checks() -> list[dict[str, str]]:
-    name = "Hook delivery"
+    from hermes_hook_bridge import home_hash  # noqa: PLC0415
+
+    name = "Hook dispatch (synthetic probe)"
     home = hermes_home()
     plugin_dir = _plugin_install_dir(home)
     if not (plugin_dir / "__init__.py").is_file():
         return []  # the plugin-dir check already reports this
-    python = _hermes_python()
+    live, recorded, fresh = _live_delivery(home, plugin_dir)
+    # A synthetic call is never proof that real sessions fire hooks: success is INFO,
+    # and before any real call since this install, nothing here is worse than WARN.
+    bad = "WARN" if fresh else "FAIL"
+    nxt = "" if not fresh else "; next step: enable the plugin in that home, run one Hermes tool call, re-run"
+    checks = _probe_checks(name, home, bad, nxt)
+    key = next((c.pop("_key") for c in checks if "_key" in c), None)
+    if key is not None and recorded and home_hash(key) != recorded and live["status"] == "OK":
+        live = _check(bad, live["name"], f"{live['detail']}; Hermes now resolves home hash {home_hash(key)} "
+                      f"({key}). Hermes keeps one plugin manager per home key, so tool calls that resolve "
+                      "another home reach a manager without this plugin (a likely, not proven, cause)")
+    return checks + [live]
+
+
+def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, str]]:
+    python, why = _hermes_python()
+    if python is None:
+        return [_check("WARN", name, f"{why}; set TOKEN_OPTIMIZER_HERMES_PYTHON to a trusted Python that runs Hermes")]
     # The environment is passed as is: Hermes must resolve its own home the way a real run does.
     env = dict(os.environ, PYTHONUTF8="1")
     try:
@@ -466,10 +574,16 @@ def _delivery_checks() -> list[dict[str, str]]:
         return [_check("WARN", name,
                        f"hermes_cli is not importable from {python}; set TOKEN_OPTIMIZER_HERMES_PYTHON "
                        "to the Python that runs Hermes to test real hook delivery")]
-    if probe.get("error"):
-        return [_check("WARN", name, f"Hermes dispatch probe failed: {probe.get('detail', '')}")]
-    key = probe.get("home_key", "?")
     checks: list[dict[str, str]] = []
+    spec = probe.get("requires_python")
+    if _outside_requires_python(str(probe.get("python", "")), spec):
+        checks.append(_check("WARN", "Hermes Python version",
+                             f"Hermes runs on Python {probe.get('python')}, outside its declared requires-python "
+                             f"({spec}); unsupported versions can break host internals (not proven as the cause "
+                             "of missing hooks)"))
+    if probe.get("error"):
+        return checks + [_check("WARN", name, f"Hermes dispatch probe failed: {probe.get('detail', '')}")]
+    key = probe.get("home_key", "?")
     try:
         mine = os.path.normcase(str(home.resolve()))
     except OSError:
@@ -479,46 +593,23 @@ def _delivery_checks() -> list[dict[str, str]]:
                              f"Hermes resolves its home to {key} but this doctor inspected {mine}; "
                              "set HERMES_HOME to the one Hermes runs with and re-run"))
     if not probe.get("token_optimizer_callbacks") and probe.get("token_optimizer_uncounted"):
-        return [_check("WARN", name,
-                       "the installed plugin predates delivery counters, so hook delivery cannot be tested; "
-                       "re-run: python3 hermes_install.py")]
+        return checks + [_check("WARN", name,
+                                "the installed plugin predates delivery counters, so hook delivery cannot be "
+                                "tested; re-run: python3 hermes_install.py")]
     if not probe.get("token_optimizer_callbacks"):
-        return [_check("FAIL", name,
-                       f"Hermes has no token-optimizer callback for pre_tool_call under home {key} "
-                       f"({probe.get('pre_tool_call_callbacks', 0)} other callbacks): the plugin is not loaded "
-                       "there; check plugins.enabled in that home's config.yaml and `hermes plugins list`")]
+        return checks + [_check(bad, name,
+                                f"Hermes has no token-optimizer callback for pre_tool_call under home {key} "
+                                f"({probe.get('pre_tool_call_callbacks', 0)} other callbacks): the plugin is not "
+                                f"loaded there; check plugins.enabled in that home's config.yaml and "
+                                f"`hermes plugins list`{nxt}")]
     if int(probe.get("calls_after", 0)) > int(probe.get("calls_before", 0)):
-        checks.append(_check("OK", name, f"Hermes's invoke_hook reached the plugin's pre_tool_call callback (home {key})"))
+        res = _check("INFO", name, f"a test call through Hermes's invoke_hook reached the plugin (home {key}); "
+                     "this does not prove real sessions deliver hooks, see Hook delivery (live)")
     else:
-        checks.append(_check("FAIL", name,
-                             f"Hermes's invoke_hook ran but the plugin callback was not called "
-                             f"(home {key}); hooks register but are not delivered"))
-    beat, _ = _load_json(home / ".token-optimizer-hook-delivery.json")
-    hooks = beat.get("hooks") if isinstance(beat, dict) else None
-    if not isinstance(hooks, dict) or not hooks:
-        checks.append(_check("WARN", "Hook delivery (live)",
-                             "no real hook call recorded yet; run a Hermes session with a tool call, then re-run"))
-    else:
-        def _num(value: Any, cast: Any) -> Any:
-            try:
-                return cast(value or 0)
-            except (TypeError, ValueError, OverflowError):
-                return cast(0)
-
-        calls = {str(k): _num(v.get("calls"), int) for k, v in hooks.items() if isinstance(v, dict)}
-        last = max((_num(v.get("last"), float) for v in hooks.values() if isinstance(v, dict)), default=0.0)
-        age = f"{max(0, int((time.time() - last) // 60))} min ago" if last else "unknown time"
-        detail = (f"last real hook call {age}, under home {beat.get('home_key', '?')}, "
-                  f"python {beat.get('python', '?')}, " + ", ".join(f"{k} x{v}" for k, v in sorted(calls.items())))
-        if "pre_tool_call" not in calls:
-            checks.append(_check("WARN", "Hook delivery (live)",
-                                 f"{detail}; no pre_tool_call from a real session yet, so tool hooks are unconfirmed"))
-        elif beat.get("home_key") and beat.get("home_key") != key:
-            checks.append(_check("FAIL", "Hook delivery (live)",
-                                 f"{detail}; Hermes now resolves {key}: it runs hooks under a different home than the doctor's probe"))
-        else:
-            checks.append(_check("OK", "Hook delivery (live)", detail))
-    return checks
+        res = _check(bad, name, f"Hermes's invoke_hook ran but the plugin callback was not called "
+                     f"(home {key}); hooks register but are not delivered{nxt}")
+    res["_key"] = key if key != "?" else None
+    return checks + [res]
 
 
 def _engine_checks() -> list[dict[str, str]]:

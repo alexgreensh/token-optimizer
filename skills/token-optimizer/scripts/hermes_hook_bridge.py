@@ -498,16 +498,47 @@ def to_claude_payload(
 # ---------------------------------------------------------------------------
 # register() succeeding says nothing about whether the host later calls the
 # callbacks. Each registered hook is wrapped so the process counts its own calls
-# and leaves a small heartbeat in the active Hermes home; hermes_doctor reads
-# both and drives one real invoke_hook call through the host. DELIVERY_PROBE_TOOL is the
-# doctor's synthetic tool name: counted in-process, never written to the file.
+# and leaves a small heartbeat in Token Optimizer's folder of the active Hermes home;
+# hermes_doctor reads both and drives one real invoke_hook call through the host.
+# DELIVERY_PROBE_TOOL is the doctor's synthetic tool name: counted in-process,
+# never written to the file. The heartbeat holds no path or user name: only a
+# short hash of the Hermes home key, the Python version and per-hook counts.
 
 DELIVERY_PROBE_TOOL = "token_optimizer_doctor_probe"
-DELIVERY_FILE = ".token-optimizer-hook-delivery.json"
+DELIVERY_FILE = "token-optimizer/hook-delivery.json"  # relative to the Hermes home
+LEGACY_DELIVERY_FILE = ".token-optimizer-hook-delivery.json"  # PR #374 drafts wrote this; cleanup only
 _DELIVERY_WRITE_GAP = 15.0
 _DELIVERY: dict[str, dict[str, Any]] = {}
 _DELIVERY_LAST_WRITE = [0.0]
 _DELIVERY_LOCK = threading.Lock()
+
+
+def home_hash(key: Any) -> str:
+    """Short, stable hash of a Hermes home key: comparable, not reversible to a path."""
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(str(key).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _write_delivery(home: Path, payload: dict) -> None:
+    """Atomic, private write: unique temp file (O_EXCL, 0600), never through a symlink."""
+    import tempfile  # noqa: PLC0415
+
+    folder = home / Path(DELIVERY_FILE).parent
+    target = home / DELIVERY_FILE
+    if folder.is_symlink() or target.is_symlink():
+        return
+    folder.mkdir(mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".hook-delivery-", suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, target)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _note_delivery(hook: str, tool_name: Any = "") -> None:
@@ -518,8 +549,7 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             entry = _DELIVERY.setdefault(hook, {"calls": 0, "last": 0.0})
             entry["calls"] += 1
             entry["last"] = now
-            first = entry["calls"] == 1
-            if tool_name == DELIVERY_PROBE_TOOL or (not first and now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP):
+            if tool_name == DELIVERY_PROBE_TOOL or (entry["calls"] != 1 and now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP):
                 return
             _DELIVERY_LAST_WRITE[0] = now
             snapshot = {name: dict(value) for name, value in _DELIVERY.items()}
@@ -533,23 +563,25 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             key = str(hermes_home_key(home))
         except Exception:
             key = str(home)
-        payload = {"pid": os.getpid(), "python": sys.version.split()[0], "home": str(home),
-                   "home_key": key, "hooks": snapshot}
-        tmp = home / "{}.{}.tmp".format(DELIVERY_FILE, os.getpid())
-        try:
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp, home / DELIVERY_FILE)
-        finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        _write_delivery(home, {"python": sys.version.split()[0], "home_hash": home_hash(key),
+                               "hooks": snapshot})
     except Exception as exc:
         logger.debug("[token-optimizer] delivery note failed: %s", exc)
 
 
 def counted_hook(name: str, callback: Any) -> Any:
-    """Wrap a hook callback so every host call is counted. Keeps its signature."""
+    """Wrap a hook callback so every host call is counted. Keeps its signature,
+    and stays a coroutine function when the callback is one."""
+    import inspect  # noqa: PLC0415
+
+    if inspect.iscoroutinefunction(callback):
+        @functools.wraps(callback)
+        async def _counted_async(*args: Any, **kwargs: Any) -> Any:
+            _note_delivery(name, kwargs.get("tool_name"))
+            return await callback(*args, **kwargs)
+
+        return _counted_async
+
     @functools.wraps(callback)
     def _counted(*args: Any, **kwargs: Any) -> Any:
         _note_delivery(name, kwargs.get("tool_name"))

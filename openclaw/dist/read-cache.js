@@ -95,7 +95,7 @@ function logSavingsEvent(eventType, tokensSaved, sessionId, detail, pricing) {
         const eventDir = path.join(root, "token-optimizer");
         const session = (0, event_pricing_1.loadSavingsSessions)(root).get(sessionId) ?? (pricing?.model ? { model: pricing.model } : undefined);
         const tokenClass = (0, event_pricing_1.savingsEventClass)(pricing?.tokenClass);
-        const priced = (0, event_pricing_1.priceSavingsEvent)(tokensSaved, eventType, session, root, tokenClass);
+        const priced = (0, event_pricing_1.priceSavingsEvent)(tokensSaved, eventType, session, root, tokenClass, new Date().toISOString());
         const row = JSON.stringify({
             timestamp: new Date().toISOString(),
             event_type: eventType,
@@ -591,7 +591,7 @@ function handleReadBefore(event) {
         logDecision("block", filePath, "contextignore", sessionId);
         return {
             block: true,
-            message: `[Token Optimizer] File blocked by .contextignore: ${path.basename(filePath)}\nRemove the pattern from .contextignore if you need access.`,
+            message: `[Token Optimizer] File blocked by .contextignore: ${(0, redact_1.redact)(path.basename(filePath))}\nRemove the pattern from .contextignore if you need access.`,
         };
     }
     // Skip binary files
@@ -690,7 +690,7 @@ function handleReadBefore(event) {
                     (0, telemetry_1.logCompressionEvent)({
                         feature: "delta_read",
                         sessionId,
-                        commandPattern: `Read:${path.basename(filePath)}`,
+                        commandPattern: `Read:${(0, redact_1.redact)(path.basename(filePath))}`,
                         originalText: newContent,
                         compressedText: delta.body,
                         qualityPreserved: !delta.fallback,
@@ -700,7 +700,7 @@ function handleReadBefore(event) {
                     logDecision("block", filePath, `delta_read_${delta.summary}`, sessionId);
                     return {
                         block: true,
-                        message: `[Token Optimizer] Delta read: ${path.basename(filePath)} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
+                        message: `[Token Optimizer] Delta read: ${(0, redact_1.redact)(path.basename(filePath))} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
                     };
                 }
                 // File grew past the budget — drop the memory cache entry and fall through.
@@ -773,7 +773,7 @@ function handleReadBefore(event) {
         (0, telemetry_1.logCompressionEvent)({
             feature: "structure_map",
             sessionId,
-            commandPattern: `Read:${path.basename(filePath)}`,
+            commandPattern: `Read:${(0, redact_1.redact)(path.basename(filePath))}`,
             originalText: contentForTelemetry,
             compressedText: entry.digest,
             qualityPreserved: true,
@@ -785,7 +785,7 @@ function handleReadBefore(event) {
         logDecision("block", filePath, `redundant_read_${entry.readCount}`, sessionId);
         return {
             block: true,
-            message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${path.basename(filePath)}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
+            message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${(0, redact_1.redact)(path.basename(filePath))}:\n${entry.digest}\n\nTo re-read, edit the file first or use a different offset/limit.`,
         };
     }
     logDecision("warn", filePath, `redundant_read_${entry.readCount}`, sessionId);

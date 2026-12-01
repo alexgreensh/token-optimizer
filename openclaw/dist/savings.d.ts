@@ -11,6 +11,11 @@ export interface SavingsEventsSummary {
     totalTokensSaved: number;
     totalCostSavedUsd: number;
     totalCount: number;
+    priceBasis?: string;
+    verbosityOutputEstimated?: {
+        basis: "not_measured";
+        events: number;
+    };
     unpricedTokens?: number;
     unpricedEvents?: number;
     archivePricedNetUsd?: number | null;

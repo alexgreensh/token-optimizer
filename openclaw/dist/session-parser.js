@@ -414,7 +414,7 @@ function parseSession(filePath, agentName, openclawDir) {
                         cacheWrite,
                         cacheWrite1h,
                         cacheWrite5m,
-                        model: modelId,
+                        model: modelId, at: lastTs,
                     });
                 }
                 else {
@@ -469,7 +469,7 @@ function parseSession(filePath, agentName, openclawDir) {
         usage.model || normalizedModel, openclawDir, {
             cacheWrite1hTokens: usage.cacheWrite1h,
             cacheWrite5mTokens: usage.cacheWrite5m,
-        });
+        }, usage.at);
         if (callCost > 0)
             pricedUsageSeen = true;
         exactCostUsd += callCost;
@@ -508,7 +508,7 @@ function parseSession(filePath, agentName, openclawDir) {
         : (0, pricing_1.calculateCost)(tokens, dominantModelRaw || model, openclawDir, {
             cacheWrite1hTokens: totalCacheWrite1h,
             cacheWrite5mTokens: totalCacheWrite5m,
-        });
+        }, firstTs);
     const topic = firstUserText ? extractTopic(firstUserText) : undefined;
     return {
         system: "openclaw",
@@ -592,7 +592,7 @@ function scanAllSessions(openclawDir, days = 30) {
                     run.costUsd = (0, pricing_1.calculateCost)(run.tokens, run.model, openclawDir, {
                         cacheWrite1hTokens: run.cacheWrite1hTokens ?? 0,
                         cacheWrite5mTokens: run.cacheWrite5mTokens ?? 0,
-                    });
+                    }, run.timestamp);
                 }
             }
             allRuns.push(run);
@@ -766,7 +766,7 @@ function parseSessionTurnsFromLines(lines, openclawDir) {
         const costUsd = (0, pricing_1.calculateCost)(tokens, modelRaw || model, openclawDir, {
             cacheWrite1hTokens: cacheWrite1h,
             cacheWrite5mTokens: cacheWrite5m,
-        });
+        }, nextAssistant.timestamp ?? current.timestamp);
         turns.push({
             turnIndex: turnIndex++,
             role: "assistant",

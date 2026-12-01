@@ -587,7 +587,7 @@ This is one of the 9 active compression features, and it's the one that saves on
 
 The quality score tracks two things: **Resource Health** (how close you are to the degradation cliff) and **Session Efficiency** (whether your tokens are doing useful work). Letter grades from S to F make triage instant.
 
-As context fills, quality drops. MRCR falls from 93% to 76% between 256K and 1M context. Your AI gets measurably dumber as the window fills. The quality score shows you exactly when that happens.
+The score is a resource-pressure indicator: it reads context fill, waste and compactions, not the accuracy of any single answer. Long-context benchmarks on a separate workload show why pressure matters: MRCR falls from 93% to 76% between 256K and 1M context. The score shows when your session is heading into that range.
 
 ![Real session quality breakdown](skills/token-optimizer/assets/quality-example.svg)
 
@@ -747,7 +747,7 @@ python3 measure.py inject-routing              # Inject
 <details>
 <summary><b>🔒 Can it degrade my context quality?</b></summary>
 
-No. Structural optimization only removes genuinely unused components. Active Compression controls can be disabled with a single command or env var. The quality scoring system tracks degradation in real time.
+No. Structural optimization only removes genuinely unused components. Active Compression controls can be disabled with a single command or env var. The quality score tracks context pressure in real time.
 
 </details>
 

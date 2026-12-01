@@ -22,8 +22,15 @@ first.
 jcode runs hook commands directly, not through a shell, so the command is a
 plain argv in jcode's shell-style quoting: absolute python, bridge path, event.
 
-Uninstall removes only commands that run ``jcode_hook_bridge.py`` and the
-plugin dir. The turn ledger stays.
+Ownership is exact: a command is ours only when its bridge path is, after
+resolving links, this home's own ``token-optimizer/plugin/jcode_hook_bridge.py``
+and its event is the key it sits under. Another profile's bridge is never
+touched. A key whose managed command does not change keeps its text as written.
+Uninstall removes those commands, then the three installed modules by name, and
+the plugin folder only when nothing else is left in it. The turn ledger stays.
+
+The home is pinned once per run (absolute, link resolved). The bridge records
+into the home it is installed in, so ``--home`` holds when the hook runs.
 
 Containment (jcode_state.check_contained): every folder from the jcode home
 down to what is written, locked or deleted must be a real folder, never a
@@ -40,6 +47,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import secrets
 import shlex
 import shutil
 import sys
@@ -128,20 +136,30 @@ def hook_command(python: str, bridge: Path, event: str) -> str:
     return " ".join((shlex.quote(python), shlex.quote(str(bridge)), event))
 
 
-def is_ours(command) -> bool:
-    """True only for the exact shape install writes:
-    ``<python> <...>/token-optimizer/plugin/jcode_hook_bridge.py <event>``.
-    A foreign command that merely mentions the file name is never touched."""
+def _canon(path) -> str:
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def bridge_path(home: Path) -> Path:
+    return state.plugin_dir(home) / BRIDGE_NAME
+
+
+def is_ours(command, bridge, event=None) -> bool:
+    """True only for the exact shape install writes, ``<python> <bridge> <event>``,
+    where ``<bridge>`` is this home's bridge (same file after resolving links)
+    and ``<event>`` is ``event`` when given. Another profile's bridge, or a
+    foreign command that merely mentions the file name, is never ours."""
     if not isinstance(command, str):
         return False
     try:
         parts = shlex.split(command)
     except ValueError:
         return False
-    if len(parts) != 3 or parts[2] not in EVENTS:
+    if len(parts) != 3 or parts[2] not in EVENTS or (event is not None and parts[2] != event):
         return False
-    tail = Path(parts[1].replace("\\", "/")).parts[-3:]
-    return tuple(tail) == ("token-optimizer", "plugin", BRIDGE_NAME)
+    if Path(parts[1].replace("\\", "/")).name != BRIDGE_NAME:
+        return False
+    return _canon(parts[1]) == _canon(bridge)
 
 
 def _as_list(key: str, value) -> list:
@@ -167,8 +185,18 @@ def _render(key: str, commands: list) -> str:
 
 def _bracket_delta(line: str) -> int:
     """Net '[' minus ']' outside quoted strings and comments."""
+    return _scan(line)[0]
+
+
+def _comment(line: str) -> str:
+    """The ``# ...`` comment of a line (outside strings), or ''."""
+    at = _scan(line)[1]
+    return line[at:].strip() if at is not None else ""
+
+
+def _scan(line: str):
     depth, quote, escaped = 0, None, False
-    for ch in line:
+    for i, ch in enumerate(line):
         if quote:
             if escaped:
                 escaped = False
@@ -180,22 +208,25 @@ def _bracket_delta(line: str) -> int:
         if ch in "\"'":
             quote = ch
         elif ch == "#":
-            break
+            return depth, i
         elif ch == "[":
             depth += 1
         elif ch == "]":
             depth -= 1
-    return depth
+    return depth, None
 
 
 def _manual_lines(wanted: dict) -> str:
     return "[hooks]\n" + "\n".join(_render(k, v) for k, v in wanted.items() if v)
 
 
-def plan_config(text: str, command_for) -> tuple[str, dict]:
+def plan_config(text: str, command_for, bridge) -> tuple[str, dict]:
     """Return (new_text, wanted) for the managed keys.
 
     ``command_for(event)`` gives our command, or None to remove ours (uninstall).
+    ``bridge`` is this home's bridge path: only commands running it are ours.
+    A key whose list does not change is kept exactly as written; when nothing
+    changes the original text is returned.
     Raises RuntimeError (with manual instructions) when a safe edit is not certain.
     """
     try:
@@ -205,11 +236,14 @@ def plan_config(text: str, command_for) -> tuple[str, dict]:
     hooks = doc.get("hooks", {})
     if not isinstance(hooks, dict):
         raise RuntimeError("config.toml `hooks` is not a table; refusing to edit it")
-    wanted = {}
+    wanted, before = {}, {}
     for event in EVENTS:
-        current = [c for c in _as_list(event, hooks.get(event)) if not is_ours(c)]
+        before[event] = _as_list(event, hooks.get(event))
+        current = [c for c in before[event] if not is_ours(c, bridge, event)]
         ours = command_for(event)
         wanted[event] = current + ([ours] if ours else [])
+    if wanted == before:
+        return text, wanted
 
     lines = text.splitlines()
     header = next((i for i, line in enumerate(lines) if _HEADER_RE.match(line)), None)
@@ -238,14 +272,22 @@ def plan_config(text: str, command_for) -> tuple[str, dict]:
                 out.append(line)
                 i += 1
                 continue
+            start = i
             depth = _bracket_delta(line.split("=", 1)[1])
             i += 1
             while depth > 0 and i < len(body):
                 depth += _bracket_delta(body[i])
                 i += 1
-            if wanted[match]:
-                out.append(_render(match, wanted[match]))
             placed.add(match)
+            if wanted[match] == before[match]:
+                out.extend(body[start:i])  # unchanged: keep it as written
+                continue
+            comments = [_comment(raw) for raw in body[start:i]]
+            out.extend(c for c in comments[:-1] if c)
+            if wanted[match]:
+                out.append(_render(match, wanted[match]) + (" " + comments[-1] if comments[-1] else ""))
+            elif comments[-1]:
+                out.append(comments[-1])
         missing = [_render(k, wanted[k]) for k in EVENTS if k not in placed and wanted[k]]
         new_lines = keep + missing + out + lines[end:]
         new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") or not text else "")
@@ -306,14 +348,24 @@ def _check_tree(home: Path) -> None:
         state.check_contained(home, state.plugin_dir(home) / name, final="file")
 
 
-def _read_config(home: Path, path: Path) -> tuple[str, int]:
-    # check_contained refuses a link (or junction) at config.toml itself.
-    real = state.check_contained(home, path, final="file")
-    if not real.exists():
-        return "", 0o600
+_MAX_CONFIG_BYTES = 16 * 1024 * 1024
+
+
+def _config_raw(home: Path, path: Path):
+    """(bytes or None when absent, mode), read through one verified handle:
+    a link (or junction) at config.toml or any level above refuses."""
     try:
-        return real.read_text(encoding="utf-8"), real.stat().st_mode & 0o777
-    except (OSError, UnicodeDecodeError) as exc:
+        got = state.read_file(home, path, max_bytes=_MAX_CONFIG_BYTES)
+    except state.UnreadableError as exc:
+        raise RuntimeError(f"cannot read {path}: {exc}") from exc
+    return (None, 0o600) if got is None else got
+
+
+def _read_config(home: Path, path: Path) -> tuple[str, int]:
+    raw, mode = _config_raw(home, path)
+    try:
+        return ("" if raw is None else raw.decode("utf-8")), mode
+    except UnicodeDecodeError as exc:
         raise RuntimeError(f"cannot read {path}: {exc}") from exc
 
 
@@ -321,9 +373,14 @@ def _plan(home: Path, command_for) -> dict:
     """Validate and plan the config edit. Writes nothing; raises on any doubt."""
     _check_tree(home)
     cfg = state.config_path(home)
-    text, mode = _read_config(home, cfg)
-    new_text, wanted = plan_config(text, command_for)
-    return {"cfg": cfg, "text": text, "mode": mode, "new_text": new_text, "wanted": wanted}
+    raw, mode = _config_raw(home, cfg)
+    try:
+        text = "" if raw is None else raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"cannot read {cfg}: {exc}") from exc
+    new_text, wanted = plan_config(text, command_for, bridge_path(home))
+    return {"cfg": cfg, "raw": raw, "text": text, "mode": mode, "new_text": new_text,
+            "wanted": wanted}
 
 
 def _apply(home: Path, command_for, dry_run: bool, plan: dict | None = None) -> dict:
@@ -333,22 +390,31 @@ def _apply(home: Path, command_for, dry_run: bool, plan: dict | None = None) -> 
     changed = new_text != text
     backup = None
     if changed and not dry_run:
+        # JCode or an editor may have saved config.toml since it was planned:
+        # never write over that edit (or its backup) from the older snapshot.
+        if _config_raw(home, cfg)[0] != plan["raw"]:
+            raise RuntimeError(f"{cfg} changed while this ran; it was not modified. Re-run.")
         if text:
-            backup = state.data_dir(home) / "backups" / f"config.toml.{int(time.time())}"
-            state.write_file(home, backup, text.encode("utf-8"), 0o600)
+            name = f"config.toml.{int(time.time())}.{secrets.token_hex(4)}"
+            backup = state.data_dir(home) / "backups" / name
+            state.write_new_file(home, backup, plan["raw"], 0o600)
         state.write_file(home, cfg, new_text.encode("utf-8"), mode)
     return {"config": str(cfg), "changed": changed, "backup": str(backup) if backup else None,
             "hooks": wanted}
 
 
+def _pin(home) -> Path:
+    return state.pin_home(home if home is not None else state.jcode_home())
+
+
 def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
-    home = home if home is not None else state.jcode_home()
+    home = _pin(home)
     missing = [m for m in PAYLOAD_MODULES if not (_SCRIPT_DIR / m).is_file()]
     if missing:
         raise RuntimeError(f"missing payload modules in this checkout: {missing}")
     python = _resolve_safe_python()
     plugin = state.plugin_dir(home)
-    bridge = plugin / BRIDGE_NAME
+    bridge = bridge_path(home)
     command_for = lambda e: hook_command(python, bridge, e)  # noqa: E731
     if dry_run:
         result = _apply(home, command_for, True)
@@ -366,8 +432,9 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
 
 
 def uninstall(*, dry_run: bool = False, home: Path | None = None) -> dict:
-    home = home if home is not None else state.jcode_home()
+    home = _pin(home)
     plugin = state.plugin_dir(home)
+    removal = None
     if dry_run:
         result = _apply(home, lambda e: None, True)
     else:
@@ -377,10 +444,10 @@ def uninstall(*, dry_run: bool = False, home: Path | None = None) -> dict:
         with _lock(home):
             plan = _plan(home, lambda e: None)  # re-check under the lock
             result = _apply(home, lambda e: None, False, plan)
-            # A link swapped in after the check is not followed (dir_fd where
-            # the platform has it); see state.remove_tree.
-            state.remove_tree(home, plugin)
-    result.update({"dry_run": dry_run, "plugin_dir": str(plugin)})
+            # Only the installed modules, by name, through a held folder
+            # handle; see state.remove_files.
+            removal = state.remove_files(home, plugin, PAYLOAD_MODULES)
+    result.update({"dry_run": dry_run, "plugin_dir": str(plugin), "plugin_removal": removal})
     return result
 
 
@@ -406,6 +473,13 @@ def main(argv=None) -> int:
     shadowed = [v for v in ENV_OVERRIDES.values() if v in os.environ]
     if shadowed:
         print("  Note: " + ", ".join(shadowed) + " set in this shell override config.toml in jcode.")
+    removal = r.get("plugin_removal") or {}
+    if removal.get("left_in_place"):
+        print(f"  Plugin files left in {r['plugin_dir']}: this platform cannot remove them "
+              "without a link race. The hooks are gone; delete the folder by hand if you like.")
+    elif removal.get("kept"):
+        print(f"  Kept {r['plugin_dir']}: it holds files Token Optimizer did not install "
+              f"({', '.join(removal['kept'])}).")
     if args.action == "install":
         print(f"  Check it: python3 {shlex.quote(str(_SCRIPT_DIR / 'jcode_doctor.py'))}")
     return 0

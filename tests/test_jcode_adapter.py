@@ -260,7 +260,8 @@ def test_install_preserves_foreign_hooks_and_round_trips(home):
     text = cfg.read_text()
     doc = inst._toml_loads(text)
     assert "# my jcode config" in text and "# notify me" in text
-    assert doc["hooks"]["turn_end"][0] == "~/bin/notify" and inst.is_ours(doc["hooks"]["turn_end"][1])
+    assert doc["hooks"]["turn_end"][0] == "~/bin/notify"
+    assert inst.is_ours(doc["hooks"]["turn_end"][1], inst.bridge_path(home), "turn_end")
     assert doc["hooks"]["session_start"][:2] == ["~/bin/a", "~/bin/b"]
     assert doc["hooks"]["pre_tool"] == "~/bin/policy" and doc["provider"] == before["provider"]
     assert Path(r["backup"]).read_text() == EXISTING
@@ -312,8 +313,10 @@ def test_command_quoting_matches_jcode_parser(path):
     py = "C:\\Python 3\\python.exe" if path.startswith("C:") else "/usr/bin/python3"
     cmd = inst.hook_command(py, PurePosixPath(path) if not path.startswith("C:") else path, "turn_end")
     assert parse_hook_command(cmd) == [py, str(path), "turn_end"]
-    assert inst.is_ours(cmd)
-    assert not inst.is_ours("~/bin/notify jcode_hook_bridge.py")
+    assert inst.is_ours(cmd, path, "turn_end")
+    assert not inst.is_ours(cmd, path, "session_end")
+    assert not inst.is_ours(cmd, path.replace(".jcode", ".jcode-other"))
+    assert not inst.is_ours("~/bin/notify jcode_hook_bridge.py", path)
 
 
 # --- doctor ---------------------------------------------------------------

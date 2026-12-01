@@ -30,9 +30,7 @@ import math
 import os
 import re
 import secrets
-import shutil
 import stat as _stat
-import sys
 import time
 from pathlib import Path
 
@@ -125,9 +123,6 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 HAS_DIR_FD = (os.name == "posix" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
               and {"open", "mkdir", "rename", "unlink", "stat"}
               <= {getattr(f, "__name__", "") for f in os.supports_dir_fd})
-# shutil.rmtree(dir_fd=...) arrived in 3.11; avoids_symlink_attacks is True
-# where rmtree walks by fd (Linux, macOS; not Windows).
-RMTREE_DIR_FD = HAS_DIR_FD and sys.version_info >= (3, 11) and shutil.rmtree.avoids_symlink_attacks
 
 
 class ContainmentError(RuntimeError):
@@ -171,6 +166,14 @@ def real_home(home: Path) -> Path:
     if not _stat.S_ISDIR(st.st_mode):
         raise _refuse(home, "is not a folder")
     return Path(os.path.realpath(home))
+
+
+def pin_home(home) -> Path:
+    """The real jcode home for one whole operation: absolute, link resolved
+    once. Every later step works below this path, so a home link swapped
+    mid-operation cannot redirect it, and a relative ``--home`` never leaks
+    into a registered command."""
+    return real_home(Path(os.path.abspath(home)))
 
 
 def _rel_parts(home: Path, target: Path) -> tuple:
@@ -324,33 +327,169 @@ def _write_path(path: Path, data: bytes, mode: int) -> None:
         raise
 
 
-def remove_tree(home: Path, target: Path) -> bool:
-    """Delete the real folder ``target`` below ``home``. Returns False when it
-    is absent. Raises ContainmentError for a link at any level.
+class UnreadableError(OSError):
+    """A file below the jcode home exists but is not a readable regular file."""
 
-    With dir_fd (POSIX, Python 3.11+) the parent is held open by fd and
-    rmtree runs relative to it, so a link swapped in after the check is not
-    followed. Without it (Windows; POSIX on 3.9/3.10) the check-to-delete gap
-    stays open for the parent chain: rmtree still refuses a link at the top
-    (and on Windows unlinks a junction without entering it, 3.8+)."""
-    real = check_contained(home, target, final="dir")
-    if RMTREE_DIR_FD:
-        fd = open_dir_chain(home, Path(target).parent)
+
+def _unreadable(path, why: str):
+    return UnreadableError(f"{path} {why}; it was not read")
+
+
+def open_regular(home: Path, target: Path, *, max_bytes: int | None = None):
+    """An fd for the regular file ``target`` below ``home``, verified through
+    the opened handle (never re-opened by name), or None when it is absent.
+
+    The open is nonblocking, so a FIFO cannot stall the caller before fstat
+    rejects it. Raises ContainmentError for a link at any level (including one
+    swapped in after the check) and UnreadableError for a file that is not
+    regular, cannot be inspected, or is larger than ``max_bytes``."""
+    real = check_contained(home, target, final="any")
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_BINARY", 0))
+    if HAS_DIR_FD:
         try:
-            name = Path(target).name
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                return False
-            if not _stat.S_ISDIR(st.st_mode):
-                raise _refuse(target, "is not a real folder")
-            shutil.rmtree(name, dir_fd=fd)
-            return True
+            dfd = open_dir_chain(home, Path(target).parent)
+        except ContainmentError:
+            if not os.path.lexists(real.parent):
+                return None
+            raise
+        try:
+            fd = os.open(real.name, flags, dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if os.path.lexists(real) and is_link_stat(os.lstat(real)):
+                raise _refuse(target, "is a symlink or junction") from exc
+            raise _unreadable(target, f"cannot be opened ({exc.strerror})") from exc
         finally:
-            os.close(fd)
+            os.close(dfd)
+        before = None
+    else:
+        try:
+            before = os.lstat(real)
+        except FileNotFoundError:
+            return None
+        if is_link_stat(before):
+            raise _refuse(target, "is a symlink or junction")
+        try:
+            fd = os.open(str(real), flags)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise _unreadable(target, f"cannot be opened ({exc.strerror})") from exc
+    try:
+        st = os.fstat(fd)
+        if before is not None and (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino):
+            raise _refuse(target, "changed while it was being opened")
+        if not _stat.S_ISREG(st.st_mode):
+            raise _unreadable(target, "is not a regular file")
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise _unreadable(target, f"is larger than {max_bytes} bytes")
+        if hasattr(os, "set_blocking"):
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+    except BaseException as exc:
+        os.close(fd)
+        if isinstance(exc, (ContainmentError, UnreadableError)) or not isinstance(exc, OSError):
+            raise
+        raise _unreadable(target, f"cannot be inspected ({exc})") from exc
+    return fd
+
+
+def read_file(home: Path, target: Path, *, max_bytes: int | None = None):
+    """(bytes, permission bits) of a regular file below ``home``, read through
+    one verified handle; None when absent. Raises like open_regular."""
+    fd = open_regular(home, target, max_bytes=max_bytes)
+    if fd is None:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        mode = os.fstat(fh.fileno()).st_mode & 0o777
+        return fh.read(), mode
+
+
+def write_new_file(home: Path, target: Path, data: bytes, mode: int) -> None:
+    """Create ``target`` below ``home``; never replaces an existing file (or
+    link). Used for backups, so a second backup cannot overwrite the first."""
+    real = check_contained(home, target, final="file")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    if HAS_DIR_FD:
+        dfd = open_dir_chain(home, Path(target).parent, create=True)
+        try:
+            fd = os.open(real.name, flags, mode, dir_fd=dfd)
+        finally:
+            os.close(dfd)
+    else:
+        _mkdirs_checked(home, Path(target).parent)
+        fd = os.open(str(real), flags, mode)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
+def remove_files(home: Path, target_dir: Path, names) -> dict:
+    """Remove the named files (and their ``__pycache__`` entries) from the
+    real folder ``target_dir`` below ``home``, then the folder only if empty.
+
+    Everything runs relative to a handle on that folder opened level by level
+    without following links, so nothing outside it can be removed. Files the
+    user added stay. Without that guarantee (no dir_fd: Windows, some POSIX
+    builds) nothing is removed and ``left_in_place`` is True."""
+    out = {"removed": [], "kept": [], "dir_removed": False, "left_in_place": False}
+    real = check_contained(home, target_dir, final="dir")
     if not os.path.lexists(real):
+        return out
+    if not HAS_DIR_FD:
+        out["left_in_place"] = True
+        return out
+    stems = tuple(n[:-3] + "." for n in names if n.endswith(".py"))
+    fd = open_dir_chain(home, target_dir)
+    try:
+        for name in names:
+            if _unlink_regular(name, fd):
+                out["removed"].append(name)
+        try:
+            cfd = os.open("__pycache__", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            cfd = None
+        if cfd is not None:
+            try:
+                for entry in os.listdir(cfd):
+                    if entry.startswith(stems) and entry.endswith(".pyc"):
+                        _unlink_regular(entry, cfd)
+            finally:
+                os.close(cfd)
+            try:
+                os.rmdir("__pycache__", dir_fd=fd)
+            except OSError:
+                pass
+        out["kept"] = sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+    if not out["kept"]:
+        pfd = open_dir_chain(home, Path(target_dir).parent)
+        try:
+            os.rmdir(Path(target_dir).name, dir_fd=pfd)
+            out["dir_removed"] = True
+        except OSError:
+            pass
+        finally:
+            os.close(pfd)
+    return out
+
+
+def _unlink_regular(name: str, dfd: int) -> bool:
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
         return False
-    shutil.rmtree(real)
+    if not _stat.S_ISREG(st.st_mode):
+        return False
+    os.unlink(name, dir_fd=dfd)
     return True
 
 

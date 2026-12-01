@@ -20,6 +20,11 @@ and ``docs/HOOKS.md``; read, never executed):
 - ``JCODE_HOOKS_DISABLED=1`` is always set in the hook's environment, so a
   nested ``jcode`` call from here could not re-fire hooks.
 
+Home: the bridge records into the jcode home it is installed in
+(``<home>/token-optimizer/plugin/``), verified from its own location, so an
+install with ``--home`` keeps its profile when jcode runs the hook without
+``JCODE_HOME``. Run from anywhere else it falls back to jcode_state.jcode_home().
+
 What it records, all under ``<jcode_home>/token-optimizer/``:
 
 - ``turns.jsonl``: one row per ``turn_end`` with jcode's own token fields
@@ -60,13 +65,30 @@ def _payload(env) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def installed_home(here=None):
+    """The jcode home this bridge is installed in, or None when it does not
+    sit at ``<home>/token-optimizer/plugin/jcode_hook_bridge.py`` with every
+    level a real folder."""
+    import jcode_state as state
+
+    here = Path(os.path.realpath(here or __file__))
+    if here.parent.name != "plugin" or here.parent.parent.name != "token-optimizer":
+        return None
+    home = here.parent.parent.parent
+    try:
+        state.check_contained(home, here, final="file")
+    except (OSError, state.ContainmentError):
+        return None
+    return home if state.plugin_dir(home) / here.name == here else None
+
+
 def handle(event: str, env=None, now=None) -> bool:
     """Record one event. Returns True when a row was written."""
     import jcode_state as state
 
     env = os.environ if env is None else env
     payload = _payload(env)
-    home = state.jcode_home()
+    home = installed_home() or state.jcode_home()
     target = state.data_dir(home)
     if event == "turn_end":
         row = state.turn_record(env, payload, now=now)

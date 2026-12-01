@@ -214,11 +214,7 @@ def test_state_writer_and_ledger_reader_refuse_links(env, capsys):
     assert_untouched(env, before, CONFIG)
 
 
-def test_remove_tree_holds_parent_by_fd_against_a_late_swap(env, monkeypatch):
-    if not state.RMTREE_DIR_FD:
-        pytest.skip("rmtree(dir_fd=) needs POSIX and Python 3.11+")
-    plugin = state.plugin_dir(env.home)
-    plugin.mkdir(parents=True)
+def _swap_data_dir_after_check(env, monkeypatch):
     real_check = state.check_contained
 
     def check_then_swap(home, target, **kw):
@@ -230,36 +226,43 @@ def test_remove_tree_holds_parent_by_fd_against_a_late_swap(env, monkeypatch):
         return out
 
     monkeypatch.setattr(state, "check_contained", check_then_swap)
+
+
+def _payload_in(folder: Path):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in inst.PAYLOAD_MODULES:
+        (folder / name).write_text("# payload\n", encoding="utf-8")
+
+
+def test_remove_files_holds_the_folder_by_fd_against_a_late_swap(env, monkeypatch):
+    if not state.HAS_DIR_FD:
+        pytest.skip("dir_fd removal needs POSIX")
+    plugin = state.plugin_dir(env.home)
+    _payload_in(plugin)
+    _payload_in(env.outside / "plugin")
+    _swap_data_dir_after_check(env, monkeypatch)
     before = snapshot(env.outside)
     with pytest.raises(state.ContainmentError):
-        state.remove_tree(env.home, plugin)
+        state.remove_files(env.home, plugin, inst.PAYLOAD_MODULES)
     assert_untouched(env, before, CONFIG)
 
 
-def test_without_dir_fd_the_late_swap_gap_is_real(env, monkeypatch):
-    """Documents what stays open where rmtree has no dir_fd (Windows,
-    Python 3.9/3.10): a parent swapped after the check is followed."""
+def test_without_dir_fd_the_files_are_left_in_place(env, monkeypatch):
+    """Where removal cannot hold the folder by handle (Windows, no dir_fd),
+    nothing is removed, so a parent swapped after the check redirects nothing."""
     plugin = state.plugin_dir(env.home)
-    plugin.mkdir(parents=True)
-    monkeypatch.setattr(state, "RMTREE_DIR_FD", False)
-    real_check = state.check_contained
-
-    def check_then_swap(home, target, **kw):
-        out = real_check(home, target, **kw)
-        data = state.data_dir(home)
-        if not data.is_symlink():
-            data.rename(env.tmp / "moved-away")
-            link(data, env.outside)
-        return out
-
-    monkeypatch.setattr(state, "check_contained", check_then_swap)
-    assert state.remove_tree(env.home, plugin) is True
-    assert not (env.outside / "plugin").exists()  # the outside folder was deleted
+    _payload_in(plugin)
+    _payload_in(env.outside / "plugin")
+    monkeypatch.setattr(state, "HAS_DIR_FD", False)
+    _swap_data_dir_after_check(env, monkeypatch)
+    before = snapshot(env.outside)
+    out = state.remove_files(env.home, plugin, inst.PAYLOAD_MODULES)
+    assert out["left_in_place"] and not out["removed"]
+    assert_untouched(env, before, CONFIG)
 
 
 def test_write_file_without_dir_fd_still_refuses_links(env, monkeypatch):
     monkeypatch.setattr(state, "HAS_DIR_FD", False)
-    monkeypatch.setattr(state, "RMTREE_DIR_FD", False)
     before = snapshot(env.outside)
     assert inst.main(["install", "--home", str(env.home)]) == 0
     assert inst.main(["uninstall", "--home", str(env.home)]) == 0

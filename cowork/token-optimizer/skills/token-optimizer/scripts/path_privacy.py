@@ -3,6 +3,7 @@
 Key columns (file_reads, cached_content, hint_serves, ...) keep the raw path, or
 a re-read would stop matching. Every redaction here is credential_patterns'.
 """
+import json
 import re
 
 WITHHELD = "[path withheld]"
@@ -44,5 +45,7 @@ def read_hint(path, offset):
     if shown != str(path):
         return (f"For more lines: call Read on this file with offset={offset}, limit=200\n"
                 "To load the entire file as-is, call Read on this file again.")
-    return (f'For more lines: Read(file_path="{shown}", offset={offset}, limit=200)\n'
-            f'To load the entire file as-is, call Read(file_path="{shown}") again.')
+    # A real string literal: quotes, backslashes and newlines in a name stay one argument.
+    quoted = json.dumps(shown, ensure_ascii=False)
+    return (f'For more lines: Read(file_path={quoted}, offset={offset}, limit=200)\n'
+            f'To load the entire file as-is, call Read(file_path={quoted}) again.')

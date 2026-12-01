@@ -247,4 +247,6 @@ def project_transcripts(base, name):
 
 
 def activity_coverage(facade, conn):
-    return copy.deepcopy(conn_memo("coverage", conn, None, lambda: facade.activity_coverage(conn)))
+    from .own_price_card import own_rows_sql
+    own = (own_rows_sql(facade),)
+    return copy.deepcopy(conn_memo("coverage", conn, own, lambda: facade.activity_coverage(conn, *filter(None, own))))

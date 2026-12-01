@@ -97,13 +97,13 @@ def ledger_window_units(conn, start, end, parser_version):
     return int(row[0] or 0), float(row[1] or 0), float(row[2] or 0)
 
 
-def activity_coverage(conn):
+def activity_coverage(conn, own=""):
     columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)")}
     if "daily_usage_json" not in columns:
         return {"complete": False, "undated_sessions": 0}
     parent_col = "parent_daily_usage_json" if "parent_daily_usage_json" in columns else "NULL"
     incomplete = 0
-    for raw, parent in conn.execute(f"SELECT daily_usage_json,{parent_col} FROM session_log"):
+    for raw, parent in conn.execute(f"SELECT daily_usage_json,{parent_col} FROM session_log WHERE 1 {own}"):
         try:
             usage = json.loads(raw) if raw is not None else None
         except (TypeError, ValueError):

@@ -15,7 +15,7 @@ card stays in use and is named as such on the page.
 
 import json
 
-from . import like_for_like
+from . import like_for_like, run_memo
 
 CLASSES = ("input", "output", "cache_read", "cache_write")
 _ZERO = {"sessions": 0, "usd": 0.0, "tokens": 0.0, "flat_usd": 0.0, "api_calls": 0, "messages": 0,
@@ -119,6 +119,10 @@ def own_table(facade, conn, table):
         return table
     if table not in _DAILY:
         return "(SELECT * FROM %s WHERE 1 %s)" % (table, own)
+    return run_memo.conn_memo("own_table", conn, (table, own), lambda: _own_daily(facade, conn, table, own))
+
+
+def _own_daily(facade, conn, table, own):
     if not conn.execute("SELECT 1 FROM session_log WHERE NOT (1 %s) LIMIT 1" % own).fetchone():
         return table
     facade.ensure_activity_view(conn)

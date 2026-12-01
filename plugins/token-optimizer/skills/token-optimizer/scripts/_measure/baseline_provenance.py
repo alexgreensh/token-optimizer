@@ -76,7 +76,9 @@ def _earliest_session_day(facade):
         conn = facade._init_trends_db()
         try:
             facade.ensure_activity_view(conn)
-            row = conn.execute("SELECT MIN(date) FROM session_activity WHERE date >= '2000'").fetchone()
+            from .own_price_card import own_rows_sql
+            row = conn.execute("SELECT MIN(date) FROM session_activity WHERE date >= '2000' "
+                               + own_rows_sql(facade)).fetchone()
         finally:
             conn.close()
         return _day(row[0]) if row and row[0] else None

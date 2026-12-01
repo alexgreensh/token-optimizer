@@ -2836,8 +2836,8 @@ def _query_trends_db(conn, days):
     window_pred, window_params = _measure_facade._activity_window_predicate(conn, cutoff)
     population_metrics = _measure_facade._query_dashboard_population_metrics(conn, days)
     spent_basis = _measure_facade._dashboard_spent_token_basis(conn, days=days)
-    coverage = _measure_facade.activity_coverage(conn)
     own = own_price_card.own_rows_sql(_measure_facade)
+    coverage = _measure_facade.activity_coverage(conn, own)
 
     # Basic stats
     # v5.4.9: "Total tokens" matches Claude Code Desktop methodology exactly:

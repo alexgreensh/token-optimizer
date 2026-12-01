@@ -3088,7 +3088,7 @@ def _estimate_handover_rerun_savings(days=None):
                 (cutoff_dt.isoformat(),),
             ).fetchall()
             sl = conn.execute(
-                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0), date FROM session_log WHERE date >= ?",
+                "SELECT jsonl_path, COALESCE(stale_waste_tokens,0), date FROM session_log WHERE date >= ? " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff_dt.strftime("%Y-%m-%d"),),
             ).fetchall()
         finally:
@@ -3166,7 +3166,7 @@ def _estimate_retrieval_serve_savings(days=None):
             ).fetchall()
             sl = conn.execute(
                 "SELECT jsonl_path, tool_calls_json FROM session_activity "
-                "WHERE date >= ? AND tool_calls_json IS NOT NULL",
+                "WHERE date >= ? AND tool_calls_json IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade),
                 (cutoff_dt.strftime("%Y-%m-%d"),),
             ).fetchall()
         finally:

@@ -24,7 +24,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from . import _compat, dated_cards, structural_dedupe as dedupe, run_memo
+from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo
 
 
 def _hash63(text):
@@ -253,7 +253,7 @@ def call_coverage(conn, start_day):
         f.ensure_activity_view(conn)
         row = conn.execute(
             "SELECT COALESCE(SUM(CASE WHEN COALESCE(api_calls_known,0)=0 THEN 1 ELSE 0 END),0) "
-            "FROM session_activity WHERE date >= ?", (start_day,)).fetchone()
+            "FROM session_activity WHERE date >= ? " + own_price_card.own_rows_sql(f), (start_day,)).fetchone()
         unknown = int(row[0] or 0)
     except Exception:
         unknown = 0

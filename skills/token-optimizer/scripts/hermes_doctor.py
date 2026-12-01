@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from hermes_probe_python import hermes_python as _hermes_python  # noqa: F401  (tests call it here)
-from hermes_probe_python import last_json_line as _last_json_line
-from hermes_probe_python import outside_requires_python as _outside_requires_python
+from hermes_desktop_bar import desktop_bar_checks as _desktop_bar_checks
+from hermes_probe_python import last_json_line as _last_json_line, outside_requires_python as _outside_requires_python
 from runtime_env import detect_runtime, hermes_home, runtime_home
 
 # Windows: a console-subsystem child (python.exe) flashes a console window
@@ -157,7 +157,7 @@ print(json.dumps({"hooks": ctx.hooks, "commands": ctx.commands, "cli": ctx.cli,
 
 SKILL_INSTALL_FILES = (
     "SKILL.md",
-    "scripts/hermes_install.py",
+    "scripts/hermes_install.py", "scripts/hermes_desktop_bar.py",
     "scripts/hermes_doctor.py",
     "scripts/hermes_probe_python.py",  # imported by hermes_doctor at load
     "scripts/py_trust.py",  # the probe's interpreter trust gate
@@ -949,7 +949,7 @@ def run_checks() -> list[dict[str, str]]:
     checks.extend(_delivery_checks())
     checks.extend(_engine_checks())
     checks.extend(_freshness_checks())
-    checks.extend(_activation_check())
+    checks.extend(_activation_check() + _desktop_bar_checks())
     checks.extend(_profile_checks())
     checks.extend(_state_db_checks())
     checks.append(_dashboard_port_check())

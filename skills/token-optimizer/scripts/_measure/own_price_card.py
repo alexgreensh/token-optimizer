@@ -446,11 +446,13 @@ def owner_ok(facade, state):
     stamp = state.get("runtime")
     if stamp is not None:
         return stamp == getattr(facade, "detect_runtime", lambda: "claude")()
-    said = _rows_say(facade, state)
-    if said is not None:
-        return said
     adopted, home = state.get("adopted_from"), getattr(facade, "RUNTIME_DIR", None)
-    return not own_rows_sql(facade) and (not adopted or bool(home) and home in type(home)(adopted).parents)
+    here = not own_rows_sql(facade) and (not adopted or bool(home) and home in type(home)(adopted).parents)
+    if here and "metrics" in state:
+        return True  # rows can only confirm a month anchor, never refuse it
+    said = run_memo.db_memo("owner", getattr(facade, "TRENDS_DB", ""), json.dumps(state, sort_keys=True, default=str),
+                            lambda: _rows_say(facade, state))
+    return here if said is None else said
 
 
 def window_rows(rows):

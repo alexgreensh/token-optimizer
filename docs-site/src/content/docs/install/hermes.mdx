@@ -73,7 +73,7 @@ The install is idempotent. Re-running replaces files in place without touching o
 python3 token-optimizer/skills/token-optimizer/scripts/measure.py hermes-doctor
 ```
 
-`hermes-doctor` checks: HERMES_HOME resolution, plugin directory presence, required files (manifest and all runtime modules), declared hooks, whether Hermes really delivers hooks to the plugin (one test call through Hermes, plus the home recorded by the last real session), bridge smoke test, the `plugins.enabled` entry in config.yaml, `state.db` readability, and dashboard port availability.
+`hermes-doctor` checks: HERMES_HOME resolution, plugin directory presence, required files (manifest and all runtime modules), declared hooks, whether Hermes really delivers hooks to the plugin (only a real hook call recorded after the current install, within 7 days, counts as OK; one test call through Hermes is shown as INFO, never as proof), the Hermes Python version against its declared requires-python, bridge smoke test, the `plugins.enabled` entry in config.yaml, `state.db` readability, and dashboard port availability.
 
 A healthy install passes all checks.
 

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from credential_url_patterns import URL_CREDENTIAL_PATTERNS
+from credential_url_patterns import URL_CREDENTIAL_PATTERNS, LinePattern
 
 # (label, compiled_regex) pairs. Label is used in redaction placeholders.
 CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
@@ -89,11 +89,11 @@ CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
     # N-3: re.I so "MySQL -pSECRET" (capitalized client name, as MySQL ships
     # it) is redacted too; the anchor gate already lowercases, so gating is
     # unaffected.
-    ("MySQL password flag",     re.compile(
+    ("MySQL password flag",     LinePattern(re.compile(
         r"(?P<keep>\bmysql\s+.*?(?<!\S)(?-i:-p)\s*)(?!-)(?!\[CREDENTIAL REDACTED:)"
         r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
         re.I,
-    )),
+    ), r"\bmysql\s+")),
     # M-12: PGPASSWORD=, MYSQL_PWD=, and similar *_PASSWORD= / *_PWD= env assignments.
     # These appear as shell command prefixes (FOO=bar cmd ...) or in config output.
     ("Database env password",   re.compile(
@@ -127,14 +127,14 @@ CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
         r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
         re.I,
     )),
-    ("CLI password flag (short)", re.compile(
+    ("CLI password flag (short)", LinePattern(re.compile(
         r"(?P<keep>sshpass\b.*?(?<!\S)(?-i:-p)\s*"
         r"|redis-cli\b.*?(?<!\S)(?-i:-a)\s+"
         r"|mariadb\b.*?(?<!\S)(?-i:-p)\s*)"
         r"(?!-)(?!\[CREDENTIAL REDACTED:)"
         r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
         re.I,
-    )),
+    ))),
 ]
 
 # Bare compiled patterns list for backward compat with bash_compress.py

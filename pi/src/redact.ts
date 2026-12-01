@@ -84,9 +84,9 @@ const PATTERNS: ([RegExp, string] | ((text: string) => string))[] = [
   // -p / -a flag letters are case-SENSITIVE in the source patterns (Python
   // (?-i:-p)); JS has no inline flag scoping, so the command names spell both
   // cases and the flags stay bare. mysql -p<inline>, mariadb/sshpass -p, redis-cli -a.
-  [/(\b[Mm][Yy][Ss][Qq][Ll]\s+.*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
-  [/(\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]).*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
-  [/(\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii].*?(?<!\S)-a\s+)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
+  [/(\b[Mm][Yy][Ss][Qq][Ll]\s+(?!\s)(?:(?!\b[Mm][Yy][Ss][Qq][Ll]\s).)*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
+  [/(\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb])(?:(?!\b(?:[Ss][Ss][Hh][Pp][Aa][Ss][Ss]|[Mm][Aa][Rr][Ii][Aa][Dd][Bb])).)*?(?<!\S)-p\s*)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
+  [/(\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii](?:(?!\b[Rr][Ee][Dd][Ii][Ss]-[Cc][Ll][Ii]).)*?(?<!\S)-a\s+)(?!-)(?!\[CREDENTIAL REDACTED:)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, '$1[REDACTED]'],
 ];
 export function redact(text: string): string {
   let result = text;

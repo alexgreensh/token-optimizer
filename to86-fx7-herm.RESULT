@@ -1,0 +1,3 @@
+sha=be3f6162a3182fe0046ff3fd7a693980605b709c
+rc=0
+Fix commits end at 465a2f5 on cloud/to86-fx7-herm (RESULT/READY added after it). H3 REAL (also in v5.13.85) e46039f; H4 REAL (bar not in v5.13.85) 7433cf2; H18 REAL (new in 5.13.86) cdcdc56; N11 REAL (new in 5.13.86) 3205819; H12 REAL by reading (new in 5.13.86) 465a2f5, no local red test because the brief rules out running the bar installer: proof is the updated tests/test_hermes_bar_owned_files.py, which the pull request CI runs. Checks run: tests/test_to86_fx7_herm.py 9 passed (6 red on base), test_py_trust_shared_gate 12 passed 6 skipped, test_cowork_committed_plugin 10 passed, test_cloud_parity 79 passed 1 skipped.

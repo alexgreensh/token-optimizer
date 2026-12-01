@@ -1,0 +1,45 @@
+sha=c7760be7982f4f20a887196d77bcb8a972a46181
+rc=0
+to86-fx2-base: fix head 9d44938 (commits e0a344f, 5ffd767, 9d44938) on release/5.13.86 @ c7760be. Model: claude-opus-5-5.
+Paths are skills/token-optimizer/scripts/...; plugins/ and cowork/ mirrors are identical (check-mirror-sync rc=0).
+
+Findings (all four were real at c7760be; none already fixed)
+11 High  FIXED. install_baseline.py:16 own-row filter (own_price_card.own_rows_sql) on the session query and the
+         usage fallback; model_daily is skipped when the ledger holds foreign rows; :77 stamps runtime; :95 a saved
+         baseline that is not owner_ok is rebuilt (legacy, unestablished); :111 an adopted baseline needs owner_ok;
+         :133 a replaced file is parked/backed up, never lost; :149 and :165 readers check the owner.
+         own_price_card.py:378 ledger_is_native, :400 owner_ok (stamp must match exactly; an unstamped file is
+         accepted only on a ledger of that runtime's rows alone), :411 park_foreign.
+12 High  FIXED. savings.py:4436 monthly reader needs owner_ok for every runtime, Claude and Codex included;
+         :4447 a foreign-stamped file is copied aside before replacement; :4357 pre-install reader needs owner_ok;
+         :4374 baseline window needs owner_ok. own_price_card.py:336 a non-owned pre-install anchor is rebuilt,
+         :370 its writer stamps runtime. sessions.py:4065 rebuild cleanup unlinks only an anchor that is unstamped
+         or stamped by this runtime (keyed on the stamp, not the ledger, since the rebuild is about to change it).
+16 Med   FIXED. counted_closes.py:367/381/385 register_correction(to_tokens=) restates the usd/tokens pair in one
+         transaction and records a token-only correction with its reason (zero dollars too);
+         counted_foreign.py:60 uses it.
+17 Med   FIXED. refetch_guard.py:239-246 builds the denial once and passes it in; refetch_credit.py:39-48 subtracts
+         its size (same chars/token estimator), floored at zero; a zero credit books nothing (refetch_guard.py:204).
+
+Tests (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME pinned to temp folders; niced; one file at a time)
+New: tests/test_baseline_owner.py (16). Added/updated: test_counted_foreign_runtime.py (+1),
+test_refetch_credit.py (+2, expectations now net of the actual emitted denial), test_anchor_runtime_gate.py
+(+3; the old "Claude/Codex keep a mismatched stamp" and "unstamped is always foreign off Claude" cases now
+assert the new owner rule; their unstamped-foreign cases now carry a ledger holding a Claude row).
+Fail without the fix: 12/16 baseline_owner, 7 refetch_credit, 1 counted_foreign (checked by stashing source).
+TOKEN_OPTIMIZER_RUNTIME=claude: 769 passed, 0 failed across 32 related files.
+TOKEN_OPTIMIZER_RUNTIME=codex:  769 passed, 0 failed across the same 32 files.
+Checks: check-mirror-sync rc=0, check_file_size rc=0, check_measure_split rc=0; all 206 mutation entries
+still plant (resolve_targets, no tests run). Not run, as instructed: test_hermes_desktop_bar_install,
+hermes/desktop/tests/*, test_payload_load_time_imports, full suites, regression-guard runs.
+
+Merge: merges clean with cloud/to86-fx-count. cloud/to86-fx-gate conflicts only in docs/METHODOLOGY.md, and
+it does so against the bare base c7760be too (it forks from a3e2d65f); none of my hunks overlap.
+
+Not proven
+- baseline_provenance.py:271/291 still read baseline_state.json without an owner check (outside the named scope).
+- Ownership for Claude and Codex ledgers follows own_rows_sql, which treats every row as their own, so an
+  unstamped file copied into a Claude or Codex folder is still accepted; only stamped files are caught.
+- park_foreign keeps the first copy only; a second foreign file of the same runtime is replaced without a copy.
+- A token-only correction shows in the corrections list as equal from/to dollars (no token columns were added).
+Grade: B+ (all four fixed with failing-first tests; the residual gaps are listed above).

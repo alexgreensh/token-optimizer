@@ -1080,9 +1080,9 @@ def _neutralize_recovered_body(text, limit=None):
     _measure_facade = _compat.facade()
     if not text:
         return ""
-    try:  # Redact BEFORE the cut (a cut secret matches no pattern); input bounded
-        from credential_patterns import redact_credentials  # with a margin. Fail
-        text = redact_credentials(text if limit is None else text[: limit + 6000])  # closed.
+    try:  # Redact BEFORE the cut (a cut secret matches no pattern). Fail closed.
+        import path_privacy
+        text = path_privacy.redact_for_cut(text, limit) or ""
     except Exception:
         return ""
     # Strip C0 control chars except tab/newline (keep body structure readable).
@@ -2086,9 +2086,9 @@ def _read_checkpoint_sidecar(checkpoint_path):
 
 def _safe_recovered_scalar(value, limit=None):
     _measure_facade = _compat.facade()
-    try:  # Redact BEFORE the cut, bounded with a margin; no redactor, no text.
-        from credential_patterns import redact_credentials
-        text = " ".join(redact_credentials(str(value or "")[: max(0, limit) + 6000]).split())
+    try:  # Redact BEFORE the cut and the whitespace collapse; no redactor, no text.
+        import path_privacy
+        text = " ".join((path_privacy.redact_for_cut(str(value or ""), max(0, limit)) or "").split())
     except Exception:
         return ""
     text = _measure_facade.re.sub(r"[\x00-\x1f\x7f]", " ", text)

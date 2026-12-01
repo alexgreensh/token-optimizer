@@ -24,6 +24,39 @@ def safe_path(text):
     return WITHHELD if safe is None else safe
 
 
+def redact_for_cut(text, limit, margin=6000):
+    """Redacted text for a caller that keeps the first `limit` characters, or None.
+
+    Redaction shrinks text, so a secret cut at the edge of a bounded input could
+    move into the kept part. The input therefore ends where no secret value can
+    cross: at a line end. A PEM block may cross one, but a cut block is redacted
+    to the end; user patterns may too, so they see the whole text. With no line
+    end in reach, only text that stays the same with either quote closed at the
+    edge is kept, back to the last space. The input is bounded because two
+    patterns are quadratic in the length of one line.
+    """
+    try:
+        import credential_patterns as cp
+        edge = limit + margin
+        if len(text) <= edge:
+            return cp.redact_credentials(text)
+        custom = cp.get_custom_patterns()
+        if custom:
+            text = cp._redact_custom(text, custom)
+        end = text.find("\n", edge, edge + margin)
+        if end != -1 or len(text) <= edge + margin:
+            return cp.redact_credentials(text if end == -1 else text[:end])
+        window = text[:edge + margin]
+        keep = max(window.rfind(space) for space in " \t\n") + 1
+        for close in ("", '"', "'"):
+            safe = cp.redact_credentials(window + close)
+            same = next((i for i, (a, b) in enumerate(zip(window, safe)) if a != b), len(safe))
+            keep = min(keep, same)
+        return window[:keep]
+    except Exception:
+        return None
+
+
 def shown_list(paths):
     return [safe_path(path) for path in paths]
 

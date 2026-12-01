@@ -1,0 +1,3 @@
+sha=032300d0be03f33ce48673267efe801d1ccca7dc
+rc=0
+Head 7cc0aeaba904c6f00daeed312cec2a469550ca9a replaces H11 swap_file with replace_if_unchanged (link-or-copy backup, compare, one os.replace); H19/N9 untouched. 40 conflicts tests (29 red on H11) + jcode_adapter, jcode_containment, jcode_install_ownership, py_trust_shared_gate pass.

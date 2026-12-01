@@ -495,8 +495,9 @@ def undo_item(facade, receipt):
         if facade._read_config_flag('keepwarm_auto', False) is not receipt.get('after'):
             return False
         # A receipt from before 5.13.86 holds only the old switch.
-        before = receipt.get('before')
-        _set_flag(facade, before if isinstance(before, bool) else False)
+        # The switch is already at a recorded True, and writing it could undo an off saved since the read.
+        if receipt.get('before') is not True:
+            _set_flag(facade, False)
         return True
     # Restore exactly what the approval replaced, and only if nothing else changed since. A
     # setting already back at its earlier value is an undo that stopped: finish it.
@@ -508,7 +509,13 @@ def undo_item(facade, receipt):
         saved, value = before[key]
         if now[key] != before[key]:
             # A saved null would hide a repository's false, so a setting never saved is removed.
-            facade._write_config_flag(key, value if saved else config_cache.DELETE)
+            # A choice saved since `now` was read wins: the write compares under the config lock.
+            try:
+                with config_cache.only_if(dict(now)):
+                    facade._write_config_flag(key, value if saved else config_cache.DELETE)
+            except config_cache.Changed:
+                return False
+            now[key] = before[key]
             if _choice_state(facade)[key] != before[key]:
                 raise OSError('Keep-warm preference could not be restored')
     if _choice_state(facade) != before:

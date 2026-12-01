@@ -304,7 +304,7 @@ function savingsStoryHtml(data, extras) {
         }).join('') + '</span>';
     }
     var whole = savingsAllocate([totalUsd, routing30], 1);
-    function part(v, i) { return usd(whole[i] || v); }
+    function part(v, i) { return usd(bigTotal < 1 ? v : whole[i] || v); }
     var tipTotalLines = [{ html: 'Measured and estimated savings ' + part(totalUsd, 0) }];
     if (num(as.reread_usd) > 0) tipTotalLines.push({ html: 'Of which re-reads avoided ' + usd(as.reread_usd) });
     if (routing30 > 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });

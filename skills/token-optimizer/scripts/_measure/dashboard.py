@@ -2973,7 +2973,7 @@ def _query_trends_db(conn, days):
                 used_skills.add(s)
         else:
             used_skills.add(s)
-    never_used = installed_skills - used_skills
+    never_used = set() if _measure_facade.detect_runtime() == "codex" else installed_skills - used_skills  # Codex counts no skill use
     never_used_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX
 
     # Trajectory
@@ -3487,7 +3487,7 @@ def usage_trends(days=None, as_json=None):
         if len(skill_sessions) > 15:
             print(f"    ... and {len(skill_sessions) - 15} more")
     else:
-        print(f"  No skill invocations found in {session_count} sessions.")
+        print("  Skill use is not counted for Codex." if _measure_facade.detect_runtime() == "codex" else f"  No skill invocations found in {session_count} sessions.")
 
     if never_used:
         approx_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX

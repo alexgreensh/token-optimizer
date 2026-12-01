@@ -37,6 +37,13 @@ def test_a_part_rounded_down_to_nothing_is_not_shown_as_zero():
     assert "What makes up $6<" in tip and "savings under $1<" in tip and "(estimate) $6<" in tip
 
 
+def test_no_part_reads_larger_than_a_total_under_one_dollar():
+    # 0.95 + 0.02 = 0.97 shows "under $1", so neither part may show a whole dollar.
+    tip = _tip(story(_split(0.95, 0.02)))
+    assert "What makes up under $1<" in tip
+    assert "Measured and estimated savings under $1<" in tip and "(estimate) under $1<" in tip
+
+
 def _cents(text):
     return round(float(text.replace(",", "")) * 100)
 

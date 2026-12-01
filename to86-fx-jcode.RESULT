@@ -1,0 +1,37 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=0
+to86-fx-jcode: JCode final-review fixes on release/5.13.86. Head of fix work: 8f430a9 (READY commit follows).
+Model: claude-opus-5-5 (get_session: session_context.model and last_served_model both claude-opus-5-5).
+
+Commits: 88a3f62 containment (3, 4, 20, 22, 31), a3d50a4 privacy (5), 8f430a9 counting (21, 27, 32).
+All 9 findings were real on the base; none had been fixed. Each was checked against a3e2d65, and every new test failed on the base (one by hanging).
+
+Per finding (skills/ is canonical; plugins/ and cowork/ mirrors are byte-identical):
+- 3 High, fixed. state.pin_home (jcode_state.py:172) pins the real home once per run. install, uninstall, doctor, summary and collect use it (jcode_install.py:406-438; jcode_doctor.py:48; jcode_session.py:216, :240, :308). open_regular/read_file (jcode_state.py:339, :402) verify the opened handle, and config and snapshots read through them (jcode_install.py:354; jcode_session.py:76). The rmtree is gone: remove_files (jcode_state.py:435) unlinks by name through a held folder fd and leaves the files in place where dir_fd is missing.
+- 4 High, fixed. is_ours (jcode_install.py:147) needs the canonical path of this home's bridge and the matching event. Uninstall removes PAYLOAD_MODULES and their .pyc files by name, and removes the folder only when it is empty (jcode_install.py:449).
+- 5 High, fixed. turn_record no longer stores cwd (jcode_state.py turn_record, ~line 545). read_session never reads or exports working_dir (jcode_session.py:130).
+- 20 Medium, fixed. The bridge records into the home it is installed in, verified by bridge.installed_home (jcode_hook_bridge.py:68, used at :91). A relative --home is made absolute before registration. The doctor pins the same root and matches the same bridge.
+- 21 Medium, fixed. Requests that carry a timestamp are filtered to the window. Undated requests are counted over the session's life, reported as undated_requests, and labelled that way in the text output. JSON gives each source a scope field (jcode_session.py:191, :277, :322).
+- 22 Medium, fixed. config.toml is re-read just before replacement, and the run stops if it changed. Backups get a unique name and are created with O_EXCL via write_new_file (jcode_install.py:396, :400; jcode_state.py:413).
+- 27 Medium, fixed. Reads open O_NONBLOCK and verify a regular file through the handle. The ledger is streamed with no size cap (iter_jsonl/ledger_iter, jcode_state.py:601, :673; jcode_session.py:316). An unreadable ledger exits 1 with "unreadable" and the doctor fails it; it is never shown as zero.
+- 31 Low, fixed. A key whose list is unchanged keeps its original lines, and a no-op returns the original text. An edited line keeps its comments (jcode_install.py:245, :283).
+- 32 Low, fixed. Journal messages are chained with itertools.chain and never re-copied. A session whose final metadata falls outside the window returns before any message is walked (jcode_session.py:155).
+
+Tests: one file at a time, niced, with HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders. Counts under TO_TEST_RUNTIME=claude and TO_TEST_RUNTIME=codex were identical:
+  test_jcode_adapter 45 passed; test_jcode_containment 32 passed; test_jcode_install_ownership (new) 11 passed;
+  test_jcode_summary_privacy (new) 2 passed; test_jcode_summary_window (new) 8 passed; test_cowork_committed_plugin 10 passed;
+  test_bridges_no_window 131 passed, 2 skipped; test_transcript_finder_gate 22 passed.
+  test_ci_sharding: claude 12 passed; codex 11 passed with the full-suite collection test deselected.
+Against the base, all 21 new tests failed; test_fifo_journal hung until a 15 s timeout killed it.
+Changed existing tests: the is_ours calls now pass the bridge (stricter), and the two remove_tree tests became remove_files tests. The old one asserted that an outside folder WAS deleted; the new one asserts nothing is deleted.
+
+Disclosure: under claude, test_ci_sharding's test_real_suite_slices_cover_every_test_exactly_once ran a collect-only pass of the whole suite. That imports the excluded files (test_hermes_desktop_bar_install.py, hermes/desktop/tests, test_payload_load_time_imports.py) without running their tests. I stopped the codex copy and deselected it there.
+
+Not proven:
+- Windows and Python 3.9/3.10 were not run (tested on Linux, Python 3.13). On Windows the plugin files are deliberately left in place at uninstall.
+- The config-change check narrows the race window but cannot close it; a save between the re-read and the rename is still possible.
+- An old install that registered a relative bridge path is matched only from the same cwd, so a later uninstall may leave that line.
+- The StoredMessage "timestamp" field comes from the source-derived fixtures, not from a live jcode run.
+- The fix for #32 is proven by a copy count, not by timing.
+
+Grade: A- (every finding fixed and covered by a test that fails on the base; the items above are unproven).

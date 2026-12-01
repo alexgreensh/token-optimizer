@@ -67,7 +67,8 @@ def test_credit_never_exceeds_the_archived_size(tmp_path):
     assert _blocked(tmp_path, db) == [(5000,)]
 
 
-@pytest.mark.parametrize("folder", ["a#b", "a?b", "a b", "a%20b"])
+@pytest.mark.parametrize("folder", ["a#b", "a b", "a%20b", pytest.param("a?b", marks=pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows forbids ? in a folder name"))])
 def test_record_is_read_from_a_path_sqlite_would_parse_as_a_uri(tmp_path, monkeypatch, folder):
     import archive_verify
     from _measure import refetch_credit

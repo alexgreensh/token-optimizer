@@ -1740,11 +1740,7 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             conn.execute("DELETE FROM model_daily")
             conn.execute("DELETE FROM skill_daily")
             conn.execute("DELETE FROM subagent_daily")
-            # Drop event tables too: their session_id/session_uuid references would
-            # otherwise dangle (no FK constraints) and silently inflate savings.
-            conn.execute("DELETE FROM savings_events")
-            conn.execute("DELETE FROM compression_events")
-            conn.execute("DELETE FROM counted_reread")
+            # Hook-recorded savings stay: no state.db row can bring them back (R14).
             conn.commit()
 
         rows = _hs.recent_sessions(days=days)
@@ -4140,7 +4136,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         _measure_facade._migrate_streaming_dedup(conn, quiet=quiet)
         rebuild = True  # force re-parse of all sessions
 
-    if rebuild:
+    files = _measure_facade._find_all_jsonl_files(None)
+    if rebuild and files:
         if not quiet:
             print("[Token Optimizer] Rebuilding trends DB (re-parsing all sessions)...")
         # Mark version FIRST so a killed process doesn't re-trigger
@@ -4152,13 +4149,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         conn.execute("DELETE FROM model_daily")
         conn.execute("DELETE FROM skill_daily")
         conn.execute("DELETE FROM subagent_daily")
-        # Drop event tables too: their session_id/session_uuid references would
-        # otherwise dangle (no FK constraints) and silently inflate savings.
-        conn.execute("DELETE FROM savings_events")
-        conn.execute("DELETE FROM compression_events")
-        conn.execute("DELETE FROM counted_reread")
+        # Hook-recorded savings stay: no transcript can bring them back (R14).
         conn.commit()
-    files = _measure_facade._find_all_jsonl_files(None)
     if not files:
         upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)  # needs no transcript; otherwise run with the stale rows below
         if not quiet:

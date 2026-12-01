@@ -86,6 +86,14 @@ def _frozen(path, month="2031-01", **extra):
     return metrics
 
 
+def _claude_row_ledger(folder, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(measure, "TRENDS_DB", folder / "trends.db")
+    with sqlite3.connect(folder / "trends.db") as conn:
+        conn.execute("CREATE TABLE session_log (id INTEGER PRIMARY KEY, jsonl_path TEXT)")
+        conn.execute("INSERT INTO session_log(jsonl_path) VALUES ('/u/.claude/projects/-p/demo.jsonl')")
+
+
 def _own():
     return dict(card._blank(), sessions=4, usd=2.0, tokens=4.0, flat_usd=2.0, api_calls=4, messages=4)
 
@@ -99,6 +107,9 @@ def frozen_path(anchor):
 @pytest.mark.parametrize("runtime", OTHERS)
 def test_a_month_anchor_that_is_not_this_runtimes_own_is_replaced(frozen_path, monkeypatch, runtime, stamp):
     monkeypatch.setattr(measure, "detect_runtime", lambda: runtime)
+    # An unstamped anchor is another runtime's only when the ledger cannot vouch for it:
+    # here it still holds a Claude transcript row an older version booked.
+    _claude_row_ledger(frozen_path.parent, monkeypatch)
     _frozen(frozen_path, **({"runtime": stamp} if stamp else {}))
     assert measure._stable_workload_anchor(_own(), "2031-03") == (_own(), "2031-03")
     saved = json.loads(frozen_path.read_text())
@@ -122,14 +133,24 @@ def test_a_runtime_keeps_the_month_anchor_it_wrote_itself(frozen_path, monkeypat
     assert frozen_path.read_bytes() == before
 
 
-@pytest.mark.parametrize("stamp", [None, "claude", "codex"])
+@pytest.mark.parametrize("own_stamp", [False, True])
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
-def test_claude_and_codex_keep_their_month_anchor_byte_for_byte(frozen_path, monkeypatch, runtime, stamp):
+def test_claude_and_codex_keep_their_month_anchor_byte_for_byte(frozen_path, monkeypatch, runtime, own_stamp):
     monkeypatch.setattr(measure, "detect_runtime", lambda: runtime)
-    metrics = _frozen(frozen_path, **({"runtime": stamp} if stamp else {}))
+    metrics = _frozen(frozen_path, **({"runtime": runtime} if own_stamp else {}))
     before = frozen_path.read_bytes()
     assert measure._stable_workload_anchor(_own(), "2031-03") == (metrics, "2031-01")
     assert frozen_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("runtime,other", [("claude", "codex"), ("codex", "claude"), ("claude", "other")])
+def test_claude_and_codex_replace_a_month_anchor_another_runtime_stamped(frozen_path, monkeypatch, runtime, other):
+    monkeypatch.setattr(measure, "detect_runtime", lambda: runtime)
+    _frozen(frozen_path, runtime=other)
+    before = frozen_path.read_bytes()
+    assert measure._stable_workload_anchor(_own(), "2031-03") == (_own(), "2031-03")
+    assert json.loads(frozen_path.read_text())["runtime"] == runtime
+    assert frozen_path.with_name("workload_anchor.%s.json" % other).read_bytes() == before
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])

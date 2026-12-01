@@ -364,14 +364,18 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _read_manifest(home: Path) -> dict:
+def _read_manifest(home: Path) -> dict | None:
+    """Our ownership record, {} when there is none, or None when the file there is
+    not one we recognize: it is then kept as it is and proves nothing (H19)."""
     try:
         got = state.read_file(home, _manifest_path(home), max_bytes=1 << 16)
         data = json.loads(got[0]) if got else {}
-    except (state.UnreadableError, ValueError):
-        return {}
-    return {k: v for k, v in data.items() if k in PAYLOAD_MODULES and isinstance(v, str)} \
-        if isinstance(data, dict) else {}
+    except (state.UnreadableError, ValueError, RecursionError):
+        return None
+    ours = isinstance(data, dict) and all(
+        re.fullmatch(r"[a-z_]+\.py", k) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+        for k, v in data.items())
+    return data if ours else None
 
 
 def _payload_state(home: Path) -> tuple[dict, dict]:
@@ -386,7 +390,7 @@ def _payload_state(home: Path) -> tuple[dict, dict]:
             raise RuntimeError(f"cannot read {exc}; nothing was changed") from exc
         if got is not None:
             present[name] = _digest(got[0])
-    return _read_manifest(home), present
+    return _read_manifest(home) or {}, present
 
 
 def _install_conflicts(home: Path) -> None:
@@ -475,7 +479,8 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
     bridge = bridge_path(home)
     command_for = lambda e: hook_command(python, bridge, e)  # noqa: E731
     if dry_run:
-        result = _apply(home, command_for, True)
+        result, copied = _apply(home, command_for, True), list(PAYLOAD_MODULES)
+        record = _read_manifest(home)
     else:
         # Validate and plan the config edit before touching disk, so a refused
         # config leaves no orphaned plugin/ payload behind.
@@ -484,15 +489,26 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
         with _lock(home):
             plan = _plan(home, command_for)  # re-read under the lock
             _install_conflicts(home)
-            digests = {}
+            record = _read_manifest(home)
+            owned, present = _payload_state(home)
+            copied = []
             for name in PAYLOAD_MODULES:
                 data = (_SCRIPT_DIR / name).read_bytes()
+                digest = _digest(data)
+                if present.get(name) == digest != owned.get(name):
+                    continue  # already there and not recorded as ours: never adopted
                 state.write_file(home, plugin / name, data, 0o644)
-                digests[name] = _digest(data)
-            state.write_file(home, _manifest_path(home),
-                             json.dumps(digests, sort_keys=True).encode("utf-8"), 0o600)
+                copied.append(name)
+                owned[name] = digest
+                if record is not None:
+                    state.write_file(home, _manifest_path(home),
+                                     json.dumps(owned, sort_keys=True).encode("utf-8"), 0o600)
+            if record is not None and not copied:
+                state.write_file(home, _manifest_path(home),
+                                 json.dumps(owned, sort_keys=True).encode("utf-8"), 0o600)
             result = _apply(home, command_for, False, plan)
-    result.update({"dry_run": dry_run, "copied": list(PAYLOAD_MODULES), "plugin_dir": str(plugin)})
+    result.update({"dry_run": dry_run, "copied": copied, "plugin_dir": str(plugin),
+                   "manifest_kept": record is None})
     return result
 
 
@@ -552,6 +568,9 @@ def main(argv=None) -> int:
     elif removal.get("kept"):
         print(f"  Kept {r['plugin_dir']}: it holds files Token Optimizer did not install or that changed "
               f"since ({', '.join(removal['kept'])}).")
+    if r.get("manifest_kept"):
+        print(f"  Kept {_manifest_path(_pin(args.home))}: Token Optimizer did not write it, so uninstall "
+              "will leave the plugin files in place.")
     if args.action == "install":
         print(f"  Check it: python3 {shlex.quote(str(_SCRIPT_DIR / 'jcode_doctor.py'))}")
     return 0

@@ -85,13 +85,6 @@ BRIDGE_FILES = (
     "grok_session.py",
     "grok_hook_bridge.py",
     "grok_state.py",
-    # JCode (#304): spawn-free by design; listed so a future spawn must add
-    # the _NO_WINDOW guard and a SPAWNING_FILES entry.
-    "jcode_install.py",
-    "jcode_doctor.py",
-    "jcode_session.py",
-    "jcode_hook_bridge.py",
-    "jcode_state.py",
 )
 
 # Files known to contain at least one process-creating call. Anything NOT in

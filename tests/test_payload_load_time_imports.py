@@ -24,7 +24,6 @@ LISTS = {
     ("cursor_install", "_PAYLOAD_MODULES"): (),
     ("grok_install", "_PAYLOAD_MODULES"): (),
     ("devin_source", "PAYLOAD"): (),
-    ("jcode_install", "PAYLOAD_MODULES"): (),
     ("hermes_install", "_RUNTIME_MODULES"): (),
     ("hermes_install", "_ENGINE_SCRIPTS"): (PACKAGE,),
     ("hermes_doctor", "_COPIED_RUNTIME_MODULES"): (),
@@ -46,7 +45,7 @@ OPTIONAL = {
     ("hermes_install", "hermes_doctor.py"), ("hermes_doctor", "hermes_doctor.py"),
     ("hermes_install", "utf8_io.py"), ("hermes_doctor", "utf8_io.py"),
 }
-COPIES = {"antigravity_install", "copilot_install", "cursor_install", "grok_install", "devin_source", "jcode_install"}
+COPIES = {"antigravity_install", "copilot_install", "cursor_install", "grok_install", "devin_source"}
 
 
 def _strings(module, name):

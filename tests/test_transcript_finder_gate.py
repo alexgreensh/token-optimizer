@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "token-o
 import measure  # noqa: E402
 
 NOT_CLAUDE = ["grok", "copilot", "opencode", "devin", "hermes", "cursor", "antigravity",
-              "jcode", "unknown"]
+              "unknown"]
 
 
 @pytest.fixture

@@ -6,6 +6,7 @@ a re-read would stop matching. Every redaction here is credential_patterns'.
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 WITHHELD = "[path withheld]"
@@ -102,33 +103,80 @@ def keeps_content(safe):
     return bool(kept) and (len(safe) <= ARCHIVE_CAP or kept not in ("stdout:", "stderr:", "error:"))
 
 
+def _bounded(text):
+    """What redact_for_archive will redact of `text`; None when it will refuse it."""
+    import credential_patterns as cp
+    custom = bool(cp.get_custom_patterns())
+    if len(text) > ARCHIVE_CEILING:
+        end = -1 if custom else text.rfind("\n", ARCHIVE_CAP, ARCHIVE_CEILING)
+        if end == -1:
+            return None
+        text = text[:end]
+    # Built-in patterns never shorten padding, so nothing can move in before the cut.
+    return text if custom or keeps_content(text) else None
+
+
 def redact_for_archive(text, redact):
     """Redacted text for an archive that keeps ARCHIVE_CAP characters; raises when there
     is none to keep. Up to ARCHIVE_CEILING the whole text is redacted. A longer one is cut
     at its last line end in reach first, where no secret value can cross (a cut PEM block
     is redacted to the end). With no line end there, or with user patterns, which may
-    cross one, it is refused: redacting all of it would stall the Stop hook."""
-    if len(text) > ARCHIVE_CEILING:
-        import credential_patterns as cp
-        end = -1 if cp.get_custom_patterns() else text.rfind("\n", ARCHIVE_CAP, ARCHIVE_CEILING)
-        if end == -1:
-            raise ValueError("too long to redact")
-        text = text[:end]
+    cross one, it is refused: redacting all of it would stall the flush worker."""
+    text = _bounded(text)
+    if text is None:
+        raise ValueError("too long to redact, or nothing to keep")
     safe = redact(text)
     if not keeps_content(safe):
         raise ValueError("nothing left to keep")
     return safe
 
 
-def newest_within(items, budget=2 * ARCHIVE_CEILING):
-    """The items, oldest first, whose outputs fit the budget of one run, newest chosen first."""
-    chosen = []
+BEFORE_CHECKPOINT = 512 * 1024  # what may be redacted before a checkpoint is written
+BACKFILL_SECONDS = 2.0
+_clock = time.monotonic
+
+
+def source_of(item, key):
+    """Which transcript record an archive entry was made from, kept in its manifest line."""
+    return [key, item.get("tool_type"), item.get("timestamp"), len(str(item.get("output") or ""))]
+
+
+def _archived_sources(archive_dir):
+    found = set()
+    try:
+        with open(Path(archive_dir) / "manifest.jsonl", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                    if row["source"][2] and Path(row["path"]).is_file():
+                        found.add(tuple(row["source"]))
+                except Exception:
+                    continue
+    except OSError:
+        pass
+    return found
+
+
+def newest_within(items, archive_dir, key_of, budget=None):
+    """The items to redact now, oldest first: not archived yet, not certain to be refused,
+    and within the budget of one run (newest chosen first). Stops when its time is up."""
+    end = _clock() + BACKFILL_SECONDS
+    budget = 2 * ARCHIVE_CEILING if budget is None else budget
+    done, chosen = _archived_sources(archive_dir), []
     for item in reversed(list(items)):
-        size = min(len(str(item.get("output") or "")), ARCHIVE_CEILING)
-        if size <= budget:
+        try:
+            if tuple(source_of(item, key_of(item.get("tool_use_id")))) in done:
+                continue
+            size = len(_bounded(str(item.get("output") or "")) or "")
+        except Exception:
+            continue
+        if 0 < size <= budget:
             budget -= size
             chosen.append(item)
-    return chosen[::-1]
+    for item in reversed(chosen):
+        if _clock() >= end:
+            return
+        yield item
 
 
 def cut_text(text, keep, mark="", **kw):

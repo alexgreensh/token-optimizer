@@ -5461,7 +5461,7 @@ _summarize_tool_output_for_recovery = _measure_compat.bind(_measure_providers['q
 _archived_response_hash = _measure_compat.bind(_measure_providers['quality_archive']._archived_response_hash, __name__)
 
 
-_codex_backfill_tool_archive = _measure_compat.bind(_measure_providers['quality_archive']._codex_backfill_tool_archive, __name__, defaults=(None, None, 20,))
+_codex_backfill_tool_archive = _measure_compat.bind(_measure_providers['quality_archive']._codex_backfill_tool_archive, __name__, defaults=(None, None, 20, None,))
 
 
 _REEXPAND_RANGES_RE = re.compile(r"\bchars ((?:\d+-\d+)(?:,\d+-\d+)*)\s*$")

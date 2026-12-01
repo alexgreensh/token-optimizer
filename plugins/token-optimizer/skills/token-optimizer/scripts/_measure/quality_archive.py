@@ -2643,7 +2643,7 @@ def _archived_response_hash(entry_path):
         return None
 
 
-def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=None):
+def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=None, budget=None):
     """Backfill durable tool-output pointers from Codex JSONL.
 
     Claude gets PostToolUse archive hooks. Codex balanced mode deliberately
@@ -2688,23 +2688,21 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
         store = None
 
     try:
-        for item in path_privacy.newest_within(outputs):
+        for item in path_privacy.newest_within(outputs, archive_dir, _measure_facade._sanitize_tool_use_id, budget):
             output_text = str(item.get("output") or "")
-            if not output_text:
-                continue
             tool_use_id = _measure_facade._sanitize_tool_use_id(item.get("tool_use_id"))
             _measure_facade._ensure_private_dir(archive_dir)
             entry_path = archive_dir / f"{tool_use_id}.json"
 
             over_cap = len(output_text) > 5_242_880
-
+            source = path_privacy.source_of(item, tool_use_id)
             try:
                 # Redact BEFORE hashing/summarizing/persisting so the archive
                 # entry, manifest, and SessionStore row all carry the same
                 # safe bytes. A redactor refusal (broken custom pattern
                 # config) skips this output rather than storing it raw.
                 # Cut AFTER redaction: a secret straddling the cap is otherwise
-                # a prefix no pattern sees. Bounded: the Stop hook waits for it.
+                # a prefix no pattern sees. Bounded: the flush worker waits for it.
                 output_text = path_privacy.redact_for_archive(output_text, _bf_redact)
             except Exception:
                 continue
@@ -2752,7 +2750,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 "tokens_est": token_est,
                 "timestamp": entry_data["timestamp"],
                 "archived_from": "codex-session-backfill",
-                "path": str(entry_path),
+                "path": str(entry_path), "source": source,
                 "summary": summary,
             }
             fd = _measure_facade.os.open(str(archive_dir / "manifest.jsonl"), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_APPEND, 0o600)

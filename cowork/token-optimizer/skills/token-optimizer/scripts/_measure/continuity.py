@@ -918,11 +918,11 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
             quality_summary = _cp_redact_deep(quality_summary)
         except Exception:
             quality_summary = None
-    if backfill_tools:
-        try:
-            _measure_facade._codex_backfill_tool_archive(filepath=filepath, session_id=sid)
-        except Exception:
-            pass
+    def _backfill(first=False):  # small outputs first, so the checkpoint lists them; the rest once it is written
+        with __import__("contextlib").suppress(Exception):
+            backfill_tools and _measure_facade._codex_backfill_tool_archive(
+                filepath=filepath, session_id=sid, budget=__import__("path_privacy").BEFORE_CHECKPOINT if first else None)
+    _backfill(first=True)
     fill_info = f" | Fill: {fill_pct:.0f}%" if fill_pct is not None else ""
     quality_info = f" | Quality: {quality_score:.1f}" if quality_score is not None else ""
     if _trusted_transcript is not None and not cwd:
@@ -1035,7 +1035,7 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
         checkpoint_path=checkpoint_path, fill_pct=fill_pct,
         quality_score=quality_score if quality_measured else None,
         quality_unmeasured=not quality_measured)
-
+    _backfill()
     return str(checkpoint_path)
 
 

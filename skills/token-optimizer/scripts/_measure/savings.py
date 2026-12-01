@@ -2862,8 +2862,8 @@ def _estimate_uncaptured_runtime(days=None, compression=None, savings=None):
         _measure_facade.ensure_activity_view(conn)
         try:
             # Quality filter removed (quality-filter audit 2026-08-29): the
-            # filter shrank session_count from 2983 to 449 on the real ledger,
-            # making per_session 6.6x too high. measured_tokens comes from
+            # filter shrinks session_count on ledgers with many short sessions,
+            # making per_session too high. measured_tokens comes from
             # unfiltered compression events, so the denominator must match.
             session_count = conn.execute(
                 "SELECT COUNT(DISTINCT id) FROM session_activity WHERE date >= ? "
@@ -3787,8 +3787,8 @@ def _mix_from_session_rows(cutoff):
         _measure_facade.ensure_activity_view(conn)
         try:
             # Quality filter removed (audit 2026-08-29): the filter removed
-            # nearly all Haiku sessions (3.6% -> 0.1%) and reduced Sonnet share
-            # (13% -> 10.4%), making the mix look 5.9pp more Opus-heavy than it
+            # most short Haiku sessions and reduced the Sonnet share
+            # (invented example: 20% -> 10%), making the mix look more Opus-heavy than it
             # is. This understates routing savings. The mix should reflect ALL
             # billed tokens, not just tokens from sessions that pass an
             # arbitrary quality gate.
@@ -4300,9 +4300,9 @@ def _price_parent_window(conn, where, params, tier, include_sidechains=False, ba
     Deliberately does NOT apply _SESSION_QUALITY_FILTER. That filter
     (`input_tokens >= 1000 AND duration_minutes >= 1.0`) exists to keep a per-session
     ANCHOR clean, but using it to select the population being counted is what blinded
-    the transformation: on this user's real ledger it passed 58% of June's sessions and
-    only 15% of August's, so the 72% fall in tokens-per-session -- the entire
-    transformation -- happened almost entirely inside the rows it discards.
+    the transformation: invented example: if it passes 50% of one month's sessions and
+    10% of a later month's, a fall in tokens-per-session -- the entire
+    transformation -- happens almost entirely inside the rows it discards.
 
     Returns {sessions, usd, tokens, flat_usd, api_calls, messages} or None when the
     window is empty. `usd` is engine-priced (each session at its recorded model mix);
@@ -5081,8 +5081,8 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
             ).fetchall()
             # Separate unfiltered query for the cache-hit rate: short sessions
             # have real cache patterns that the filter would exclude (audit
-            # 2026-08-29). On the real ledger the filter excluded 85% of August
-            # sessions from the cache-hit derivation.
+            # 2026-08-29). The filter would exclude short sessions
+            # from the cache-hit derivation.
             all_hit_rows = conn.execute(
                 "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
                 "cache_create_1h_tokens, cache_hit_rate FROM session_activity "
@@ -5111,7 +5111,7 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # CURRENT cache-hit rate (cur_hit), the one efficiency signal the "now" arm needs.
         # Computed from ALL sessions (all_hit_rows), not just filtered recent_rows,
         # because short sessions have real cache patterns too (audit 2026-08-29).
-        # On the real ledger the filter excluded 85% of August sessions from the
+        # The filter would exclude short sessions from the
         # cache-hit derivation, distorting both cur_hit and the after_cache_hit display.
         _vectors = [_measure_facade._session_token_vector(r) for r in all_hit_rows]
         F = CR = CW = 0.0

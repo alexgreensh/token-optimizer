@@ -555,7 +555,7 @@ def on_post_api_request(**kwargs: Any) -> None:
             # LIVE context size = the prompt THIS call actually sent.
             # `input` above is session-CUMULATIVE: a host re-sends the whole conversation every
             # turn, so that sum climbs past the model window even while real occupancy is low
-            # (measured on Hermes: cumulative 1.28M against its own reported 278,545 / 1,000,000
+            # (invented example: cumulative 5M against a reported 200,000 / 1,000,000
             # for the same session). Never use it to judge fill. Every prompt token occupies the
             # window, so we want the full prompt = input + cache_read + cache_write. Prefer the
             # host's own CanonicalUsage.prompt_tokens when present (drift-proof: it already sums
@@ -765,9 +765,9 @@ def _fill_nudge(**kwargs: Any) -> dict[str, str] | None:
         # Determine LIVE context fill.
         # Use the LAST request's prompt size, never the session-cumulative `input` tally: every
         # turn re-sends the whole conversation, so the cumulative figure climbs past the model
-        # window regardless of how small the live context is (measured on Hermes: cumulative
-        # 1,285,803 against its own 278,545 / 1,000,000 = 28% for the same session, which made the
-        # nudge report "~100% full, Grade: F" while the host showed 28%).
+        # window regardless of how small the live context is (invented example: cumulative
+        # 5,000,000 against a reported 200,000 / 1,000,000 = 20% for the same session, which makes the
+        # nudge report "~100% full, Grade: F" while the host shows 20%).
         current_input = int(tally.get("last_prompt", 0) or 0)
         if current_input <= 0:
             # No completed call yet (first turn): estimate from history length.

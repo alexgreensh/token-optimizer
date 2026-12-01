@@ -3757,8 +3757,8 @@ def _log_resume_lean_savings(target_session_id, lean_block, receiver_session_id=
 
     v5.13.1 rework. The old credit used the
     target's LIFETIME cache_create (every incremental write plus every full
-    re-write after a >1h idle) at the input rate -- median claim was 0.4x the
-    real reload, two whales claimed 10x, and 305/370 events fired while the
+    re-write after a >1h idle) at the input rate -- claims could be far below or above the
+    real reload (invented example: 0.5x or 5x), and events fired while the
     cache was still warm. The honest quantities, all measured:
 
       * tokens  = the target's LAST-TURN context (what `--resume` re-sends),

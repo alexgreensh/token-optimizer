@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -4112,10 +4112,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
     _measure_facade = _compat.facade()
     sid = _measure_facade.sanitize_session_id(session_id)
     session_note = None
-    # --session may carry a pasted truncated id. A <6-char id
-    # sanitizes to "unknown"; a longer prefix finds no exact transcript.
-    # Resolve a UNIQUE prefix to the real session; when it matches zero or
-    # many, say so in savings_reason instead of degrading silently.
+    # --session may carry a truncated id (<6 chars sanitizes to "unknown").
+    # A UNIQUE prefix resolves; zero or many say so in savings_reason.
     prefix = _measure_facade.re.sub(r"[^a-zA-Z0-9_-]", "", str(session_id or ""))
     try:
         path = _measure_facade.Path(transcript) if transcript else (
@@ -4126,7 +4124,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
         matches = _measure_facade._session_id_prefix_matches(prefix)
         if len(matches) == 1:
             path = matches[0]
-            sid = matches[0].stem
+            codex = _measure_facade._use_codex_session_adapter(matches[0])
+            sid = _measure_facade.codex_session._safe_session_id(path.stem) if codex else path.stem
         elif len(matches) > 1:
             session_note = ("session id prefix '%s' is ambiguous "
                             "(%d sessions match)" % (prefix, len(matches)))
@@ -4161,7 +4160,8 @@ def status_bar_payload(session_id, transcript=None, sync=None):
             out["last_request_epoch"], out["cache_lifetime"], session_model = (
                 _measure_facade._status_bar_transcript_state(path))
             out["cache_model"] = session_model
-            out["compactions"] = _measure_facade._status_bar_compactions(path, sid)
+            codex = _measure_facade._use_codex_session_adapter(path)
+            out["compactions"] = codex_quality.count_compactions(path) if codex else _measure_facade._status_bar_compactions(path, sid)
         # The native prompt_cache object (v2.1.251+) is authoritative for the
         # cache countdown/cold state when statusline.js bridged it recently;
         # the transcript-derived lifetime stays as the fallback.

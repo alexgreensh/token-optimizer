@@ -4,6 +4,7 @@
 
 - **Your limits card is back.** Savings are now measured per message, so heavy agent use no longer hides how much further your limits go.
 - **Capacity says what it counts.** The +N% now shows what it compares against and how much Token Optimizer itemizes on its own.
+- **JCode beta: token accounting.** Token Optimizer now records JCode's own per-turn and per-session token counts, with a doctor and a safe install that keeps your existing hooks (#304). No compression or dollar figures yet; see `jcode/README.md`.
 
 ## [5.13.85] - 2026-11-29
 

@@ -1,0 +1,19 @@
+{
+ "_provenance": "source-derived from jcode fad78080 turn_execution.rs fire_turn_end_hook; synthetic values, not recorded",
+ "env": {
+  "JCODE_HOOKS_DISABLED": "1",
+  "JCODE_HOOK_EVENT": "turn_end",
+  "JCODE_HOOK_SESSION_ID": "session_fox_1764547200000_42",
+  "JCODE_HOOK_CWD": "/work/fixture",
+  "JCODE_HOOK_STATUS": "ok",
+  "JCODE_HOOK_DURATION_MS": "5400",
+  "JCODE_HOOK_MODEL": "claude-sonnet-fixture",
+  "JCODE_HOOK_LAST_ASSISTANT_TEXT": "Done.",
+  "JCODE_HOOK_PROMPT_TOKENS": "24500",
+  "JCODE_HOOK_INPUT_TOKENS": "500",
+  "JCODE_HOOK_OUTPUT_TOKENS": "210",
+  "JCODE_HOOK_CACHE_READ_TOKENS": "23000",
+  "JCODE_HOOK_CACHE_WRITE_TOKENS": "1000",
+  "JCODE_HOOK_PAYLOAD": "{\"event\":\"turn_end\",\"session_id\":\"session_fox_1764547200000_42\",\"cwd\":\"/work/fixture\",\"status\":\"ok\",\"duration_ms\":\"5400\",\"model\":\"claude-sonnet-fixture\",\"last_assistant_text\":\"Done.\",\"prompt_tokens\":\"24500\",\"input_tokens\":\"500\",\"output_tokens\":\"210\",\"cache_read_tokens\":\"23000\",\"cache_write_tokens\":\"1000\"}"
+ }
+}

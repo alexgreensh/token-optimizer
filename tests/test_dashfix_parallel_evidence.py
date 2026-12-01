@@ -75,31 +75,109 @@ def test_mixed_batch_preserves_large_and_small_results(tmp_path):
     assert result == [session_effect.scan_transcript(str(path)) for path in (small, large)]
 
 
-def _spawn_executable_chosen(monkeypatch, tmp_path, os_name, exe_dir, twin=True, venv=False):
+
+# Windows layouts driven through the pure helper: os.name is never patched, so
+# pathlib keeps working on the host OS (ntpath handles the Windows strings).
+def _twin(executable, windows=True, in_venv=False, present=('C:\\Python314\\pythonw.exe',)):
+    from _measure import evidence_parallel
+    seen = set(item.lower() for item in present)
+    return evidence_parallel.gui_twin(executable, windows, in_venv, lambda path: path.lower() in seen)
+
+
+def test_windows_workers_use_pythonw_so_no_console_opens():
+    assert _twin('C:\\Python314\\python.exe') == 'C:\\Python314\\pythonw.exe'
+    assert _twin(b'C:\\Python314\\PYTHON.EXE') == 'C:\\Python314\\pythonw.exe'
+    assert _twin('C:/Python314/python.exe', present=('C:/Python314\\pythonw.exe',)) == 'C:/Python314\\pythonw.exe'
+
+
+def test_worker_executable_unchanged_off_windows_and_where_pythonw_is_unsafe():
+    assert _twin('C:\\Python314\\python.exe', windows=False) is None
+    assert _twin('C:\\Python314\\python.exe', in_venv=True) is None
+    assert _twin('C:\\Python314\\python.exe', present=()) is None
+    assert _twin('C:\\Python314\\pythonw.exe') is None
+    store = 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe'
+    assert _twin(store, present=(store[:-len('python.exe')] + 'pythonw.exe',)) is None
+    assert _twin('') is None and _twin(None) is None
+
+
+def test_spawn_context_leaves_global_executable_alone(monkeypatch):
     import multiprocessing
     from multiprocessing import spawn
     from _measure import evidence_parallel
-    exe_dir.mkdir(parents=True, exist_ok=True)
-    (exe_dir / 'python.exe').write_bytes(b'')
-    if twin:
-        (exe_dir / 'pythonw.exe').write_bytes(b'')
-    chosen = []
-    ctx = multiprocessing.get_context('spawn')
-    monkeypatch.setattr(ctx, 'set_executable', chosen.append)
-    monkeypatch.setattr(spawn, 'get_executable', lambda: str(exe_dir / 'python.exe'))
-    monkeypatch.setattr(evidence_parallel.os, 'name', os_name)
-    monkeypatch.setattr(evidence_parallel.sys, 'base_prefix', str(tmp_path / 'base') if venv else sys.prefix)
-    assert evidence_parallel._spawn_context() is ctx
-    return chosen
+    before = spawn.get_executable()
+    monkeypatch.setattr(evidence_parallel, 'gui_twin', lambda *args: None)
+    assert evidence_parallel._spawn_context() is multiprocessing.get_context('spawn')
+    monkeypatch.setattr(evidence_parallel, 'gui_twin', lambda *args: 'C:\\Python314\\pythonw.exe')
+    ctx = evidence_parallel._spawn_context()
+    assert ctx.get_start_method() == 'spawn' and ctx.scoped_executable == 'C:\\Python314\\pythonw.exe'
+    assert spawn.get_executable() == before
 
 
-def test_windows_workers_use_pythonw_so_no_console_opens(tmp_path, monkeypatch):
-    exe_dir = tmp_path / 'Python314'
-    assert _spawn_executable_chosen(monkeypatch, tmp_path, 'nt', exe_dir) == [str(exe_dir / 'pythonw.exe')]
+def _record_starts(monkeypatch, seen, fail=False, pause=0.0):
+    import multiprocessing.context
+    import time
+    import types
+    from multiprocessing import spawn
+    def start(process_obj):
+        seen.append((process_obj._scoped_executable, spawn.get_executable()))
+        time.sleep(pause)
+        if fail:
+            raise OSError('CreateProcess failed')
+        return types.SimpleNamespace(sentinel=None, poll=lambda: 0)
+    monkeypatch.setattr(multiprocessing.context.SpawnProcess, '_Popen', staticmethod(start))
 
 
-def test_worker_executable_unchanged_off_windows_and_where_pythonw_is_unsafe(tmp_path, monkeypatch):
-    assert _spawn_executable_chosen(monkeypatch, tmp_path, 'posix', tmp_path / 'posix') == []
-    assert _spawn_executable_chosen(monkeypatch, tmp_path, 'nt', tmp_path / 'notwin', twin=False) == []
-    assert _spawn_executable_chosen(monkeypatch, tmp_path, 'nt', tmp_path / 'WindowsApps' / 'store') == []
-    assert _spawn_executable_chosen(monkeypatch, tmp_path, 'nt', tmp_path / 'venv', venv=True) == []
+def test_scoped_executable_is_restored_when_start_raises(monkeypatch):
+    import os
+    import pytest
+    from multiprocessing import spawn
+    from _measure import evidence_parallel
+    before = spawn.get_executable()
+    seen = []
+    _record_starts(monkeypatch, seen, fail=True)
+    process = evidence_parallel._ScopedSpawnContext('/opt/gui/pythonw').Process(target=print)
+    with pytest.raises(OSError):
+        process.start()
+    assert seen == [('/opt/gui/pythonw', os.fsencode('/opt/gui/pythonw') if os.name != 'nt' else '/opt/gui/pythonw')]
+    assert spawn.get_executable() == before
+
+
+def test_concurrent_pools_each_see_only_their_own_executable(monkeypatch):
+    import os
+    import threading
+    from multiprocessing import spawn
+    from _measure import evidence_parallel
+    before = spawn.get_executable()
+    seen = []
+    _record_starts(monkeypatch, seen, pause=0.002)
+    contexts = [evidence_parallel._ScopedSpawnContext('/opt/gui%d/pythonw' % number) for number in range(4)]
+    def start_many(ctx):
+        for _ in range(10):
+            ctx.Process(target=print).start()
+    threads = [threading.Thread(target=start_many, args=(ctx,)) for ctx in contexts]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(seen) == 40
+    assert all(os.fsdecode(active) == wanted for wanted, active in seen)
+    assert spawn.get_executable() == before
+
+
+def test_scoped_pool_really_starts_workers_with_the_chosen_interpreter(tmp_path):
+    import os
+    import sys
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import spawn
+    from _measure import evidence_parallel
+    if os.name == 'nt':
+        import pytest
+        pytest.skip('symlinked interpreter stand-in is POSIX only')
+    twin = tmp_path / 'pythonw'
+    twin.symlink_to(sys.executable)
+    before = spawn.get_executable()
+    with ProcessPoolExecutor(max_workers=1, mp_context=evidence_parallel._ScopedSpawnContext(str(twin)),
+                             initializer=evidence_parallel.watch_parent) as pool:
+        child = pool.submit(eval, '__import__("sys").executable').result(timeout=60)
+    assert child == str(twin)
+    assert spawn.get_executable() == before

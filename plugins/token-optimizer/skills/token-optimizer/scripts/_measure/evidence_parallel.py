@@ -2,12 +2,16 @@
 import os
 import time
 import multiprocessing
+import multiprocessing.context
+import ntpath
 import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import spawn
 from pathlib import Path
 
 _POOL_GATE = threading.BoundedSemaphore(1)
+_EXECUTABLE_LOCK = threading.Lock()
 
 
 def safe_entrypoint():
@@ -30,26 +34,76 @@ def watch_parent():
     threading.Thread(target=stop_with_parent, daemon=True).start()
 
 
-def _spawn_context():
-    """Start Windows workers with pythonw.exe so they open no console window.
+def gui_twin(executable, windows, in_venv, is_file):
+    """Return the pythonw.exe to start Windows workers with, or None.
+
+    Pure on purpose: it takes the platform facts as arguments and uses ntpath,
+    so tests can drive Windows layouts on any OS without patching os.name.
 
     The dashboard regeneration runs without a console, so every python.exe
     worker would get a new visible one. pythonw.exe sits next to python.exe in
     python.org, winget, install-manager and conda layouts. Store installs
     (WindowsApps) are left alone, like python-launcher.sh does, and so are
     venvs: the base pythonw.exe would start without the venv, and the venv's
-    own pythonw.exe is a redirector that multiprocessing cannot hand pipes to. When no usable
-    twin exists nothing changes, and a broken one only breaks the pool, which
-    batches() already falls back from to serial scanning.
+    own pythonw.exe is a redirector that multiprocessing cannot hand pipes to.
+    When no usable twin exists nothing changes, and a broken one only breaks
+    the pool, which batches() already falls back from to serial scanning.
     """
-    ctx = multiprocessing.get_context('spawn')
-    if os.name == 'nt' and sys.prefix == sys.base_prefix:
-        from multiprocessing import spawn
-        exe = Path(spawn.get_executable() or sys.executable)
-        gui = exe.with_name('pythonw.exe')
-        if exe.name.lower() != 'pythonw.exe' and 'windowsapps' not in str(exe).lower() and gui.is_file():
-            ctx.set_executable(str(gui))
-    return ctx
+    if not windows or in_venv or not executable:
+        return None
+    exe = os.fsdecode(executable)
+    if ntpath.basename(exe).lower() == 'pythonw.exe' or 'windowsapps' in exe.lower():
+        return None
+    gui = ntpath.join(ntpath.dirname(exe), 'pythonw.exe')
+    return gui if is_file(gui) else None
+
+
+class _ScopedExecutableProcess(multiprocessing.context.SpawnProcess):
+    """A spawn process that uses its own interpreter only while it starts.
+
+    multiprocessing keeps the spawn interpreter in one module global, and
+    context.set_executable() rewrites it for every later spawn in the process.
+    Here it is swapped in under a lock just for this start and restored in a
+    finally, so other pools and later spawns keep the interpreter they had,
+    even when the start raises or several of our pools start at once.
+    Module level so the child can unpickle it.
+    """
+    _scoped_executable = None
+
+    @staticmethod
+    def _Popen(process_obj):
+        start = multiprocessing.context.SpawnProcess._Popen
+        executable = process_obj._scoped_executable
+        if executable is None:
+            return start(process_obj)
+        with _EXECUTABLE_LOCK:
+            previous = spawn.get_executable()
+            spawn.set_executable(executable)
+            try:
+                return start(process_obj)
+            finally:
+                spawn.set_executable(previous)
+
+
+class _ScopedSpawnContext(multiprocessing.context.SpawnContext):
+    """Spawn context whose processes, and only those, use ``executable``."""
+
+    def __init__(self, executable):
+        self.scoped_executable = executable
+
+    def Process(self, *args, **kwargs):
+        process = _ScopedExecutableProcess(*args, **kwargs)
+        process._scoped_executable = self.scoped_executable
+        return process
+
+
+def _spawn_context():
+    """Spawn context for the evidence pool; pythonw.exe workers on Windows."""
+    gui = gui_twin(spawn.get_executable() or sys.executable, os.name == 'nt',
+                   sys.prefix != sys.base_prefix, os.path.isfile)
+    if gui is None:
+        return multiprocessing.get_context('spawn')
+    return _ScopedSpawnContext(gui)
 
 
 def _scan(path):

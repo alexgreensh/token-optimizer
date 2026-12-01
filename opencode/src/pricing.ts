@@ -422,7 +422,7 @@ function knownCardKey(modelKey: string): string | null {
   return Object.prototype.hasOwnProperty.call(DEFAULT_PRICING, key) ? key : null;
 }
 
-const STAMP = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
+const STAMP = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/;
 
 /** Date.UTC of a YYYY-MM-DD prefix that names a real calendar day, else null. */
 function calendarDay(text: string): number | null {
@@ -444,7 +444,8 @@ export function utcDay(asOf: Date | string | null | undefined): string | null {
   if (typeof asOf !== "string") return null;
   const day = calendarDay(asOf);
   if (day === null) return null;
-  if (!(asOf.length > 10 && /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(asOf.slice(10)))) return new Date(day).toISOString().slice(0, 10);
+  if (asOf.length === 10) return new Date(day).toISOString().slice(0, 10);
+  // A stamp with or without an offset is checked whole: an impossible clock (T24:00) names no day.
   const m = STAMP.exec(asOf);
   if (!m) return null;
   const [hour, minute, second, offH, offM] = [Number(m[4]), Number(m[5] ?? 0), Number(m[6] ?? 0), Number(m[9] ?? 0), Number(m[10] ?? 0)];

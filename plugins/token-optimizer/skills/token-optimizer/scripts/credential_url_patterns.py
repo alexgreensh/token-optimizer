@@ -17,6 +17,30 @@ _P_VALUE = re.compile(r"(?<!\S)(?-i:-p)\s*" + _VALUE, re.I)
 _A_VALUE = re.compile(r"(?<!\S)(?-i:-a)\s+" + _VALUE, re.I)
 
 
+def restore_placeholders(text, sentinel, placeholders):
+    """`for ph in placeholders: text = text.replace(sentinel, ph, 1)`, in one pass.
+
+    A sentinel inside a placeholder is the next one replaced, hence the stack. Text in
+    brackets cannot join its neighbours into a sentinel; any other text takes the loop.
+    """
+    if any(b in sentinel for b in "[]") or not all(ph[:1] == "[" and ph[-1:] == "]" for ph in placeholders):
+        for ph in placeholders:
+            text = text.replace(sentinel, ph, 1)
+        return text
+    out, stack = [], [(text, 0)]
+    for ph in placeholders:
+        while stack:
+            part, pos = stack.pop()
+            hit = part.find(sentinel, pos)
+            if hit != -1:
+                out.append(part[pos:hit])
+                stack += [(part, hit + len(sentinel)), (ph, 0)]
+                break
+            out.append(part[pos:])
+    out += [part[pos:] for part, pos in reversed(stack)]
+    return "".join(out)
+
+
 class LinePattern:
     """The mysql, sshpass / mariadb -p and redis-cli -a patterns: the same matches, linear.
 

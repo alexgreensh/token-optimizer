@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from credential_url_patterns import URL_CREDENTIAL_PATTERNS, LinePattern
+from credential_url_patterns import URL_CREDENTIAL_PATTERNS, restore_placeholders, LinePattern
 
 # (label, compiled_regex) pairs. Label is used in redaction placeholders.
 CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
@@ -1451,9 +1451,7 @@ def redact_credentials(text: str, *, command: bool = False) -> str:
     text = _redact_assignments(text)
 
     # M-16: restore protected placeholders.
-    for ph in placeholders:
-        text = text.replace(sentinel, ph, 1)
-    return text
+    return restore_placeholders(text, sentinel, placeholders)
 
 
 def _redact_custom(text: str, custom: List[Tuple[str, "re.Pattern[str]"]]) -> str:

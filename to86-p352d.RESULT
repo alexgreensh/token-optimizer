@@ -1,0 +1,28 @@
+sha=e15aefb64068a978938216dc16552d54fb1d0ec8
+rc=0
+Work head to review: e15aefb64068a978938216dc16552d54fb1d0ec8 on cloud/to86-p352d (base cloud/to86-p352b at pinned 96352c13651e7d5e92d26983686162f954f4d1f5). Line 1 follows the task text ("the work head you want reviewed"); the contract's alternative (the pinned sha) is named here so either reading is answered.
+Model id: claude-opus-5-5 (configured session model).
+
+Commits (each pushed right after it was made):
+cec0697 items 1-3: _locate_measure needs an absolute, non-symlink measure.py; mode bits checked only where os.getuid exists (Windows: profile folder NTFS ACL protects the locator, in docstring + README); _savings_snapshot runs with -I via a launcher that puts the script folder back on sys.path (plain -I drops it on Python 3.11+ and measure.py then fails to import runtime_env; checked).
+5957010 item 4: hermes_doctor SKILL_INSTALL_FILES += scripts/hermes_desktop_bar.py; tests/test_bridges_no_window.py BRIDGE_FILES += hermes_desktop_bar.py (the other list that scans hermes_install.py). New test derives the set from hermes_install.py's local imports. Other lists checked, no change needed: devin_source.py already has hermes_desktop_bar; test_poc_commands REGISTRATION_LISTS and measure_split_manifest are about other things.
+9cfc0e9 item 5: checkpoint text and session_details.branch go (stdin, never argv) through the engine child that already scores quality: credential_patterns.redact_credentials, then measure._display_path for the home prefix. No engine / failing child / malformed reply -> None, never raw text.
+694450f items 6-7: routes stay POST, reason in one comment line (JSON body needs a CORS preflight; session id stays out of URLs). Auth: README states it is Hermes's alone (no plugin-level test, since the plugin cannot see host auth). Local-user residual line, redaction line, Windows line in hermes/desktop/README.md; savings wording now "tokens saved in the last 30 days (including estimates)".
+3074e7c removed to86-p352b.RESULT, to86-p352b.READY, to86-p352b-shots (new commit, no history rewrite).
+ff88d92, e15aefb mirror syncs (plugins/, cowork/ hermes_doctor.py).
+
+Fail-first: 7 new tests, each run red before its fix: test_api.py x6 (absolute_unlinked, mode_bits, savings_child_runs_isolated, checkpoint redacted, branch redacted, failing redactor) and test_hermes_desktop_bar_install.py x1.
+Item 8 / no loosened test: the test diff vs 96352c13 has 0 deleted lines. Seven existing test_api tests read text with no engine installed, which item 5 now (correctly) turns into None; each got one setup line installing the engine (the profile test two lines, for the profile's locator). No assertion changed or removed. Renderer tests untouched.
+
+Checks run (all exit 0):
+- bash scripts/sync-codex-marketplace-plugin.sh: rc 0, then clean tree.
+- bash scripts/check-mirror-sync.sh: rc 0 ("plugins/token-optimizer matches", "cowork/token-optimizer matches", 2 payloads, 135 provider files each). First two runs were rc 1 only until the synced mirrors were committed.
+- python3 scripts/check_file_size.py --base 357202be: rc 0, 8 changed files, limit 1000.
+- For each of TO_TEST_RUNTIME=claude, codex and antigravity, with HOME set to a fresh temp folder, one file at a time, niced:
+  tests/test_hermes_*.py (13 files): 3+22+29+10+16+7+90+13+3+3+2+7+1 = 206 passed, 0 failed;
+  hermes/desktop/tests/test_api.py: 25 passed; node hermes/desktop/tests/renderer-integration.cjs: 16/16.
+  Total 247 per runtime, 741 over the three.
+- Also run once (default env): tests/test_bridges_no_window.py 116 passed, 2 skipped; tests/test_measure_split_packaging.py 37 passed.
+
+Not proven: nothing ran against a real Hermes v0.23.5 or Hermes Desktop (no Hermes run, as instructed). Windows behaviour is simulated by removing os.getuid; no real Windows/NTFS run. Path redaction covers paths under the home folder only (the engine helper's scope); other absolute paths are left as they are. Each checkpoint recovery now costs one engine child (~1 s). No PR opened and no GitHub comment (task says no PR).
+Grade: A- (all items done with fail-first tests and green checks; the Windows and live-host parts are unproven).

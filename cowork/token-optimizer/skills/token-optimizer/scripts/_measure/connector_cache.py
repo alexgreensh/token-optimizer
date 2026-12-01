@@ -8,7 +8,8 @@ a file that is not ours is rebuilt, and a row that does not match its checksum
 and shape counts as absent, so the transcript is read.
 
 Ownership: the file carries MARK as its SQLite application_id from the moment
-it is created. Nothing at these names is opened for writing, rebuilt, re-moded
+it has its name: it is built under a temp name in the same folder and linked
+into place only when the name is absent. Nothing at these names is opened for writing, rebuilt, re-moded
 or deleted unless it is a plain, single-link file of this user that carries the
 mark, in a folder only this user can write. Anything else is left alone and
 reported by path; the transcripts are then read directly.
@@ -17,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import errno
 import sqlite3
 import stat as stat_module
 import time
@@ -38,6 +40,14 @@ _KINDS = ('deferred_tools_delta', 'mcp_instructions_delta')
 # or a long text does not fit.
 _A_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@-]*(?: [A-Za-z0-9_.:@()-]+){0,4}\Z')
 _A_CALL = re.compile(r'[0-9a-f]{32}\Z')
+_TEMP = re.compile(re.escape('.' + NAME) + r'\.[0-9a-f]{16}\.tmp\Z')
+_TEMP_STALE_S = 60  # a creation in progress takes milliseconds
+_SIDECARS = ('-wal', '-shm', '-journal')
+_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
+# Check and delete through one handle on the folder, so a folder swapped in
+# between is never touched. Windows has no such handle (see unlink).
+# (stat follows open: every POSIX system with openat has fstatat.)
+_AT = hasattr(os, 'O_DIRECTORY') and os.open in os.supports_dir_fd and os.unlink in os.supports_dir_fd
 
 
 def _code(source):
@@ -128,7 +138,7 @@ class _Foreign(OSError):
 
 
 def _files(folder):
-    return [Path(folder) / (NAME + suffix) for suffix in ('', '-wal', '-shm', '-journal')]
+    return [Path(folder) / (NAME + suffix) for suffix in ('',) + _SIDECARS]
 
 
 def _mine(st):
@@ -137,22 +147,25 @@ def _mine(st):
             and (not hasattr(os, 'geteuid') or st.st_uid == os.geteuid()))
 
 
-def _marked(path):
-    """The lstat of the records file when it is positively ours, None when it
-    is absent, raises _Foreign for anything else. Only reads."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    if not _mine(st):
-        raise _Foreign
-    fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0))
+def _has_mark(path, st, dir_fd=None):
+    """True when the file at `path` is still `st` and its header carries MARK."""
+    fd = os.open(str(path), os.O_RDONLY | _NOFOLLOW | getattr(os, 'O_BINARY', 0), dir_fd=dir_fd)
     try:
         now, head = os.fstat(fd), os.read(fd, 100)
     finally:
         os.close(fd)
-    if ((now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or not head.startswith(_MAGIC)
-            or int.from_bytes(head[68:72], 'big') != MARK):
+    return ((now.st_dev, now.st_ino) == (st.st_dev, st.st_ino) and head.startswith(_MAGIC)
+            and int.from_bytes(head[68:72], 'big') == MARK)
+
+
+def _marked(path, dir_fd=None):
+    """The lstat of the records file when it is positively ours, None when it
+    is absent, raises _Foreign for anything else. Only reads."""
+    try:
+        st = os.lstat(str(path), dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    if not _mine(st) or not _has_mark(path, st, dir_fd):
         raise _Foreign
     return st
 
@@ -169,7 +182,10 @@ def _sidecars_mine(folder):
 
 def _private(folder):
     """A real folder that only this user can change."""
-    st = os.lstat(folder)
+    return _private_st(os.lstat(folder))
+
+
+def _private_st(st):
     return (stat_module.S_ISDIR(st.st_mode)
             and (not hasattr(os, 'geteuid') or (st.st_uid == os.geteuid() and not st.st_mode & 0o022)))
 
@@ -187,7 +203,7 @@ def _owned(folder, skipped):
     if not ours:
         skipped.extend(files)
         return []
-    return files
+    return files[1:] + files[:1]  # sidecars first: the records file vouches for them
 
 
 def stored(facade, this_install_only=False, inside=(), skipped=None):
@@ -204,10 +220,107 @@ def stored(facade, this_install_only=False, inside=(), skipped=None):
 
 
 def unlink(path):
-    """Delete one of ours: a plain file only, checked again just before."""
-    if not _mine(os.lstat(path)) or Path(path).name == NAME and _marked(path) is None:
+    """Delete one of ours, checked again just before: the folder is private,
+    the records file carries the mark, and the target is a plain file of ours. A
+    sidecar goes only beside a marked records file, and the records file only once
+    its sidecars are gone. The checks and the delete go through one handle on the
+    folder, so a folder swapped in after the checks is never touched. Windows has
+    no such handle: there the checks are made by path just before the delete."""
+    path = Path(path)
+    folder = path.parent
+    if path not in _files(folder):
         raise _Foreign
-    os.unlink(path)
+    dfd = os.open(str(folder), os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW) if _AT else None
+    try:
+        def at(name):
+            return name if dfd is not None else str(folder / name)
+        if not _private_st(os.fstat(dfd) if dfd is not None else os.lstat(folder)):
+            raise _Foreign
+        if _marked(at(NAME), dfd) is None:
+            raise _Foreign  # a sidecar of no marked records file is not ours to judge
+        if path.name == NAME:
+            for suffix in _SIDECARS:
+                try:
+                    os.lstat(at(NAME + suffix), dir_fd=dfd)
+                except FileNotFoundError:
+                    continue
+                raise OSError(errno.ENOTEMPTY, 'its -wal, -shm or -journal is still there, left alone')
+        elif not _mine(os.lstat(at(path.name), dir_fd=dfd)):
+            raise _Foreign
+        os.unlink(at(path.name), dir_fd=dfd)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
+def _drop(path, st):
+    """Unlink a temp name of ours if it still is `st`."""
+    try:
+        now = os.lstat(path)
+        if (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino):
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _create(folder):
+    """Give the records name a new, empty, marked file. The file is built
+    owner-only under a temp name in the same folder and then linked to the name
+    only if the name is absent, so the name never holds a file without the mark.
+    If the name was taken meanwhile, that file is left as it is. Windows: rename,
+    which there never replaces an existing name."""
+    temp = Path(folder) / f'.{NAME}.{os.urandom(8).hex()}.tmp'
+    fd = os.open(str(temp), os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, 'O_BINARY', 0), 0o600)
+    try:
+        made = os.fstat(fd)
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+    try:
+        conn = sqlite3.connect(str(temp), timeout=0.5, isolation_level=None)
+        try:
+            conn.execute('PRAGMA journal_mode=MEMORY')  # no sidecar beside the temp name
+            conn.execute('BEGIN')
+            conn.execute(f'PRAGMA application_id={MARK}')
+            conn.execute(_SCHEMA)
+            conn.execute('COMMIT')
+        finally:
+            conn.close()
+        st = os.lstat(temp)
+        if (st.st_dev, st.st_ino) != (made.st_dev, made.st_ino) or not _mine(st) or not _has_mark(temp, st):
+            raise _Foreign
+        try:
+            (os.rename if os.name == 'nt' else os.link)(str(temp), str(_files(folder)[0]))
+        except FileExistsError:
+            pass  # someone else's creation won; the caller checks what is there
+    finally:
+        _drop(temp, made)
+
+
+def _sweep(folder):
+    """Remove temp files of ours that a crashed creation left: at once when it
+    is still linked to the marked records file (a crash between link and cleanup,
+    which leaves the records file with two names), otherwise when older than a
+    minute and empty or marked. Anything else at a temp name stays."""
+    try:
+        main = os.lstat(_files(folder)[0])
+    except OSError:
+        main = None
+    for entry in os.scandir(folder):
+        if not _TEMP.match(entry.name):
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if (not stat_module.S_ISREG(st.st_mode)
+                    or hasattr(os, 'geteuid') and st.st_uid != os.geteuid()):
+                continue
+            linked = main is not None and (main.st_dev, main.st_ino) == (st.st_dev, st.st_ino)
+            stale = time.time() - st.st_mtime > _TEMP_STALE_S
+            if linked and _has_mark(entry.path, st) or stale and (not st.st_size or _has_mark(entry.path, st)):
+                _drop(entry.path, st)
+        except OSError:
+            continue
 
 
 def purge_candidates(facade, inside):
@@ -263,13 +376,17 @@ class Cache:
             # Read-only checks first: nothing is changed unless all pass.
             if not _private(self.folder) or not _sidecars_mine(self.folder):
                 raise _Foreign
+            _sweep(self.folder)
             before = _marked(path)
-            created = before is None
-            flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | (os.O_CREAT | os.O_EXCL if created else 0)
-            fd = os.open(str(path), flags, 0o600)
+            if before is None:
+                _create(self.folder)
+                before = _marked(path)
+                if before is None:
+                    raise FileNotFoundError(path)
+            fd = os.open(str(path), os.O_RDWR | _NOFOLLOW)
             try:
                 ours = os.fstat(fd)
-                if not _mine(ours) or not created and (ours.st_dev, ours.st_ino) != (before.st_dev, before.st_ino):
+                if not _mine(ours) or (ours.st_dev, ours.st_ino) != (before.st_dev, before.st_ino):
                     raise _Foreign
                 # Owner-only before SQLite opens it; its -wal and -shm copy the mode.
                 # Windows has no fchmod and its files take the folder's ACL.
@@ -284,13 +401,7 @@ class Cache:
             now = os.lstat(path)
             if not _mine(now) or (now.st_dev, now.st_ino) != (ours.st_dev, ours.st_ino):
                 raise _Foreign
-            if created:
-                self.conn.execute('BEGIN')
-                self.conn.execute(f'PRAGMA application_id={MARK}')
-                self.conn.execute(_SCHEMA)
-                self.conn.commit()
-                schema = self._schema()
-            elif self.conn.execute('PRAGMA application_id').fetchone()[0] != MARK:
+            if self.conn.execute('PRAGMA application_id').fetchone()[0] != MARK:
                 raise _Foreign
             self.conn.execute('PRAGMA journal_mode=WAL')
             if schema != [_SCHEMA]:

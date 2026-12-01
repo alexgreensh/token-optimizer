@@ -55,7 +55,7 @@ from credential_patterns import CommandMarks, scrub_command_syntax; import path_
 # written by an older algorithm (possibly holding an example the newer scrubbers would
 # have blanked) is never served again. 3: command-shape secret scrubbers (review F4).
 # 4: advisor turns priced per part (a cached total priced every turn at one model).
-ALGO_VERSION = 5
+ALGO_VERSION = 6  # 5 was also written while the cuts came before the redactor
 BASIS = "measured on your transcripts"
 USED_NOT_SAVED_NOTE = "Moving a step to code removes those turns; the saving is at most this much."
 PROGRESS_MIN_INTERVAL_S = 2.0

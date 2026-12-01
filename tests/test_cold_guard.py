@@ -65,6 +65,10 @@ def guard(monkeypatch, tmp_path):
     snapshot.mkdir()
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snapshot))
     monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+    # The checkpoint worker is a process of its own and inherits this environment.
+    claude.mkdir(exist_ok=True)
+    for name, value in (("CLAUDE_CONFIG_DIR", claude), ("HOME", tmp_path), ("USERPROFILE", tmp_path)):
+        monkeypatch.setenv(name, str(value))
     for attr, value in {
         "CLAUDE_DIR": claude, "SNAPSHOT_DIR": snapshot, "CONFIG_DIR": snapshot,
         "CONFIG_PATH": snapshot / "config.json", "TRENDS_DB": snapshot / "trends.db",
@@ -156,6 +160,19 @@ def test_windows_checkpoint_is_saved_in_the_install_checkpoint_directory(guard, 
     checkpoints = list(facade.CHECKPOINT_DIR.glob("*.md"))
     assert len(checkpoints) == 1
     assert facade._checkpoint_has_restorable_body(checkpoints[0])
+
+
+def test_the_worker_process_sees_only_the_fixture_home(guard, monkeypatch, tmp_path):
+    _, facade, cold_guard, _, transcript, _, _ = guard
+    seen = tmp_path / "seen.json"
+    monkeypatch.setattr(cold_guard, "_WIN_WORKER", (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "json.load(sys.stdin)\n"
+        f"Path({str(seen)!r}).write_text(json.dumps([str(Path.home()), os.environ['HOME'], os.environ['CLAUDE_CONFIG_DIR']]))\n"
+        "print('true')\n"))
+    assert cold_guard._checkpoint_in_worker(facade, transcript, OLD_SESSION, 10.0) is True
+    assert json.loads(seen.read_text()) == [str(tmp_path), str(tmp_path), str(tmp_path / "claude")]
 
 
 def test_windows_guard_rejects_a_late_decision(guard, monkeypatch, capsys):

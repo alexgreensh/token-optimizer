@@ -1,11 +1,12 @@
 """Handover re-work is compared within a month, floored only at the end."""
+import ast
+from pathlib import Path
+
 import pytest
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
-import measure
-from test_counted_closes import ledger  # noqa: F401
+# The measure that `ledger` patches. Importing it here by name could give another
+# copy: a file collected in between may have loaded its own.
+from test_counted_closes import ledger, measure  # noqa: F401
 
 
 def _sessions(conn, month, restored, other):
@@ -31,6 +32,33 @@ def run(ledger, monkeypatch):
     monkeypatch.setattr(measure, "datetime", Clock)
     monkeypatch.setattr(measure, "_window_input_rate_per_mtok", lambda days=30: 5.0)
     return lambda: measure._estimate_handover_rerun_savings(days=90)
+
+
+def _fixtures(path):
+    return {node.name for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef) and any("fixture" in ast.dump(d) for d in node.decorator_list)}
+
+
+def _split(source, fixtures):
+    """Fixtures a test file borrows while importing its own measure beside them."""
+    body = ast.parse(source).body
+    own = any(isinstance(n, ast.Import) and any(a.name == "measure" for a in n.names) for n in body)
+    return [a.name for n in body if own and isinstance(n, ast.ImportFrom)
+            for a in n.names if a.name in fixtures(n.module or "")]
+
+
+def test_a_borrowed_fixture_and_its_test_share_one_measure():
+    tests = Path(__file__).parent
+
+    def fixtures(module):
+        path = tests / (module + ".py")
+        return _fixtures(path) if path.is_file() else set()
+
+    found = {p.name: _split(p.read_text(encoding="utf-8"), fixtures) for p in sorted(tests.glob("test_*.py"))}
+    assert {name: names for name, names in found.items() if names} == {}
+    bad = "import measure\nfrom test_counted_closes import ledger\n"
+    assert _split(bad, fixtures) == ["ledger"]
+    assert _split(bad.replace("import measure\n", ""), fixtures) == []
 
 
 def test_an_era_difference_is_not_credited(ledger, run):

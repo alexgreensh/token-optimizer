@@ -119,6 +119,7 @@ def test_a_month_anchor_that_is_not_this_runtimes_own_is_replaced(frozen_path, m
 @pytest.mark.parametrize("runtime", OTHERS)
 def test_a_foreign_month_anchor_is_not_shown_when_there_is_too_little_to_replace_it(frozen_path, monkeypatch, runtime):
     monkeypatch.setattr(measure, "detect_runtime", lambda: runtime)
+    _claude_row_ledger(frozen_path.parent, monkeypatch)
     _frozen(frozen_path)
     assert measure._stable_workload_anchor(None, "2031-03") == (None, "2031-03")
 

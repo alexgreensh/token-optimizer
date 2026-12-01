@@ -74,3 +74,14 @@ def test_a_fixed_lockfile_name_is_shown_even_without_the_redactor(monkeypatch, n
     text = "".join('[[package]]\nname = "p%d"\nversion = "1.0.%d"\n\n' % (n, n) for n in range(1500))
     # one [[package]] block per n in range(1500) = 1,500 packages
     assert "format=%s, packages=1,500" % name.lower() in _preview("/x/" + name, "lockfile", text)["context"]
+
+
+@pytest.mark.parametrize("name", ['say "hi".txt', 'C:\\Users\\dev\\notes.txt', 'two\nlines.txt', 'back\\"quote.txt'])
+def test_read_hint_quotes_a_visible_path_as_one_string(name):
+    import re
+    from path_privacy import read_hint
+    hint = read_hint(name, 400)
+    args = re.findall(r'file_path=("(?:[^"\\]|\\.)*")', hint)
+    assert len(args) == 2 and all(json.loads(arg) == name for arg in args)
+    # Two hint lines, however many line breaks the name holds.
+    assert "offset=400, limit=200" in hint and hint.count("\n") == 1

@@ -54,6 +54,26 @@ function savingsStoryFmt() {
 
 // The hero rows: measured and estimated, each {key,label,usd,tok,why}. Shared
 // by the hero card and the ledger fold so the two can never disagree.
+// Largest remainder, display only: parts in whole units that add to their rounded total (ties go to the first part).
+function savingsAllocate(values, unit) {
+  var exact = values.map(function(v) { return Math.round(v / unit * 1e6) / 1e6; });
+  var out = exact.map(Math.floor);
+  var sum = exact.reduce(function(a, v) { return a + v; }, 0);
+  var left = (sum < 0 ? -1 : 1) * Math.round(Math.abs(sum) + 1e-9) - out.reduce(function(a, v) { return a + v; }, 0);
+  exact.map(function(v, i) { return [Math.round((v - out[i]) * 1e6), i]; })
+    .sort(function(a, b) { return b[0] - a[0] || a[1] - b[1]; })
+    .slice(0, Math.max(0, left)).forEach(function(p) { out[p[1]] += 1; });
+  return out;
+}
+
+// The 30-day rows in cents, for both folds: every row, then routing, adds to the total.
+function savingsBandCents(B, routing) {
+  var rows = B.measured.concat(B.estimated);
+  var c = savingsAllocate(rows.map(function(r) { return Number(r.usd) || 0; }).concat([routing]), 0.01);
+  rows.forEach(function(r, i) { r.cents = c[i]; });
+  return { routing: c[rows.length], total: c.reduce(function(a, v) { return a + v; }, 0) };
+}
+
 function savingsStoryBands(data) {
   var f = savingsStoryFmt(), num = f.num, has = f.has;
   var s = (data && data.savings) || {};
@@ -138,15 +158,15 @@ function savingsStoryHtml(data, extras) {
   var mUsd = B.mUsd, eUsd = B.eUsd, totalUsd = B.totalUsd, totalTok = B.totalTok;
   var routing30 = has(mr.realized_cost_usd) ? num(mr.realized_cost_usd) : num(as.routing_usd);
   if (!(routing30 > 0)) routing30 = 0;
-  var bigTotal = totalUsd + routing30;
+  var bigTotal = totalUsd + routing30, bandCents = savingsBandCents(B, routing30);
   var overall = s.overall_headline;
   function sum(rows, k) { return rows.reduce(function(a, r) { return a + num(r[k]); }, 0); }
   if (overall || measured.length || estimated.length) {
-    function cents(rows) { return rows.reduce(function(n, r) { return n + Math.round(num(r.usd) * 100); }, 0); }
+    function cents(rows) { return rows.reduce(function(n, r) { return n + r.cents; }, 0); }
     function table(title, rows) {
       if (!rows.length) return '';
       return '<p><strong>' + title + ', ' + savingsCents(cents(rows) / 100) + '</strong></p><ul>' + rows.map(function(r) {
-        return '<li>' + esc(r.label) + ': ' + savingsCents(r.usd) + (num(r.tok) > 0 ? ', ' + tok(r.tok) + ' tokens' : '') +
+        return '<li>' + esc(r.label) + ': ' + savingsCents(r.cents / 100) + (num(r.tok) > 0 ? ', ' + tok(r.tok) + ' tokens' : '') +
           (r.why ? '. ' + esc(r.why) : '') + '</li>';
       }).join('') + '</ul>';
     }
@@ -184,9 +204,9 @@ function savingsStoryHtml(data, extras) {
     }).join('');
     var catBreakdown = catRows ? '<p><strong>Measured breakdown by feature</strong></p><ul>' + catRows + '</ul>' : '';
     var basis = savingsRoutingBasis(data);
-    var routingRow = routing30 > 0 ? '<p><strong>Estimated, model routing, ' + savingsCents(routing30) + '</strong></p><ul><li>Model routing: ' + savingsCents(routing30) + '. ' +
+    var routingRow = routing30 > 0 ? '<p><strong>Estimated, model routing, ' + savingsCents(bandCents.routing / 100) + '</strong></p><ul><li>Model routing: ' + savingsCents(bandCents.routing / 100) + '. ' +
       esc(basis.lead) + ' Your current work priced at that mix, against what it actually cost.</li></ul>' : '';
-    var allCents = cents(measured) + cents(estimated) + Math.round(routing30 * 100);
+    var allCents = bandCents.total;
     var missing = num(cov.ran_no_ledger_sessions);
     var coverage = num(cov.sessions) > 0 && num(cov.ran_sessions) > 0
       ? '<p>Token Optimizer ran in ' + count(cov.ran_sessions) + ' of your ' + count(cov.sessions) + ' sessions.' +
@@ -212,7 +232,7 @@ function savingsStoryHtml(data, extras) {
       }
     }
     var method = (mr.routing_enabled === false ? '<p>Routing off</p>' : '') + '<p><strong>Last ' + days + ' days, ' + savingsCents(allCents / 100) + '</strong>: measured ' + savingsCents(cents(measured) / 100) +
-        ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(routing30) : '') + '.</p>' +
+        ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(bandCents.routing / 100) : '') + '.</p>' +
       table('Measured, counted event by event', measured) +
       catBreakdown +
       table('Estimated, sized by a documented method', estimated) +
@@ -256,9 +276,11 @@ function savingsStoryHtml(data, extras) {
           return '<span class="st-tipcard__l' + (l.note ? ' st-tipcard__note' : '') + '">' + l.html + '</span>';
         }).join('') + '</span>';
     }
-    var tipTotalLines = [{ html: 'Measured and estimated savings ' + usd(totalUsd) }];
+    var whole = savingsAllocate([totalUsd, routing30], 1);
+    function part(v, i) { return usd(whole[i] || v); }
+    var tipTotalLines = [{ html: 'Measured and estimated savings ' + part(totalUsd, 0) }];
     if (num(as.reread_usd) > 0) tipTotalLines.push({ html: 'Of which re-reads avoided ' + usd(as.reread_usd) });
-    if (routing30 > 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + usd(routing30) });
+    if (routing30 > 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });
     tipTotalLines.push({ html: 'At API prices. On a subscription this shows up as limit headroom, not a bill.', note: true });
     if (num(mr.potential_cost_usd) > 0) {
       var tipTarget = /sonnet/i.test(String(mr.target_model || '')) ? 'Sonnet' : /haiku/i.test(String(mr.target_model || '')) ? 'Haiku' : 'a lighter model';
@@ -312,10 +334,14 @@ function savingsStoryHtml(data, extras) {
   var removedOnce = num(cp.removed_tokens), rereads = num(cp.reread_tokens);
   if (removedOnce > 0 && rereads > 0) {
     var carryN = rereads / removedOnce;
+    // The hover's figure also holds removals with no usable transcript and search estimates; this card cannot follow those.
+    var allRemoved = has(th.context_removed_tokens) ? num(th.context_removed_tokens) + num(th.output_not_generated_tokens) : 0;
+    var removedLabel = !(allRemoved > 0) || tok(allRemoved) === tok(removedOnce) ? '' :
+      allRemoved > removedOnce ? ' (the part of the ' + tok(allRemoved) + ' removed whose later turns could be counted)' : ' (removals whose later turns could be counted)';
     cards.push('<div class="card st-card st-reread">' +
       '<h2 class="st-h">' + (as.reread_available !== false && has(as.reread_usd) && num(as.reread_usd) > 0 && bigTotal > 0 ? usd(as.reread_usd) + ' of your ' + usd(bigTotal) + ' came from re-reads avoided' : 'Removed once, saved on every later turn') + '</h2>' +
       '<div class="st-reread__body"><p class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--tok st-mega--card">' + Math.round(carryN) + '&times;</span><span class="st-mega__unit">each token removed was not re-read ' + Math.round(carryN) + ' times</span></p>' +
-      '<p class="st-lead">Removing <strong>' + tok(removedOnce) + ' tokens</strong> once kept <strong>' + tok(rereads) + ' tokens</strong> from being re-sent on later turns' +
+      '<p class="st-lead">Removing <strong>' + tok(removedOnce) + ' tokens</strong>' + removedLabel + ' once kept <strong>' + tok(rereads) + ' tokens</strong> from being re-sent on later turns' +
         (has(cp.reread_usd) ? '. Worth ' + usd(cp.reread_usd) + ' at API prices.' : '.') + '</p></div>' +
       '</div>');
   }
@@ -882,15 +908,16 @@ function savingsLedgerHtml(data) {
     v = num(v);
     return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
+  var bandCents = savingsBandCents(B, routing30);
   function row(label, v, tokens) {
     return '<li><span>' + esc(label) + (num(tokens) > 0 ? '<span class="st-sub">' + f.tok(tokens) + ' tokens</span>' : '') +
       '</span><span class="st-v">' + cents(v) + '</span></li>';
   }
   var out = '<h3 class="ts-section-label">Last ' + days + ' days, to the cent</h3><ul class="st-rows">' +
-    B.measured.map(function(r) { return row(r.label + ' (measured)', r.usd, r.tok); }).join('') +
-    B.estimated.map(function(r) { return row(r.label + ' (estimated)', r.usd, r.tok); }).join('') +
-    (routing30 > 0 ? row('Model routing (estimated)', routing30, 0) : '') +
-    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + cents(B.totalUsd + routing30) + '</strong></span></li></ul>';
+    B.measured.map(function(r) { return row(r.label + ' (measured)', r.cents / 100, r.tok); }).join('') +
+    B.estimated.map(function(r) { return row(r.label + ' (estimated)', r.cents / 100, r.tok); }).join('') +
+    (routing30 > 0 ? row('Model routing (estimated)', bandCents.routing / 100, 0) : '') +
+    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + cents(bandCents.total / 100) + '</strong></span></li></ul>';
   var SI = savingsSinceInstall(data);
   if (SI) {
     out += '<h3 class="ts-section-label st-gap">Since you installed' + (SI.date ? ' on ' + esc(SI.date) : '') + ' (' + f.count(SI.days) + ' days)</h3><ul class="st-rows">' +

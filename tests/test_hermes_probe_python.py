@@ -109,12 +109,30 @@ def test_the_explicit_override_may_live_in_the_current_folder(hostile_repo, monk
 
 
 def test_sys_executable_is_exempt_from_the_folder_rule(host, monkeypatch):
-    # Deliberate: it is the interpreter already running this doctor.
+    # Deliberate: it is the interpreter already running this doctor. The exemption
+    # is from the current-folder/checkout rule ONLY; it must still pass the trust
+    # gate, so sys.executable here is the pinned trusted interpreter (host fixture).
     monkeypatch.delenv("TOKEN_OPTIMIZER_HERMES_PYTHON")
     monkeypatch.setenv("PATH", "")
     monkeypatch.chdir(os.path.dirname(sys.executable))
+    assert hpp.untrusted_location(sys.executable, hpp.checkout_roots()) is not None  # the rule it skips
     python, _ = hermes_doctor._hermes_python()
     assert python == sys.executable
+
+
+@posix_only
+def test_sys_executable_in_a_world_writable_folder_is_still_refused(host, tmp_path, monkeypatch):
+    # The folder-rule exemption never extends to the trust gate: a sys.executable
+    # whose folder is world-writable (the hosted-CI toolcache shape) is not run.
+    ww = tmp_path / "ww-bin"
+    ww.mkdir()
+    ww.chmod(0o777)
+    (ww / "python3").symlink_to(sys.executable)
+    monkeypatch.setattr(hermes_doctor.sys, "executable", str(ww / "python3"))
+    monkeypatch.delenv("TOKEN_OPTIMIZER_HERMES_PYTHON")
+    monkeypatch.setenv("PATH", "")
+    python, why = hermes_doctor._hermes_python()
+    assert python is None and "world-writable" in why, why
 
 
 def test_drive_relative_entries_are_dropped_on_windows(monkeypatch, tmp_path):
@@ -183,17 +201,31 @@ def test_a_symlink_in_sticky_tmp_is_refused():
 
 @posix_only
 @pytest.mark.parametrize("doctor", ["cursor", "grok"])
-def test_cursor_and_grok_probes_refuse_a_symlink_in_a_world_writable_folder(doctor, tmp_path):
+def test_cursor_and_grok_probes_refuse_a_symlink_in_a_world_writable_folder(doctor, tmp_path, pinned_real_python):
     import importlib  # noqa: PLC0415
 
     mod = importlib.import_module(f"{doctor}_doctor")
     ww = Path(tempfile.mkdtemp(dir=tmp_path))
     ww.chmod(0o777)
-    (ww / "python3").symlink_to(os.path.realpath(sys.executable))
+    # Target is the trusted pinned interpreter, so only the link's folder can refuse it.
+    (ww / "python3").symlink_to(pinned_real_python)
     bridge = SCRIPTS / f"{doctor}_hook_bridge.py"
     cmd = f"TOKEN_OPTIMIZER_RUNTIME={doctor} {ww / 'python3'} {bridge} {'Stop' if doctor == 'grok' else 'stop'}"
     result = mod._run_probe_command(cmd, {"hook_event_name": "stop", "hookEventName": "stop"}, tmp_path)
     assert result["status"] == "fail" and "not trusted" in result["detail"], result
+
+
+@posix_only
+@pytest.mark.parametrize("doctor", ["cursor", "grok"])
+def test_cursor_and_grok_probes_run_the_pinned_trusted_python(doctor, tmp_path, pinned_real_python):
+    # The positive half: the same gate lets a trusted real interpreter fire the bridge.
+    import importlib  # noqa: PLC0415
+
+    mod = importlib.import_module(f"{doctor}_doctor")
+    bridge = SCRIPTS / f"{doctor}_hook_bridge.py"
+    cmd = f"TOKEN_OPTIMIZER_RUNTIME={doctor} {pinned_real_python} {bridge} {'Stop' if doctor == 'grok' else 'stop'}"
+    result = mod._run_probe_command(cmd, {"hook_event_name": "stop", "hookEventName": "stop"}, tmp_path)
+    assert result["status"] == "ok", result
 
 
 # Fix 3: live delivery is OK only with real tool calls, a recorded hash, a matching home, a working probe.

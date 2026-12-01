@@ -531,6 +531,71 @@ def trusted_python(tmp_path_factory, monkeypatch):
     return Path(f)
 
 
+def _build_pinned_python(root: Path) -> Path:
+    """A real CPython install in a folder this fixture owns: the interpreter
+    bytes copied into root/bin (0755, ours), its stdlib (and libpython, for
+    shared builds) linked in under root/lib, so getpath finds root as the
+    prefix. Not a venv: a venv made FROM it symlinks to root/bin, which the
+    gate trusts, so venv tests still run a real interpreter end to end."""
+    import shutil
+    import sysconfig
+    base = Path(os.path.realpath(getattr(sys, "_base_executable", "") or sys.executable))
+    stdlib = Path(sysconfig.get_path("stdlib"))  # the base install's, even from a venv
+    (root / "bin").mkdir(parents=True)
+    (root / "lib").mkdir()
+    binary = root / "bin" / base.name
+    shutil.copyfile(base, binary)
+    binary.chmod(0o755)
+    (root / "lib" / stdlib.name).symlink_to(stdlib, target_is_directory=True)
+    libdir = sysconfig.get_config_var("LIBDIR") or str(Path(sys.base_prefix) / "lib")
+    for lib in Path(libdir).glob("libpython*"):
+        (root / "lib" / lib.name).symlink_to(lib)
+    for d in (root / "bin", root / "lib", root):
+        d.chmod(0o755)
+    return binary
+
+
+@pytest.fixture(scope="session")
+def pinned_real_python(tmp_path_factory) -> Path:
+    """One gate-trusted REAL interpreter for the whole run.
+
+    Hosted CI (setup-python's hostedtoolcache) runs pytest from a world-writable
+    bin folder, which py_trust correctly refuses. Tests that need the doctor to
+    pick and run "the interpreter running this doctor" pin this one instead of
+    weakening or monkeypatching the gate. On Windows the gate only needs a real
+    file, so sys.executable is already that interpreter."""
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return Path(sys.executable)
+    scripts = str(REPO / "skills" / "token-optimizer" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from py_trust import py_exec_trust_reason
+    root = tmp_path_factory.mktemp("pinned-python")
+    binary = _build_pinned_python(root / "install")
+    probe = [str(binary), "-I", "-c", "import sys; print(sys.prefix)"]
+    out = subprocess.run(probe, capture_output=True, text=True)
+    if out.returncode != 0 or os.path.realpath(out.stdout.strip()) != os.path.realpath(root / "install"):
+        # Layout getpath does not honour (e.g. a macOS framework build): fall
+        # back to a --copies venv in a folder we own, still a real interpreter.
+        venv = root / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--copies", "--without-pip", str(venv)],
+                       check=True, capture_output=True)
+        binary = venv / "bin" / "python3"
+        binary.chmod(0o755)
+        binary.parent.chmod(0o755)
+    why = py_exec_trust_reason(str(binary))
+    assert why is None, f"pinned interpreter refused by the real gate: {why}"
+    assert subprocess.run([str(binary), "-I", "-c", "import json"]).returncode == 0
+    return binary
+
+
+@pytest.fixture()
+def pinned_sys_executable(pinned_real_python, monkeypatch) -> Path:
+    """sys.executable IS the pinned interpreter for this test (restored after)."""
+    monkeypatch.setattr(sys, "executable", str(pinned_real_python))
+    return pinned_real_python
+
+
 _DEVIN_TEST_FILES = {
     'test_devin_closedset.py', 'test_devin_compress.py', 'test_devin_install.py',
     'test_devin_lifecycle_matrix.py', 'test_devin_review_regressions.py',

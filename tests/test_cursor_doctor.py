@@ -99,18 +99,17 @@ def test_run_checks_includes_daemon_and_data(monkeypatch, cur):
 
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="fixture writes unquoted POSIX-shaped commands; breaks when paths contain spaces")
-def test_probe_fires_all_installed_events(monkeypatch, tmp_path):
+def test_probe_fires_all_installed_events(monkeypatch, tmp_path, pinned_sys_executable):
     home = tmp_path / "home"
     home.mkdir()
     cur = home / ".cursor"
     cur.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("TOKEN_OPTIMIZER_CURSOR_HOME", str(cur))
-    # The probe now validates the persisted python through the trust gate
-    # (B2-P2-1). On hosted-CI runners sys.executable may be world-writable
-    # (hostedtoolcache), which the gate correctly rejects. This test is about
-    # probe execution, not trust validation, so bypass the gate.
-    monkeypatch.setattr(cd, "_py_path_is_trusted", lambda p: True)
+    # The probe validates the persisted python through the real trust gate and
+    # the link-chain rule (B2-P2-1). The hosted-CI toolcache python sits in a
+    # world-writable folder, which both correctly reject, so the hooks persist
+    # the pinned trusted real interpreter (conftest) instead of a gate bypass.
     _write_hooks(cur)
 
     results = cd.run_probe()

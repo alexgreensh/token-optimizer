@@ -35,8 +35,8 @@ FIXES (canonical skills/token-optimizer/scripts/; plugins/ and cowork/ mirrors r
 4 SECURITY.md:54 now says that on Windows only file existence is checked; the protection there is the search
   path and the current-folder/checkout rule; and a Python in a folder other accounts can write to is not
   detected on Windows.
-Size: hermes_doctor.py 998 -> 957 lines (probe-python, version and JSON helpers moved to hermes_probe_python.py,
-  175 lines). The new file and py_trust.py are added to hermes_doctor.SKILL_INSTALL_FILES (the doctor's list)
+Size: hermes_doctor.py 998 -> 960 lines (probe-python, version and JSON helpers moved to hermes_probe_python.py,
+  168 lines). The new file and py_trust.py are added to hermes_doctor.SKILL_INSTALL_FILES (the doctor's list)
   and devin_source.REPO_MODULES. The plugins/ and cowork/ mirrors carry the file.
   Install and cloud-kit: install.sh copies all of skills/, cloud_kit copies the whole tree with copytree, and
   hermes_install copies only plugin runtime modules, which do not import the doctor. So no list there names
@@ -74,4 +74,4 @@ NOT PROVEN
   a WARN that names TOKEN_OPTIMIZER_HERMES_PYTHON.
 - Ancestors above the immediate folders are not checked (same scope as py_trust_reason).
 - Foreign-owned symlink rule: not tested (needs a second uid to own the link).
-Not done: no PR opened (gh pr is unavailable here; not required), no Actions run, no subagents.
+PR: https://github.com/alexgreensh/token-optimizer/pull/376 (cloud/to86-i374b -> cloud/to86-i374, not merged). Not done: no Actions run, no subagents.

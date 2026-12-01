@@ -88,14 +88,14 @@ function resolvePricedModel(model, openclawDir) {
 }
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
-function eventCard(key, card, when) {
+function eventCard(key, card, when, rate) {
     if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key) || card !== pricing_1.DEFAULT_PRICING[key])
         return { card };
-    const at = typeof when === "string" ? Date.parse(when) : NaN;
-    if (Number.isFinite(at))
-        return { card: (0, pricing_1.datedCard)(key, new Date(at)) ?? card };
-    const all = [card, ...prices_generated_1.GENERATED_DATED_PRICING[key].map((step) => step.card)];
-    return { card: all.reduce((a, b) => (b.input < a.input ? b : a)), basis: pricing_1.UNKNOWN_DAY_BASIS };
+    // The same UTC day as every other pricer (utcDay), not Date.parse.
+    if (typeof when === "string" && (0, pricing_1.utcDay)(when) !== null)
+        return { card: (0, pricing_1.datedCard)(key, when) ?? card };
+    // No usable day: the card on which this event's own billing class is cheapest.
+    return { card: (0, pricing_1.datedCard)(key, null, rate) ?? card, basis: pricing_1.UNKNOWN_DAY_BASIS };
 }
 const SAVINGS_EVENT_CLASSES = new Set(["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"]);
 function savingsEventClass(value) {
@@ -152,14 +152,14 @@ function priceSavingsEvent(tokens, eventType, session, openclawDir, tokenClass, 
             unpricedTokens += part;
             continue;
         }
-        const { card, basis } = eventCard(key, (0, pricing_1.getPricing)(openclawDir)[key], when);
-        priceBasis ??= basis;
         // A class the provider does not bill (missing or zero rate) reverts to the
         // fresh-input rate: on such a card new context is charged as input.
-        const classRate = klass === "input" ? card.input
+        const rateOn = (card) => (klass === "input" ? card.input
             : klass === "cacheWrite1h" ? (card.cacheWrite1h ?? card.cacheWrite)
-                : card[klass];
-        const rate = classRate || card.input;
+                : card[klass]) || card.input;
+        const { card, basis } = eventCard(key, (0, pricing_1.getPricing)(openclawDir)[key], when, rateOn);
+        priceBasis ??= basis;
+        const rate = rateOn(card);
         cost += part * rate * (0, pricing_1.tierMultiplier)((0, pricing_1.loadPricingTier)(openclawDir), key);
         if (floor)
             floorTokens += part;

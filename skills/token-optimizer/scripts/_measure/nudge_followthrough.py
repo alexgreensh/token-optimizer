@@ -11,7 +11,7 @@ def _as_of(facade, model, stamp):
         return {}
     from . import dated_cards
     day = dated_cards.pricing_day(facade, model, stamp)
-    return {'as_of': day} if day else {}
+    return {} if day is None else {'as_of': day}  # UNDATED ('') is a day: the cheaper card, never the clock
 
 
 def _basis(facade, model, stamp):

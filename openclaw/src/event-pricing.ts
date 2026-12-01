@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { GENERATED_DATED_PRICING } from "./prices.generated";
-import { DEFAULT_PRICING, ModelPricing, UNKNOWN_DAY_BASIS, datedCard, getPricing, loadPricingTier, tierMultiplier, stripRoutePrefixes, stripClaudeRouteDecorations } from "./pricing";
+import { DEFAULT_PRICING, ModelPricing, UNKNOWN_DAY_BASIS, datedCard, getPricing, utcDay, loadPricingTier, tierMultiplier, stripRoutePrefixes, stripClaudeRouteDecorations } from "./pricing";
 
 export function resolvePricedModel(model: string, openclawDir: string): string | null {
   const pricing = getPricing(openclawDir);
@@ -44,12 +44,12 @@ export { UNKNOWN_DAY_BASIS };
 
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
-export function eventCard(key: string, card: ModelPricing, when: unknown): {card: ModelPricing; basis?: string} {
+export function eventCard(key: string, card: ModelPricing, when: unknown, rate?: (card: ModelPricing) => number): {card: ModelPricing; basis?: string} {
   if (!Object.prototype.hasOwnProperty.call(GENERATED_DATED_PRICING, key) || card !== DEFAULT_PRICING[key]) return {card};
-  const at = typeof when === "string" ? Date.parse(when) : NaN;
-  if (Number.isFinite(at)) return {card: datedCard(key, new Date(at)) ?? card};
-  const all = [card, ...GENERATED_DATED_PRICING[key].map((step) => step.card)];
-  return {card: all.reduce((a, b) => (b.input < a.input ? b : a)), basis: UNKNOWN_DAY_BASIS};
+  // The same UTC day as every other pricer (utcDay), not Date.parse.
+  if (typeof when === "string" && utcDay(when) !== null) return {card: datedCard(key, when) ?? card};
+  // No usable day: the card on which this event's own billing class is cheapest.
+  return {card: datedCard(key, null, rate) ?? card, basis: UNKNOWN_DAY_BASIS};
 }
 
 /** Billing class a savings event's avoided tokens would have been charged at. */
@@ -100,14 +100,14 @@ export function priceSavingsEvent(tokens: number, eventType: string, session: Se
     const part = amount * weight / total;
     const key = resolvePricedModel(model, openclawDir);
     if (!key) { unpricedTokens += part; continue; }
-    const {card, basis} = eventCard(key, getPricing(openclawDir)[key], when);
-    priceBasis ??= basis;
     // A class the provider does not bill (missing or zero rate) reverts to the
     // fresh-input rate: on such a card new context is charged as input.
-    const classRate = klass === "input" ? card.input
+    const rateOn = (card: ModelPricing) => (klass === "input" ? card.input
       : klass === "cacheWrite1h" ? (card.cacheWrite1h ?? card.cacheWrite)
-      : card[klass];
-    const rate = classRate || card.input;
+      : card[klass]) || card.input;
+    const {card, basis} = eventCard(key, getPricing(openclawDir)[key], when, rateOn);
+    priceBasis ??= basis;
+    const rate = rateOn(card);
     cost += part * rate * tierMultiplier(loadPricingTier(openclawDir), key);
     if (floor) floorTokens += part;
   }

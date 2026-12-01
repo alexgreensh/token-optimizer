@@ -1,0 +1,27 @@
+sha=a384ce6117db5cacdc51ef9400364354237d1883
+rc=0
+Head of work: 7671286551bef3f99c2fb3219f64b8dd1f7556b2 (openclaw/dist rebuild) on cloud/to86-fx6-dist; this RESULT and the READY commit follow it.
+
+1. openclaw/dist
+- npm ci --ignore-scripts (locked) rc=0; rm -rf dist; npm run build (tsc) twice, rc=0 both; diff -r and per-file sha256 lists identical.
+- Changed: openclaw/dist/redact.js, openclaw/dist/redact.js.map only. Cause: a384ce61 changed openclaw/src/redact.ts (mysql / sshpass|mariadb / redis-cli flag patterns: `.*?` -> tempered `(?:(?!\b<cmd>).)*?`, mysql also `(?!\s)`) without rebuilding dist. redact.js lines 92-94 now match src/redact.ts:87-89; .map differs only in "mappings". No other dist file changed.
+- Tests: openclaw 38 test files (bun test per file, as CI) all pass; opencode bun test 350 pass, 1 skip, 0 fail; tests/test_openclaw_dist_prices.py 2 passed.
+
+2. Delta security scan, git diff c480bcbe..HEAD (456 files). repo-forensics is not present in this environment: manual pass (added/removed-line pattern sweep + reading each hit). plugins/ and cowork/ copies of changed skills/ and hooks/ files are byte-identical to their sources.
+- Network: no new outbound network calls (no urllib/requests/fetch/socket added).
+- Secrets: none. Only synthetic PEM fixtures (tests/test_redact_cut_shrink.py, tests/test_redact_cut_sites.py) and a split fake ghp_ in openclaw/src/packaged-entry-probe.cjs:5.
+- eval/deserialization: none added (no eval/exec/pickle/yaml.load/new Function).
+- Workflow: .github/workflows/refresh-prices.yml:269-276,343 - publish job now recomputes release-vs-review with scripts/price_patch.py decide against trusted HEAD prices; stricter. No permissions: change. Note: any CODE other than 10 now becomes 3 (review PR), and a decide refusal fails the step under set -e (fails closed).
+- Hooks: no hooks.json / permission / matcher changes. hooks/module_runner.py runs session_end.handled() before the compile wait; session_end.py:61 spawns a detached `python measure.py session-end-flush-worker` (fixed argv, no shell).
+- New subprocess: skills/token-optimizer/scripts/quality_silence.py:57 runs the plugin's own hooks/python-launcher.sh with a fixed -c snippet, 10 s timeout, from the doctor (read-only besides a probe temp file).
+- Guard relaxations (deliberate, documented): skills/token-optimizer/scripts/py_trust.py:113 now accepts a world-writable sticky folder (/tmp) when the next entry is ours/root's; py_trust.py:84 accepts group-writable folders of gid 0 and macOS admin (80). Group check is otherwise stricter (members must be only us/root), and the chain walk now covers every folder from /.
+- Signals: hooks/posttooluse_runner.py:382 and skills/token-optimizer/scripts/_measure/cold_guard.py:95 no longer restore SIG_DFL for SIGALRM; a spent handler stays installed and ignores late alarms (a later unrelated SIGALRM is ignored instead of terminating). Low.
+- Low: skills/token-optimizer/scripts/_measure/own_price_card.py:497-499 `keep.exists()` follows links, so a dangling symlink placed at the backup name in the data folder would be written through by copy2. Needs write access to our own data folder.
+- Low: hermes/desktop/token-optimizer-bar/dashboard/plugin_api.py:198,267 engine trust result cached per minute (up to ~60 s TOCTOU window); rest of that file is stricter (origin allowlist app/file only, dir-fd O_NOFOLLOW walk, owner checks, recovery still redacts or returns nothing).
+- Info: skills/token-optimizer/scripts/_measure/evidence_parallel.py:107 rebuilds stdlib multiprocessing Popen methods via types.FunctionType with a substituted spawn view; falls back to stdlib if the code shape differs.
+- Strengthened: openclaw/src/read-cache.ts:154 persisted keys are sha256 path digests (no raw path on disk), digests redacted before persist/show; cold_guard Windows worker now runs python -I.
+
+3. Matrix (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, TOKEN_OPTIMIZER_PLUGIN_DATA under mktemp dirs in /tmp/fx6; PYTHONHASHSEED 0, 1, random; nice): all 24 runs rc=0.
+  session_store_contention_lossless 23/23 x3; devin_closedset 226 x3; dashboard_singulars 10 x3; read_cache_microcompact 5 x3; redact_linear_patterns 361 x3; redact_cut_sites 18 x3; keepwarm_undo_stops 55 x3; env_fingerprint_matrix 185 passed x3, 0 failures in 3/3 runs (nothing changed).
+
+Not proven: macOS/Windows behaviour (Linux only); bun typecheck/build:bundle for opencode not run; the excluded hermes desktop tests, payload import timing, regression-guard script and full suites are left to the PR's CI; manual scan is a pattern sweep plus targeted reading, not a line-by-line review of all 20k added lines; no PR opened (task said none).

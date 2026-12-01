@@ -65,6 +65,8 @@ def guard(monkeypatch, tmp_path):
     snapshot.mkdir()
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snapshot))
     monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+    # The real one is cached, so a codex test run has already answered by now.
+    monkeypatch.setattr(facade, "detect_runtime", lambda: "claude")
     # The checkpoint worker is a process of its own and inherits this environment.
     claude.mkdir(exist_ok=True)
     for name, value in (("CLAUDE_CONFIG_DIR", claude), ("HOME", tmp_path), ("USERPROFILE", tmp_path)):

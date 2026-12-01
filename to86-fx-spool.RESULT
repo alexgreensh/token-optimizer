@@ -26,7 +26,7 @@ Tests (each file alone, niced; HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to 
     test_measure_split_tooling 34 passed; test_path_privacy 67 passed.
   codex (TO_TEST_RUNTIME=codex): the same 8 directly relevant files: 7/23/14/29/19/53/35/67 passed.
   RED, identical on base b809782 (claude):
-    lane1 2F/32P/9E; lane2 26F/17P; lane4_replay 35F/6P; lane5_mover 12F/88P; lane6 4F/37P (on base, test_providers_hold_definitions_only_within_budget[continuity] and [quality_archive] fail with the same assertion; the full base lane6 run had not finished at commit time); lane7 4F/21P; lane8 8F/10P.
+    lane1 2F/32P/9E; lane2 26F/17P; lane4_replay 35F/6P; lane5_mover 12F/88P; lane6 4F/37P (the same 4 test ids fail on base); lane7 4F/21P; lane8 8F/10P.
     lane7_replay was run only with -x (1 failed, on both base and head).
   Other checks: scripts/check-mirror-sync.sh rc=0. plugins/ and cowork/ copies are byte-identical to skills/. All 206 scripts/mutations entries still apply (0 stale).
   Not run, as instructed: tests/test_payload_load_time_imports.py, tests/test_hermes_desktop_bar_install.py, hermes/desktop/tests/*.

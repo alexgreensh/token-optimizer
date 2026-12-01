@@ -49,7 +49,10 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
                 dated = _measure_facade.DATED_PRICES.get(key, ())
                 day = dated_cards.today(_measure_facade) if as_of is None else dated_cards.utc_day(as_of)
                 if day is None:
-                    rates = min([s["card"] for s in dated] + [rates], key=lambda card: card["input"])
+                    # The card this request's own token mix costs least on, not the lower input rate.
+                    rates = dated_cards.cheapest([s["card"] for s in dated] + [rates], lambda card: (
+                        input_tokens * card["input"] + output_tokens * card["output"]
+                        + (cache_read or 0) * card["cache_read"] + (cache_create or 0) * card.get("cache_write", 0)))
                 else:
                     rates = next((s["card"] for s in dated if day < s["before"]), rates)
             return (

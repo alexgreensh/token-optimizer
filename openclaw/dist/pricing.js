@@ -47,6 +47,8 @@ exports.stripRoutePrefixes = stripRoutePrefixes;
 exports.stripClaudeRouteDecorations = stripClaudeRouteDecorations;
 exports.simulateModelSwitch = simulateModelSwitch;
 exports.utcDay = utcDay;
+exports.cheapestCard = cheapestCard;
+exports.floorCard = floorCard;
 exports.datedCard = datedCard;
 exports.unknownDayBasis = unknownDayBasis;
 exports.calculateCost = calculateCost;
@@ -653,26 +655,91 @@ function simulateModelSwitch(tokens, currentModel, targetModel, openclawDir) {
     };
 }
 exports.UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
-/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day. */
+const STAMP = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
+/** Date.UTC of a YYYY-MM-DD prefix that names a real calendar day, else null. */
+function calendarDay(text) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+    if (!m)
+        return null;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    if (y < 1)
+        return null; // as Python's date: year 1 to 9999
+    const back = new Date(0);
+    // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear keeps the year as written.
+    back.setUTCFullYear(y, mo - 1, d);
+    return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d ? back.getTime() : null;
+}
+/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day.
+ * One grammar with dated_cards.utc_day in Python (tests/fixtures/utc_day_stamps.json), never Date.parse. */
 function utcDay(asOf) {
     if (asOf instanceof Date)
         return isNaN(asOf.getTime()) ? null : asOf.toISOString().slice(0, 10);
-    if (typeof asOf !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(asOf))
+    if (typeof asOf !== "string")
         return null;
-    const offset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(asOf.slice(10));
-    const at = Date.parse(offset ? asOf.replace(/([+-]\d{2})(\d{2})$/, "$1:$2") : `${asOf.slice(0, 10)}T00:00:00Z`);
-    return isNaN(at) ? null : new Date(at).toISOString().slice(0, 10);
+    const day = calendarDay(asOf);
+    if (day === null)
+        return null;
+    if (!(asOf.length > 10 && /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(asOf.slice(10))))
+        return new Date(day).toISOString().slice(0, 10);
+    const m = STAMP.exec(asOf);
+    if (!m)
+        return null;
+    const [hour, minute, second, offH, offM] = [Number(m[4]), Number(m[5] ?? 0), Number(m[6] ?? 0), Number(m[9] ?? 0), Number(m[10] ?? 0)];
+    if (hour > 23 || minute > 59 || second > 59 || offH > 23 || offM > 59)
+        return null;
+    const offset = (offH * 60 + offM) * (m[8] === "-" ? -1 : 1);
+    const at = day + ((hour * 60 + minute - offset) * 60 + second) * 1000;
+    const out = new Date(at);
+    return isNaN(out.getTime()) || out.getUTCFullYear() < 1 || out.getUTCFullYear() > 9999 ? null : out.toISOString().slice(0, 10);
+}
+/** The card on which a request's own token mix costs least; the first on a tie. */
+function cheapestCard(cards, cost) {
+    let best = cards[0], bestCost = cost(cards[0]);
+    for (const card of cards.slice(1)) {
+        const value = cost(card);
+        if (value < bestCost) {
+            best = card;
+            bestCost = value;
+        }
+    }
+    return best;
+}
+/** A card for an unknown day when the token mix is unknown too: every rate, and every
+ * gap between two prompt-token rates, at most what it is on any of the cards (dated_cards.floor_card). */
+function floorCard(cards) {
+    if (cards.length === 1)
+        return cards[0];
+    // Only rates every card names: a missing rate (cacheWrite1h) has its caller's own fallback.
+    const fields = Object.keys(cards[0]).filter((f) => cards.every((c) => typeof c[f] === "number")).sort();
+    const rate = (c, f) => c[f];
+    const low = Object.fromEntries(fields.map((f) => [f, Math.min(...cards.map((c) => rate(c, f)))]));
+    let scale = 1;
+    // Gaps only between the classes one prompt token can be billed at; output never substitutes for one.
+    const prompt = fields.filter((f) => f !== "output");
+    for (const f of prompt)
+        for (const g of prompt) {
+            const gap = low[f] - low[g];
+            if (gap > 0)
+                scale = Math.min(scale, Math.max(0, Math.min(...cards.map((c) => rate(c, f) - rate(c, g)))) / gap);
+        }
+    const real = cards.find((c) => fields.every((f) => rate(c, f) === low[f]));
+    if (real && scale === 1)
+        return real;
+    return Object.fromEntries(fields.map((f) => [f, low[f] * scale]));
 }
 /** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
- * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the cheaper card. */
-function datedCard(key, asOf) {
+ * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the card its own
+ * token mix (`cost`) is cheapest on, or with no mix the floor card. */
+function datedCard(key, asOf, cost) {
     if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key))
         return null;
     const steps = prices_generated_1.GENERATED_DATED_PRICING[key];
     const day = asOf === undefined
         ? (process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString()).slice(0, 10) : utcDay(asOf);
-    if (day === null)
-        return [exports.DEFAULT_PRICING[key], ...steps.map((s) => s.card)].reduce((a, b) => (b.input < a.input ? b : a));
+    if (day === null) {
+        const cards = [...steps.map((s) => s.card), exports.DEFAULT_PRICING[key]];
+        return cost ? cheapestCard(cards, cost) : floorCard(cards);
+    }
     return steps.find((step) => day < step.before)?.card ?? null;
 }
 /** UNKNOWN_DAY_BASIS when past usage of a dated model names no usable day, else undefined. */
@@ -709,40 +776,45 @@ function calculateCost(tokens, model, openclawDir, cacheWriteSplit, asOf) {
         : Object.prototype.hasOwnProperty.call(ANTHROPIC_LONG_CONTEXT_PRICING, pricingKey)
             ? [ANTHROPIC_LONG_CONTEXT_PRICING, ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD]
             : [OPENAI_LONG_CONTEXT_PRICING, OPENAI_LONG_CONTEXT_INPUT_THRESHOLD];
-    const rates = baseRates === exports.DEFAULT_PRICING[pricingKey]
+    const longCard = baseRates === exports.DEFAULT_PRICING[pricingKey]
         && requestInputTokens > longThreshold
-        && Object.prototype.hasOwnProperty.call(longTable, pricingKey)
-        ? longTable[pricingKey]
-        : baseRates === exports.DEFAULT_PRICING[pricingKey] ? datedCard(pricingKey, asOf) ?? baseRates : baseRates;
+        && Object.prototype.hasOwnProperty.call(longTable, pricingKey);
     const multiplier = tierMultiplier(loadPricingTier(openclawDir), pricingKey);
-    let cacheWriteCost;
-    let split1h = Math.max(0, cacheWriteSplit?.cacheWrite1hTokens ?? 0);
-    let split5m = Math.max(0, cacheWriteSplit?.cacheWrite5mTokens ?? 0);
-    if (split1h || split5m) {
-        // a TTL split that exceeds the total cacheWrite (inconsistent upstream
-        // parse / hand-edited history) would over-price — e.g. cw1h=50k on a 30k total
-        // bills 50k tokens, a 67% overcharge. Scale the buckets down proportionally so
-        // split1h + split5m never exceeds tokens.cacheWrite (mirrors measure.py's
-        // apportioning, which keeps the class split <= the billed total).
-        const cw = Math.max(0, tokens.cacheWrite);
-        const splitSum = split1h + split5m;
-        if (splitSum > cw && splitSum > 0) {
-            const scale = cw / splitSum;
-            split1h *= scale;
-            split5m *= scale;
+    const priceOn = (rates) => {
+        let cacheWriteCost;
+        let split1h = Math.max(0, cacheWriteSplit?.cacheWrite1hTokens ?? 0);
+        let split5m = Math.max(0, cacheWriteSplit?.cacheWrite5mTokens ?? 0);
+        if (split1h || split5m) {
+            // a TTL split that exceeds the total cacheWrite (inconsistent upstream
+            // parse / hand-edited history) would over-price — e.g. cw1h=50k on a 30k total
+            // bills 50k tokens, a 67% overcharge. Scale the buckets down proportionally so
+            // split1h + split5m never exceeds tokens.cacheWrite (mirrors measure.py's
+            // apportioning, which keeps the class split <= the billed total).
+            const cw = Math.max(0, tokens.cacheWrite);
+            const splitSum = split1h + split5m;
+            if (splitSum > cw && splitSum > 0) {
+                const scale = cw / splitSum;
+                split1h *= scale;
+                split5m *= scale;
+            }
+            const rate1h = rates.cacheWrite1h ?? rates.cacheWrite;
+            const unsplit = Math.max(0, cw - split1h - split5m);
+            cacheWriteCost =
+                split1h * rate1h +
+                    (split5m + unsplit) * rates.cacheWrite;
         }
-        const rate1h = rates.cacheWrite1h ?? rates.cacheWrite;
-        const unsplit = Math.max(0, cw - split1h - split5m);
-        cacheWriteCost =
-            split1h * rate1h +
-                (split5m + unsplit) * rates.cacheWrite;
-    }
-    else {
-        cacheWriteCost = tokens.cacheWrite * rates.cacheWrite;
-    }
-    return (tokens.input * rates.input +
-        tokens.output * rates.output +
-        tokens.cacheRead * rates.cacheRead +
-        cacheWriteCost) * multiplier;
+        else {
+            cacheWriteCost = tokens.cacheWrite * rates.cacheWrite;
+        }
+        return (tokens.input * rates.input +
+            tokens.output * rates.output +
+            tokens.cacheRead * rates.cacheRead +
+            cacheWriteCost) * multiplier;
+    };
+    // With no usable day, the card this request's own token mix costs least on.
+    const rates = longCard
+        ? longTable[pricingKey]
+        : baseRates === exports.DEFAULT_PRICING[pricingKey] ? datedCard(pricingKey, asOf, priceOn) ?? baseRates : baseRates;
+    return priceOn(rates);
 }
 //# sourceMappingURL=pricing.js.map

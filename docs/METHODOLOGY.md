@@ -49,12 +49,23 @@ section 1 are enforced by tests; a rule without a test is a wish.
 - **Dated price steps.** When a provider lists a new price from a date, past usage and
   past savings are read at the card of the day they happened, so a later price change
   never moves them. With no usable day the cheaper card applies and the price basis says
-  so. Days are not one clock: Python savings read the local day of the stored
+  so. "Cheaper" is judged on the request's own token mix: the card on which that
+  request's input, output and cache tokens cost least, not the card with the lower input
+  rate. Where only a card is returned and no mix is known, every rate on it, and every gap
+  between two prompt-token rates (fresh input over cache read, say), is at most what it is
+  on each of the model's cards, so no saving priced on it can come out larger than under
+  any of them. A stamp's day is read by one grammar in Python (3.9 onward) and in
+  TypeScript: `YYYY-MM-DD`, then optionally a `T`, `t` or space time `HH[:MM[:SS[.fraction]]]`
+  with an offset `Z`, `z`, `+HH:MM` or `+HHMM`; a stamp with no offset is UTC, and an
+  impossible date or time (`2026-02-30`, `24:00`) names no day. Days are not one clock: Python savings read the local day of the stored
   time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
   near midnight can land on either side of a step. A session known only by its first and
   last time (Antigravity, a Hermes total without its own cost) takes its card when both
   fall on one, else the cheaper card with the range stated. A refresh that would change a
-  current card without keeping the old one as a dated step goes to human review. Forward-looking figures use the
+  current card without keeping the old one as a dated step goes to human review. So does
+  any other new dated step: one dated today (UTC) or earlier, one before a shipped step,
+  or one added while the current card stays as it was. Each could move recorded usage to
+  another card. Forward-looking figures use the
   current card. Window comparisons price both sides on one card. Keep-warm does not use
   the day it happened: an estimated ping cost and a warm return's value are read at the card in
   force when the row is written, and the stored figure is kept. A ping's reported cost is used when

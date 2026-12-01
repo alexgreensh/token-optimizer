@@ -3,7 +3,7 @@ export declare function resolvePricedModel(model: string, openclawDir: string): 
 export { UNKNOWN_DAY_BASIS };
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
-export declare function eventCard(key: string, card: ModelPricing, when: unknown): {
+export declare function eventCard(key: string, card: ModelPricing, when: unknown, rate?: (card: ModelPricing) => number): {
     card: ModelPricing;
     basis?: string;
 };

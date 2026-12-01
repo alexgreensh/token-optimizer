@@ -390,28 +390,54 @@ def guard(old: dict | None, new: dict) -> list[str]:
     return alarms
 
 
-def history_alarms(old: dict | None, new: dict) -> list[str]:
+def history_alarms(old: dict | None, new: dict, today: str | None = None) -> list[str]:
     """Changes that would reprice usage already recorded, so a human must approve.
 
-    A shipped dated step may never change or go; new steps may be added. A
-    current card that changes needs a new dated step carrying the old card up to
-    its verified effective day, else every past request on it is repriced. The
-    feeds give no effective day, so an undated change always goes to review."""
+    A shipped dated step may never change or go. A current card that changes needs
+    a new dated step carrying the old card up to its verified effective day, else
+    every past request on it is repriced. The feeds give no effective day, so an
+    undated change always goes to review. A new step ships unreviewed only as that
+    record of a change made in the same patch: it carries the card that was current,
+    it comes after every shipped step, and its day is after `today` (UTC), so no
+    recorded request (today's included) moves to another card. Any other new step,
+    one dated today or earlier, or one added while the current card stays as it
+    was, goes to review."""
     if not old:
         return []
+    today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     alarms = []
     old_dated, new_dated = old.get("dated") or {}, new.get("dated") or {}
     for key, steps in old_dated.items():
         for step in steps:
             if step not in new_dated.get(key, []):
                 alarms.append(f"dated.{key}: shipped step before {step.get('before')} changed or removed")
+    recorded = set()  # keys whose changed current card is kept by a valid new step
+    for key, steps in new_dated.items():
+        shipped = old_dated.get(key, [])
+        last = max((s.get("before") or "" for s in shipped), default="")
+        for step in steps:
+            if step in shipped:
+                continue
+            before = step.get("before")
+            was = next((s for s in ("openai", "gemini") if key in (old.get(s) or {})), None)
+            current = (old.get(was) or {}).get(key) if was else None
+            changed = was is not None and (new.get(was) or {}).get(key) not in (None, current)
+            if not (isinstance(before, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", before)) or before <= today:
+                alarms.append(f"dated.{key}: new step before {before} is not after today ({today}); "
+                              "recorded usage would be repriced")
+            elif not changed or step.get("card") != current:
+                alarms.append(f"dated.{key}: new step before {before} does not record a change of the "
+                              "current card in this patch; recorded usage could be repriced")
+            elif before <= last:
+                alarms.append(f"dated.{key}: new step before {before} is not after the shipped steps")
+            else:
+                recorded.add(key)
     for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
         for key, before in (old.get(section) or {}).items():
             after = (new.get(section) or {}).get(key)
             if after is None or after == before:
                 continue  # a removal is guard()'s alarm
-            kept = "long_context" not in section and section != "anthropic" and any(
-                step not in old_dated.get(key, []) and step["card"] == before for step in new_dated.get(key, []))
+            kept = "long_context" not in section and section != "anthropic" and key in recorded
             if not kept:
                 alarms.append(f"{section}.{key}: current card changed with no verified effective day; "
                               "past usage would be repriced")

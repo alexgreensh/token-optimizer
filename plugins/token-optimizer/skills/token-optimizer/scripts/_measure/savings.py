@@ -4527,12 +4527,12 @@ def _session_weight_pool_savings(cutoff, days=None, tier=None, activity_window=N
     That is the whole transformation and the frozen-anchor pool is structurally
     incapable of seeing it.
 
-    This pool measures it directly: the earliest COMPLETE calendar month in the ledger
-    is the anchor, the current window is the actual, and both are priced over every
+    This pool measures it directly: the pinned pre-install workload (else the earliest
+    COMPLETE calendar month) is the anchor, the window is the actual, both priced over every
     parent session with no quality gate, so the two populations are defined by the same
     rule. Returns None (caller keeps the legacy path) when there is no usable anchor.
 
-    The unit of work is API calls (falling back to messages) -- NOT sessions. Sessions
+    The unit of work is messages (else API calls, else None) -- NOT sessions. Sessions
     are not invariant to the session-partitioning the lighter workflow itself causes
     (same total tokens split across 3.4x more sessions), so a per-session price gap is
     an accounting artifact, not a saving; pricing the current session count at the old

@@ -34,6 +34,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import sys
@@ -110,15 +111,22 @@ def _usage(message):
     return usage, inp, out
 
 
-def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
-    """Summarise one session from its snapshot plus journal. None if unreadable.
+def read_session(snapshot: Path, home: Path | None = None, since_ts=None) -> dict | None:
+    """Summarise one session from its snapshot plus journal. None if unreadable,
+    or (with ``since_ts``) when the session was last active before it.
+
+    With ``since_ts`` a request whose message carries a ``timestamp`` counts
+    only when that time is inside the window. A request without one cannot be
+    placed, so it is counted and reported in ``undated_requests``: those are
+    lifetime figures of a session that was active in the window.
 
     With ``home``, the journal is read only when every level from the jcode
     home down to it is real (a linked journal is skipped, quietly)."""
     data = _load_json(snapshot, home)
     if data is None:
         return None
-    messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+    base = data.get("messages") if isinstance(data.get("messages"), list) else []
+    appends = []
     # working_dir is never read: a checkout path can embed a credential, and
     # the summary (and its --json export) needs no path.
     meta = {k: data.get(k) for k in ("model", "provider_key", "updated_at")}
@@ -133,22 +141,29 @@ def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
         journal_entries += 1
         appended = entry.get("append_messages")
         if isinstance(appended, list):
-            messages = messages + appended
+            appends.append(appended)  # chained below, never re-copied per entry
         entry_meta = entry.get("meta")
         if isinstance(entry_meta, dict):
             for key in meta:
                 if entry_meta.get(key) is not None:
                     meta[key] = entry_meta[key]
 
+    created_ts, updated_ts = _parse_time(data.get("created_at")), _parse_time(meta["updated_at"])
+    when = updated_ts or created_ts
+    if since_ts is not None and (when is None or when < since_ts):
+        return None  # outside the window: its messages are never walked
+    messages = itertools.chain(base, *appends)
+
     summary = {
         "session_id": state.sanitize_session_id(data.get("id") or snapshot.stem),
         "model": meta["model"] if isinstance(meta["model"], str) else None,
         "provider_key": meta["provider_key"] if isinstance(meta["provider_key"], str) else None,
-        "created_ts": _parse_time(data.get("created_at")),
-        "updated_ts": _parse_time(meta["updated_at"]),
+        "created_ts": created_ts,
+        "updated_ts": updated_ts,
         "journal_entries": journal_entries,
         "messages": 0,
         "requests": 0,
+        "undated_requests": 0,
         "input_tokens": 0,
         "output_tokens": 0,
         "last_prompt_tokens": None,
@@ -172,6 +187,11 @@ def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
         if parsed is None:
             continue
         usage, inp, out = parsed
+        sent = _parse_time(message.get("timestamp"))
+        if since_ts is not None and sent is not None and sent < since_ts:
+            continue
+        if sent is None:
+            summary["undated_requests"] += 1
         summary["requests"] += 1
         summary["input_tokens"] += inp
         summary["output_tokens"] += out
@@ -221,18 +241,14 @@ def collect(home: Path | None = None, days: int | None = None, now=None) -> list
     except state.ContainmentError:
         return out
     for snapshot in iter_snapshots(home):
-        summary = read_session(snapshot, home=home)
-        if summary is None:
-            continue
-        when = summary["updated_ts"] or summary["created_ts"]
-        if cutoff is not None and (when is None or when < cutoff):
-            continue
-        out.append(summary)
+        summary = read_session(snapshot, home=home, since_ts=cutoff)
+        if summary is not None:
+            out.append(summary)
     return out
 
 
 def totals(sessions) -> dict:
-    keys = ("requests", "input_tokens", "output_tokens", "prompt_tokens", "prompt_tokens_requests",
+    keys = ("requests", "undated_requests", "input_tokens", "output_tokens", "prompt_tokens", "prompt_tokens_requests",
             "cache_read_tokens", "cache_read_tokens_requests",
             "cache_write_tokens", "cache_write_tokens_requests")
     out = {k: 0 for k in keys}
@@ -253,9 +269,12 @@ def _fmt(n) -> str:
 def render(sessions, ledger, days, home: Path | None = None) -> str:
     t = totals(sessions)
     lines = [f"JCode usage (last {days} days) — jcode's own token fields, no estimates, no prices", ""]
-    lines.append(f"Session store ({state.sessions_dir(home)}):")
+    lines.append(f"Session store ({state.sessions_dir(home)}), sessions active in the window:")
     lines.append(f"  sessions: {t['sessions']} ({t['sessions_with_usage']} with provider usage)")
-    lines.append(f"  provider requests: {_fmt(t['requests'])}")
+    lines.append(f"  provider requests in the window: {_fmt(t['requests'])}")
+    if t["undated_requests"]:
+        lines.append(f"  of which {_fmt(t['undated_requests'])} carry no timestamp: those are counted over "
+                     "the session's whole life, not only this window")
     lines.append(f"  input tokens (as each provider reports them): {_fmt(t['input_tokens'])}")
     lines.append(f"  output tokens: {_fmt(t['output_tokens'])}")
     for key, label in (("cache_read_tokens", "cache read"), ("cache_write_tokens", "cache write")):
@@ -263,15 +282,17 @@ def render(sessions, ledger, days, home: Path | None = None) -> str:
                      f"(reported on {_fmt(t[key + '_requests'])} of {_fmt(t['requests'])} requests)")
     lines.append("")
     lines.append(f"turn_end hook ledger ({state.data_dir(home) / state.LEDGER_NAME}):")
-    if not ledger["turns"]:
+    if ledger.get("unreadable"):
+        lines.append(f"  could not be read: {ledger['unreadable']} (this is not zero usage)")
+    elif not ledger["turns"]:
         lines.append("  no turns recorded yet (install hooks: python3 jcode_install.py install)")
     else:
         lines.append(f"  turns: {ledger['turns']} ({ledger['turns_with_usage']} with usage, "
                      f"{ledger['turns_error']} ended in error) across {ledger['sessions']} sessions")
         lines.append(f"  input tokens: {_fmt(ledger['input_tokens'])}; output tokens: {_fmt(ledger['output_tokens'])}")
     lines.append("")
-    lines.append("The two sources are shown apart and never added: the ledger counts turns since")
-    lines.append("install; the session store counts every request still on disk.")
+    lines.append("The two sources are shown apart and never added: the ledger counts turns in the")
+    lines.append("window since install; the session store counts requests still on disk.")
     return "\n".join(lines)
 
 
@@ -286,17 +307,26 @@ def main(argv=None) -> int:
     try:
         home = state.pin_home(args.home if args.home is not None else state.jcode_home())
         sessions = collect(home, days=days)
-        rows = state.ledger_rows(home)
+        rc = 0
+        try:
+            ledger = state.summarize_ledger(state.ledger_iter(home), since_ts=time.time() - days * 86400)
+        except state.UnreadableError as exc:
+            # A history that exists but cannot be read is never shown as zero.
+            print(f"[Token Optimizer] turn ledger: {exc}", file=sys.stderr)
+            ledger, rc = {"turns": None, "unreadable": str(exc)}, 1
     except state.ContainmentError as exc:
         print(f"[Token Optimizer] {exc}", file=sys.stderr)
         return 1
-    ledger = state.summarize_ledger(rows, since_ts=time.time() - days * 86400)
     if args.json:
-        print(json.dumps({"days": days, "session_store": totals(sessions), "sessions": sessions,
+        store = totals(sessions)
+        store["scope"] = ("requests timestamped inside the window, plus undated requests "
+                          "(lifetime) of sessions active in the window")
+        ledger["scope"] = "turns recorded inside the window"
+        print(json.dumps({"days": days, "session_store": store, "sessions": sessions,
                           "turn_ledger": ledger}, indent=2, sort_keys=True))
     else:
         print(render(sessions, ledger, days, home))
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

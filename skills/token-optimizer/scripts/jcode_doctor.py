@@ -87,18 +87,27 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
         checks.append(_check("JCODE_HOOKS_DISABLED", False,
                              "set in this shell; jcode started from here runs no hooks", level="warn"))
 
+    turns, with_usage, last, unreadable = 0, 0, None, None
     try:
-        rows = state.ledger_rows(home)
-        events = state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME, home=home)
+        for r in state.ledger_iter(home):  # streamed: a large ledger is counted, not dropped
+            if r.get("event") == "turn_end" and state.valid_ts(r.get("ts")):
+                turns += 1
+                last = r["ts"] if last is None else max(last, r["ts"])
+                with_usage += isinstance(r.get("usage"), dict)
+    except state.UnreadableError as exc:
+        unreadable = str(exc)
     except state.ContainmentError as exc:
         checks.append(_check("data folder", False, str(exc)))
-        rows, events = [], []
-    turns = [r for r in rows if r.get("event") == "turn_end" and state.valid_ts(r.get("ts"))]
-    if turns:
-        last = max(r["ts"] for r in turns)
-        with_usage = sum(1 for r in turns if isinstance(r.get("usage"), dict))
+        turns = 0
+    try:
+        events = state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME, home=home)
+    except state.ContainmentError:
+        events = []
+    if unreadable:
+        checks.append(_check("turn_end ledger", False, f"could not be read: {unreadable}"))
+    elif turns:
         checks.append(_check("turn_end ledger", True,
-                             f"{len(turns)} turns, {with_usage} with token usage; last {int((now - last) // 60)} min ago"))
+                             f"{turns} turns, {with_usage} with token usage; last {int((now - last) // 60)} min ago"))
     else:
         checks.append(_check("turn_end ledger", False,
                              "no turns recorded yet; finish one jcode turn after install", level="warn"))

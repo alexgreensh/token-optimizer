@@ -80,7 +80,8 @@ def doctor_rows(facade):
         pass  # doctor must never fail on heal history
     for event, command, path in unproven_hooks(facade):
         rows.append(("WARN", "Hook left alone", describe(event, command, path)))
-    return rows
+    import quality_silence
+    return rows + quality_silence.rows(facade)
 
 
 def health_lines(facade):

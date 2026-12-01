@@ -27,7 +27,7 @@ REPO_MODULES = frozenset((
     'compression_backfill', 'compression_log', 'context_intel', 'context_pressure',
     'copilot_doctor', 'copilot_hook_bridge', 'copilot_install', 'copilot_session',
     'copilot_state', 'copilot_vscode', 'cowork_doctor', 'cowork_install',
-    'credential_patterns', 'heal_report', 'hook_heal', 'hook_provenance', 'owned_hooks',
+    'credential_patterns', 'heal_report', 'quality_silence', 'hook_heal', 'hook_provenance', 'owned_hooks',
     'shipped_hook_templates', 'shipped_starter_hooks', 'cursor_doctor', 'cursor_hook_bridge', 'cursor_install',
     'cursor_session', 'cursor_state', 'dashboard_assets', 'delta_diff', 'detectors', 'deterministic_candidates',
     'devin_compress', 'devin_doctor', 'devin_hooks', 'devin_install', 'devin_source', 'devin_state',

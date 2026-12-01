@@ -270,11 +270,14 @@ _RUNNER_TOTAL_BUDGET = 18.0  # seconds, with 2s margin under hooks.json timeout=
 _SUBCOMMANDS_PENDING = 0  # decremented by _runner_budget on each call
 
 
-def _install_runner_deadline(total_seconds=_RUNNER_TOTAL_BUDGET):
+def _install_runner_deadline(total_seconds=None):
     """Arm ONE shared HookDeadline watchdog for the entire runner."""
     global _RUNNER_DEADLINE
     if _RUNNER_DEADLINE is not None:
         return _RUNNER_DEADLINE
+    if total_seconds is None:
+        from hook_runtime import budget_after_start
+        total_seconds = budget_after_start(_RUNNER_TOTAL_BUDGET)
     _RUNNER_DEADLINE = measure.HookDeadline(total_seconds)
     _RUNNER_DEADLINE.start()
     return _RUNNER_DEADLINE

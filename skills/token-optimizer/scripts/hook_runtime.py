@@ -8,6 +8,7 @@ locking.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -246,6 +247,31 @@ def arm_entry_budget(module_name, script_args):
         return None
 
 
+HOOK_STARTED_ENV = "TOKEN_OPTIMIZER_HOOK_STARTED_WALL"
+
+
+def budget_after_start(total):
+    """What is left of ``total`` after the time since run.py started.
+
+    The host counts its timeout from the start, so the launch, the cold-compile
+    wait and the import come out of the runner's budget (#377). A missing,
+    future or very old stamp is not this hook's: the full budget applies.
+    """
+    try:
+        spent = time.time() - float(os.environ.get(HOOK_STARTED_ENV, ""))
+    except ValueError:
+        return total
+    if not 0.0 <= spent <= 120.0:
+        return total
+    return max(1.0, total - spent)
+
+
+_NO_HARD_LINK_ERRNOS = frozenset(
+    getattr(errno, name) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL")
+    if hasattr(errno, name)
+)
+
+
 class LeaseLock:
     """Portable, bounded, fail-open lock backed by an exclusive-create file."""
 
@@ -283,6 +309,7 @@ class LeaseLock:
         )
         self.acquired = False
         self.storage_error = False
+        self._direct = False
 
     def _metadata(self):
         now = time.time()
@@ -336,8 +363,19 @@ class LeaseLock:
             # Publishing a hard link is an atomic no-replace operation on the
             # supported POSIX and Windows filesystems. The final pathname can
             # therefore never expose partially-written JSON.
-            os.link(str(candidate), str(self.path))
-            published = True
+            try:
+                os.link(str(candidate), str(self.path))
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                # exFAT, some network and WSL mounts have no hard links. Without
+                # this the lease failed there forever, silently (#377).
+                if exc.errno not in _NO_HARD_LINK_ERRNOS:
+                    raise
+                if not self._create_direct(metadata):
+                    return None
+                self._direct = True
+            published = not self._direct
         except FileExistsError:
             return False
         except OSError:
@@ -355,6 +393,34 @@ class LeaseLock:
                     pass
         self.acquired = True
         return True
+
+    def _create_direct(self, metadata):
+        """Exclusive create of the lease itself. A reader that meets the file
+        half-written treats it as malformed and leaves it alone for a grace."""
+        fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            written = os.write(fd, metadata) == len(metadata)
+        except OSError:
+            written = False
+        finally:
+            os.close(fd)
+        if not written:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+        return written
+
+    def _release_direct(self):
+        # No hard link means nobody can reclaim a released marker: free the name.
+        owner = self._read_owner()
+        if owner is not None and owner[0].get("nonce") == self.nonce:
+            try:
+                self._retry_sharing_violation(self.path.unlink)
+            except OSError:
+                pass
+        self.acquired = False
+        self._direct = False
 
     def _read_owner(self):
         try:
@@ -566,6 +632,9 @@ class LeaseLock:
 
     def release(self):
         if not self.acquired:
+            return
+        if self._direct:
+            self._release_direct()
             return
         try:
             raw = self._owner_path.read_bytes()

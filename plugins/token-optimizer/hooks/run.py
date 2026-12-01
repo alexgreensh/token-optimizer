@@ -34,6 +34,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Defense in depth: the launcher script already filters interpreters, but
@@ -41,6 +42,9 @@ from pathlib import Path
 # so later imports don't explode with confusing SyntaxError noise.
 if sys.version_info < (3, 9):
     sys.exit(0)
+
+# The host counts its hook timeout from about here (hook_runtime.budget_after_start).
+_STARTED_WALL = time.time()
 
 
 # Module-level handle so the signal handler can reach the active child when
@@ -653,7 +657,8 @@ def main() -> int:
     # non-ASCII session paths / transcript content (Hebrew, CJK, accented names)
     # never crash a hook with UnicodeDecode/EncodeError. PYTHONUTF8 also makes the
     # child's default open() encoding UTF-8; PYTHONIOENCODING covers its std streams.
-    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                 "TOKEN_OPTIMIZER_HOOK_STARTED_WALL": repr(_STARTED_WALL)}
     if script_path.stem == "stop_runner" or script_args[:1] == ["session-end-flush"]:
         # module_runner's parent is this short-lived dispatcher. The detached
         # flush worker must start its lookup above it, at the hook's parent.

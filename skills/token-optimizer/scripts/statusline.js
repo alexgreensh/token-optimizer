@@ -592,9 +592,14 @@ process.stdin.on('end', () => {
         } catch (e) {}
         _candidates.push(cacheDir); // <claude home>/token-optimizer fallback (non-hook context)
         let _best = null, _bestMtime = -1;
-        for (const c of _candidates) {
+        // The hooks name the file after the transcript, which need not be the
+        // session id. The session id's own file wins when both exist (#377).
+        const _stem = String(data.transcript_path || '').split(/[\\/]/).pop().replace(/\.jsonl$/, '');
+        const _names = [safeSessionId];
+        if (/^[A-Za-z0-9_-]{6,128}$/.test(_stem) && _stem !== safeSessionId) _names.push(_stem);
+        for (const n of _names) for (const c of _best ? [] : _candidates) {
           try {
-            const f = path.join(c, `quality-cache-${safeSessionId}.json`);
+            const f = path.join(c, `quality-cache-${n}.json`);
             const st = fs.statSync(f);
             if (st.mtimeMs > _bestMtime) { _bestMtime = st.mtimeMs; _best = f; }
           } catch (e) {}

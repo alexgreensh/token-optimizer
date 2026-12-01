@@ -1,0 +1,43 @@
+sha=a3e2d65f6b098bd237592951ca4c7a7d64b17eda
+rc=0
+model: claude-opus-5-5 (Opus 5.5). Fix head: f5448ca on cloud/to86-fx-claw (base a3e2d65).
+
+Finding 1 (High) - already fixed at base by 9905ea4 (dist rebuilt).
+  openclaw/dist/smart-compact.js restoreCheckpoint redacts before the cut;
+  openclaw/dist/read-cache.js .contextignore message redacts the basename.
+  Proven through the packaged entry point (package.json openclaw.extensions -> dist/index.js)
+  with invented fixtures: legacy raw checkpoint restored via after_compaction comes back
+  redacted; blocked credential-named file shows [REDACTED].blocked. Same probe on the
+  39aba75d dist: secret in both (rc=1). Base dist = locked tsc 5.9.3 build byte-for-byte.
+  Guard added: openclaw/src/packaged-entry-redaction.test.cjs (+ packaged-entry-probe.cjs);
+  red on the 39aba75d dist, green now.
+Finding 6 (High) - fixed.
+  openclaw/src/continuity.ts:673-675 name/session/trigger: redact, then safeRecoveredScalar;
+  openclaw/src/continuity.ts:1166 session label redacted before the 8-char cut.
+  openclaw/src/read-cache.ts:786 digest redacted before persistence; :822 redacted on serve
+  (covers digests cached by older versions).
+  Tests: src/continuity-metadata-redact.test.ts (2), src/read-cache-identity.test.cjs digest cases (2).
+Finding 19 (Medium) - fixed.
+  openclaw/src/read-cache.ts:152-159 pathKey() = "sha256:"+sha256(canonical path), dropLegacyKeys();
+  used for cache.files (:606, :841) and hint-serve records (:218-223, :245); old redacted
+  keys dropped on load (:179, :495); hint record keeps a redacted filePath for display.
+  Tests: src/read-cache-identity.test.cjs collision, hint-serve, legacy-key cases (3).
+All new tests fail without the source change (5/5 and 2/2 red), pass with it.
+
+dist: rebuilt twice from locked deps (npm ci, tsc 5.9.3); diff -r identical,
+tree sha256 0d6d5aefc95a7b1b60f92192505126b11cf1c063f86116db956876b8edfa1812 both times.
+
+Tests run (HOME, CLAUDE_CONFIG_DIR, CODEX_HOME pinned to temp dirs, one at a time, niced):
+  bun (openclaw): read-cache-identity 5/5, continuity-metadata-redact 2/2, packaged-entry-redaction 1/1,
+  read-cache-names 6/6, checkpoint-restore-credit 3/3, billed-class-pricing 6/6,
+  savings-accounting.parity 22/22, redact-before-cut 5/5, smart-compact.redact 2/2,
+  continuity-scoping 13/13, continuity-preexisting 2/2, continuity-i18n 2/2, continuity-pt-resume 3/3,
+  continuity-function-words 1/1, redaction-hardening 92/92, compaction-idempotency 2/2. 0 fail.
+  pytest TO_TEST_RUNTIME=claude: test_openclaw_dist_freshness 2, test_redaction_vectors 77,
+  test_compaction_surfaces 7 passed. TO_TEST_RUNTIME=codex: same 2/77/7 passed.
+
+Not proven: a live OpenClaw gateway (entry point driven with a stub api only); Windows path
+casing for the digest key (same normalization as before: path.resolve, no casefold);
+full openclaw bun suite and full pytest left to CI. continuity.ts was 1472 lines at base and
+stays 1472 (pre-existing over-1000 file, not grown). No new dependency. No PR opened (task rules).
+Grade: A- (all three findings closed with red-first tests; gateway not run live).

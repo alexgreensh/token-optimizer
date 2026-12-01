@@ -185,6 +185,46 @@ class StatusTests(unittest.TestCase):
         finally:
             signal.alarm(0)
 
+    def test_locator_must_name_an_absolute_unlinked_script(self):
+        self._install_engine(MEASURE.relative_to(ROOT))
+        cwd = os.getcwd()
+        os.chdir(ROOT)
+        try:
+            self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], 'a relative script path is refused')
+        finally:
+            os.chdir(cwd)
+        link = self.home / 'measure.py'
+        link.symlink_to(MEASURE)
+        self._install_engine(link)
+        api._engine_probe.cache_clear()
+        self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], 'a linked script is refused')
+        self._install_engine()
+        api._engine_probe.cache_clear()
+        self.assertIsNotNone(api.status({}, LOCAL)['dashboard_port'])
+
+    def test_locator_mode_bits_are_checked_only_where_they_mean_something(self):
+        # Windows reports 0o100666 for any writable file and has no os.getuid;
+        # there the bits say nothing about other users, so they cannot refuse.
+        self._install_engine()
+        os.chmod(self.home / 'plugins/token-optimizer/measure-path', 0o666)
+        getuid = os.getuid
+        del os.getuid
+        try:
+            self.assertIsNotNone(api.status({}, LOCAL)['dashboard_port'])
+        finally:
+            os.getuid = getuid
+        api._engine_probe.cache_clear()
+        self.assertIsNone(api.status({}, LOCAL)['dashboard_port'], 'POSIX still refuses a world-writable locator')
+
+    def test_savings_child_runs_isolated(self):
+        plugin = self.home / 'plugins/token-optimizer'
+        plugin.mkdir(parents=True)
+        script = self.home / 'measure.py'
+        script.write_text("import json, sys; assert sys.flags.isolated == 1; "
+                          "print(json.dumps({'savings_state':'fresh','savings':{'total_30d_tokens':5,'total_30d_measured_tokens':5}}))")
+        (plugin / 'measure-path').write_text(str(script))
+        self.assertEqual(api.status({'session_id': 'wanted'}, LOCAL)['savings']['total_30d_tokens'], 5)
+
     def test_missing_and_bad_context(self):
         self._install_engine()
         for body in ({'context_used': 'invalid', 'context_max': 0}, {'context_used': True, 'context_max': 1000},

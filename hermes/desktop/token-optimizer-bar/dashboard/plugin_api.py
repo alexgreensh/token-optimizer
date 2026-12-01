@@ -63,6 +63,11 @@ except Exception:
 print(json.dumps(out))
 '''
 
+# ``python -I -c _RUN_SCRIPT <script> args...``: -I drops the script's own folder
+# from sys.path, so put it back and run the script as __main__.
+_RUN_SCRIPT = ('import os, runpy, sys; sys.argv = sys.argv[1:]; '
+               'sys.path.insert(0, os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name="__main__")')
+
 
 def _home():
     """The Hermes home of the profile this request runs for.
@@ -119,16 +124,21 @@ def _locate_measure(home):
     """The engine's measure.py, from the locator our Hermes installer writes.
 
     The locator decides which script runs, so it must be a regular file (not a
-    link) owned by this user and writable by no one else.
+    link) naming an absolute, unlinked measure.py. On POSIX it must also be
+    owned by this user and writable by no one else. Windows has no getuid and
+    reports 0o100666 for any writable file, so the bits prove nothing there:
+    the file is protected by the NTFS ACL of the user's own profile folder,
+    which by default grants only the user, SYSTEM and Administrators.
     """
     locator = home / 'plugins' / 'token-optimizer' / 'measure-path'
     try:
         info = os.lstat(locator)
         getuid = getattr(os, 'getuid', None)
-        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022
-                or (getuid is not None and info.st_uid != getuid())):
+        if not stat.S_ISREG(info.st_mode) or (getuid is not None and (info.st_mode & 0o022 or info.st_uid != getuid())):
             return None
         measure = Path(locator.read_text(encoding='utf-8').strip())
+        if not measure.is_absolute() or measure.is_symlink():
+            return None
     except (OSError, ValueError):
         return None
     return measure if measure.name == 'measure.py' and measure.is_file() else None
@@ -177,7 +187,7 @@ def _savings_snapshot(home, session_id, minute):
     if measure is None:
         return None
     try:
-        result = subprocess.run([sys.executable, str(measure), 'status-bar', '--session', session_id, '--json'],
+        result = subprocess.run([sys.executable, '-I', '-c', _RUN_SCRIPT, str(measure), 'status-bar', '--session', session_id, '--json'],
                                 capture_output=True, text=True, timeout=3, check=True, env=_engine_env(home))
         data = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):

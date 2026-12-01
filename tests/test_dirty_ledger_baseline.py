@@ -142,6 +142,8 @@ def test_claude_and_codex_keep_theirs(frozen, monkeypatch, runtime):
 
 @pytest.mark.parametrize("runtime,adopts", [(r, False) for r in OTHERS] + [("claude", True), ("codex", True)])
 def test_another_tools_baseline_is_not_adopted(frozen, monkeypatch, runtime, adopts):
+    # Plugin data folders sit in the runtime's home (plugin_env._PLUGIN_DATA_BASE).
+    monkeypatch.setattr(measure, "RUNTIME_DIR", frozen.parent)
     found = {"activity_basis": 1, "adopted_from": str(frozen.parent / "plugins" / "x" / "baseline_state.json")}
     monkeypatch.setattr(measure, "_adopt_orphaned_baseline", lambda: dict(found))
     _as(monkeypatch, runtime)
@@ -149,10 +151,12 @@ def test_another_tools_baseline_is_not_adopted(frozen, monkeypatch, runtime, ado
 
 
 @pytest.mark.parametrize("runtime", OTHERS)
-def test_its_own_legacy_baseline_is_still_adopted(frozen, monkeypatch, runtime):
+def test_its_own_legacy_baseline_is_adopted_only_when_its_rows_reproduce_it(frozen, monkeypatch, runtime):
     monkeypatch.setattr(measure, "RUNTIME_DIR", frozen.parent)
     found = {"activity_basis": 1,
              "adopted_from": str(frozen.parent / "_backups" / "token-optimizer" / "baseline_state.json")}
     monkeypatch.setattr(measure, "_adopt_orphaned_baseline", lambda: dict(found))
     _as(monkeypatch, runtime)
+    assert install_baseline.get() is None
+    monkeypatch.setattr(install_baseline.own_price_card, "_rows_say", lambda f, s: True)
     assert install_baseline.get() == found

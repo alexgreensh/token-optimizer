@@ -76,13 +76,7 @@ def compute():
                 end = start + timedelta(days=f._BASELINE_EARLY_WINDOW_DAYS)
                 selected = [r for r in rows if start <= datetime.fromisoformat(str(r[0])[:10]) < end]
                 coverage = 'post_install'
-            vectors = {}
-            for row in selected:
-                acc = vectors.setdefault(row[1], [0.0] * 5)
-                for i in range(4):
-                    acc[i] += row[i + 2] or 0
-                acc[4] += (row[2] or 0) * (row[6] or 0)
-            window_rows = [(*v[:4], v[4] / v[0] if v[0] else 0.0) for v in vectors.values()]
+            window_rows = own_price_card.window_rows(selected)
             if len(window_rows) < max(30, f._BASELINE_MIN_STABLE_SESSIONS):
                 return None
             vec, used, total = f._winsorized_mean_session(window_rows)

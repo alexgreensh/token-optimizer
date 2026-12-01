@@ -14,6 +14,7 @@ card stays in use and is named as such on the page.
 """
 
 import json
+import sqlite3
 
 from . import like_for_like, run_memo
 
@@ -431,57 +432,77 @@ def anchor_step(facade, budget_seconds=None, tier=None):
         return "error"
 
 
-def ledger_is_native(facade):
-    """True when the ledger holds only this runtime's own rows (own_rows_sql).
-
-    An unstamped baseline written next to such a ledger can only have come from
-    it, so its owner is established. A ledger that also holds rows booked from
-    another runtime, or that cannot be read, establishes nothing."""
-    own = own_rows_sql(facade)
-    if not own:
-        return True
-    try:
-        if not facade.TRENDS_DB.exists():
-            return True
-        conn = facade.sqlite3.connect(str(facade.TRENDS_DB))
-        try:
-            return conn.execute("SELECT 1 FROM session_log WHERE jsonl_path IS NOT NULL AND NOT (1=1 "
-                                + own + ") LIMIT 1").fetchone() is None
-        finally:
-            conn.close()
-    except Exception:
-        return False
-
-
 def owner_ok(facade, state):
-    """True when a stored baseline belongs to the running runtime: its stamp
-    matches exactly, or it is unstamped and the ledger establishes its owner."""
+    """True when a stored baseline belongs to the running runtime.
+
+    A stamp must match exactly. An unstamped one needs this runtime's own rows to
+    reproduce its figures. Claude Code and Codex wrote no stamp before 5.13.86 and
+    the rows age out, so there the file in their own home stands unless the rows
+    contradict it; one adopted from outside that home needs the proof."""
     if not isinstance(state, dict):
         return False
     stamp = state.get("runtime")
     if stamp is not None:
         return stamp == getattr(facade, "detect_runtime", lambda: "claude")()
-    return ledger_is_native(facade) or _own_rows_explain(facade, state)
+    said = _rows_say(facade, state)
+    if said is not None:
+        return said
+    adopted, home = state.get("adopted_from"), getattr(facade, "RUNTIME_DIR", None)
+    return not own_rows_sql(facade) and (not adopted or bool(home) and home in type(home)(adopted).parents)
 
 
-def _own_rows_explain(facade, state):
-    """True when this runtime's own sessions in the baseline's window are at least
-    the number it counted, so rows leaked later or outside it cannot be its source."""
+def window_rows(rows):
+    """One (input, output, write 5m, write 1h, hit rate) per session from
+    (date, id, the same five) rows, as the frozen baseline averages them."""
+    vectors = {}
+    for row in rows:
+        acc = vectors.setdefault(row[1], [0.0] * 5)
+        for i in range(4):
+            acc[i] += row[i + 2] or 0
+        acc[4] += (row[2] or 0) * (row[6] or 0)
+    return [(*v[:4], v[4] / v[0] if v[0] else 0.0) for v in vectors.values()]
+
+
+def _rows_say(facade, state):
+    """True when this runtime's rows reproduce the baseline within 2%, False when they
+    hold every session of an install baseline and give under half or over twice its
+    tokens, None when they say nothing. A session count alone proves nothing."""
     try:
-        window = state["window"]
-        counted = int(window["sessions_total"])
+        if not facade.TRENDS_DB.exists():
+            return None
         conn = facade._init_trends_db()
         try:
             facade.ensure_activity_view(conn)
-            mine = conn.execute(
-                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE input_tokens IS NOT NULL "
-                "AND COALESCE(is_sidechain,0)=0 AND date BETWEEN ? AND ? " + own_rows_sql(facade),
-                (window["start"], window["end"])).fetchone()[0]
+            return _compare_rows(facade, conn, state)
         finally:
             conn.close()
-        return 0 < counted <= mine
-    except (facade.sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _compare_rows(facade, conn, state):
+    if isinstance(state.get("metrics"), dict):
+        old, window = state["metrics"], state.get("window")
+        where, params = (("AND date BETWEEN ? AND ?", tuple(window)) if window
+                         else ("AND date LIKE ?", (state["month"] + "%",)))
+        now = facade._price_parent_window(conn, where, params, facade._load_pricing_tier(),
+                                          include_sidechains=True, baseline=True)
+        if not now or not 0 < old["sessions"] <= now["sessions"]:
+            return None
+        return all(old[k] > 0 and abs(now[k] - old[k]) <= _REBUILD_TOLERANCE * old[k]
+                   for k in ("tokens", "flat_usd")) or None
+    window, typical = state["window"], state["typical_session"]
+    rows = window_rows(conn.execute(
+        "SELECT date,id,input_tokens,output_tokens,cache_create_5m_tokens,cache_create_1h_tokens,cache_hit_rate "
+        "FROM session_activity WHERE input_tokens IS NOT NULL AND COALESCE(is_sidechain,0)=0 "
+        "AND substr(date,1,10) BETWEEN ? AND ? " + own_rows_sql(facade), (window["start"], window["end"])).fetchall())
+    if not 0 < int(window["sessions_total"]) <= len(rows):
+        return None
+    now = facade._winsorized_mean_session(rows)[0]
+    old = [float(typical[k]) for k in ("fresh_input", "cache_write", "cache_read", "output")]
+    if not 0 < sum(old) <= 2 * sum(now) or sum(now) > 2 * sum(old):
         return False
+    return all(abs(a - b) <= max(1.0, _REBUILD_TOLERANCE * b) for a, b in zip(now, old)) or None
 
 
 def park_foreign(facade, path):

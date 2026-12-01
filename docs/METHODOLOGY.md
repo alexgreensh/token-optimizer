@@ -359,6 +359,13 @@ Transformation subagent accounting: parent activity rows use the combined parent
   and in the weekly figure alike; messages stay the parent's own.
 - The baseline and the current window never share a day: when the baseline reaches into the
   window, the current arm starts the day after it (`compared_from`), also for the weekly figure.
+- A stored baseline is read only by the runtime whose stamp it carries. One with no stamp is
+  read when this runtime's own rows reproduce its figures within 2%: an equal session count, or
+  a missing or empty ledger, proves nothing. Claude Code and Codex wrote no stamp before 5.13.86
+  and the rows behind it age out, so a file in their own home also stands unless the rows hold
+  all of an install baseline's sessions and give under half or over twice its tokens. One
+  adopted from outside that home needs the proof. A refused baseline is recomputed from this
+  runtime's rows, or shown as unavailable.
 - The same-budget capacity (1/(1-s)) divides the window's itemized saving by that same window's
   pooled spend, both as recorded: a 7-day window is never scaled to 30 days. When `compared_from`
   shortens the spend to fewer days, the saving is prorated down to those days, never up.

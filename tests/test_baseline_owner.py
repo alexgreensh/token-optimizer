@@ -67,13 +67,15 @@ def test_own_or_established_monthly_anchor_is_kept(snap, monkeypatch, runtime):
         assert measure._stable_workload_anchor(None, "2031-02")[1] == "2031-01"
 
 
-def test_unstamped_hermes_anchor_needs_a_native_ledger(snap, monkeypatch):
+def test_unstamped_hermes_anchor_needs_rows_that_reproduce_it(snap, monkeypatch):
     monkeypatch.setattr(measure, "detect_runtime", lambda: "hermes")
     (snap / "workload_anchor.json").write_text(json.dumps(_anchor()))
     _ledger(snap / "trends.db", HERMES_ROW, CLAUDE_ROW)
     assert measure._stable_workload_anchor(None, "2031-02") == (None, "2031-02")
     (snap / "trends.db").unlink()
-    _ledger(snap / "trends.db", HERMES_ROW)
+    _ledger(snap / "trends.db", HERMES_ROW)  # its own rows alone, with no figures, prove nothing
+    assert measure._stable_workload_anchor(None, "2031-02") == (None, "2031-02")
+    monkeypatch.setattr(card, "_rows_say", lambda f, s: True)  # reproduced: see test_baseline_proof.py
     assert measure._stable_workload_anchor(None, "2031-02")[1] == "2031-01"
 
 

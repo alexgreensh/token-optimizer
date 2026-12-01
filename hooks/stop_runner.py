@@ -187,9 +187,9 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
 #     hooks.json entry declares timeout=15 (well under the 25s original, and
 #     under any plausible host ceiling).
 #   * The internal deadline is 13s: 2s of margin under the declared 15 so the
-#     runner self-exits 0 with its buffered stdout emitted, rather than being
-#     SIGKILLed by the host mid-write. Same 2s margin the SessionStart and
-#     UserPromptSubmit runners use.
+#     runner self-exits 0 rather than being SIGKILLed by the host mid-write.
+#     Nothing is printed on that path: no Stop or SessionEnd handler prints, so
+#     there is no answer to lose. Same 2s margin as the other two runners.
 #
 # WHY 58s for SessionEnd:
 #   * It only stops a fallback run from hanging. It is not time the host grants:

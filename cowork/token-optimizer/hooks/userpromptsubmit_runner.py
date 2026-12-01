@@ -188,6 +188,13 @@ def _emit_stdout_envelope(bufs: list[str]) -> None:
     )
 
 
+def _late_answer(parts, event: str) -> str:
+    """The envelope as text, for the deadline's thread: it may not print."""
+    combined = "\n".join(part for part in list(parts) if part and part.strip())
+    payload = measure._collapse_hook_stdout(combined, event) if combined.strip() else None
+    return json.dumps(payload) + "\n" if payload is not None else ""
+
+
 def _read_hook_input() -> dict:
     """Read the hook stdin JSON once, non-blocking, shared across subcommands.
 
@@ -654,6 +661,8 @@ def main() -> int:
         if _harness_only_context():
             _install_runner_deadline()
             _bufs: list[str] = []
+            from hook_late_output import OneAnswer  # noqa: PLC0415
+            answer = OneAnswer(lambda: _late_answer(_bufs, "UserPromptSubmit"), _RUNNER_DEADLINE)
 
             def _capture_consent(name: str, fn, *args, **kwargs) -> None:
                 buf = io.StringIO()
@@ -670,7 +679,7 @@ def main() -> int:
                     _write_diagnostics(f"--- {name} ---\n{err_captured}")
 
             _capture_consent("ensure-health", _sub_ensure_health, hook_input)
-            _emit_stdout_envelope(_bufs)
+            answer.on_time(_emit_stdout_envelope, _bufs)
             _clear_runner_deadline()
         return 0
 
@@ -695,6 +704,8 @@ def main() -> int:
     # STDERR is diagnostic -> log file (the host captures both streams into
     # the model's session context, so diagnostics must reach neither).
     _stdout_bufs: list[str] = []
+    from hook_late_output import OneAnswer  # noqa: PLC0415
+    answer = OneAnswer(lambda: _late_answer(_stdout_bufs, "UserPromptSubmit"), _RUNNER_DEADLINE)
 
     def _capture(name: str, fn, *args, **kwargs):
         buf = io.StringIO()
@@ -713,7 +724,7 @@ def main() -> int:
 
     # A hold has its own host envelope and must leave the other hooks untouched.
     if reason := _capture("cold-guard", _sub_cold_guard, hook_input):
-        print(json.dumps({"decision": "block", "reason": reason}), flush=True)
+        answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
         _clear_runner_deadline()
         return 0
 
@@ -752,7 +763,7 @@ def main() -> int:
 
     # Collapse all subcommand stdout into ONE host-valid JSON envelope.
     # systemMessage -> user (tax-free), bare text + additionalContext -> model.
-    _emit_stdout_envelope(_stdout_bufs)
+    answer.on_time(_emit_stdout_envelope, _stdout_bufs)
 
     _clear_runner_deadline()
     return 0

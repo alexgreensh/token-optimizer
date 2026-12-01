@@ -459,9 +459,8 @@ def _run_safely(name: str, fn, *args, **kwargs):
 #   * module_runner arms hook_runtime's own SILENT backstop for this entry
 #     (BUDGET_POSTTOOL_RUNNER, 4.5s). 2.5s leaves 2.0s of margin under it -- the
 #     same 2s margin the other two runners keep under their declared timeout --
-#     so this deadline always wins the race and the runner self-exits 0 with its
-#     buffered stdout emitted, rather than being hard-killed mid-write. The
-#     hooks.json declared timeout (10s) is a third-tier backstop above both.
+#     so this deadline wins the race and its timeout callback prints what the
+#     finished handlers said (main). hooks.json's 10s is the third tier.
 # --------------------------------------------------------------------------- #
 
 _RUNNER_DEADLINE = None
@@ -550,27 +549,22 @@ def _entry_budget(module_name, argv, fallback):
 # --------------------------------------------------------------------------- #
 # The PostToolUse stdout envelope.
 #
-# Pre-consolidation each subcommand owned its own stdout stream and the host
-# parsed each independently. Now they share one, and two JSON documents on one
-# stream -- or a JSON document with a stray plain-text line beside it -- is not
-# parseable. Only two of the six ever write to stdout:
+# The six share one stdout, and two JSON documents on it (or one with a stray
+# plain-text line) do not parse. Only two of the six ever write to stdout:
 #
 #   bash_compress_hook  {"hookSpecificOutput": {"hookEventName": "PostToolUse",
 #                        "updatedToolOutput": {...}}}   -- only when tool == Bash
 #   archive_result      {"hookSpecificOutput": {"hookEventName": "PostToolUse",
 #                        "updatedMCPToolOutput": "..."}} -- only when "__" in tool
 #
-# Those two conditions are mutually exclusive (a tool is either exactly "Bash"
-# or an mcp__ tool, never both), so in practice AT MOST ONE JSON document
-# exists and it is emitted BYTE-IDENTICALLY to what the six-entry wiring
-# produced. The merge path below exists so that a future change which makes
-# both fire cannot corrupt the stream: the two payload keys live side by side
-# in one hookSpecificOutput object, which is valid.
+# A tool is never both, so AT MOST ONE document exists and goes out byte for
+# byte. The merge below keeps the stream valid should both ever fire.
 # --------------------------------------------------------------------------- #
 
 
-def _emit_post_tool_use_stdout(parts) -> None:
+def _emit_post_tool_use_stdout(parts, out=None) -> None:
     """Emit every subcommand's stdout as AT MOST ONE host-valid JSON document."""
+    out = out or sys.stdout  # the deadline's thread runs while stdout is redirected
     texts = [p for p in parts if p and p.strip()]
     if not texts:
         return
@@ -595,13 +589,13 @@ def _emit_post_tool_use_stdout(parts) -> None:
     if not payloads:
         # No JSON in play: the raw stream is exactly what the host used to see.
         for text in plain:
-            sys.stdout.write(text)
+            out.write(text)
         return
 
     if len(payloads) == 1 and not plain:
         # The overwhelming common case. Emit the original bytes untouched so the
         # host sees precisely what the standalone hook produced.
-        sys.stdout.write(payloads[0][0])
+        out.write(payloads[0][0])
         return
 
     merged: dict = {}
@@ -614,11 +608,9 @@ def _emit_post_tool_use_stdout(parts) -> None:
                 merged[key] = value
     if hook_specific:
         merged["hookSpecificOutput"] = hook_specific
-    sys.stdout.write(json.dumps(merged))
+    out.write(json.dumps(merged))
 
-    # Plain text alongside JSON would break the parse. On exit 0 a PostToolUse
-    # hook's stdout and stderr are both transcript-only, so routing it to stderr
-    # keeps it visible in the same place without corrupting the document.
+    # Plain text beside JSON would break the parse; stderr is shown in the same place.
     for text in plain:
         try:
             sys.stderr.write(text)
@@ -936,11 +928,7 @@ def _sub_quality_cache(hook_input: dict) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Dispatch table: (name, matcher, handler), in hooks.json entry order.
-#
-# A function, not a module constant, so the handler bound at dispatch time is
-# whatever the module currently holds. That keeps the table honest for tests
-# that substitute a single subcommand, and costs one tuple build per tool call.
+# Dispatch table (name, matcher, handler) in entry order; a function, for tests.
 # --------------------------------------------------------------------------- #
 
 
@@ -1069,8 +1057,17 @@ def main() -> int:
 
     _install_runner_deadline()
 
-    # Buffer subcommand stdout and emit in dispatch order.
+    # Buffer subcommand stdout, emit it once in dispatch order: here at the end, or
+    # from the deadline when a later handler sits in C code no alarm can reach.
     _stdout_bufs: list[str] = []
+    from hook_late_output import OneAnswer
+
+    def _late_answer():
+        text = io.StringIO()
+        _emit_post_tool_use_stdout(list(_stdout_bufs), text)
+        return text.getvalue()
+
+    answer = OneAnswer(_late_answer, _RUNNER_DEADLINE)
 
     def _capture(name: str, fn, *args, **kwargs) -> None:
         budget = _runner_budget(_subcommand_budget(name))
@@ -1094,8 +1091,7 @@ def main() -> int:
     for name, handler in pending:
         _capture(name, handler, hook_input)
 
-    _emit_post_tool_use_stdout(_stdout_bufs)
-
+    answer.on_time(_emit_post_tool_use_stdout, _stdout_bufs)
     _clear_runner_deadline()
     return 0
 

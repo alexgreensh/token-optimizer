@@ -71,8 +71,12 @@ def deadline(seconds):
     old_handler = signal.getsignal(signal.SIGALRM)
     started = time.monotonic()
 
+    live = [True]
+
     def expired(_signum, _frame):
-        raise BudgetExceeded(seconds)
+        # A signal already on its way when the timer is cleared lands here late.
+        if live[0]:
+            raise BudgetExceeded(seconds)
 
     signal.signal(signal.SIGALRM, expired)
     try:
@@ -81,8 +85,15 @@ def deadline(seconds):
         if time.monotonic() - started >= seconds:
             raise BudgetExceeded(seconds)
     finally:
+        try:
+            live[0] = False
+        except BudgetExceeded:
+            live[0] = False
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old_handler)
+        # Never back to the default: clearing a timer does not recall a signal
+        # already sent, and the default ends the process. A spent handler ignores it.
+        if old_handler not in (signal.SIG_DFL, None):
+            signal.signal(signal.SIGALRM, old_handler)
         if old_wait:
             signal.setitimer(
                 signal.ITIMER_REAL, max(1e-6, old_wait - (time.monotonic() - started)), old_interval,

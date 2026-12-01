@@ -359,8 +359,12 @@ def _handler_deadline(seconds: float):
 
     started = time.monotonic()
 
+    live = [True]
+
     def _raise_timeout(_signum, _frame):
-        raise _HandlerBudgetExceeded(seconds)
+        # A signal already on its way when the timer is cleared lands here late.
+        if live[0]:
+            raise _HandlerBudgetExceeded(seconds)
 
     try:
         signal.signal(alarm_signal, _raise_timeout)
@@ -370,8 +374,12 @@ def _handler_deadline(seconds: float):
         elapsed = time.monotonic() - started
         outer_delivered = False
         try:
+            live[0] = False
             setitimer(timer_kind, 0)
-            signal.signal(alarm_signal, previous_handler)
+            # Never back to the default: clearing a timer does not recall a signal
+            # already sent, and the default ends the process. A spent handler ignores it.
+            if previous_handler not in (signal.SIG_DFL, None):
+                signal.signal(alarm_signal, previous_handler)
             previous_remaining, previous_interval = previous_timer
             if previous_remaining > 0:
                 outer_remaining = previous_remaining - elapsed

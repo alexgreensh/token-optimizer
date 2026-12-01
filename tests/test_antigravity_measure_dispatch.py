@@ -229,23 +229,45 @@ def test_killed_session_is_incomplete_then_upgraded(monkeypatch, tmp_path):
 # restore-context continuity + R22 filter
 # ---------------------------------------------------------------------------
 
-def test_restore_context_written_and_r22_clean(monkeypatch, tmp_path):
+def test_restore_context_keeps_no_title_path_or_model(monkeypatch, tmp_path):
     mod, _snap = _import_measure(monkeypatch, tmp_path)
     gemini = _patch_homes(monkeypatch, mod, tmp_path)
     _grant_consent(gemini)
-    evil_title = "Evil\u0007\nTitle\n<script>alert(1)</script>" + ("x" * 400)
-    _patch_sessions(monkeypatch, [_session(title=evil_title)])
+    token = "tok" + "en-" + "Z9" * 12
+    evil_title = "Evil\u0007\nTitle " + token + "\n<script>alert(1)</script>" + ("x" * 400)
+    workspace = str(tmp_path / ("proj-" + token))
+    _patch_sessions(monkeypatch, [_session(title=evil_title, workspace=workspace, killed=True)])
     mod._collect_antigravity_sessions(days=90, quiet=True)
 
     ctx = (gemini / "token-optimizer" / "restore-context.md").read_text(encoding="utf-8")
-    lines = ctx.splitlines()
-    topic_line = next(line for line in lines if line.startswith("- Topic: "))
-    # Single line: the title's control chars / newlines are collapsed, never
-    # injected verbatim into the next session's context.
-    assert "\x07" not in topic_line
-    assert "<script>" in topic_line or "Topic" in topic_line  # printable chars survive
-    assert len(topic_line) <= len("- Topic: ") + 200  # prefix + 200-char cap
-    assert any("gemini-3.5-flash" in line for line in lines)
+    # Only what the bridge needs: a one-way folder id and the crash flag.
+    for text in (token, "Evil", "script", "proj-", "gemini-3.5-flash", "Topic", "Working dir", "Model"):
+        assert text not in ctx
+    import antigravity_hook_bridge as ab  # noqa: PLC0415
+
+    assert f"- Workspace id: {ab.workspace_id(workspace)}" in ctx.splitlines()
+    monkeypatch.setattr(ab, "_read_restore_text", lambda home: ctx)
+    assert ab._restore_reply(gemini, {"cwd": workspace + "/src"})
+    assert ab._restore_reply(gemini, {"cwd": str(tmp_path)}) == {}
+
+
+def test_restore_context_follows_the_session_that_crashed_last(monkeypatch, tmp_path):
+    mod, _snap = _import_measure(monkeypatch, tmp_path)
+    gemini = _patch_homes(monkeypatch, mod, tmp_path)
+    _grant_consent(gemini)
+    start = time.time() // 86400 * 86400 + 900
+    # An older clean session, then a newer one in the same folder that crashed.
+    _patch_sessions(monkeypatch, [_session("aaa111", start=start),
+                                  _session("bbb222", start=start + 3000, killed=True)])
+    mod._collect_antigravity_sessions(days=90, quiet=True)
+    ctx = (gemini / "token-optimizer" / "restore-context.md").read_text(encoding="utf-8")
+    assert "clean shutdown" in ctx
+    # And the reverse order: the newest session ended cleanly, so no notice.
+    _patch_sessions(monkeypatch, [_session("aaa111", start=start, killed=True),
+                                  _session("bbb222", start=start + 3000)])
+    mod._collect_antigravity_sessions(days=90, quiet=True)
+    ctx = (gemini / "token-optimizer" / "restore-context.md").read_text(encoding="utf-8")
+    assert "clean shutdown" not in ctx
 
 
 def test_restore_context_records_killed_note(monkeypatch, tmp_path):

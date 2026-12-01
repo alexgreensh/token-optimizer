@@ -94,14 +94,13 @@ The Google Antigravity adapter keeps its own minimal state under
 `~/.gemini/token-optimizer/`:
 
 - **Consent record:** `config.json` with the `antigravity_consent` flag (R20)
-- **Continuity restore:** `restore-context.md`, a capped summary of the most
-  recent session (model, token totals, and — title/workspace permitting — a
-  200-character topic and workspace path). Titles and workspace paths originate
-  from Antigravity's own summaries and are filtered to printable characters
-  before this file is written. None of this file's text is sent to the
-  model. The hook sends one fixed sentence, only when the previous session in
-  the same folder ended without a clean shutdown, and uses the path only for
-  that folder check.
+- **Continuity restore:** `restore-context.md`, a header plus, for the most
+  recently active session, a one-way hash of its normalized workspace folder
+  and, if it ended without a clean shutdown, a fixed crash note. No title,
+  workspace path or model name is written to it. None of this file's text is
+  sent to the model. The hook sends one fixed sentence, only when the previous
+  session in the same folder ended without a clean shutdown, and uses the hash
+  only for that folder check.
 
 The installed plugin payload lives at `~/.gemini/config/plugins/token-optimizer/`
 and is removed by `antigravity-uninstall`.

@@ -133,23 +133,24 @@ redirection was **not** added to the shipped bridge.
 `injectSteps.systemMessage` reaches the model at system level, so the bridge
 emits no string read from the restore file. The file
 (`~/.gemini/token-optimizer/restore-context.md`) is written by Token Optimizer
-but read back as untrusted input: the bridge parses only the `- Working dir:`
-line and the writer's exact `- NOTE:` crash line, and ignores every other line,
-including the title (`- Topic:`) and the model line.
+but read back as untrusted input: the bridge parses only the `- Workspace id:`
+line (a one-way hash of the normalized folder; files from older versions carry
+a `- Working dir:` line instead, still read) and the writer's exact `- NOTE:`
+crash line, and ignores every other line.
 
 - If the previous session ended cleanly, nothing is injected.
 - If it ended without a clean shutdown, and the current `cwd`/`workspacePaths`
   is the same folder or a subfolder of it, exactly this sentence is injected:
   `[Token Optimizer] The previous session in this folder ended without a clean shutdown; its work may be unfinished.`
 - No title, path, model id, token count or file name is ever injected. The
-  working dir is used only for the folder check.
+  workspace id is used only for the folder check.
 
 Token Optimizer has no read command for Antigravity that returns the previous
 session's content as tool output, so the restore does not point to one.
 
 What remains of the contributed continuity feature: the rollup still writes
-`restore-context.md` (topic, working dir, model, token totals, crash note) on
-disk; `SessionStart`, or the first `PreInvocation` on installs without
+`restore-context.md` on disk, now holding only the workspace id of the most
+recently active session and its crash note (no title, path or model); `SessionStart`, or the first `PreInvocation` on installs without
 `SessionStart`, still runs the folder check and dedupes per conversation; and
 the model is still told when the last session in this folder crashed. It no
 longer summarizes the previous session to the model. The context-fill nudges

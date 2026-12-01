@@ -2952,38 +2952,32 @@ def _antigravity_restore_clean(value) -> str:
 def _write_antigravity_restore_context(sessions, quiet=None):
     """Maintain the continuity file the Antigravity restore hooks read.
 
-    Summarizes the most recent completed Antigravity session. Capped well under
-    the bridge's 16KB read limit. The bridge reads this file back as untrusted
-    input and emits none of its text: it injects one fixed sentence, only
-    when the NOTE line marks an incomplete session in the same folder. Keep
-    the ``- Working dir:`` and ``- NOTE:`` line shapes in step with
+    Records the most recently active Antigravity session, crashed or not, as
+    a one-way workspace id and whether it ended without a clean shutdown.
+    No title, path or model is written: the bridge needs only to match the
+    folder and read the flag, and injects one fixed sentence. Keep the
+    ``- Workspace id:`` and ``- NOTE:`` line shapes in step with
     ``antigravity_hook_bridge._parse_restore``.
     """
     _measure_facade = _compat.facade()
     try:
+        from antigravity_hook_bridge import _INCOMPLETE_LINE, _WORKSPACE_ID_PREFIX, workspace_id  # noqa: PLC0415
         from runtime_env import antigravity_home  # noqa: PLC0415
 
-        complete = [s for s in sessions if not s.get("incomplete")]
-        pool = complete or sessions
-        if not pool:
+        if not sessions:
             return
-        latest = max(
-            pool,
-            key=lambda s: ((_measure_facade := _compat.facade()), (s.get("first_ts") is not None, s.get("first_ts") or ""))[1],
-        )
 
+        def activity(s):
+            stamp = s.get("last_ts") or s.get("first_ts")
+            return (stamp is not None, str(stamp or ""))
+
+        latest = max(sessions, key=activity)
         lines = ["[Token Optimizer] Continuity from your previous Antigravity session:"]
-        if latest.get("topic"):
-            lines.append(f"- Topic: {_measure_facade._antigravity_restore_clean(latest['topic'])}")
-        if latest.get("cwd"):
-            lines.append(f"- Working dir: {_measure_facade._antigravity_restore_clean(latest['cwd'])}")
-        lines.append(
-            f"- Model: {_measure_facade._antigravity_restore_clean(latest.get('model', 'unknown'))}; "
-            f"{latest.get('total_input_tokens', 0):,} in / "
-            f"{latest.get('total_output_tokens', 0):,} out tokens"
-        )
+        ident = workspace_id(latest.get("cwd"))
+        if ident:
+            lines.append(f"{_WORKSPACE_ID_PREFIX} {ident}")
         if latest.get("incomplete"):
-            lines.append("- NOTE: that session ended without a clean shutdown (crash/kill).")
+            lines.append(_INCOMPLETE_LINE)
 
         path = antigravity_home() / "token-optimizer" / "restore-context.md"
         path.parent.mkdir(parents=True, exist_ok=True)

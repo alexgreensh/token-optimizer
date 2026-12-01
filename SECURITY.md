@@ -65,7 +65,7 @@ All directories created with mode `0o700` (owner read/write/execute only). All f
 
 The optional dashboard HTTP server:
 
-- Binds to `127.0.0.1` / `[::1]` only (loopback, never externally accessible)
+- Binds to loopback (`127.0.0.1` / `[::1]`) unless you set a LAN host, which makes it reachable from your network
 - Requires `X-TO-Token` header with a per-install 32-byte cryptographically random secret (`secrets.token_urlsafe(32)`) for all state-mutating POST endpoints
 - Token comparison uses `hmac.compare_digest()` (constant-time, prevents timing attacks)
 - Token file stored at `<plugin-data>/data/daemon-token` with `0600` permissions
@@ -185,7 +185,7 @@ Token Optimizer installs hooks into the host platform's `settings.json` via the 
 | POSIX permission modes not applied on Windows | Stores inherit the user profile folder's access rules (your account, Administrators, SYSTEM by default). Use BitLocker for encryption at rest. |
 | No admin policy enforcement / MDM | Single-user local tool. Config is per-user, no org-wide lockdown. |
 | No structured audit log | Functional telemetry (checkpoint events, compression events) provides partial coverage. |
-| No TLS on dashboard | Loopback-only binding. Traffic never leaves the machine. |
+| No TLS on dashboard | Loopback binding by default, so its traffic stays on the machine. With a LAN host set, it crosses your network unencrypted. |
 | settings.json is user-writable | Hook registrations have no integrity verification. A local attacker with filesystem access could modify hook configuration. |
 | Transcript preservation | Token Optimizer sets `cleanupPeriodDays=99999` in settings.json to preserve transcripts for trend analysis. This is intentional and documented. Users can override this setting. Transcripts are the host platform's data, not Token Optimizer's. |
 

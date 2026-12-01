@@ -14,15 +14,15 @@ def _seg(html, start):
     return seg[:seg.index("How this is calculated")] if "How this is calculated" in seg else seg
 
 
-def _disagree(call_pct=-20.0, lead="compared with your earliest tracked month (2026-03-01 to 2026-03-30)."):
+def _disagree(call_pct=-20.0, other=None, lead="compared with your earliest tracked month (2026-03-01 to 2026-03-30)."):
     s = full()
     # message cost 0.20 -> 0.15 is 25% lower; per call -20% capacity = cost up 1/0.8 - 1 = 25% higher.
     s["before_after"] = dict(ok_transformation(), transformation_state="methods_disagree", reason="methods_disagree",
                              monthly_savings_usd=0.0, baseline_provenance={"lead": lead},
                              session_weight_pool={"work_unit": "message", "before_cost_per_unit": 0.20,
                                                   "after_cost_per_unit": 0.15,
-                                                  "other_units": [{"unit": "api_call", "capacity_pct": call_pct},
-                                                                  {"unit": "output_token", "capacity_pct": 4.0}]})
+                                                  "other_units": other or [{"unit": "api_call", "capacity_pct": call_pct},
+                                                                           {"unit": "output_token", "capacity_pct": 4.0}]})
     s["capacity_gain"] = {"pct": 2, "kind": "same_budget", "window_days": 30}
     return story({"savings": s, "runway": runway()})
 
@@ -33,8 +33,23 @@ def test_disagreement_is_words_with_no_number_in_green():
     card = card[:card.index("</div>")]
     assert "Can&rsquo;t tell yet whether your budget goes further." in card
     assert "Cost per message is 25% lower than in your earliest tracked month (Mar 1 to Mar 30), cost per API call is 25% higher." in card
-    assert card.count("Counted another way: 20% less work per API call, 4% more work per output token.") == 1
+    # The sentence already gives the API call (25% higher = 20% less work), so only the output token is left.
+    assert card.count("Counted another way: 4% more work per output token.") == 1
+    assert "less work per API call" not in card
     assert GREEN not in card and "$" not in card
+
+
+def test_a_unit_the_sentence_could_not_state_stays_in_the_list():
+    html = _disagree(other=[{"unit": "api_call", "missing": True}, {"unit": "output_token", "capacity_pct": 4.0}])
+    assert "Counted another way: per API call was not recorded in both periods, 4% more work per output token." in html
+
+
+def test_no_list_when_the_sentence_gives_every_unit_and_the_partial_note_moves_into_it():
+    html = _disagree(other=[{"unit": "api_call", "capacity_pct": -20.0, "partial": True}])
+    card = html[html.index("st-transform"):]
+    card = card[:card.index("</div>")]
+    assert "Counted another way" not in card
+    assert "cost per API call is 25% higher (some days have no call counts)." in card
 
 
 def test_same_direction_but_far_apart_is_still_not_a_number():

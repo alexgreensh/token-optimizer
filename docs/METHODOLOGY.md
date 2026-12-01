@@ -303,8 +303,8 @@ Transformation subagent accounting: parent activity rows use the combined parent
 - The headline unit is **messages** when both eras recorded them (at least one per session,
   at most 5% of tokens on message-less days: `messages_complete`), else API calls. The API-call
   figure is always shown next to it; on the capacity cards and in pilot-report the output-token one is
-  shown when it differs by more than 10% or in sign. The weekly figure, the card for units that
-  disagree and the CLI list every unit (`other_units`). Messages are counted
+  shown when it differs by more than 10% or in sign. The weekly figure and the CLI list every unit
+  (`other_units`); the card for units that disagree states each once, in its sentence or in the list. Messages are counted
   for work billed there: a row-day with no usage adds no messages, calls or sessions, in both
   periods. Most such rows are resume, fork or teleport copies of requests another transcript
   already counted, but a real prompt with no billed reply, a failed billing parse or a model that
@@ -327,7 +327,7 @@ Transformation subagent accounting: parent activity rows use the combined parent
   Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
 - **A before/after figure is shown only when its two units of work agree** (messages and API calls):
   same sign, and no more than 10% of the larger one apart. Otherwise nothing is headlined
-  (`methods_disagree`): the card says it cannot tell yet and gives both cost changes in words, the
+  (`methods_disagree`): the card says it cannot tell yet, gives both cost changes in words and lists only the other units, the
   weekly figure falls back to counted savings, and no color or amount stands in for it on
   the dashboard. The CLI names both dollar figures and says neither is headlined. With no
   second unit recorded there is nothing to compare, and the figure shows. When it shows, it is

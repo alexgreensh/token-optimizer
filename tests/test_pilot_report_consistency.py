@@ -461,11 +461,13 @@ def test_report_contract_holds_on_foreign_runtimes(load_measure, monkeypatch, ru
     assert _split_sum(report["split"]) == report["saved_since_install_usd"]
 
 
-def test_capacity_alt_puts_a_young_install_on_a_monthly_footing(monkeypatch):
-    # 10 days of a 35% saving against a monthly bill is still +54%, not +15%.
+def test_capacity_alt_keeps_a_young_install_on_its_own_window(monkeypatch):
+    # The pooled actual is the spend for the same 10-day window, not a monthly
+    # bill: 35/3 saved against 65 spent is +18%. Scaling the saving by 30/10
+    # would report +54% from the same inputs.
     monkeypatch.setattr(pilot_report, "_window_split", lambda _d: {"saved_usd": 35.0 / 3})
     alt = pilot_report._capacity_alt({"before_after": {"actual_monthly_usd": 65.0}}, 10)
-    assert alt == {"capacity_pct": 54, "basis": "same budget, 1/(1-s) the work", "window_days": 10}
+    assert alt == {"capacity_pct": 18, "basis": "same budget, 1/(1-s) the work", "window_days": 10}
 
 
 def test_routing_basis_renders_in_plain_words():

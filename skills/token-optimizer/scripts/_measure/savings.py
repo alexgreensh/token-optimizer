@@ -4317,7 +4317,7 @@ def _price_parent_window(conn, where, params, tier, include_sidechains=False):
     rows = conn.execute(
         "SELECT input_tokens, output_tokens, cache_create_5m_tokens, "
         "cache_create_1h_tokens, cache_hit_rate, model_usage_json, all_model_usage_json, "
-        "COALESCE(api_calls, 0), COALESCE(message_count, 0), model_usage_breakdown_json "
+        "COALESCE(api_calls, 0), " + own_price_card.messages_sql() + ", model_usage_breakdown_json "
         "FROM session_activity WHERE input_tokens IS NOT NULL "
         + population + where, params
     ).fetchall()

@@ -3,6 +3,14 @@ import json
 import sqlite3
 from datetime import date
 
+# Bump when a stored row's message count changes meaning. 1: replayed replies
+# (resume, fork, teleport copies) netted at collection. A collector row stamped
+# below it is re-parsed a few at a time; until then, and for good when its
+# transcript is gone, its messages count as missing, never as evidence.
+MESSAGES_VERSION = 1
+MESSAGES_SQL = ("CASE WHEN usage_parser_version IS NOT NULL AND COALESCE(messages_version,0)<%d "
+                "THEN 0 ELSE COALESCE(message_count,0) END" % MESSAGES_VERSION)
+
 
 def activity_days(usage):
     days = []
@@ -44,21 +52,35 @@ def net_replayed_messages(metrics, before, after, base_key):
             for day, row in (metrics or {}).items()}
 
 
+def billed_days(requests):
+    """Days on which a request still bills tokens after deduplication."""
+    out = set()
+    for u in (requests or {}).values():
+        if u.get("day") and sum(int(u.get(k) or 0) for k in ("inp", "out", "cr", "cc")) > 0:
+            out.add(u["day"])
+    return out
+
+
 def window_messages(parsed, before, after, start, end, base_key):
-    """Messages dated inside [start, end], net of copies; whole-session count when undated."""
+    """Messages on billed days inside [start, end], net of copies: the rule the
+    ledger applies, which drops days with no usage. An undated count is kept
+    only when every billed request falls on one day; a multiday one is missing
+    (None), never the whole session."""
+    days = {d for d in billed_days(after) if start <= d <= end}
     daily = parsed.get("daily_metrics")
     if not isinstance(daily, dict) or not daily:
-        return int(parsed.get("message_count") or 0)
+        spanned = billed_days(after) | billed_days(parsed.get("request_usage"))
+        return int(parsed.get("message_count") or 0) if len(spanned) <= 1 else None
     daily = net_replayed_messages(daily, before, after, base_key)
     return sum(int((row or {}).get("message_count") or 0)
-               for day, row in daily.items() if start <= day <= end)
+               for day, row in daily.items() if day in days)
 
 
 def ledger_window_units(conn, start, end, parser_version):
     """(messages on billed days, tokens, tokens on days with no message) of a window."""
     row = conn.execute(
-        "SELECT SUM(COALESCE(message_count,0)), SUM(input_tokens+output_tokens), "
-        "SUM(CASE WHEN COALESCE(message_count,0)=0 THEN input_tokens+output_tokens ELSE 0 END) "
+        f"SELECT SUM({MESSAGES_SQL}), SUM(input_tokens+output_tokens), "
+        f"SUM(CASE WHEN ({MESSAGES_SQL})=0 THEN input_tokens+output_tokens ELSE 0 END) "
         "FROM session_activity WHERE input_tokens IS NOT NULL AND date BETWEEN ? AND ? "
         "AND (COALESCE(is_sidechain,0)=0 OR COALESCE(usage_parser_version,0)>=?) "
         "AND input_tokens+output_tokens>0", (start, end, parser_version)).fetchone()
@@ -85,7 +107,8 @@ def ensure_activity_schema(conn):
     columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)")}
     for name, kind in (("first_activity_day", "TEXT"), ("last_activity_day", "TEXT"),
                        ("transcript_mtime", "REAL"), ("parent_daily_usage_json", "TEXT"),
-                       ("daily_calls_json", "TEXT"), ("daily_metrics_json", "TEXT")):
+                       ("daily_calls_json", "TEXT"), ("daily_metrics_json", "TEXT"),
+                       ("messages_version", "INTEGER")):
         if name not in columns:
             try:
                 conn.execute(f"ALTER TABLE session_log ADD COLUMN {name} {kind}")
@@ -137,7 +160,7 @@ def ensure_activity_view(conn):
         overrides[name] = f"COALESCE(json_extract({source('daily_metrics_json')}, '$.\"' || d.key || '\".{key}'), {overrides[name]})"
     # Optional ingestion/provenance columns are deliberately not dependencies of
     # this view. Their migrations can fail or be retried independently.
-    for name in ("id", "jsonl_path", "project", "is_sidechain", "session_uuid", "slug", "topic", "collected_at", "version", "usage_parser_version"):
+    for name in ("id", "jsonl_path", "project", "is_sidechain", "session_uuid", "slug", "topic", "collected_at", "version", "usage_parser_version", "messages_version"):
         overrides[name] = source(name, "s.rowid" if name == "id" else "NULL")
     # Metadata-only activity days (user/tool activity with no billed usage that
     # day) still belong to the projection: they carry message/tool/skill counts

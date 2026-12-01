@@ -3589,17 +3589,26 @@ def _parsed_net_of_ledger(parsed, ledger):
 
 def _stale_usage_row_paths(conn):
     """Transcript paths of stored rows written before the current usage
-    attribution. Collect re-parses them from their transcript, so a row that
-    over-counted repeated requests corrects itself; a row whose transcript is
-    gone is never visited and keeps its stored numbers."""
+    attribution or message rule. Collect re-parses them from their transcript,
+    within its per-pass caps, so a row that over-counted repeated requests or
+    replayed replies corrects itself; a row whose transcript is gone is never
+    visited and keeps its stored numbers (its messages then count as missing)."""
     _measure_facade = _compat.facade()
     try:
-        return {str(r[0]) for r in conn.execute(
+        stale = {str(r[0]) for r in conn.execute(
             "SELECT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
             "AND (usage_parser_version IS NULL OR usage_parser_version < ?)",
             (_measure_facade._USAGE_PARSER_VERSION,))}
     except _measure_facade.sqlite3.Error:
         return set()
+    try:
+        from session_activity import MESSAGES_VERSION
+        stale |= {str(r[0]) for r in conn.execute(
+            "SELECT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
+            "AND COALESCE(messages_version, 0) < ?", (MESSAGES_VERSION,))}
+    except _measure_facade.sqlite3.Error:
+        pass
+    return stale
 
 
 def _stamp_usage_parser_version(conn, filepath):
@@ -3610,6 +3619,12 @@ def _stamp_usage_parser_version(conn, filepath):
         upgrade_drain_control.session_write(conn,
             "UPDATE session_log SET usage_parser_version = ? WHERE jsonl_path = ?",
             (_measure_facade._USAGE_PARSER_VERSION, str(filepath)))
+    except _measure_facade.sqlite3.Error:
+        pass
+    try:
+        from session_activity import MESSAGES_VERSION
+        upgrade_drain_control.session_write(conn,
+            "UPDATE session_log SET messages_version = ? WHERE jsonl_path = ?", (MESSAGES_VERSION, str(filepath)))
     except _measure_facade.sqlite3.Error:
         pass
 
@@ -4083,8 +4098,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
 
     conn = _measure_facade._init_trends_db()
     _session_log_has_origin = bool(_measure_facade._origin_insert_parts(conn, "session_log")[0])
-    _session_log_has_usage_version = "usage_parser_version" in {
-        r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
+    _session_log_columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
+    _session_log_has_usage_version = "usage_parser_version" in _session_log_columns
+    _session_log_has_messages_version = "messages_version" in _session_log_columns
 
     # Capture the existing comparison before refreshing historical session rows.
     # The user's baseline must not move as collection catches up.
@@ -4342,6 +4358,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             o_mark += ", ?"
             o_val += (_measure_facade._USAGE_PARSER_VERSION,)
             o_upd += ",\n               usage_parser_version=excluded.usage_parser_version"
+        if _session_log_has_messages_version:
+            from session_activity import MESSAGES_VERSION
+            o_col, o_mark, o_val = o_col + ", messages_version", o_mark + ", ?", o_val + (MESSAGES_VERSION,)
+            o_upd += ",\n               messages_version=excluded.messages_version"
         cur = upgrade_drain_control.session_write(conn,
             """INSERT INTO session_log
                (jsonl_path, date, project, duration_minutes, input_tokens,

@@ -1474,8 +1474,7 @@ def archive_result(quiet: bool = False) -> None:
     raw_tool_use_id = tool_use_id
     tool_use_id = _safe_archive_key(tool_use_id)
     if tool_use_id != raw_tool_use_id and not quiet:
-        print(f"[Tool Archive] tool_use_id {raw_tool_use_id!r} has unsafe "
-              f"characters; archived under key {tool_use_id}", file=sys.stderr)
+        print(f"[Tool Archive] tool_use_id has unsafe characters; archived under key {tool_use_id}", file=sys.stderr)
 
     now = datetime.now(timezone.utc)
     truncated = original_char_count > _ARCHIVE_MAX_SIZE

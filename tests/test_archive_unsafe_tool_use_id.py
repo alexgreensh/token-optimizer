@@ -100,3 +100,12 @@ def test_expand_recovers_hashed_entry(tmp_path):
                             text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert BODY.splitlines()[0] in result.stdout
+
+
+@pytest.mark.parametrize("tid", ["/Users/someone/private-client/report.txt", "call ghp_" + "Q7r8T9u0V1w2X3y4Z5a6B7c8D9e0F1g2H3i4"])
+def test_the_remap_notice_never_prints_the_hosts_id(tmp_path, tid):
+    p = _archive(tmp_path, tid)
+    key = [f.stem for f in _archive_dir(tmp_path).glob("h*.json")]
+    assert len(key) == 1 and f"archived under key {key[0]}" in p.stderr
+    for part in (tid, "private-client", "someone", "Q7r8"):
+        assert part not in p.stderr

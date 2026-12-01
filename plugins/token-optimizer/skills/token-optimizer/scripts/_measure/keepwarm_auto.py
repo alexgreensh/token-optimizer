@@ -512,8 +512,16 @@ def undo_item(facade, receipt):
             return False
         # A receipt from before 5.13.86 holds only the old switch.
         # The switch is already at a recorded True, and writing it could undo an off saved since the read.
+        # No other setting is touched: a yes or a decline saved since is not this receipt's to clear.
         if receipt.get('before') is not True:
-            _set_flag(facade, False)
+            from . import config_cache
+            try:
+                with config_cache.only_if({'keepwarm_auto': [True, receipt.get('after')]}):
+                    facade._write_config_flag('keepwarm_auto', False)
+            except config_cache.Changed:
+                return False
+            if facade._read_config_flag('keepwarm_auto', None) is not False:
+                raise OSError('Keep-warm preference could not be restored')
         return True
     # Restore exactly what the approval replaced, and only if nothing else changed since. A
     # setting already back at its earlier value is an undo that stopped: finish it.

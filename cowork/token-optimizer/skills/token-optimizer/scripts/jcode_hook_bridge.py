@@ -66,10 +66,11 @@ def handle(event: str, env=None, now=None) -> bool:
 
     env = os.environ if env is None else env
     payload = _payload(env)
-    target = state.data_dir()
+    home = state.jcode_home()
+    target = state.data_dir(home)
     if event == "turn_end":
         row = state.turn_record(env, payload, now=now)
-        return state.append_jsonl(target / state.LEDGER_NAME, row)
+        return state.append_jsonl(target / state.LEDGER_NAME, row, home=home)
     source = env.get("JCODE_HOOK_SOURCE") or payload.get("source") or ""
     row = {
         "ts": time.time() if now is None else now,
@@ -79,7 +80,7 @@ def handle(event: str, env=None, now=None) -> bool:
     }
     if source in ("create", "attach", "resume", "close"):
         row["source"] = source
-    return state.append_jsonl(target / state.EVENTS_NAME, row)
+    return state.append_jsonl(target / state.EVENTS_NAME, row, home=home)
 
 
 def main(argv=None) -> int:

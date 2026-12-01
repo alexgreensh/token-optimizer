@@ -1,0 +1,30 @@
+sha=bf532f3d332e71cda6a46c1e876d7999fe58f90c
+rc=1
+head: 8347114213ec5042fd9cb48bef3d12db785c1c84 (fix commit; READY/RESULT commit follows it on cloud/to86-p366c)
+rc=1 because two pytest reds remain. Both fail identically on the base bf532f3d without this change:
+  - tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails: chmod 0500 does not block root; 37/37 pass as user nobody
+  - tests/test_hook_runtime_parity.py::test_windows_simulation_uses_portable_config_and_tripwire_leases: "assert None is True"; fails as root and as nobody
+
+What changed
+- skills/token-optimizer/scripts/antigravity_hook_bridge.py:137 _MODEL_ID_RE ^[A-Za-z0-9._:/-]{1,80}$ (ASCII, fullmatch)
+  :170 _parse_restore reads restore-context.md as untrusted input. Known lines only (Working dir, Model, exact NOTE). Every other line, Topic included, is ignored. No raw pass-through.
+  :203 _restore_text_from_record: fixed strings + allowlisted model id + int counts + bool
+  :222 _restore_reply is shared by SessionStart (:350) and the PreInvocation fallback (:513). The working dir only gates the restore and is never emitted.
+  :291 _is_broad_dir = path == path.parent or path in _broad_dirs(); :331 uses it
+- Every value that reaches injectSteps: restore = header (fixed), "- Model: <allowlisted id>", "- Tokens: <int> in / <int> out", the clean-shutdown sentence (fixed, bool-gated), the no-loader sentence (fixed); nudges 85%/70% = fixed strings. Nothing else is emitted. Topic, path, title, file name and payload fields (lastUserInput, modelName, cwd) never reach it.
+- No Token Optimizer read command for Antigravity returns the previous session's content as tool output, so none is named. The restore says so in fixed text (item 2 fallback).
+- tests/test_antigravity_restore_injection.py (new, 26 tests): hostile title and folder through SessionStart, fallback 0/1, main() stdout, nudges, model allowlist, unknown lines; broad dirs: posix /, //, C:\, c:/, \\server\share(\), $HOME, symlink to $HOME. Fail-first on base: 21 failed, 5 passed.
+- Existing tests changed only where they required leaked text: tests/test_antigravity_hook_bridge.py:117,168,238 (test_session_start_restore_uses_system_message, test_main_dispatches_session_start, test_pre_invocation_one_restores_for_installations_without_session_start_hook) and tests/test_antigravity_pr366_findings.py:130 (test_fallback_restores_on_first_invocation_including_zero). Each now expects _FIXED_RESTORE (:99 / :115).
+- docs/antigravity.md:131 "What the restore injects", :153 "ephemeralMessage: not tested". Parity and contract rows updated (roots).
+- PRIVACY.md:93, HOOKS.md:121, _measure/sessions.py docstrings. The writer's output is unchanged. Mirrors plugins/ and cowork/ are regenerated. scripts/check-mirror-sync.sh is green and scripts/check_docs_claims.py is OK.
+
+Tests (sha 8347114, one file at a time, niced)
+Antigravity: 16 files, 205 passed, 1 failed (the base red above)
+Claude/Codex/Cowork: hook_runtime_parity 27/1 (base red), command_runtime_detection 34, codex_marketplace_plugin 3, codex_sessionstart_json_contract 51, codex_hook_path 9, cowork_committed_plugin 10, continuity_scoping 12, compact_restore_choice 3, expand_pointer_every_runtime 22. Total 371 passed, 2 failed, and both also fail on base.
+
+Not proven
+- No live agy run; the restore text was not observed reaching a model. Windows drive/UNC roots are tested only through PureWindowsPath, not on Windows.
+- ephemeralMessage untested either way. The docs claim nothing about it.
+- Anyone who can write ~/.gemini/token-optimizer can still choose which folder gates the restore. They cannot choose the injected text, beyond a model id that passes the allowlist and two integers.
+
+Grade: B+. The fix is complete and fail-first tested. rc is not 0 because of the two base reds, and there is no live validation.

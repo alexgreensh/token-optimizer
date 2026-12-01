@@ -6,6 +6,12 @@ and stamps only: no transcript text, no path (hashed), no argument values, no
 call ids (hashed). A record that is anything else is not stored. Never trusted:
 a file that is not ours is rebuilt, and a row that does not match its checksum
 and shape counts as absent, so the transcript is read.
+
+Ownership: the file carries MARK as its SQLite application_id from the moment
+it is created. Nothing at these names is opened for writing, rebuilt, re-moded
+or deleted unless it is a plain, single-link file of this user that carries the
+mark, in a folder only this user can write. Anything else is left alone and
+reported by path; the transcripts are then read directly.
 """
 import hashlib
 import json
@@ -25,6 +31,8 @@ _SETTLED_NS = 2_000_000_000  # a younger file may still change within one mtime 
 _BATCH = 200
 _SCHEMA = ('CREATE TABLE records (path TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, '
            'code TEXT, digest TEXT, data BLOB)')
+MARK = 0x544F4343  # SQLite application_id, header bytes 68-71: "TOCC"
+_MAGIC = b'SQLite format 3\x00'
 _KINDS = ('deferred_tools_delta', 'mcp_instructions_delta')
 # Connector names may hold spaces ("claude.ai Google Drive"); a path, a sentence
 # or a long text does not fit.
@@ -74,13 +82,29 @@ def _allowed(rows):
                     for _, call, server in calls))
 
 
+def _clean(rows):
+    """True when no stored name looks like a credential (the shared scrubber).
+    A record with one is not stored at all."""
+    _, listings, ops, calls = rows
+    names = [name for op in ops for name in op[2]] + [name for op in ops for name, _ in op[5]]
+    names += [server for _, _, server in calls]
+    if not names:
+        return True
+    try:
+        from credential_patterns import redact_credentials
+        text = '\n'.join(names)
+        return redact_credentials(text) == text
+    except Exception:  # unavailable or misconfigured: fail closed
+        return False
+
+
 def _pack(ev):
     rows = [ev['bad'],
             [[_stamp(t), size, count] for t, size, count in ev['listings']],
             [[_stamp(t), kind, removed, error.__name__ if error else None, mismatch, adds]
              for t, kind, removed, error, mismatch, adds in ev['ops']],
             [[_stamp(t), call, server] for t, call, server in ev['calls']]]
-    if not _allowed(rows):
+    if not _allowed(rows) or not _clean(rows):
         raise ValueError('not names and sizes')
     return zlib.compress(json.dumps(rows).encode('ascii'), 1)
 
@@ -97,32 +121,127 @@ def _unpack(blob):
             'calls': [(_when(t), call, server) for t, call, server in calls]}
 
 
-class _Foreign(Exception):
-    pass
+class _Foreign(OSError):
+    def __str__(self):
+        return 'not a plain file of ours, left alone'
+
 
 
 def _files(folder):
     return [Path(folder) / (NAME + suffix) for suffix in ('', '-wal', '-shm', '-journal')]
 
 
-def stored(facade, this_install_only=False, inside=()):
-    """Every records file on disk, for purge and cleanup. A sandboxed data dir
-    never reaches into the real installs; files under `inside` are left out."""
+def _mine(st):
+    """A plain file with one name, owned by this user (Windows has no owner here)."""
+    return (stat_module.S_ISREG(st.st_mode) and st.st_nlink == 1
+            and (not hasattr(os, 'geteuid') or st.st_uid == os.geteuid()))
+
+
+def _marked(path):
+    """The lstat of the records file when it is positively ours, None when it
+    is absent, raises _Foreign for anything else. Only reads."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not _mine(st):
+        raise _Foreign
+    fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0))
+    try:
+        now, head = os.fstat(fd), os.read(fd, 100)
+    finally:
+        os.close(fd)
+    if ((now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or not head.startswith(_MAGIC)
+            or int.from_bytes(head[68:72], 'big') != MARK):
+        raise _Foreign
+    return st
+
+
+def _sidecars_mine(folder):
+    for path in _files(folder)[1:]:
+        try:
+            if not _mine(os.lstat(path)):
+                return False
+        except FileNotFoundError:
+            continue
+    return True
+
+
+def _private(folder):
+    """A real folder that only this user can change."""
+    st = os.lstat(folder)
+    return (stat_module.S_ISDIR(st.st_mode)
+            and (not hasattr(os, 'geteuid') or (st.st_uid == os.geteuid() and not st.st_mode & 0o022)))
+
+
+def _owned(folder, skipped):
+    """The files at these names that are ours; anything else goes to `skipped`.
+    Sidecars count only beside a records file that carries the mark."""
+    files = [path for path in _files(folder) if os.path.lexists(path)]
+    if not files:
+        return []
+    try:
+        ours = _marked(files[0]) is not None and files[0] == _files(folder)[0] and _sidecars_mine(folder)
+    except (OSError, _Foreign):
+        ours = False
+    if not ours:
+        skipped.extend(files)
+        return []
+    return files
+
+
+def stored(facade, this_install_only=False, inside=(), skipped=None):
+    """Every records file of ours on disk, for purge and cleanup. A sandboxed
+    data dir never reaches into the real installs; files under `inside` are left
+    out. Entries that are not ours are added to `skipped` and never returned."""
     only = this_install_only or facade._daemon_snapshot_sandboxed()
     folders = [facade.SNAPSHOT_DIR] if only else facade._daemon_identity_snapshot_dirs(False)
-    return [path for folder in folders for path in _files(folder)
-            if os.path.lexists(path) and not any(parent in path.parents for parent in inside)]
+    found = []
+    for folder in folders:
+        if not any(parent in Path(folder).parents or parent == Path(folder) for parent in inside):
+            found += _owned(folder, skipped if skipped is not None else [])
+    return found
+
+
+def unlink(path):
+    """Delete one of ours: a plain file only, checked again just before."""
+    if not _mine(os.lstat(path)) or Path(path).name == NAME and _marked(path) is None:
+        raise _Foreign
+    os.unlink(path)
+
+
+def purge_candidates(facade, inside):
+    """Purge rows (path, label, details) for our files outside `inside`; what is
+    not ours is reported and left out."""
+    skipped = []
+    found = stored(facade, inside=inside, skipped=skipped)
+    for path in skipped:
+        print(f"Skipped (not Token Optimizer's, left alone): {path}")
+    return [(path, str(path), []) for path in found]
+
+
+def delete(path):
+    """True when `path` is at a records-file name and was unlinked as a plain
+    file of ours; False when it is not such a name. Raises _Foreign (an
+    OSError) for anything else there: a folder at that name is never emptied."""
+    if not any(Path(path) == candidate for candidate in _files(Path(path).parent)):
+        return False
+    unlink(path)
+    return True
 
 
 def remove(facade, this_install_only, dry_run):
     """Delete them, with one line each (a dry run only prints)."""
-    for path in stored(facade, this_install_only):
+    skipped = []
+    for path in stored(facade, this_install_only, skipped=skipped):
         try:
             if not dry_run:
-                path.unlink()
+                unlink(path)
             print(f"  {'Would delete' if dry_run else 'Deleted'}: {path}")
         except OSError as exc:
             print(f"  Could not delete {path}: {exc}")
+    for path in skipped:
+        print(f"  Skipped (not Token Optimizer's): {path}")
 
 
 class Cache:
@@ -130,6 +249,7 @@ class Cache:
 
     def __init__(self, data_dir, source):
         self.conn, self.new, self.used, self.rebuilt = None, [], set(), False
+        self.skipped = []  # names at our path that are not ours, left alone
         self.folder = Path(data_dir)
         try:
             self.code = _code(source)
@@ -138,19 +258,23 @@ class Cache:
         self._open()
 
     def _open(self):
+        path = _files(self.folder)[0]
         try:
-            path = _files(self.folder)[0]
-            # A link, or anything else that is not a plain file, is not ours.
-            if os.path.lexists(path) and not stat_module.S_ISREG(os.lstat(path).st_mode):
+            # Read-only checks first: nothing is changed unless all pass.
+            if not _private(self.folder) or not _sidecars_mine(self.folder):
                 raise _Foreign
-            # Owner-only before SQLite opens it; its -wal and -shm copy the mode.
-            # Windows has no O_NOFOLLOW and its files take the folder's ACL: there
-            # the two lstat checks are what refuses a link.
-            fd = os.open(str(path), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            before = _marked(path)
+            created = before is None
+            flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | (os.O_CREAT | os.O_EXCL if created else 0)
+            fd = os.open(str(path), flags, 0o600)
             try:
+                ours = os.fstat(fd)
+                if not _mine(ours) or not created and (ours.st_dev, ours.st_ino) != (before.st_dev, before.st_ino):
+                    raise _Foreign
+                # Owner-only before SQLite opens it; its -wal and -shm copy the mode.
+                # Windows has no fchmod and its files take the folder's ACL.
                 if hasattr(os, 'fchmod'):
                     os.fchmod(fd, 0o600)
-                ours = os.fstat(fd)
             finally:
                 os.close(fd)  # before SQLite locks it: closing later would drop its locks
             self.conn = sqlite3.connect(str(path), timeout=0.5)
@@ -158,35 +282,50 @@ class Cache:
             # still is the file opened above.
             schema = self._schema()
             now = os.lstat(path)
-            if not stat_module.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (ours.st_dev, ours.st_ino):
+            if not _mine(now) or (now.st_dev, now.st_ino) != (ours.st_dev, ours.st_ino):
+                raise _Foreign
+            if created:
+                self.conn.execute('BEGIN')
+                self.conn.execute(f'PRAGMA application_id={MARK}')
+                self.conn.execute(_SCHEMA)
+                self.conn.commit()
+                schema = self._schema()
+            elif self.conn.execute('PRAGMA application_id').fetchone()[0] != MARK:
                 raise _Foreign
             self.conn.execute('PRAGMA journal_mode=WAL')
-            if not schema:
-                self.conn.execute(_SCHEMA.replace('TABLE', 'TABLE IF NOT EXISTS', 1))
-                schema = self._schema()
             if schema != [_SCHEMA]:
-                raise _Foreign
+                raise sqlite3.DatabaseError('not the records table')
         except (OSError, sqlite3.Error, _Foreign) as exc:
+            if isinstance(exc, _Foreign):
+                self.skipped = [p for p in _files(self.folder) if os.path.lexists(p)] or [path]
             self._failed(exc)
 
     def _schema(self):
         return [row[0] for row in self.conn.execute('SELECT sql FROM sqlite_master WHERE sql IS NOT NULL')]
 
     def _failed(self, exc):
-        """A corrupt or foreign file is deleted and started again, once. Being
-        locked out or short of space is not corruption."""
+        """A corrupt file of ours is deleted and started again, once. Being
+        locked out or short of space is not corruption, and a file that is not
+        positively ours is never touched."""
         self.close()
-        if self.rebuilt or not (isinstance(exc, _Foreign) or (
-                isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError))):
+        if self.rebuilt or not (isinstance(exc, sqlite3.DatabaseError)
+                                and not isinstance(exc, sqlite3.OperationalError)):
             return
         self.rebuilt = True
+        skipped = []
         try:
-            for path in _files(self.folder):
-                if os.path.lexists(path):
-                    os.unlink(path)
-        except OSError:
+            for path in _owned(self.folder, skipped):
+                unlink(path)
+        except (OSError, _Foreign):
+            return
+        if skipped:
+            self.skipped = skipped
             return
         self._open()
+
+    def seen(self, source):
+        """Mark a transcript as still listed, however its record was found."""
+        self.used.add(_key(source))
 
     def get(self, source, mtime_ns, size):
         if self.conn is None:
@@ -238,15 +377,18 @@ class Cache:
         except sqlite3.Error as exc:
             self._failed(exc)
 
-    def finish(self, complete):
-        """Save what was read; after a full pass forget files no longer asked for."""
+    def finish(self, complete, since_ns=None):
+        """Save what was read. After a full pass, forget a file no longer listed
+        only when the window asked for it (stamped at or after since_ns): one
+        outside the window may still be there for a longer window."""
         if self.conn is None:
             return
         if self.new:
             self._write()
         if complete and self.conn is not None:
             try:
-                stale = [(p,) for (p,) in self.conn.execute('SELECT path FROM records') if p not in self.used]
+                stale = [(p,) for p, mtime_ns in self.conn.execute('SELECT path, mtime_ns FROM records')
+                         if p not in self.used and (since_ns is None or mtime_ns >= since_ns)]
                 if stale:
                     with self.conn:
                         self.conn.executemany('DELETE FROM records WHERE path=?', stale)

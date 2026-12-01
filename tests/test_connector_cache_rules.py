@@ -1,7 +1,8 @@
 """The conditions the connector records file is kept under.
 
-Names and sizes only, owner-only, capped, removed by purge and cleanup, and a
-corrupt or foreign file is rebuilt and never believed.
+Names and sizes only, owner-only, capped, removed by purge and cleanup. A
+damaged file of ours is rebuilt; a file that is not positively ours is never
+believed, changed or removed.
 """
 import json
 import os
@@ -135,28 +136,40 @@ def _truncated(path):
     path.write_bytes(path.read_bytes()[:5000])
 
 
-@pytest.mark.parametrize("damage", [_corrupt, _foreign, _truncated])
-def test_a_corrupt_or_foreign_file_is_rebuilt(tmp_path, damage):
+def test_a_truncated_file_of_ours_is_rebuilt(tmp_path):
     path = _write(tmp_path / "s.jsonl", _listing(40))
     _ask(tmp_path, path)
-    damage(tmp_path / connector_cache.NAME)
+    _truncated(tmp_path / connector_cache.NAME)
     _ask(tmp_path, path)
     assert _ask(tmp_path, path) == transcript_product._read_events(path)
-    conn = sqlite3.connect(tmp_path / connector_cache.NAME)
-    assert conn.execute("SELECT name FROM sqlite_master WHERE name='somebody_else'").fetchone() is None
-    conn.close()
+
+
+@pytest.mark.parametrize("damage", [_corrupt, _foreign])
+def test_a_file_without_our_mark_is_left_alone(tmp_path, damage):
+    path = _write(tmp_path / "s.jsonl", _listing(40))
+    _ask(tmp_path, path)
+    name = tmp_path / connector_cache.NAME
+    damage(name)
+    os.chmod(name, 0o644)
+    before, mode = name.read_bytes(), name.stat().st_mode
+    cache = connector_cache.Cache(tmp_path, transcript_product.__file__)
+    assert cache.conn is None and cache.skipped == [name]
+    cache.finish(True)
+    assert _ask(tmp_path, path) is None  # read from the transcript instead
+    assert name.read_bytes() == before and name.stat().st_mode == mode
+    assert sorted(p.name for p in tmp_path.iterdir()) == [connector_cache.NAME, "s.jsonl"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
-def test_a_link_in_its_place_is_replaced_and_its_target_left_alone(tmp_path):
+def test_a_link_in_its_place_and_its_target_are_left_alone(tmp_path):
     other = tmp_path / "theirs.db"
     other.write_bytes(b"theirs")
     (tmp_path / connector_cache.NAME).symlink_to(other)
     path = _write(tmp_path / "s.jsonl", _listing(40))
     _ask(tmp_path, path)
     assert other.read_bytes() == b"theirs"
-    assert not (tmp_path / connector_cache.NAME).is_symlink()
-    assert _ask(tmp_path, path) == transcript_product._read_events(path)
+    assert (tmp_path / connector_cache.NAME).is_symlink()
+    assert _ask(tmp_path, path) is None
 
 
 def test_an_altered_row_is_read_again_from_the_transcript(tmp_path):
@@ -195,7 +208,9 @@ def test_the_file_is_capped_and_drops_the_oldest(tmp_path, monkeypatch):
 
 def _seed(folder):
     folder.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", "-wal", "-shm", "-journal"):
+    folder.chmod(0o700)
+    connector_cache.Cache(folder, transcript_product.__file__).close()
+    for suffix in ("-wal", "-shm", "-journal"):
         (folder / (connector_cache.NAME + suffix)).write_bytes(b"x")
     (folder / "keep.txt").write_text("the user's own file")
 

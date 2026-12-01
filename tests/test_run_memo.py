@@ -257,7 +257,7 @@ def test_a_scan_cut_short_keeps_what_it_did_not_reach(tmp_path, monkeypatch):
             return []
 
     closed_with = []
-    monkeypatch.setattr(connector_cache.Cache, "finish", lambda self, complete: closed_with.append(complete))
+    monkeypatch.setattr(connector_cache.Cache, "finish", lambda self, complete, since_ns=None: closed_with.append(complete))
     for incomplete, forget in ((True, False), (False, True)):
         def scan(paths, cache=None, incomplete=incomplete, **kw):
             cache.used.add("k")
@@ -468,14 +468,14 @@ def test_a_nested_command_leaves_the_outer_run_intact(tmp_path):
             inner(args)
             assert run_memo._run is run
         assert run_memo.memo("t", "k", compute) == first
-        run.watchers[str(db)].execute("SELECT 1")  # still open
+        run.watchers[str(db)][1].execute("SELECT 1")  # still open
         return run
 
     run = outer()
     assert len(calls) == 1
     assert run_memo._run is None
     with pytest.raises(sqlite3.ProgrammingError):
-        run.watchers[str(db)].execute("SELECT 1")
+        run.watchers[str(db)][1].execute("SELECT 1")
 
 
 def test_a_transcript_created_during_a_command_is_seen_by_the_next(tmp_path):
@@ -485,7 +485,9 @@ def test_a_transcript_created_during_a_command_is_seen_by_the_next(tmp_path):
     run_memo.begin(["savings"])
     assert [p.name for p in run_memo.project_transcripts(tmp_path, "a")] == ["a.jsonl"]
     (folder / "b.jsonl").write_text("")
-    assert run_memo.project_transcripts(tmp_path, "b") == []  # the one known difference
+    assert [p.name for p in run_memo.project_transcripts(tmp_path, "b")] == ["b.jsonl"]
+    (folder / "a.jsonl").unlink()
+    assert run_memo.project_transcripts(tmp_path, "a") == []
     run_memo.end()
     run_memo.begin(["savings"])
     assert [p.name for p in run_memo.project_transcripts(tmp_path, "b")] == ["b.jsonl"]

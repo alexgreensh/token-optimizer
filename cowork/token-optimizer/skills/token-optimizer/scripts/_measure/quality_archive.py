@@ -3532,7 +3532,7 @@ def _purge_all_data(confirm=None, force=None):
                 display = str(plugin_data)
             candidates.append((plugin_data, display + "/", details))
 
-    candidates += [(p, str(p), []) for p in connector_cache.stored(_measure_facade, inside=[c[0] for c in candidates])]
+    candidates += connector_cache.purge_candidates(_measure_facade, [c[0] for c in candidates])
 
     # --- Daemon guard ---
     pid_file = _measure_facade.DAEMON_LOG_DIR / "daemon.pid"
@@ -3640,7 +3640,7 @@ def _purge_all_data(confirm=None, force=None):
             if path.is_symlink():
                 print(f"  Skipped (symlink): {label}")
                 continue
-            path.unlink() if path.is_file() else shutil.rmtree(str(path))
+            connector_cache.delete(path) or (path.unlink() if path.is_file() else shutil.rmtree(str(path)))
             print(f"  Deleted: {label}")
             deleted += 1
         except OSError as e:

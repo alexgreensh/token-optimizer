@@ -5,6 +5,8 @@ a re-read would stop matching. Every redaction here is credential_patterns'.
 """
 import json
 import re
+import sys
+from pathlib import Path
 
 WITHHELD = "[path withheld]"
 
@@ -24,37 +26,77 @@ def safe_path(text):
     return WITHHELD if safe is None else safe
 
 
-def redact_for_cut(text, limit, margin=6000):
+_TRACED = set()
+
+
+def _trace(exc):
+    """One stderr line per failing place: what failed and where, never the text."""
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    where = f"{Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}" if tb else "unknown"
+    if where not in _TRACED:
+        _TRACED.add(where)
+        try:
+            sys.stderr.write(f"[Token Optimizer] text withheld: {type(exc).__name__} at {where}\n")
+        except Exception:
+            pass
+
+
+def _common(a, b):
+    """Length of the common prefix, by halving (slice compares run in C)."""
+    low, high = 0, min(len(a), len(b))
+    while low < high:
+        mid = (low + high + 1) // 2
+        if a[low:mid] == b[low:mid]:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def redact_for_cut(text, limit=None, margin=6000, redact=None, strict=False):
     """Redacted text for a caller that keeps the first `limit` characters, or None.
 
     Redaction shrinks text, so a secret cut at the edge of a bounded input could
     move into the kept part. The input therefore ends where no secret value can
     cross: at a line end. A PEM block may cross one, but a cut block is redacted
     to the end; user patterns may too, so they see the whole text. With no line
-    end in reach, only text that stays the same with either quote closed at the
-    edge is kept, back to the last space. The input is bounded because two
-    patterns are quadratic in the length of one line.
+    end in reach, only redacted text that does not depend on what follows is kept:
+    the part that is the same with either quote closed at the edge, back to the
+    last space. limit None means no cut: the whole text, redacted. A failure gives
+    None and one trace line; strict raises it instead.
     """
     try:
         import credential_patterns as cp
-        edge = limit + margin
-        if len(text) <= edge:
-            return cp.redact_credentials(text)
+        redact = redact or cp.redact_credentials
+        edge = None if limit is None else max(0, limit) + margin
+        if edge is None or len(text) <= edge:
+            return redact(text)
         custom = cp.get_custom_patterns()
         if custom:
             text = cp._redact_custom(text, custom)
         end = text.find("\n", edge, edge + margin)
         if end != -1 or len(text) <= edge + margin:
-            return cp.redact_credentials(text if end == -1 else text[:end])
+            return redact(text if end == -1 else text[:end])
         window = text[:edge + margin]
-        keep = max(window.rfind(space) for space in " \t\n") + 1
-        for close in ("", '"', "'"):
-            safe = cp.redact_credentials(window + close)
-            same = next((i for i, (a, b) in enumerate(zip(window, safe)) if a != b), len(safe))
-            keep = min(keep, same)
-        return window[:keep]
-    except Exception:
+        safe = redact(window)
+        for close in ('"', "'"):
+            safe = safe[:_common(safe, redact(window + close))]
+        return safe[:max(safe.rfind(space) for space in " \t\n") + 1]
+    except Exception as exc:
+        if strict:
+            raise
+        _trace(exc)
         return None
+
+
+def cut_text(text, keep, mark="", **kw):
+    """`text` when it fits, else its first `keep` characters, redacted before the cut."""
+    if len(text) <= keep:
+        return text
+    safe = redact_for_cut(text, keep, **kw)
+    return "" if safe is None else safe[:keep] + mark
 
 
 def shown_list(paths):

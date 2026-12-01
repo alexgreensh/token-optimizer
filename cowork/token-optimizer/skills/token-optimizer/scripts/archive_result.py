@@ -1486,14 +1486,13 @@ def archive_result(quiet: bool = False) -> None:
     if truncated:
         # Redact a window that reaches past the cap BEFORE cutting at it: a
         # secret straddling the cap is otherwise a prefix no pattern
-        # recognises. If the redactor refuses, fall back to the plain cut; the
+        # recognises. If the redactor refuses, nothing is kept; the
         # redaction below then raises the same way and skips the write.
         try:
-            tool_response = _redact_credentials(
-                tool_response[:_ARCHIVE_MAX_SIZE + _ARCHIVE_CAP_REDACT_OVERSHOOT]
-            )[:_ARCHIVE_MAX_SIZE]
+            import path_privacy
+            tool_response = path_privacy.redact_for_cut(tool_response, _ARCHIVE_MAX_SIZE + _ARCHIVE_CAP_REDACT_OVERSHOOT, redact=_redact_credentials, strict=True)[:_ARCHIVE_MAX_SIZE]
         except Exception:
-            tool_response = tool_response[:_ARCHIVE_MAX_SIZE]
+            tool_response = ""
         tool_response += (
             f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]"
         )

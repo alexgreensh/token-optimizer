@@ -2705,7 +2705,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 # config) skips this output rather than storing it raw.
                 # Redact a window past the cap and cut AFTER: a secret
                 # straddling the cap is otherwise a prefix no pattern sees.
-                output_text = _bf_redact(output_text[:5_242_880 + 4096] if over_cap else output_text)
+                import path_privacy; output_text = path_privacy.redact_for_cut(output_text, 5_242_880 + 4096 if over_cap else None, redact=_bf_redact, strict=True)
             except Exception:
                 continue
             if over_cap:

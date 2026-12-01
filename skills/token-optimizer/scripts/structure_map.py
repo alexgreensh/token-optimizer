@@ -18,7 +18,7 @@ from math import ceil
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-from path_privacy import safe_path
+from path_privacy import cut_text, redact_for_cut, safe_path
 
 PYTHON_SUFFIX = ".py"
 JS_TS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
@@ -1365,7 +1365,7 @@ def _normalize_js_ts_signature(raw: str, fallback: Optional[str] = None) -> str:
         compact = _compress_js_ts_export_list(compact)
     if len(compact) <= 120:
         return compact
-    return compact[:119] + "…"
+    return cut_text(compact, 119, "…")
 
 
 def _compress_js_ts_import(compact: str) -> str:
@@ -2017,7 +2017,7 @@ def _summarize_markdown(
             title = stripped.lstrip("#").strip()
             if 1 <= level <= 4 and title:
                 indent = "  " * (level - 1)
-                headings.append(f"{indent}{title[:MAX_MD_HEADING_CHARS]}")
+                headings.append(f"{indent}{cut_text(title, MAX_MD_HEADING_CHARS)}")
         if len(headings) >= MAX_MD_HEADINGS:
             break
 
@@ -2036,7 +2036,7 @@ def _summarize_markdown(
 
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["outline"]
     if len(rendered) > cap:
-        rendered = rendered[:cap - 3] + "..."
+        rendered = cut_text(rendered, cap - 3, "...")
 
     fp = _fingerprint(path=file_path, replacement_type="outline",
                        rendered=rendered, line_count=line_count,
@@ -2124,7 +2124,7 @@ def _summarize_json(
     rendered = f"JSON structure for {safe_path(Path(file_path).name)}:\n" + "\n".join(keys)
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["key_tree"]
     if len(rendered) > cap:
-        rendered = rendered[:cap - 3] + "..."
+        rendered = cut_text(rendered, cap - 3, "...")
 
     fp = _fingerprint(path=file_path, replacement_type="key_tree",
                        rendered=rendered, line_count=line_count,
@@ -2178,7 +2178,7 @@ def _summarize_yaml(
     rendered = f"YAML key tree for {safe_path(Path(file_path).name)} ({line_count} lines):\n" + "\n".join(keys)
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["key_tree"]
     if len(rendered) > cap:
-        rendered = rendered[:cap - 3] + "..."
+        rendered = cut_text(rendered, cap - 3, "...")
 
     fp = _fingerprint(path=file_path, replacement_type="key_tree",
                        rendered=rendered, line_count=line_count,
@@ -2230,7 +2230,7 @@ def _summarize_toml(
     rendered = "\n".join(parts)
     cap = MAX_REPLACEMENT_CHARS_NON_CODE["section_list"]
     if len(rendered) > cap:
-        rendered = rendered[:cap - 3] + "..."
+        rendered = cut_text(rendered, cap - 3, "...")
 
     fp = _fingerprint(path=file_path, replacement_type="section_list",
                        rendered=rendered, line_count=line_count,
@@ -2286,7 +2286,7 @@ def _build_fallback_result(
 
 
 def _render_digest(*, source: str, file_path: str, line_count: int) -> str:
-    lines = source.splitlines()
+    lines = (source if "PRIVATE KEY-----" not in source else redact_for_cut(source) or "").splitlines()
     if not lines:
         return f"digest fallback for {safe_path(Path(file_path).name or file_path)}\nlines: 0"
 
@@ -2297,16 +2297,16 @@ def _render_digest(*, source: str, file_path: str, line_count: int) -> str:
     parts = [f"digest fallback for {safe_path(Path(file_path).name or file_path)}", f"lines: {line_count}"]
     if head:
         parts.append("head:")
-        parts.extend(f"  - {line[:160]}" for line in head)
+        parts.extend(f"  - {cut_text(line, 160)}" for line in head)
     if tail:
         parts.append("tail:")
-        parts.extend(f"  - {line[:160]}" for line in tail)
+        parts.extend(f"  - {cut_text(line, 160)}" for line in tail)
 
     rendered = "\n".join(parts)
     cap = MAX_REPLACEMENT_CHARS["digest"]
     if len(rendered) <= cap:
         return rendered
-    return rendered[: max(0, cap - 1)] + "…"
+    return cut_text(rendered, max(0, cap - 1), "…")
 
 
 def _choose_replacement_type(
@@ -2441,7 +2441,7 @@ def _short_docstring(docstring: Optional[str]) -> str:
     compact = " ".join(docstring.strip().split())
     if len(compact) <= MAX_DOCSTRING_CHARS:
         return compact
-    return compact[: MAX_DOCSTRING_CHARS - 1] + "…"
+    safe = redact_for_cut(docstring.strip(), MAX_DOCSTRING_CHARS) or ""; return " ".join(safe.split())[: MAX_DOCSTRING_CHARS - 1] + "…"
 
 
 def _shorten_list(items: Sequence, limit: int) -> List:

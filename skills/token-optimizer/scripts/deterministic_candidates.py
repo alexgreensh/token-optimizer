@@ -49,7 +49,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from credential_patterns import CommandMarks, scrub_command_syntax
+from credential_patterns import CommandMarks, scrub_command_syntax; import path_privacy
 
 # Part of the cache key. Bump when the SHAPE of stored examples changes, so a cache
 # written by an older algorithm (possibly holding an example the newer scrubbers would
@@ -540,7 +540,7 @@ class _KeyMaker:
     def command(self, raw: str) -> tuple[str, str, bool, str]:
         hit = self._cmd_memo.get(raw)
         if hit is None:
-            clean = self.redact(raw[:INLINE_READ_CHARS])
+            clean = path_privacy.redact_for_cut(raw, INLINE_READ_CHARS, redact=self.redact, strict=True)[:INLINE_READ_CHARS]
             inline = split_inline_script(clean)
             if inline is not None:
                 head, body = inline
@@ -560,7 +560,7 @@ class _KeyMaker:
         return hit
 
     def prompt(self, raw: str) -> str:
-        clean = self.redact(raw[:1500])
+        clean = path_privacy.redact_for_cut(raw, 1500, redact=self.redact, strict=True)[:1500]
         return normalise_command(clean, max_chars=PROMPT_KEY_CHARS)
 
     def generic(self, name: str, inp: dict) -> tuple[str, str]:
@@ -572,7 +572,7 @@ class _KeyMaker:
             elif isinstance(v, bool):
                 parts.append(f"{k}={str(v).lower()}")
             elif isinstance(v, str):
-                s = normalise_command(self.redact(v[:300]), max_chars=60)
+                s = normalise_command(path_privacy.redact_for_cut(v, 300, 600, self.redact, True)[:300], max_chars=60)
                 parts.append(f"{k}={s}")
             else:
                 parts.append(f"{k}=<{type(v).__name__}>")

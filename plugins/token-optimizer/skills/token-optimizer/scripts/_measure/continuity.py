@@ -1083,8 +1083,8 @@ def _neutralize_recovered_body(text, limit=None):
     try:  # Redact BEFORE the cut (a cut secret matches no pattern). Fail closed.
         import path_privacy
         text = path_privacy.redact_for_cut(text, limit) or ""
-    except Exception:
-        return ""
+    except Exception as exc:
+        return (_measure_facade.sys.stderr.write(f"[Token Optimizer] text withheld: {type(exc).__name__}\n"), "")[1]
     # Strip C0 control chars except tab/newline (keep body structure readable).
     text = _measure_facade.re.sub(r"[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\x7f]", " ", text)
     # Defang forged open/close sentinels: "[RECOVERED", "[/RECOVERED",
@@ -1094,7 +1094,7 @@ def _neutralize_recovered_body(text, limit=None):
     text = _measure_facade.re.sub(
         r"(?im)^(\s*)(system|assistant|user|human|developer|tool|instructions?)(\s*:)",
         r"\1[\2]\3", text)
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         text = text[:limit] + "\n[... truncated]"
     return text
 
@@ -2088,9 +2088,9 @@ def _safe_recovered_scalar(value, limit=None):
     _measure_facade = _compat.facade()
     try:  # Redact BEFORE the cut and the whitespace collapse; no redactor, no text.
         import path_privacy
-        text = " ".join((path_privacy.redact_for_cut(str(value or ""), max(0, limit)) or "").split())
-    except Exception:
-        return ""
+        text = " ".join((path_privacy.redact_for_cut(str(value or ""), limit) or "").split())
+    except Exception as exc:
+        return (_measure_facade.sys.stderr.write(f"[Token Optimizer] text withheld: {type(exc).__name__}\n"), "")[1]
     text = _measure_facade.re.sub(r"[\x00-\x1f\x7f]", " ", text)
     # D5: defang forged RECOVERED-DATA sentinels and instruction-like role
     # prefixes the SAME way the body scrubber (_neutralize_recovered_body) does.
@@ -2103,7 +2103,7 @@ def _safe_recovered_scalar(value, limit=None):
     text = _measure_facade.re.sub(
         r"(?i)^(\s*)(system|assistant|user|human|developer|tool|instructions?)(\s*:)",
         r"\1[\2]\3", text)
-    return text[: max(0, limit)]
+    return text if limit is None else text[: max(0, limit)]
 
 
 def _manifest_tail(manifest_path, limit=None):

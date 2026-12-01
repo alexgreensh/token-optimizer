@@ -32,6 +32,7 @@ from typing import List, Optional, Tuple
 # Re-use the canonical result shape and helpers so the output is byte-for-byte
 # compatible with the stdlib path. Imported at module load (these are stdlib
 # dataclasses / pure functions, NOT tree-sitter).
+import path_privacy
 from structure_map import (
     MAX_REPLACEMENT_CHARS,
     MAX_SKELETON_CLASSES,
@@ -354,7 +355,7 @@ def _node_name(node: object, source_bytes: bytes) -> str:
         pass
     text = _node_text(node, source_bytes)
     first_line = text.split("\n", 1)[0].strip()
-    return first_line[:80] if first_line else "<anonymous>"
+    return path_privacy.cut_text(first_line, 80) if first_line else "<anonymous>"
 
 
 def _node_lineno(node: object) -> int:
@@ -387,7 +388,7 @@ def _walk_tree(
 
     def _shorten_import(text: str) -> str:
         first_line = text.split("\n", 1)[0].strip()
-        return first_line[:120] if first_line else ""
+        return path_privacy.cut_text(first_line, 120) if first_line else ""
 
     def _method_entry(node: object) -> dict:
         m_name = _node_name(node, source_bytes)
@@ -482,7 +483,7 @@ def _short_signature(name: str, node_text: str) -> str:
         if idx > 0:
             first_line = first_line[:idx].rstrip()
     if len(first_line) > 120:
-        first_line = first_line[:117] + "..."
+        first_line = path_privacy.cut_text(first_line, 117, "...")
     return first_line
 
 

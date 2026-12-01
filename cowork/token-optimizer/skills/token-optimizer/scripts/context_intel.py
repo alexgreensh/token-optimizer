@@ -174,9 +174,10 @@ def _summarize_output(tool_name: str, output: str) -> str:
 
     # Redact before extracting: _PATH_RE cuts long paths, and a cut key matches no
     # pattern. The window runs past the 50,000-char sample for the same reason.
-    safe = path_privacy.redacted(output[:50_000 + _REDACT_MARGIN])
+    safe = path_privacy.redact_for_cut(output, 50_000 + _REDACT_MARGIN)
     if safe is None:
         return "\n".join(parts)
+    safe = safe[:50_000 + _REDACT_MARGIN]
     paths = _extract_paths(safe)
     if paths:
         parts.append(f"Files: {', '.join(paths[:5])}")
@@ -231,7 +232,7 @@ def _extract_decisions(text: str, store: SessionStore) -> None:
     # the sample edge is whole when the redactor sees it.
     try:
         from credential_patterns import redact_credentials as _redact_decision
-        sample = _redact_decision(text[:_DECISION_REDACT_WINDOW])[:5000]
+        sample = path_privacy.redact_for_cut(text, _DECISION_REDACT_WINDOW, redact=_redact_decision, strict=True)[:5000]
     except Exception:
         return
 

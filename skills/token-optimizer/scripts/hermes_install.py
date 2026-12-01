@@ -37,6 +37,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from hermes_desktop_bar import BAR_NAME, install_bar, uninstall_bar
 from runtime_env import hermes_home
 
 # ---------------------------------------------------------------------------
@@ -106,6 +107,10 @@ _CONFIG_FALLBACK = "config.yml"
 _ENABLE_SNIPPET = "plugins:\n  enabled:\n    - token-optimizer\n"
 
 
+def _enable_snippet(name: str) -> str:
+    return _ENABLE_SNIPPET.replace(_PLUGIN_NAME, name)
+
+
 # Completeness is separate from the legacy healthy-output counts.
 _MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py')
 
@@ -168,8 +173,8 @@ def _timestamp() -> str:
     return _dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 
 
-def _enabled_in_text(text: str) -> bool:
-    """Conservative text scan: is token-optimizer already under plugins.enabled?
+def _enabled_in_text(text: str, name: str = _PLUGIN_NAME) -> bool:
+    """Conservative text scan: is *name* (token-optimizer) already under plugins.enabled?
 
     Handles both the block-list form::
 
@@ -211,7 +216,7 @@ def _enabled_in_text(text: str) -> bool:
             enabled_indent = indent
             # Inline list form: enabled: [a, token-optimizer]
             rest = stripped[len("enabled:"):].strip()
-            if rest.startswith("[") and _PLUGIN_NAME in [
+            if rest.startswith("[") and name in [
                 item.strip().strip("'\"") for item in rest.strip("[]").split(",")
             ]:
                 return True
@@ -220,13 +225,13 @@ def _enabled_in_text(text: str) -> bool:
             # Block-list items are more-indented "- name" entries.
             if indent <= enabled_indent and not stripped.startswith("-"):
                 in_enabled = False
-            elif stripped.startswith("-") and stripped[1:].strip().strip("'\"") == _PLUGIN_NAME:
+            elif stripped.startswith("-") and stripped[1:].strip().strip("'\"") == name:
                 return True
     return False
 
 
-def _patch_config_text(text: str) -> tuple[str | None, str]:
-    """Insert token-optimizer into an existing plugins.enabled list via text surgery.
+def _patch_config_text(text: str, name: str = _PLUGIN_NAME) -> tuple[str | None, str]:
+    """Insert *name* (token-optimizer) into an existing plugins.enabled list via text surgery.
 
     Returns (new_text, status). status is one of:
       - "already-enabled": no change needed.
@@ -239,7 +244,7 @@ def _patch_config_text(text: str) -> tuple[str | None, str]:
     # manual-required and won't write).
     if len(text) > 1_000_000:
         return None, "manual-required"
-    if _enabled_in_text(text):
+    if _enabled_in_text(text, name):
         return None, "already-enabled"
 
     # v5.11.1: detect the file's line ending once and reuse it for every
@@ -277,7 +282,7 @@ def _patch_config_text(text: str) -> tuple[str | None, str]:
                 # Inline list form — rewrite this one line, preserving prefix.
                 inner = rest[1:-1].strip()
                 items = [x.strip() for x in inner.split(",") if x.strip()] if inner else []
-                items.append(_PLUGIN_NAME)
+                items.append(name)
                 prefix = lead
                 newline = eol if (raw.endswith("\n") or raw.endswith("\r")) else ""
                 lines[i] = f"{prefix}enabled: [{', '.join(items)}]{newline}"
@@ -313,7 +318,7 @@ def _patch_config_text(text: str) -> tuple[str | None, str]:
                 if "\t" in enabled_lead or "\t" in lead:
                     return None, "manual-required"
                 item_lead = " " * (indent + 2)
-            new_line = f"{item_lead}- {_PLUGIN_NAME}{eol}"
+            new_line = f"{item_lead}- {name}{eol}"
             lines.insert(insert_at, new_line)
             return "".join(lines), "enabled"
 
@@ -321,15 +326,15 @@ def _patch_config_text(text: str) -> tuple[str | None, str]:
         # No plugins: block anywhere — appending a fresh top-level block at the
         # end of the file is unambiguous (cannot interact with other keys).
         suffix = "" if (not text or text.endswith("\n") or text.endswith("\r")) else eol
-        snippet = _ENABLE_SNIPPET.replace("\n", eol) if eol != "\n" else _ENABLE_SNIPPET
+        snippet = _enable_snippet(name).replace("\n", eol)
         return text + suffix + snippet, "enabled"
 
     # plugins: exists but no enabled: list we can safely extend — ambiguous.
     return None, "manual-required"
 
 
-def enable_in_config(hermes_root: Path, *, dry_run: bool = False) -> dict:
-    """Idempotently allow-list token-optimizer in the Hermes config.
+def enable_in_config(hermes_root: Path, *, dry_run: bool = False, name: str = _PLUGIN_NAME) -> dict:
+    """Idempotently allow-list *name* (token-optimizer) in the Hermes config.
 
     Returns a dict with keys: status, config_path, and optionally backup/note.
     status ∈ {"enabled", "already-enabled", "manual-required"}.
@@ -360,7 +365,7 @@ def enable_in_config(hermes_root: Path, *, dry_run: bool = False) -> dict:
         # write succeeds so a failure doesn't claim success.
         try:
             cfg.parent.mkdir(parents=True, exist_ok=True)
-            cfg.write_text(_ENABLE_SNIPPET, encoding="utf-8")
+            cfg.write_text(_enable_snippet(name), encoding="utf-8")
         except OSError as exc:
             raise ValueError(
                 f"Could not create Hermes config at {cfg}: {exc}. "
@@ -381,14 +386,14 @@ def enable_in_config(hermes_root: Path, *, dry_run: bool = False) -> dict:
         result["note"] = f"could not read config ({exc}); add the snippet manually"
         return result
 
-    new_text, status = _patch_config_text(text)
+    new_text, status = _patch_config_text(text, name)
     if status == "manual-required":
         result["status"] = status
         result["note"] = "plugins.enabled structure is ambiguous; file left untouched"
         return result
     if status == "already-enabled":
         result["status"] = status
-        result["note"] = "token-optimizer already allow-listed; no change"
+        result["note"] = f"{name} already allow-listed; no change"
         return result
 
     # status == "enabled": back up then write.
@@ -426,6 +431,7 @@ def install(
     *,
     dry_run: bool = False,
     enable: bool = False,
+    desktop_bar: bool = False,
 ) -> tuple[Path, str, dict]:
     """Copy the ``hermes/`` payload + runtime modules into Hermes's plugins dir.
 
@@ -473,6 +479,7 @@ def install(
     payload_files = [
         f for f in sorted(payload.rglob("*"))
         if f.is_file()
+        and f.relative_to(payload).parts[0] != "desktop"
         and "__pycache__" not in f.parts
         and f.suffix != ".pyc"
     ]
@@ -506,6 +513,8 @@ def install(
                 "status": "manual-required",
                 "config_path": str(_config_path(hermes_root)),
             }
+        if desktop_bar:
+            _install_desktop_bar(hermes_root, details, enable=enable, dry_run=True)
         return install_dir, "would-install", details
 
     # v5.11.1: wrap every user-state write so a disk/permission failure
@@ -570,7 +579,21 @@ def install(
             "(or re-run with --enable to patch it automatically)."
         )
 
+    if desktop_bar:
+        _install_desktop_bar(hermes_root, details, enable=enable, dry_run=False)
     return install_dir, "installed", details
+
+
+def _install_desktop_bar(hermes_root: Path, details: dict, *, enable: bool, dry_run: bool) -> None:
+    """Opt-in: the experimental Hermes Desktop bar, as its own package beside the plugin."""
+    details.update(install_bar(_repo_root(), hermes_root, dry_run=dry_run))
+    if enable:
+        details["bar_activation_result"] = enable_in_config(hermes_root, dry_run=dry_run, name=BAR_NAME)
+    details["bar_note"] = (
+        "Experimental Hermes Desktop bar: "
+        + ("allow-listed" if enable else f"add '- {BAR_NAME}' under plugins.enabled (or re-run with --enable)")
+        + ", restart Hermes, then turn it on in Hermes Desktop > Capabilities > Plugins."
+    )
 
 
 def _declared_hooks(manifest: Path) -> list[str]:
@@ -639,6 +662,9 @@ def uninstall(*, dry_run: bool = False) -> tuple[Path, str, dict]:
         ),
     }
 
+    details.update(uninstall_bar(hermes_root, dry_run=dry_run))
+    if details["bar_existed"]:
+        details["activation_note"] += f" The same applies to '- {BAR_NAME}'."
     if not install_dir.exists():
         return install_dir, "not-found", details
 
@@ -681,6 +707,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also allow-list the plugin in the Hermes config (plugins.enabled)",
     )
     parser.add_argument(
+        "--desktop-bar",
+        action="store_true",
+        help="Also install the experimental Hermes Desktop bar (opt-in, read-only)",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit machine-readable JSON output",
@@ -695,7 +726,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.uninstall:
             install_dir, action, details = uninstall(dry_run=args.dry_run)
         else:
-            install_dir, action, details = install(dry_run=args.dry_run, enable=args.enable)
+            install_dir, action, details = install(dry_run=args.dry_run, enable=args.enable,
+                                                   desktop_bar=args.desktop_bar)
     except ValueError as exc:
         print(f"[Token Optimizer] {exc}", file=sys.stderr)
         return 1
@@ -719,6 +751,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[Token Optimizer] Hooks: {len(details['hooks'])} ({', '.join(details['hooks'])})")
         if "activation" in details:
             print(f"[Token Optimizer] {details['activation']}")
+        if "bar_note" in details:
+            print(f"[Token Optimizer] {details['bar_action']} {details['bar_dir']}. {details['bar_note']}")
+        if details.get("bar_action") in ("removed", "would-remove"):
+            print(f"[Token Optimizer] Desktop bar {details['bar_action']}: {details['bar_dir']}")
         # v5.11.1: print the activation note on ALL uninstall outcomes,
         # including "not-found" -- the user may still have a stale plugins.enabled
         # entry to clean up.

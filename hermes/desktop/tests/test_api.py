@@ -30,6 +30,7 @@ class _StubRouter:
         return register
 
 
+sys.dont_write_bytecode = True  # never leave a .pyc inside the shipped package
 _saved = sys.modules.get('fastapi')
 sys.modules['fastapi'] = types.SimpleNamespace(APIRouter=_StubRouter, Request=object)
 try:

@@ -508,6 +508,21 @@ def _config_path(hermes_root: Path) -> Path | None:
     return None
 
 
+def _desktop_bar_checks() -> list[dict[str, str]]:
+    """The experimental Hermes Desktop bar: opt-in, so absent is fine."""
+    from hermes_desktop_bar import BAR_NAME, bar_status  # noqa: PLC0415
+    from hermes_install import _enabled_in_text  # noqa: PLC0415
+    hermes_root = hermes_home()
+    cfg = _config_path(hermes_root)
+    try:
+        enabled = cfg is not None and _enabled_in_text(cfg.read_text(encoding="utf-8"), BAR_NAME)
+    except OSError:
+        enabled = False
+    result = bar_status(_repo_root(), hermes_root, enabled)
+    status = {"not-installed": "OK", "installed": "OK", "not-enabled": "WARN", "stale": "WARN"}.get(result["state"], "FAIL")
+    return [_check(status, "Desktop bar (experimental)", result["detail"])]
+
+
 def _config_enables_plugin(text: str) -> bool:
     """Is token-optimizer listed under plugins.enabled in this config text?"""
     enabled = False
@@ -690,6 +705,7 @@ def run_checks() -> list[dict[str, str]]:
     checks.extend(_engine_checks())
     checks.extend(_freshness_checks())
     checks.extend(_activation_check())
+    checks.extend(_desktop_bar_checks())
     checks.extend(_profile_checks())
     checks.extend(_state_db_checks())
     checks.append(_dashboard_port_check())

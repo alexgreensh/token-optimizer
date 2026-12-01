@@ -27,3 +27,22 @@ def test_n17_quality_score_is_a_pressure_indicator():
     assert 'resource-pressure indicator' in q
     assert 'measurably dumber' not in q and 'exactly when' not in q
     assert 'separate' in q and 'MRCR' in q
+
+
+def _registry_names():
+    src = (DETECTORS / 'registry.py').read_text(encoding='utf-8')
+    return re.findall(r'\{"name": "(\w+)"', src)
+
+
+def test_n18_table_and_count_come_from_registry_plus_separate_checks():
+    names = _registry_names()
+    modules = sorted(p.stem for p in DETECTORS.glob('*.py') if p.stem not in ('registry', '__init__'))
+    reg_src = (DETECTORS / 'registry.py').read_text(encoding='utf-8')
+    separate = [m for m in modules if 'detectors.' + m + ' ' not in reg_src]
+    assert sorted(separate) == ['pdf_ingestion', 'websearch_routing']
+    sec = README.split('### Waste detectors')[1].split('### ')[0]
+    rows = [l for l in sec.splitlines() if l.startswith('| ') and not l.startswith('| Detector') and not l.startswith('|---')]
+    total = len(names) + len(separate)
+    assert len(rows) == total
+    assert '%d detectors' % total in sec and '%d in the session registry' % len(names) in sec
+    assert any('Bash' in r for r in rows)

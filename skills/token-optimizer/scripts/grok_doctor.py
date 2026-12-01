@@ -41,7 +41,7 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 
 import adapter_hook_command  # noqa: E402
 from runtime_env import grok_home, measure_cli as _measure_cli, with_measure_cli as _hint  # noqa: E402
-from py_trust import py_path_is_trusted  # noqa: E402
+from py_trust import py_link_chain_reason, py_path_is_trusted  # noqa: E402
 
 DAEMON_PORT = 24848
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -431,7 +431,8 @@ def _run_probe_command(command: str, payload: dict, probe_home: Path) -> dict:
     # a legitimate bridge path but points at an untrusted interpreter must NOT
     # be executed by --probe. The installer persists a realpath-resolved,
     # admin-owned interpreter; this check enforces that invariant at probe time.
-    if not py_path_is_trusted(argv[0]):
+    # The unresolved path is executed: its folder and every symlink hop must pass too.
+    if not py_path_is_trusted(argv[0]) or py_link_chain_reason(argv[0]):
         return {"status": "fail",
                 "detail": f"persisted python {argv[0]} is not trusted "
                           f"(ownership/writability); refusing to execute it"}

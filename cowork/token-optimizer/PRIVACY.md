@@ -164,6 +164,17 @@ On Claude Code 2.1.243+, Token Optimizer measures whether `subagentPromptCacheTt
 
 On Claude Code, a daily background measurement reads your own session transcripts and writes two local files in Token Optimizer's data directory: `usage_recommendations.json` (the current record -- one item each for the compact window and the subagent cache lifetime) and `usage_recommendations_history.jsonl` (one compact line per measurement, capped at 180 lines, used to show measured "wins" after you change a setting yourself). They feed the `recommendations` command and the dashboard's "From your own usage" section. Nothing leaves the machine, and Token Optimizer never writes `autoCompactWindow` or `subagentPromptCacheTtl` for you.
 
+### Hermes hook-delivery heartbeat
+
+When the Hermes plugin's hooks are called, it records that they ran in
+`<hermes-home>/token-optimizer/hook-delivery.json` (0600 on macOS and Linux) so
+`hermes-doctor` can tell real hook delivery from registration alone. It holds
+only per-hook call counts and last-call times, the Python version, and a
+12-character hash of the Hermes home key: no path, user name, session, tool
+input or output. It is rewritten at most once per hook and every 15 seconds,
+and is removed by `hermes-install` (stale evidence), `hermes-install --uninstall`
+and `measure.py purge`.
+
 ## Data Deletion
 
 To delete all Token Optimizer data across all platforms:
@@ -180,6 +191,7 @@ Manual deletion: remove the following directories:
 - For Codex: `~/.codex/token-optimizer/`
 - For OpenCode: `~/.local/share/opencode/token-optimizer/`
 - For Cursor: `~/.cursor/token-optimizer/`
+- For Hermes: `~/.hermes/token-optimizer/` (per profile: `<hermes-home>/token-optimizer/`)
 - For Antigravity: `~/.gemini/token-optimizer/` (and, to also remove the hook wiring, `~/.gemini/config/plugins/token-optimizer/`)
 
 ## Claude Code Cloud Sessions

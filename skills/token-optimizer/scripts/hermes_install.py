@@ -419,6 +419,26 @@ def enable_in_config(hermes_root: Path, *, dry_run: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Hook-delivery heartbeat (hermes_hook_bridge.DELIVERY_FILE) plus the root-level
+# name PR #374 drafts used. Evidence of a real hook call only counts for the
+# install it was written under, so install and uninstall both remove it.
+_DELIVERY_FILES = ("token-optimizer/hook-delivery.json", ".token-optimizer-hook-delivery.json")
+
+
+def _clear_delivery_evidence(hermes_root: Path) -> list[str]:
+    removed = []
+    for rel in _DELIVERY_FILES:
+        path = hermes_root / rel
+        try:
+            if path.is_file() or path.is_symlink():
+                path.unlink()
+                removed.append(rel)
+        except OSError:
+            pass
+    return removed
+
+
+# ---------------------------------------------------------------------------
 # Core install / uninstall
 # ---------------------------------------------------------------------------
 
@@ -518,6 +538,8 @@ def install(
         raise ValueError(
             f"Could not create Hermes plugin directory {install_dir}: {exc}."
         ) from exc
+
+    details["cleared_delivery_evidence"] = _clear_delivery_evidence(hermes_root)
 
     # Copy each payload file, preserving relative structure.
     for src in payload_files:
@@ -638,6 +660,9 @@ def uninstall(*, dry_run: bool = False) -> tuple[Path, str, dict]:
             f"remove '- {_PLUGIN_NAME}' from {_config_path(hermes_root)} if desired."
         ),
     }
+
+    if not dry_run:
+        details["cleared_delivery_evidence"] = _clear_delivery_evidence(hermes_root)
 
     if not install_dir.exists():
         return install_dir, "not-found", details

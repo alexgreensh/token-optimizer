@@ -24,6 +24,7 @@ import functools
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -498,16 +499,66 @@ def to_claude_payload(
 # ---------------------------------------------------------------------------
 # register() succeeding says nothing about whether the host later calls the
 # callbacks. Each registered hook is wrapped so the process counts its own calls
-# and leaves a small heartbeat in the active Hermes home; hermes_doctor reads
-# both and drives one real invoke_hook call through the host. DELIVERY_PROBE_TOOL is the
-# doctor's synthetic tool name: counted in-process, never written to the file.
+# and leaves a small heartbeat in Token Optimizer's folder of the active Hermes home;
+# hermes_doctor reads both and drives one real invoke_hook call through the host.
+# DELIVERY_PROBE_TOOL is the doctor's synthetic tool name: counted in-process,
+# never written to the file. The heartbeat holds no path or user name: only a
+# short hash of the Hermes home key, the Python version and per-hook counts.
 
 DELIVERY_PROBE_TOOL = "token_optimizer_doctor_probe"
-DELIVERY_FILE = ".token-optimizer-hook-delivery.json"
+DELIVERY_FILE = "token-optimizer/hook-delivery.json"  # relative to the Hermes home
+LEGACY_DELIVERY_FILE = ".token-optimizer-hook-delivery.json"  # PR #374 drafts wrote this; cleanup only
 _DELIVERY_WRITE_GAP = 15.0
 _DELIVERY: dict[str, dict[str, Any]] = {}
 _DELIVERY_LAST_WRITE = [0.0]
 _DELIVERY_LOCK = threading.Lock()
+
+
+_HOME_HASHES: dict[str, str] = {}
+_TMP_SEQ = iter(range(1 << 62))
+
+
+def home_hash(key: Any) -> str:
+    """Short, stable hash of a Hermes home key: comparable, not reversible to a path."""
+    key = str(key)
+    found = _HOME_HASHES.get(key)
+    if found is None:
+        import hashlib  # noqa: PLC0415
+
+        found = _HOME_HASHES[key] = hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return found
+
+
+def _write_delivery(home: Path, payload: dict) -> None:
+    """Atomic, private write: a temp name unique per process, thread and call, created
+    O_EXCL with mode 0600 (never follows a planted file), never through a symlink."""
+    folder = home / Path(DELIVERY_FILE).parent
+    target = home / DELIVERY_FILE
+    # One lstat: a symlinked folder could point the write anywhere, so refuse it. A
+    # symlinked target is safe: os.replace swaps the link itself, never its target.
+    try:
+        mode = os.lstat(folder).st_mode
+    except FileNotFoundError:
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:  # another hook or process made it first
+            pass
+        mode = os.lstat(folder).st_mode
+    if stat.S_ISLNK(mode):
+        return
+    tmp = folder / ".hook-delivery-{}-{}-{}.tmp".format(os.getpid(), threading.get_ident(), next(_TMP_SEQ))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            os.write(fd, json.dumps(payload).encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _note_delivery(hook: str, tool_name: Any = "") -> None:
@@ -518,8 +569,7 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             entry = _DELIVERY.setdefault(hook, {"calls": 0, "last": 0.0})
             entry["calls"] += 1
             entry["last"] = now
-            first = entry["calls"] == 1
-            if tool_name == DELIVERY_PROBE_TOOL or (not first and now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP):
+            if (now - _DELIVERY_LAST_WRITE[0] < _DELIVERY_WRITE_GAP and entry["calls"] != 1) or tool_name == DELIVERY_PROBE_TOOL:
                 return
             _DELIVERY_LAST_WRITE[0] = now
             snapshot = {name: dict(value) for name, value in _DELIVERY.items()}
@@ -533,23 +583,25 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
             key = str(hermes_home_key(home))
         except Exception:
             key = str(home)
-        payload = {"pid": os.getpid(), "python": sys.version.split()[0], "home": str(home),
-                   "home_key": key, "hooks": snapshot}
-        tmp = home / "{}.{}.tmp".format(DELIVERY_FILE, os.getpid())
-        try:
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp, home / DELIVERY_FILE)
-        finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        _write_delivery(home, {"python": sys.version.split()[0], "home_hash": home_hash(key),
+                               "hooks": snapshot})
     except Exception as exc:
         logger.debug("[token-optimizer] delivery note failed: %s", exc)
 
 
 def counted_hook(name: str, callback: Any) -> Any:
-    """Wrap a hook callback so every host call is counted. Keeps its signature."""
+    """Wrap a hook callback so every host call is counted. Keeps its signature,
+    and stays a coroutine function when the callback is one."""
+    import inspect  # noqa: PLC0415
+
+    if inspect.iscoroutinefunction(callback):
+        @functools.wraps(callback)
+        async def _counted_async(*args: Any, **kwargs: Any) -> Any:
+            _note_delivery(name, kwargs.get("tool_name"))
+            return await callback(*args, **kwargs)
+
+        return _counted_async
+
     @functools.wraps(callback)
     def _counted(*args: Any, **kwargs: Any) -> Any:
         _note_delivery(name, kwargs.get("tool_name"))

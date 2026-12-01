@@ -41,6 +41,7 @@ No data leaves the machine at any point in this flow.
 | Quality cache (JSON) | Per-session quality score snapshots | Configurable (`TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS`, default: 7 days) | `~/.claude/token-optimizer/quality-cache-*.json` |
 | Config (JSON) | Feature flags, consent status, pricing tier | Persistent until purge | `~/.claude/token-optimizer/config.json` |
 | Dashboard (HTML) | Generated visualization | Regenerated on demand | `<plugin-data>/data/dashboard.html` |
+| Hermes hook-delivery heartbeat (JSON) | Per-hook call counts and last-call times, Python version, 12-character hash of the Hermes home key (no path or user name) | Replaced on each write; removed by `hermes-install`, `--uninstall` and purge | `<hermes-home>/token-optimizer/hook-delivery.json` |
 | Antigravity adapter (JSON) | Consent flag (R20) + capped-context restore file, under `~/.gemini/token-optimizer/` | Persistent until purge | `~/.gemini/token-optimizer/` |
 | Antigravity plugin (payload) | Copied adapter modules + `hooks.json` + `plugin.json` | Removed by `antigravity-uninstall` | `~/.gemini/config/plugins/token-optimizer/` |
 
@@ -50,6 +51,7 @@ No data leaves the machine at any point in this flow.
 - Access browser data, SSH keys, Keychain, or credentials outside the host platform directory
 - Modify source code files or project content
 - Execute user code or eval any content from transcripts
+- Run an interpreter that fails the shared path trust check (`py_trust.py`): `hermes-doctor`'s hook-delivery probe checks every candidate (`TOKEN_OPTIMIZER_HERMES_PYTHON`, the Python next to the `hermes` launcher or named by its shebang, and its own) and reports a WARN instead of running an untrusted one. On macOS and Linux the check covers the owner and write permissions of the interpreter, its folder, and the folder of every symlink on the way to it. On Windows it only checks that the file exists: ownership and permissions are not checked there. What protects Windows is where the doctor looks: it searches PATH without empty, relative or current-folder entries, and it refuses any interpreter or `hermes` launcher in the current folder or in a git checkout that contains it (only `TOKEN_OPTIMIZER_HERMES_PYTHON` may point there). A Python installed in a folder other accounts can write to is not detected on Windows. The probe runs in an empty private folder, so it does not import modules from the folder the doctor was started in
 
 ---
 

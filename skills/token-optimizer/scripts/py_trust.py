@@ -72,6 +72,52 @@ def py_trust_reason(p: str) -> str | None:
         return f"stat failed: {exc}"
 
 
+def _dir_reason(d: str, euid: int) -> str | None:
+    """Owner and write rules for a folder that holds an interpreter or a link to it."""
+    st = os.stat(d)
+    if st.st_uid not in (euid, 0):
+        return f"{d} is owned by uid {st.st_uid}, not by us or root"
+    if st.st_mode & _stat.S_IWOTH:  # sticky or not: the link owner can still swap it
+        return f"{d} is world-writable"
+    if st.st_mode & _stat.S_IWGRP and not (st.st_uid == 0 or st.st_gid == os.getegid()):
+        return f"{d} is group-writable by a group the user does not control (gid {st.st_gid})"
+    return None
+
+
+def py_link_chain_reason(p: str) -> str | None:
+    """None when the path AS EXECUTED is safe, else a reason.
+
+    py_trust_reason checks the symlink's target, but exec() follows the path
+    given. A venv's python is a symlink, and running its realpath would lose the
+    venv, so callers run the unresolved path. Then the folder holding that path
+    and every symlink hop's folder must pass the owner and write rules, and each
+    link must be owned by us or root, or someone else could swap a link between
+    this check and the exec. POSIX only (Windows: see py_trust_reason)."""
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return None
+    try:
+        euid, cur = os.geteuid(), os.path.abspath(p)
+        for _ in range(40):
+            why = _dir_reason(os.path.realpath(os.path.dirname(cur)), euid)
+            if why:
+                return f"{cur}: {why}"
+            st = os.lstat(cur)
+            if not _stat.S_ISLNK(st.st_mode):
+                return None
+            if st.st_uid not in (euid, 0):
+                return f"symlink {cur} is owned by uid {st.st_uid}, not by us or root"
+            cur = os.path.join(os.path.dirname(cur), os.readlink(cur))
+        return f"{p}: too many symlink hops"
+    except (OSError, ValueError) as exc:
+        return f"stat failed: {exc}"
+
+
+def py_exec_trust_reason(p: str) -> str | None:
+    """py_trust_reason for the target plus py_link_chain_reason for the path that
+    is executed. Use it wherever the unresolved path is run."""
+    return py_trust_reason(p) or py_link_chain_reason(p)
+
+
 def py_path_is_trusted(p: str) -> bool:
     """Trusted iff the interpreter's bytes are admin-owned (euid or root) and
     not group/other-writable, and its dir is not world-writable and not

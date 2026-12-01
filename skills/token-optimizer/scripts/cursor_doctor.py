@@ -39,6 +39,7 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 import adapter_hook_command  # noqa: E402
 from runtime_env import cursor_home, measure_cli as _measure_cli, with_measure_cli as _hint  # noqa: E402
 from cursor_install import _py_path_is_trusted  # noqa: E402
+from py_trust import py_link_chain_reason  # noqa: E402
 
 DAEMON_PORT = 24846
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -546,7 +547,8 @@ def _run_probe_command(command: str, payload: dict, probe_home: Path) -> dict:
     # gate the installer uses. A corrupted/tampered hooks.json could point at an
     # untrusted interpreter even with a legitimate bridge path; the probe must
     # never execute an untrusted binary.
-    if not _py_path_is_trusted(argv[0]):
+    # The unresolved path is executed: its folder and every symlink hop must pass too.
+    if not _py_path_is_trusted(argv[0]) or py_link_chain_reason(argv[0]):
         return {"event": None, "status": "fail",
                 "detail": f"persisted python {argv[0]} is not trusted (ownership/writability); refusing to execute it"}
     env = dict(os.environ)

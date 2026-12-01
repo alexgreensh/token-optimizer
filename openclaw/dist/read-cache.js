@@ -469,12 +469,19 @@ function digestJavaScript(content) {
     }
     return parts.length > 0 ? parts.join("\n") : `${lines.length} lines`;
 }
-/** Over this much text a digest is the line count only: some redaction patterns are quadratic on one
- * long line, and the read hook must not stall on a large file. */
+/** Over this much text to redact a digest is the line count only: some redaction patterns are
+ * quadratic on one long line, and the read hook must not stall on a large file. The fallback redacts
+ * the whole file, so the cap is on the file; a .py or .js digest redacts only its own text, so the
+ * cap is on that text and a large source file keeps its signatures. */
 const DIGEST_MAX_BYTES = 64 * 1024;
+function capDigest(digest, lineCount) {
+    return Buffer.byteLength(digest, "utf-8") > DIGEST_MAX_BYTES ? `${lineCount} lines` : digest;
+}
 function digestFallback(content) {
     const n = content.split("\n").length;
     if (n <= 6)
+        return `${n} lines`;
+    if (Buffer.byteLength(content, "utf-8") > DIGEST_MAX_BYTES)
         return `${n} lines`;
     // Redact the whole text before cutting: a private key's BEGIN line can sit in the omitted middle,
     // and its body lines alone carry nothing the patterns can recognize.
@@ -487,16 +494,14 @@ function generateDigest(filePath, content) {
     const lines = content.split("\n");
     if (lines.length > 10000)
         return `${lines.length} lines (too large for structural digest)`;
-    if (Buffer.byteLength(content, "utf-8") > DIGEST_MAX_BYTES)
-        return `${lines.length} lines`;
     const ext = path.extname(filePath).toLowerCase();
     if (ext === ".py")
-        return digestPython(content);
+        return capDigest(digestPython(content), lines.length);
     if ([".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"].includes(ext))
-        return digestJavaScript(content);
+        return capDigest(digestJavaScript(content), lines.length);
     return digestFallback(content);
 }
-const DIGEST_VERSION = 2;
+const DIGEST_VERSION = 3;
 function cachePath(agentId, sessionId) {
     const safeAgent = agentId.replace(/[^a-zA-Z0-9_-]/g, "") || "default";
     const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, "") || "unknown";

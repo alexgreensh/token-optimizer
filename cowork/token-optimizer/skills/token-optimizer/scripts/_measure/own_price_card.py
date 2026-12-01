@@ -419,7 +419,7 @@ def anchor_step(facade, budget_seconds=None, tier=None):
                      "rates": facade._WEIGHT_POOL_FLAT_RATES, "activity_basis": 1, "metrics": m,
                      "label": f"your earliest tracked month ({start} to {end})",
                      "pinned_at": facade.datetime.now().isoformat()}
-        state["runtime"] = facade.detect_runtime()
+        state["runtime"] = getattr(facade, "detect_runtime", lambda: "claude")()
         park_foreign(facade, path)
         facade._write_baseline_state(path, state)
         return state["status"]

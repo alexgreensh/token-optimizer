@@ -355,3 +355,52 @@ def test_dist_is_rebuilt_by_a_job_that_cannot_write():
     publish = text[text.index("\n  publish:"):]
     for env, out in (("DIST_SHA256", "dist_sha256"), ("DIST_RELEASE_SHA256", "dist_release_sha256")):
         assert f"{env}: ${{{{ needs.dist.outputs.{out} }}}}" in publish
+
+
+def decided(repo, patch):
+    res = check(repo, patch, command="decide")
+    assert res.returncode == 0, res.stderr
+    assert git(repo, "status", "--porcelain") == ""  # nothing applied
+    return res.stdout.strip(), res.stderr
+
+
+def add_model(doc):
+    doc["openai"]["gpt-test-new"] = {"input": 1.0, "output": 2.0, "cache_read": 0.1}
+
+
+def triple(doc):
+    doc["openai"]["gpt-5.4"]["input"] = doc["openai"]["gpt-5.4"]["input"] * 3
+
+
+def test_publish_recomputes_release_or_review_from_the_trusted_base(repo):
+    # A new model reprices nothing: it may ship. Any rate change of a shipped
+    # card would reprice past usage, and threefold trips the 2x guard too:
+    # review, whatever the fetch job's exit code said.
+    def only_new(doc):
+        add_model(doc)
+        doc["openai"]["gpt-5.4"]["input"] = json.loads((repo / PRICES).read_text())["openai"]["gpt-5.4"]["input"]
+    assert decided(repo, make_patch(repo, prices(repo, only_new)))[0] == "10"
+    code, why = decided(repo, make_patch(repo, prices(repo)))
+    assert code == "3" and "openai.gpt-5.4: current card changed" in why
+    code, why = decided(repo, make_patch(repo, prices(repo, triple)))
+    assert code == "3" and "openai.gpt-5.4.input" in why
+
+
+def test_decide_refuses_a_patch_that_fails_the_check(repo):
+    patch = make_patch(repo, lambda: (prices(repo)(), append(TS[0], "x\n")(repo)))
+    assert "openclaw/src/prices.generated.ts" in rejected(repo, patch, command="decide")
+
+
+def test_publish_routes_on_its_own_decision_not_the_fetch_job_code():
+    text = (REPO / ".github" / "workflows" / "refresh-prices.yml").read_text(encoding="utf-8")
+    publish = text[text.index("\n  publish:"):]
+    apply = publish[publish.index("- name: Apply the tested change"):publish.index("- name: Release the new prices")]
+    assert "id: apply" in apply
+    decide = 'decision=$(python3 -I scripts/price_patch.py decide --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch")'
+    assert apply.index("price_patch.py check") < apply.index(decide) < apply.index("git apply --index")
+    assert 'if [ "$CODE" != "10" ]; then decision=3; fi' in apply  # it can only get stricter
+    release = publish[publish.index("- name: Release the new prices"):]
+    assert release.splitlines()[1].strip() == "if: steps.apply.outputs.code == '10' && env.TESTS_OK == 'true'"
+    review = publish[publish.index("- name: Open a review PR instead"):]
+    assert review.splitlines()[1].strip() == (
+        "if: steps.apply.outputs.code == '3' || (steps.apply.outputs.code == '10' && env.TESTS_OK != 'true')")

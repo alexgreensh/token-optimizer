@@ -206,6 +206,37 @@ def drain(store, conn, limit=64, deadline=None):
         _sweep_stranded_receipts(conn, directory, unlinked_ids)
 
 
+READ_DRAIN_SECONDS = 0.2
+
+
+def _has_pending(directory):
+    try:
+        with os.scandir(directory) as entries:
+            return any(e.name.endswith(".pending") for e in entries)
+    except OSError:
+        return False
+
+
+def drain_for_read(store, seconds=READ_DRAIN_SECONDS):
+    """Publish this session's queued events before a capture reads the store.
+
+    Bounded by ``seconds`` so a hook keeps its time budget; whatever is still
+    queued at the deadline stays durable on disk for the next drain."""
+    directory = store._store_dir / (store.session_id + ".spool")
+    if not _has_pending(directory):
+        return
+    deadline = time.monotonic() + seconds
+    try:
+        conn = store._connect()
+        while True:
+            drain(store, conn, deadline=deadline)
+            if not _has_pending(directory) or time.monotonic() >= deadline:
+                return
+            time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+    except (OSError, sqlite3.Error):
+        pass
+
+
 def drain_collect(snapshot_dir, seconds=0.5, max_sessions=8):
     """Make bounded progress on pending events from inactive sessions."""
     from session_store import SessionStore

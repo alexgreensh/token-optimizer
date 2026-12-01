@@ -79,11 +79,65 @@ def prune_old_stores(directory, cutoff):
                     continue
                 if db_path.stat().st_mtime >= cutoff or db_path.with_suffix(".db-wal").exists():
                     continue
+                spool = db_path.with_suffix(".spool")
+                if not _spool_prunable(spool, cutoff, min(cutoff, time.time() - MAX_RETENTION_HOURS * 3600)):
+                    continue
                 db_path.unlink()
                 shm = db_path.with_suffix(".db-shm")
                 if shm.exists():
                     shm.unlink()
+                _remove_spool(spool)
                 deleted += 1
         except OSError:
             continue
+    # Queues left without a store (pruned by an older release) follow the same rule.
+    for spool in directory.glob("*.spool"):
+        db_path = spool.with_suffix(".db")
+        try:
+            with _open_guard(db_path) as guard:
+                try:
+                    fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if not db_path.exists() and _spool_prunable(
+                        spool, cutoff, min(cutoff, time.time() - MAX_RETENTION_HOURS * 3600)):
+                    _remove_spool(spool)
+        except OSError:
+            continue
     return deleted
+
+
+def _spool_prunable(spool, cutoff, hard_cutoff):
+    """A store keeps its queue's destination while that queue may still drain.
+
+    Undrained ``.pending`` events hold the store for up to MAX_RETENTION_HOURS
+    after they were written; the next collect drains them meanwhile. Past that
+    cap they are abandoned with the store, so a queue that can never drain
+    cannot keep disk growing. A spool touched since ``cutoff`` is live."""
+    try:
+        if spool.is_symlink() or not spool.is_dir():
+            return True
+        if spool.stat().st_mtime >= cutoff:
+            return False
+        with os.scandir(spool) as entries:
+            for entry in entries:
+                if (entry.name.endswith(".pending")
+                        and entry.stat(follow_symlinks=False).st_mtime >= hard_cutoff):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def _remove_spool(spool):
+    """Delete a pruned store's queue files (never following links) and its folder."""
+    try:
+        if spool.is_symlink() or not spool.is_dir():
+            return
+        with os.scandir(spool) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    os.unlink(entry.path)
+        os.rmdir(spool)
+    except OSError:
+        pass

@@ -5,10 +5,36 @@ import tempfile
 import time
 import unittest
 
+import sys
+import types
+
 API = Path(__file__).resolve().parents[1] / 'plugins/token-optimizer-bar/dashboard/plugin_api.py'
-spec = importlib.util.spec_from_file_location('desktop_bar_api', API)
-api = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(api)
+
+
+class _StubRouter:
+    """Stdlib stand-in for fastapi.APIRouter. Hermes supplies the real one at
+    runtime; the tests call the handlers directly and only need the routes."""
+    def __init__(self):
+        self.routes = []
+
+    def post(self, path):
+        def register(fn):
+            self.routes.append(('POST', path, fn.__name__))
+            return fn
+        return register
+
+
+_saved = sys.modules.get('fastapi')
+sys.modules['fastapi'] = types.SimpleNamespace(APIRouter=_StubRouter)
+try:
+    spec = importlib.util.spec_from_file_location('desktop_bar_api', API)
+    api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api)
+finally:
+    if _saved is None:
+        sys.modules.pop('fastapi', None)
+    else:
+        sys.modules['fastapi'] = _saved
 
 class StatusTests(unittest.TestCase):
     def setUp(self):
@@ -22,6 +48,11 @@ class StatusTests(unittest.TestCase):
     def tearDown(self):
         api.HOME = self.old_home
         self.tmp.cleanup()
+
+    def test_router_exposes_only_the_four_post_routes(self):
+        self.assertEqual(sorted(r[1] for r in api.router.routes),
+                         ['/checkpoint-recovery', '/start-fresh-prepare', '/start-fresh-verify', '/status'])
+        self.assertTrue(all(r[0] == 'POST' for r in api.router.routes))
 
     def test_quality_uses_installed_measure_locator(self):
         plugin = api.HOME / 'plugins/token-optimizer'

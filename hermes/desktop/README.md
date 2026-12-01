@@ -25,6 +25,7 @@ Run those commands from this directory. Reload desktop plugins in the Desktop co
 
 ## Data and limitations
 
+- The backend opens no port of its own: `plugin_api.py` is a router that Hermes's dashboard server loads, so the bind address and any authentication are Hermes's. Anything that can reach that server can call the four POST routes, and `/checkpoint-recovery` returns checkpoint text. Keep the Hermes dashboard on loopback. FastAPI comes from Hermes; this project adds no dependency.
 - Quality uses Token Optimizer's existing `session_quality` function and the context reported by the focused session. Unavailable data displays `—`.
 - The full layout shows the Token Optimizer engine's shared 30-day savings total when nonzero. The expanded row additionally shows the focused session's savings when reported. The shared total includes estimates; stale values are labelled. The backend invokes the installed `measure.py status-bar` command with the focused session, caches its sanitized result for at most one minute, and may refresh Token Optimizer's local savings cache. If no reliable result is available, the row says so.
 - The cache clock reads Hermes's `session.context_breakdown` result. It distinguishes proven/declared, estimated and uncertain windows; it does **not** send manual or automatic keep-warm pings. Cache hit percentage is separate from the clock.

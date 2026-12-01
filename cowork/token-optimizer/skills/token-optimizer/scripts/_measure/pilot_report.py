@@ -307,17 +307,17 @@ def _capacity_alt(data, days=30):
     saved = _window_split(data).get("saved_usd")
     if actual <= 0 or saved is None or saved <= 0 or not days:
         return None
-    # actual is a monthly figure; a younger install's window saving must be
-    # put on the same 30-day footing or the share comes out too small.
-    # `actual` covers fewer days when the baseline ran into the window.
+    # `actual` is the pooled spend for this same `days` window, recorded as
+    # is (not a monthly projection), so the saving is never scaled up. When the
+    # baseline ran into the window, `actual` covers only the compared days and
+    # the saving is prorated down to that same interval.
     start = ((before_after.get("session_weight_pool") or {}).get("compared_from"))
-    basis_days = 30.0
     if start:
         try:
-            basis_days = min(30.0, max(1, (datetime.now() - datetime.fromisoformat(start)).days + 1))
+            compared = (datetime.now() - datetime.fromisoformat(start)).days + 1
         except ValueError:
-            pass
-    saved = saved * basis_days / days
+            compared = days
+        saved = saved * min(days, max(1, compared)) / days
     denominator = actual + saved
     if denominator <= 0:
         return None

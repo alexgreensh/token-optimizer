@@ -76,3 +76,49 @@ def test_codex_output_has_no_request_detail_so_no_row_is_priced(measure, monkeyp
     monkeypatch.setattr(mod, "_session_subagent_files", lambda *a, **k: [])
     monkeypatch.setattr(mod, "_session_copy_files", lambda *a, **k: [])
     assert mod._pretool_session_row(str(path), "2026-03-01", "2026-03-31", {}) is None
+
+
+def _rec(kind, ts, i, req=None):
+    rec = json.loads(_line(kind, i, req))
+    rec["timestamp"] = ts
+    return json.dumps(rec)
+
+
+def test_unanswered_day_is_left_out_as_the_ledger_leaves_it_out(measure, monkeypatch):
+    # Monday: a prompt and a billed reply. Tuesday: a prompt with no reply. The
+    # ledger drops Tuesday (no usage), so the baseline counts Monday's 2 only.
+    mod, tmp = measure
+    path = Path(tmp) / "11111111-2222-3333-4444-555555555555.jsonl"
+    path.write_text("\n".join([
+        _rec("user", "2026-03-16T12:00:00Z", 1),
+        _rec("assistant", "2026-03-16T12:00:05Z", 2, "mon"),
+        _rec("user", "2026-03-17T12:00:00Z", 3)]) + "\n")
+    monkeypatch.setattr(mod, "_session_subagent_files", lambda *a, **k: [])
+    monkeypatch.setattr(mod, "_session_copy_files", lambda *a, **k: [])
+    row = mod._pretool_session_row(str(path), "2026-03-01", "2026-03-31", {})
+    assert row[8] == 2
+
+
+def test_undated_multiday_count_is_missing_not_the_whole_session():
+    import session_activity as sa
+    reqs = {"a": {"day": "2026-03-16", "inp": 5, "out": 1, "cr": 0, "cc": 0},
+            "b": {"day": "2026-03-17", "inp": 5, "out": 1, "cr": 0, "cc": 0}}
+    parsed = {"message_count": 9, "request_usage": reqs}
+    assert sa.window_messages(parsed, reqs, reqs, "2026-03-01", "2026-03-31", lambda k: k) is None
+    one = {"a": reqs["a"]}
+    single = {"message_count": 3, "request_usage": one}
+    assert sa.window_messages(single, one, one, "2026-03-01", "2026-03-31", lambda k: k) == 3
+
+
+def test_baseline_frozen_on_the_older_message_rule_is_recounted():
+    import sqlite3
+    from _measure import own_price_card
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE session_activity (date TEXT, input_tokens INT, output_tokens INT, "
+                 "message_count INT, is_sidechain INT, usage_parser_version INT)")
+    conn.execute("INSERT INTO session_activity VALUES ('2026-03-16', 900, 100, 2, 0, 3)")
+    old = {"tokens": 1000, "messages": 3, "messages_basis": 2}
+    assert own_price_card.lend_messages(old, conn, ("2026-03-01", "2026-03-31"), 3)
+    assert old["messages"] == 2
+    new = {"tokens": 1000, "messages": 2, "messages_basis": own_price_card.MESSAGES_BASIS}
+    assert not own_price_card.lend_messages(new, conn, ("2026-03-01", "2026-03-31"), 3)

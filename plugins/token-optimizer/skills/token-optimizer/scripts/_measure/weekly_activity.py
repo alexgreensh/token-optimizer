@@ -93,6 +93,9 @@ def price(facade, conn, start, end, tier):
         inp, out = parsed['total_input_tokens'], parsed['total_output_tokens']
         cw1, cw5 = parsed['total_cache_create_1h'], parsed['total_cache_create_5m']
         child_cache_read = 0
+        # Billed child requests count as API calls, as in the pre-install
+        # baseline; messages stay the parent's own.
+        calls = parsed['api_calls']
         combined_usage = _merge_model_usage({}, parsed.get('model_usage'))
         combined_breakdown = _merge_breakdown({}, parsed.get('model_usage_breakdown'))
         for child in children:
@@ -104,9 +107,10 @@ def price(facade, conn, start, end, tier):
                 cw1 += cp['total_cache_create_1h']
                 cw5 += cp['total_cache_create_5m']
                 child_cache_read += cp['total_cache_read']
+                calls += cp.get('api_calls') or 0
                 _merge_model_usage(combined_usage, cp.get('model_usage'))
                 _merge_breakdown(combined_breakdown, cp.get('model_usage_breakdown'))
-        if not parsed['api_calls'] and inp + out == 0:
+        if not calls and inp + out == 0:
             continue
         if recorded_cost is None:
             cost_complete = False
@@ -117,7 +121,7 @@ def price(facade, conn, start, end, tier):
         cache_read = float(parsed.get('total_cache_read') or 0) + child_cache_read
         hit = cache_read / inp if inp else 0
         rows.append((inp, out, cw5, cw1, hit, parent_usage, usage,
-                     parsed['api_calls'], parsed['message_count'],
+                     calls, parsed['message_count'],
                      facade.json.dumps(combined_breakdown)))
     total = len(rows) + missing
     cost_share = missing_cost / (costs + missing_cost) if cost_complete and costs + missing_cost > 0 else None

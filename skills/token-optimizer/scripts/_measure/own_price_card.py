@@ -23,6 +23,10 @@ _ZERO = {"sessions": 0, "usd": 0.0, "tokens": 0.0, "flat_usd": 0.0, "api_calls":
 # A rebuilt baseline may differ this much from the pinned one and still lend it
 # its class split; beyond that the transcripts are no longer the same window.
 _REBUILD_TOLERANCE = 0.02
+# How a baseline counts messages. 3: billed days only, undated multiday sessions
+# missing. Rows frozen (or resumed) under an older basis keep it, so they are
+# re-counted from the ledger while it still holds their window.
+MESSAGES_BASIS = 3
 
 
 def price_rows(facade, rows, tier, api_calls_unknown=None):
@@ -81,6 +85,13 @@ def price_rows(facade, rows, tier, api_calls_unknown=None):
             # Sessions whose dated per-day call evidence was never recorded.
             # api_calls is then a lower bound, not a measured total.
             "api_calls_unknown": int(api_calls_unknown or 0)}
+
+
+def messages_sql():
+    """Per-row message count, missing (0) where the stored count predates the
+    current message rule (see session_activity.MESSAGES_VERSION)."""
+    from session_activity import MESSAGES_SQL
+    return MESSAGES_SQL
 
 
 def own_rows_sql(facade):
@@ -149,7 +160,7 @@ def lend_messages(frozen, conn, window, parser_version):
     try:
         messages, tokens, unmessaged = ledger_window_units(conn, window[0], window[1], parser_version)
         old = float(frozen["tokens"])
-        if frozen.get("messages_basis") == 2 or messages <= 0 or old <= 0 or abs(tokens - old) > _REBUILD_TOLERANCE * old:
+        if frozen.get("messages_basis") == MESSAGES_BASIS or messages <= 0 or old <= 0 or abs(tokens - old) > _REBUILD_TOLERANCE * old:
             return False
         frozen["messages"] = messages
         frozen["unmessaged_tokens"] = unmessaged
@@ -394,7 +405,7 @@ def anchor_step(facade, budget_seconds=None, tier=None):
         start, end = window
         if state.get("window") != [start, end] or state.get("rates") != facade._WEIGHT_POOL_FLAT_RATES:
             state = {"status": "building", "window": [start, end], "rates": facade._WEIGHT_POOL_FLAT_RATES,
-                     "activity_basis": 1, "cursor": 0, "seen": [], "metrics": dict(_blank(), messages_basis=2)}
+                     "activity_basis": 1, "cursor": 0, "seen": [], "metrics": dict(_blank(), messages_basis=MESSAGES_BASIS)}
         if _walk(facade, state, start, end, budget_seconds, tier):
             m = state["metrics"]
             state = {"status": "pinned" if _usable(facade, m) else "unavailable", "window": [start, end],

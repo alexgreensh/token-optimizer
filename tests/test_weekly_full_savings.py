@@ -73,7 +73,7 @@ def test_activity_window_uses_grown_old_session_and_includes_child(measure, monk
     start=datetime(2026,9,3,17,tzinfo=timezone.utc)
     result=measure._price_parent_activity_window(c,start,start+timedelta(days=7),'anthropic')
     c.close()
-    assert result['api_calls']==1
+    assert result['api_calls']==2  # the parent's request plus the billed child's
     assert result['tokens']==1520
     assert result['flat_usd']==pytest.approx(0.008)
 
@@ -263,7 +263,7 @@ def test_child_activity_after_parent_stops_is_still_charged(measure, monkeypatch
     start = datetime(2026, 9, 3, tzinfo=timezone.utc)
     result = measure._price_parent_activity_window(conn, start, start+timedelta(days=7), 'anthropic')
     conn.close()
-    assert result['api_calls'] == 0  # preserve the existing parent work unit
+    assert result['api_calls'] == 1  # the billed child request, as the baseline counts it
     assert result['tokens'] == 1010
 
 
@@ -281,3 +281,28 @@ def test_older_collector_cannot_overwrite_newer_row(measure, monkeypatch, tmp_pa
     measure.collect_sessions(quiet=True)
     assert conn.execute('SELECT api_calls FROM session_log').fetchone()[0] == 2
     conn.close()
+
+
+def test_weekly_calls_count_each_billed_child_once_and_keep_parent_messages(measure, monkeypatch, tmp_path):
+    # One parent request, three billed child requests (one child streamed
+    # twice): four API calls, as the pre-install baseline counts them.
+    parent, kid_a, kid_b = tmp_path/'parent.jsonl', tmp_path/'a.jsonl', tmp_path/'b.jsonl'
+    parent.write_text(json.dumps({'type': 'user', 'timestamp': '2026-09-04T00:00:00Z',
+                                  'message': {'role': 'user', 'content': 'go'}}) + '\n'
+                      + json.dumps(_turn('p1', '2026-09-04T00:00:01Z')))
+    kid_a.write_text('\n'.join(map(json.dumps, [
+        _turn('c1', '2026-09-04T00:00:02Z'), _turn('c1', '2026-09-04T00:00:02Z'),
+        _turn('c2', '2026-09-04T00:00:03Z')])))
+    kid_b.write_text(json.dumps(_turn('c3', '2026-09-04T00:00:04Z')))
+    monkeypatch.setattr(measure, '_find_subagent_jsonl_files',
+                        lambda p: [kid_a, kid_b] if str(p) == str(parent) else [])
+    conn = measure._init_trends_db()
+    conn.execute('INSERT INTO session_log (jsonl_path,date,input_tokens,api_calls) VALUES (?,?,?,?)',
+                 (str(parent), '2026-09-04', 1000, 1))
+    conn.commit()
+    start = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    result = measure._price_parent_activity_window(conn, start, start+timedelta(days=7), 'anthropic')
+    conn.close()
+    assert result['api_calls'] == 4
+    assert result['messages'] == 2  # the parent's own prompt and reply
+    assert result['tokens'] == 4040

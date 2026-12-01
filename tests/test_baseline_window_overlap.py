@@ -52,3 +52,21 @@ def test_itemized_share_uses_the_days_that_were_compared(monkeypatch):
     monkeypatch.setattr(pilot_report, "_window_split", lambda d: {"saved_usd": 10.0})
     data = {"before_after": {"actual_monthly_usd": 18.0, "session_weight_pool": {"compared_from": start}}}
     assert pilot_report._capacity_alt(data, 10)["capacity_pct"] == 11
+
+
+def test_seven_day_share_is_not_scaled_to_a_month(monkeypatch):
+    # $7 saved and $70 spent in the same 7 days: share 7/77, +10%. Scaling the
+    # saving by 30/7 would report 30/100, +43%.
+    monkeypatch.setattr(pilot_report, "_window_split", lambda d: {"saved_usd": 7.0})
+    data = {"before_after": {"actual_monthly_usd": 70.0, "session_weight_pool": {}}}
+    assert pilot_report._capacity_alt(data, 7)["capacity_pct"] == 10
+
+
+def test_baseline_ending_before_a_short_window_does_not_inflate_the_saving(monkeypatch):
+    # compared_from 20 days back lies before a 7-day window: the actual covers
+    # all 7 days, so the saving stays 7 (20/7 would make it 20, +29%).
+    start = (datetime.now() - timedelta(days=19)).strftime("%Y-%m-%d")
+    monkeypatch.setattr(pilot_report, "_window_split", lambda d: {"saved_usd": 7.0})
+    data = {"before_after": {"actual_monthly_usd": 70.0,
+                             "session_weight_pool": {"compared_from": start}}}
+    assert pilot_report._capacity_alt(data, 7)["capacity_pct"] == 10

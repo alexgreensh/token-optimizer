@@ -315,14 +315,25 @@ Transformation subagent accounting: parent activity rows use the combined parent
   rejected. Most of the messages it drops are matched by request claims, the ledger's own dedup
   (that is not independent proof of their dollars); the rest are unmatched and may be real prompts.
   Replies copied onto a billed day leave the count when that transcript is collected. Rows stored
-  earlier still carry them until re-collected, which flatters the figure,
+  before that rule carry no `messages_version` stamp: collect re-parses them a few at a time, within
+  its per-pass caps and newest first, never as one full rescan. Until then, and for good when the
+  transcript is gone, their messages count as missing (their tokens as message-less), so they cannot
+  corroborate the headline; an upgrade and a fresh install then reach the same counts,
   and copied user prompts on billed days carry no request id, so they stay in both periods.
   If the session that holds a copied request's claim is deleted (retention is off by default), both
-  copies stay out until the remaining one is collected again: its dollars and messages leave together. A pinned baseline counts only messages dated in its window. While the ledger
-  still holds that window, the correction is read from it; otherwise the larger count stays and can
-  only understate the saving.
+  copies stay out until the remaining one is collected again: its dollars and messages leave together. A pinned baseline counts only messages on billed days in its window, after
+  request dedup: the same rule as the current period. A session with no dated messages counts its
+  whole total only when its billed requests fall on one day; a multiday one counts as missing. A
+  baseline frozen under an earlier counting rule (`messages_basis` below 3) is re-counted from the
+  ledger while it still holds that window; otherwise the larger count stays and can only
+  understate the saving.
+- API calls count every billed request once, delegated (subagent) ones included, in the baseline
+  and in the weekly figure alike; messages stay the parent's own.
 - The baseline and the current window never share a day: when the baseline reaches into the
   window, the current arm starts the day after it (`compared_from`), also for the weekly figure.
+- The same-budget capacity (1/(1-s)) divides the window's itemized saving by that same window's
+  pooled spend, both as recorded: a 7-day window is never scaled to 30 days. When `compared_from`
+  shortens the spend to fewer days, the saving is prorated down to those days, never up.
 - A before/after difference is a description of two periods. It is not attributed to Token
   Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
 - **A before/after figure is shown only when its two units of work agree** (messages and API calls):

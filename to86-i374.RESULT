@@ -1,0 +1,110 @@
+sha=1e36d48b6e1fcbb7863d17e8724b091c8bc1feb4
+rc=1
+to86-i374: PR #374 merged and every review finding fixed. Model: claude-opus-5-5. Branch cloud/to86-i374.
+Head: the commit that adds this file and to86-i374.READY (its parent is 784a380).
+rc=1 because one check I ran stayed red. The related-file suite run as root had 3 failures; the same 3 fail on base 1e36d48 (details below). Nothing I changed is red.
+
+MERGE
+- e93ea3b: real merge commit (--no-ff) of PR #374 at its CURRENT head 6ebf2bb, which includes a652265 and 7 later
+  review-fix commits by the owner's agent account. Merged into release/5.13.86 at 1e36d48 with 0 conflicts.
+  Authorship is kept, and the PR head is an ancestor of this branch.
+
+FIXES (canonical file skills/token-optimizer/scripts/; the plugins/ and cowork/ mirrors are regenerated and byte-identical)
+F1 untrusted interpreter / env shebang (hermes_doctor.py:421-455, 556-565)
+  - _hermes_python returns (python, note), and every candidate passes py_trust.py_trust_reason, sys.executable included:
+    the TOKEN_OPTIMIZER_HERMES_PYTHON override (with no fallback when it is untrusted), the python next to the launcher,
+    the shebang target. Nothing trusted gives WARN, and nothing is run.
+  - `#!/usr/bin/env python3`, `env -S python3 -u` and `env -S VAR=1 python3` resolve through shutil.which, then trust.
+    The shebang target must be named python*: the first version would have run `/bin/sh -c`, caught by a test.
+    An unresolvable shebang is named in the probe line, and /usr/bin/env is never run (556-565).
+F2 heartbeat write (hermes_hook_bridge.py:532-561)
+  - Temp name unique per pid, thread and call; os.open with O_CREAT|O_EXCL|O_NOFOLLOW and mode 0600; os.replace;
+    unlink in finally. A symlinked token-optimizer/ folder is refused. A symlinked target is safe: replace swaps the link.
+  - The new concurrency test caught a real race: two first writes both made the folder, the second mkdir raised,
+    and that heartbeat was dropped. Fixed at 541-545 (FileExistsError tolerated, then re-lstat).
+F3 truth (hermes_doctor.py:490-553, 612)
+  - The probe line is renamed "Hook dispatch (synthetic probe)". A success is INFO and its text says it does not prove
+    real delivery. It is never OK.
+  - "Hook delivery (live)" is OK only when the last real call came after the current install (mtime of the plugin's
+    __init__.py and measure-path; the installer also deletes old evidence) and within 7 days (_LIVE_MAX_AGE_DAYS:490),
+    with pre_tool_call seen and a matching home hash. Otherwise WARN with the age or reinstall reason and a next step.
+  - Fresh install (no real call since install): every delivery result is capped at WARN with a next step, never FAIL
+    (bad = ... :545).
+F4 privacy / cleanup
+  - The heartbeat moves to <hermes-home>/token-optimizer/hook-delivery.json (hermes_hook_bridge.py:509). It holds only
+    python version, home_hash (12 hex chars of sha256 of the home key, cached, :521) and per-hook counts.
+    No path, user name or pid is stored. The doctor compares hashes (hermes_doctor.py:547-553).
+  - hermes_install.py:425-439: install (:542) and --uninstall (:665) delete both the new file and the legacy root-level
+    file. Other files in token-optimizer/ are kept.
+  - measure.py purge: covered without a code change. It already deletes <hermes-home>/token-optimizer/, and a test
+    proves it lists hook-delivery.json.
+  - PRIVACY.md:164-174 and :191; SECURITY.md:44 (table row) and :54 (never runs an untrusted interpreter);
+    docs-site data-and-privacy.mdx:134 and install/hermes.mdx:76. cowork PRIVACY mirror synced.
+F5 Python version (hermes_doctor.py:388-393 probe, 458-479 parser, 584-589 check)
+  - Requires-Python comes from the installed hermes-agent metadata; nothing is hard-coded. It is silent inside the
+    range. Outside it: WARN "Hermes Python version", saying "(not proven as the cause of missing hooks)".
+    Unparsed specs (~=, wildcards) fail open. A test pins 3.14.9 as inside ">=3.11,<3.15".
+F6 hermes_hook_bridge.py:592-608: counted_hook keeps async callbacks coroutine functions.
+  - hermes_doctor.py:503-508: the live WARN names the file it checked and the profiles that do have a record.
+  - Peer request (#372 lane): when the live home hash differs from the one the doctor checked, the live check reports
+    both hashes and says Hermes keeps one plugin manager per home key, "a likely, not proven, cause" (:547-553).
+
+TESTS (tests/test_hermes_hook_delivery.py)
+- The PR had 18 test functions (22 cases). There are now 40 functions (50 cases); 26 functions are new.
+- PR tests whose old assertions this brief forbids were changed, and made stricter, not looser:
+  - a probe OK became INFO plus "no check is OK";
+  - "home" in the file became a check that there is no path and the hash matches;
+  - a live OK with last=1.0 now needs a recent post-install call;
+  - "FAIL without a plugin callback" now needs a prior post-install call, and the fresh case has its own WARN test;
+  - the corrupt-heartbeat test now asserts WARN instead of accepting any status.
+- Fail-first, two ways:
+  (a) with the PR head's three source files swapped back in: 38 of 46 fail, and the 8 that pass are unchanged PR tests;
+  (b) mutations, one per fix. Every fix has at least one test that fails without it: 21 mutations, 0 survivors.
+  The 2 env-shebang tests added last failed before their fix.
+- Test fixture: trusts exactly the interpreter running pytest (CI toolcache interpreters can fail py_trust). The trust
+  tests use real world-writable files, POSIX only (6 POSIX-only functions skip on Windows).
+
+CHECKS RUN (all niced)
+- tests/test_hermes*.py: 246 passed under TO_TEST_RUNTIME claude, codex and antigravity (Python 3.13),
+  and under claude on Python 3.9 and 3.14 (uv-managed).
+- Other test files that import the Hermes modules (9 files): 293 passed, 3 skipped.
+- 89 files related to the changed modules, docs, purge and mirrors, run as root (before the last doctor-only commit):
+  2890 passed, 41 skipped, 3 FAILED. The same 3 fail on base 1e36d48:
+  - test_split_verify x2: commit afab5255 is missing from this shallow clone;
+  - test_antigravity_hook_bridge::test_stop_fails_closed_when_lease_touch_fails.
+- scripts/check-mirror-sync.sh rc=0. scripts/check_file_size.py --base 1e36d48 rc=0: hermes_doctor.py is 998 lines,
+  bridge 625, hermes/__init__.py unchanged at 1531. scripts/check_docs_claims.py rc=0.
+- scripts/check_regression_guards.py: rc=1 as root. Its clean pre-run fails on test_install_sh_copilot_wsl_issue78,
+  where the real passwd home is /root; that also fails on base. As a non-root user with umask 022 (on f5a8d64):
+  rc=0, "All 206 known regressions are caught". The last commit touches only hermes_doctor.py and tests, which no
+  guard covers.
+
+HOOK-PATH OVERHEAD (same process, interleaved, 40x100k calls, 3 runs; bare callback 53-55 ns)
+- Wrapper, throttled path (every call):
+  - PR head: median 500 / 523 / 530 ns
+  - now: median 487 / 501 / 504 ns
+  The per-call path got slightly faster: one comparison reordered.
+- Heartbeat write (first call of each hook, then at most once per 15 s):
+  - PR head: min 142-145 us, median 155-171 us
+  - now: min 142-147 us, median 158-170 us
+  Equal within noise.
+
+NOT PROVEN
+- Windows: nothing was run there. The POSIX-only tests skip, O_NOFOLLOW is 0 on Windows, and py_trust trusts any real
+  file on Windows. Windows replace and locking is unexercised.
+- Python 3.14 is covered here only by Linux uv runs; no Windows or macOS 3.14 run.
+- No real Hermes: the host is the PR's stand-in. Real Hermes: whether get_plugin_manager loads plugins in a fresh
+  process, the metadata name "hermes-agent", and hermes_home_key(path).
+- The root cause of #372 is not proven here (lane to86-i372). The per-home-key manager is named only as "likely".
+- Python 3.10-3.12 were not run.
+
+WAITING ON A HUMAN
+- My one reply to the coordinating session (send_message) was waiting for an approval prompt when the worker restarted.
+  It was not sent. No work waited on it, and everything else was pushed.
+
+Untouched: hermes plugin UI and dashboard files, and hermes/__init__.py (the PR's 0-net-line hookup is kept as is).
+Not done: no PR opened, no GitHub comment, no Actions run, no force push.
+
+VERDICT: TAKE. PR #374 merged at 6ebf2bb, and all 6 findings plus the 2 peer items are fixed and tested fail-first.
+Ready for review, pending a real-Hermes and Windows run.
+Grade: B+ (complete and test-pinned; real-Hermes and Windows behaviour unproven).

@@ -73,9 +73,10 @@ def test_a_linked_or_hard_linked_destination_file_is_never_written_through(herme
     assert victim.read_text(encoding="utf-8") == "KEEP"
     dst.unlink()
     os.link(victim, dst)
-    bar.install_bar(ROOT, hermes)  # replaced by rename: the other name keeps its bytes
+    result = bar.install_bar(ROOT, hermes)  # not the bytes we wrote: kept, never written through
     assert victim.read_text(encoding="utf-8") == "KEEP"
-    assert dst.read_bytes() == (bar.bar_payload_dir(ROOT) / "dashboard" / "plugin_api.py").read_bytes()
+    assert dst.read_text(encoding="utf-8") == "KEEP"
+    assert result["bar_kept"] == ["dashboard/plugin_api.py"]
 
 
 def test_uninstall_leaves_a_package_this_installer_did_not_write(hermes):
@@ -157,13 +158,22 @@ def test_an_empty_existing_folder_still_installs(hermes):
     assert set(bar._read_record(hermes)) == set(bar.BAR_FILES)
 
 
-def test_a_folder_we_own_reinstalls_over_its_own_files(hermes):
+def test_a_reinstall_replaces_our_unchanged_files_and_keeps_edited_ones(hermes):
     bar.install_bar(ROOT, hermes)
-    (_installed(hermes) / "desktop" / "plugin.js").write_text("// stale", encoding="utf-8")
+    target, payload = _installed(hermes), bar.bar_payload_dir(ROOT)
+    # plugin.yaml as an earlier version wrote it (recorded); plugin.js edited by hand since.
+    (target / "plugin.yaml").write_text("name: earlier\n", encoding="utf-8")
+    owned = bar._read_record(hermes)
+    bar._write_record(hermes, {**owned, "plugin.yaml": hashlib.sha256(b"name: earlier\n").hexdigest()})
+    (target / "desktop" / "plugin.js").write_text("// edited", encoding="utf-8")
     assert bar.install_bar(ROOT, hermes, dry_run=True)["bar_action"] == "would-install"
-    assert bar.install_bar(ROOT, hermes)["bar_action"] == "installed"
-    payload = bar.bar_payload_dir(ROOT)
-    assert (_installed(hermes) / "desktop" / "plugin.js").read_bytes() == (payload / "desktop" / "plugin.js").read_bytes()
+    result = bar.install_bar(ROOT, hermes)
+    assert result["bar_action"] == "installed" and result["bar_kept"] == ["desktop/plugin.js"]
+    assert (target / "plugin.yaml").read_bytes() == (payload / "plugin.yaml").read_bytes()
+    assert (target / "desktop" / "plugin.js").read_text(encoding="utf-8") == "// edited"
+    # The edit stays unowned by the new bytes, so uninstall keeps it too.
+    assert bar._read_record(hermes)["desktop/plugin.js"] == owned["desktop/plugin.js"]
+    assert bar.uninstall_bar(hermes)["bar_kept"] == ["desktop/plugin.js"]
 
 
 @pytest.mark.skipif(not bar._FDS, reason="writes go through held folder handles only where dir_fd exists")

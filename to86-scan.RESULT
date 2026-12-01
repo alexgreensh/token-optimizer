@@ -1,6 +1,6 @@
 sha=83a74d6054c1fc70b0edd6e5087af42f2c344478
 rc=2
-to86-scan: static security gate for outside contributions (release/5.13.86 @ 83a74d60). Own head: the to86-scan.READY commit on cloud/to86-scan (parent __PARENT__).
+to86-scan: static security gate for outside contributions (release/5.13.86 @ 83a74d60). Own head: the to86-scan.READY commit on cloud/to86-scan (parent 6a6769a75a8c9ffbce6960d2b42ba7538c54377f).
 rc=2 because the scanner exited 2 (critical findings present) on 9 of 13 runs. Every critical/high finding in PR-changed files was triaged below; all are false positives or predate the PR. A red check is never rc=0, so rc=2 stands.
 
 == Scanner

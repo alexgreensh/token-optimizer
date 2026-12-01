@@ -165,15 +165,16 @@ def test_early_exit_and_monotonic_budget(tmp_path):
 
 def test_hook_latency_budget_and_linear_scaling(tmp_path):
     payloads = _make_payloads()
-    timings: dict[str, list[float]] = {}
-    for name, payload in payloads.items():
-        runs = []
-        for i in range(7):
+    timings: dict[str, list[float]] = {name: [] for name in payloads}
+    # Round-robin, not seven back-to-back runs per payload: a burst of load on a
+    # shared runner then lands on one run of many payloads, not on most runs of
+    # one (Windows 3.14: edit 0.285 0.281 0.337 then 0.698 0.790 0.659).
+    for i in range(7):
+        for name, payload in payloads.items():
             dt, rc, _ = _run_hook_once(payload, tmp_path / name)
             assert rc == 0, f"{name} run {i} exited {rc}"
             if i > 0:  # discard warmup run 0
-                runs.append(dt)
-        timings[name] = runs
+                timings[name].append(dt)
 
     def p50(xs):
         return statistics.median(xs)
@@ -183,7 +184,8 @@ def test_hook_latency_budget_and_linear_scaling(tmp_path):
 
     # Pass-through payloads: p50 <= 120 ms * SLACK, p95 <= 250 ms * SLACK
     for name in ("edit", "bash_34b"):
-        assert p50(timings[name]) <= PASS_THROUGH_P50 * SLACK, f"{name} p50={p50(timings[name]):.3f}s"
+        assert p50(timings[name]) <= PASS_THROUGH_P50 * SLACK, (
+            f"{name} p50={p50(timings[name]):.3f}s min={min(timings[name]):.3f}s runs={timings[name]}")
         assert p95(timings[name]) <= 0.250 * SLACK, f"{name} p95={p95(timings[name]):.3f}s"
 
     # Up to 30 KB replacement: p95 <= 400 ms * SLACK

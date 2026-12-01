@@ -1,5 +1,6 @@
 """Large transcripts keep their history and resume across collection passes."""
 import json
+import statistics
 import sys
 import tracemalloc
 import time
@@ -9,6 +10,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'
 sys.path.insert(0, str(SCRIPTS))
 from _measure import transcript_stream as stream
 from test_counted_cumulative import m
+
+
+def _claude_runtime(monkeypatch):
+    """Claude transcripts and session roots under any TO_TEST_RUNTIME (detect_runtime is cached)."""
+    import runtime_env
+    monkeypatch.setenv('TOKEN_OPTIMIZER_RUNTIME', 'claude')
+    monkeypatch.setattr(runtime_env, 'detect_runtime', lambda: 'claude')
 
 
 def test_resume_and_append(tmp_path, monkeypatch):
@@ -62,7 +70,7 @@ def test_budget_and_diagnostic(tmp_path, monkeypatch):
 
 
 def test_over_96mb_matches_small_metrics(m, tmp_path, monkeypatch):
-    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
+    _claude_runtime(monkeypatch)
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     small = tmp_path / 'small.jsonl'
     big = tmp_path / 'claude/projects/project/big.jsonl'
@@ -85,17 +93,22 @@ def test_over_96mb_matches_small_metrics(m, tmp_path, monkeypatch):
     assert count(tmp_path / 'claude')['unscanned_large_sessions'] == 1
     del padding
     tracemalloc.start()
-    offsets = []
+    offsets, walls = [], []
     for _ in range(30):
-        started = time.monotonic()
+        started, cpu = time.monotonic(), time.process_time()
         values, info = stream.records(big, seconds=0.15)
         list(values)
-        assert time.monotonic() - started < 1.0
+        # Every slice's own work stays bounded; wall time also counts the time a
+        # shared runner gave other jobs, so it is judged across slices (median
+        # and minimum), which one descheduled slice cannot move.
+        assert time.process_time() - cpu < 1.0
+        walls.append(time.monotonic() - started)
         offsets.append(info['indexed_bytes'])
         if not info['incomplete']:
             break
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
+    assert statistics.median(walls) < 1.0 and min(walls) < 1.0, walls
     assert not info['incomplete']
     assert len(offsets) > 1 and offsets == sorted(offsets)
     assert peak < 32 * 1024 * 1024
@@ -106,6 +119,58 @@ def test_over_96mb_matches_small_metrics(m, tmp_path, monkeypatch):
     assert count(tmp_path / 'claude')['unscanned_large_sessions'] == 0
     assert not stream.pending(big)
     assert [json.loads(line) for line in m._iter_tail_lines(big, 5)] == records
+
+
+def _fake_clock(monkeypatch, tick):
+    now = [0.0]
+
+    def monotonic():
+        now[0] += tick
+        return now[0]
+    monkeypatch.setattr(stream, 'time', type('Clock', (), {'monotonic': staticmethod(monotonic)}))
+
+
+def test_slice_stops_at_its_budget_on_a_fake_clock(tmp_path, monkeypatch):
+    """Counted, not timed: every clock read costs 10 ms, so a 0.15 s slice reads
+    at most 16 records whatever the machine's load."""
+    monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
+    _fake_clock(monkeypatch, 0.01)
+    line = json.dumps({'type': 'assistant', 'message': {'content': []}}) + '\n'
+    path = tmp_path / 'session.jsonl'
+    path.write_text(line * 200)
+    offsets = [0]
+    for _ in range(100):
+        values, info = stream.records(path, seconds=0.15)
+        values.close()
+        offsets.append(info['indexed_bytes'])
+        if not info['incomplete']:
+            break
+    steps = [(b - a) // len(line) for a, b in zip(offsets, offsets[1:])]
+    assert not info['incomplete'] and all(1 <= n <= 16 for n in steps), steps
+
+
+def test_a_large_record_mid_slice_opens_the_next_slice(tmp_path, monkeypatch):
+    """A record is parsed in one step, so one met mid-slice whose parse cannot
+    end by the deadline waits for the next slice, where it is read first."""
+    monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
+    small = json.dumps({'type': 'assistant', 'message': {'content': []}}) + '\n'
+    big = json.dumps({'type': 'user', 'message': {'content': 'y' * (6 * 1024 * 1024)}}) + '\n'
+    assert len(big) / stream.PARSE_BYTES_PER_SECOND > 0.15
+    path = tmp_path / 'session.jsonl'
+    path.write_text(small * 50 + big + small)
+    big_start, big_end = len(small) * 50, len(small) * 50 + len(big)
+    offset = 0
+    for _ in range(100):
+        values, info = stream.records(path, seconds=0.15)
+        values.close()
+        if offset < big_start:
+            assert info['indexed_bytes'] <= big_start, 'a large record overran a spent slice'
+        elif offset == big_start:
+            assert info['indexed_bytes'] >= big_end, 'the first record of a slice must always land'
+        offset = info['indexed_bytes']
+        if not info['incomplete']:
+            break
+    assert not info['incomplete']
 
 
 def test_three_growing_collects_credit_each_append(m, tmp_path, monkeypatch):
@@ -186,7 +251,7 @@ def test_collect_refreshes_one_growing_file_three_times(m, tmp_path, monkeypatch
 
 
 def test_unparseable_record_stays_disclosed(tmp_path, monkeypatch):
-    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
+    _claude_runtime(monkeypatch)
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     monkeypatch.setattr(stream, 'LINE_BYTES', 32)
     path = tmp_path / 'claude/projects/p/large.jsonl'
@@ -199,7 +264,7 @@ def test_unparseable_record_stays_disclosed(tmp_path, monkeypatch):
 
 
 def test_locked_index_is_disclosed_and_retried(m, tmp_path, monkeypatch):
-    monkeypatch.setattr("runtime_env.detect_runtime", lambda: "claude")  # Claude transcripts; other runtimes skip them
+    _claude_runtime(monkeypatch)
     import sqlite3
     monkeypatch.setenv('TOKEN_OPTIMIZER_SNAPSHOT_DIR', str(tmp_path / 'data'))
     monkeypatch.setattr(stream, 'LARGE_BYTES', 0)

@@ -555,9 +555,11 @@ class LeaseLock:
                 if created is not False:
                     self.storage_error = created is None
                     return created is True
-            if time.monotonic() >= stop:
-                return False
+            # ONE clock read for both the check and the sleep: a second read
+            # can land past `stop` and hand sleep() a negative length.
             remaining = stop - time.monotonic()
+            if remaining <= 0:
+                return False
             import random  # lazy: contention back-off only
 
             time.sleep(min(remaining, random.uniform(0.004, 0.012)))

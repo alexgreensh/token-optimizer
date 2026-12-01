@@ -578,6 +578,14 @@ def test_windows_simulation_uses_portable_config_and_tripwire_leases(
                 from _measure import keepwarm_rearm
                 backend.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=windows_lock))
                 backend.setattr(keepwarm_rearm, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+                # keepwarm_rearm.os_lock locks through hook_provenance, which bound its
+                # backend at FIRST import: real fcntl when an earlier test imported it,
+                # nothing when this test did. Give it the Windows backend either way.
+                import errno
+                import hook_provenance
+                backend.setattr(hook_provenance, 'fcntl', None)
+                backend.setattr(hook_provenance, 'msvcrt', SimpleNamespace(LK_NBLCK=2, locking=windows_lock))
+                backend.setattr(hook_provenance, '_BUSY', frozenset((errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK))))
             with measure._keepwarm_lock() as acquired:
                 assert acquired is True
                 with measure._keepwarm_lock() as contender:

@@ -469,6 +469,9 @@ function digestJavaScript(content) {
     }
     return parts.length > 0 ? parts.join("\n") : `${lines.length} lines`;
 }
+/** Over this much text a digest is the line count only: some redaction patterns are quadratic on one
+ * long line, and the read hook must not stall on a large file. */
+const DIGEST_MAX_BYTES = 64 * 1024;
 function digestFallback(content) {
     const n = content.split("\n").length;
     if (n <= 6)
@@ -484,6 +487,8 @@ function generateDigest(filePath, content) {
     const lines = content.split("\n");
     if (lines.length > 10000)
         return `${lines.length} lines (too large for structural digest)`;
+    if (Buffer.byteLength(content, "utf-8") > DIGEST_MAX_BYTES)
+        return `${lines.length} lines`;
     const ext = path.extname(filePath).toLowerCase();
     if (ext === ".py")
         return digestPython(content);
@@ -491,6 +496,7 @@ function generateDigest(filePath, content) {
         return digestJavaScript(content);
     return digestFallback(content);
 }
+const DIGEST_VERSION = 2;
 function cachePath(agentId, sessionId) {
     const safeAgent = agentId.replace(/[^a-zA-Z0-9_-]/g, "") || "default";
     const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, "") || "unknown";
@@ -505,6 +511,10 @@ function loadCache(agentId, sessionId) {
         if (!data || !data.files)
             throw new Error("invalid");
         dropLegacyKeys(data.files);
+        for (const entry of Object.values(data.files)) {
+            if (entry && entry.digest && entry.digestV !== DIGEST_VERSION)
+                entry.digest = "";
+        }
         return data;
     }
     catch {
@@ -780,6 +790,7 @@ function handleReadBefore(event) {
         catch {
             entry.digest = "(unable to generate digest)";
         }
+        entry.digestV = DIGEST_VERSION;
     }
     saveCache(agentId, sessionId, cache);
     // v5 Structure Map Beta telemetry: only log when we actually built a

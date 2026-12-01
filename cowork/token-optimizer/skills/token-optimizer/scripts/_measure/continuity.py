@@ -1817,6 +1817,7 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
             from session_store import SessionStore
             store = SessionStore(sid)
             try:
+                from . import session_store_spool; session_store_spool.drain_for_read(store)
                 events = store.get_intel_events(limit=5)
             finally:
                 store.close()
@@ -4136,6 +4137,7 @@ def dynamic_compact_instructions(session_id=None):
         return
 
     try:
+        from . import session_store_spool; session_store_spool.drain_for_read(store)  # publish queued decisions first
         active_files = store.get_recent_file_reads(limit=8, min_read_count=2)
         high_value = store.get_high_value_outputs(min_tokens=500, limit=5)
         intel_events = store.get_intel_events(limit=10)

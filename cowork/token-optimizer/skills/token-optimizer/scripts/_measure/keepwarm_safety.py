@@ -364,7 +364,8 @@ def _headless_preference_disabled(facade, env):
     consent = facade.keepwarm_consent()
     if consent == 'declined':
         return 'consent-declined'
-    if not keepwarm_budget.settings_known(facade) or not keepwarm_budget.env_known(env, headless=True):
+    if (not keepwarm_budget.settings_known(facade) or not keepwarm_budget.limit_known(facade)
+            or not keepwarm_budget.env_known(env, headless=True)):
         return 'settings-unknown'
     if keepwarm_budget.daily_limit(facade) <= 0:
         return 'budget-off'

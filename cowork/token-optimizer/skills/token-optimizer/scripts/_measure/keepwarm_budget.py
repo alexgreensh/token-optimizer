@@ -43,6 +43,12 @@ def settings_known(facade):
             and (limit is None or _amount(limit)))
 
 
+def limit_known(facade):
+    """Only an absent limit means the default: any saved value must be a valid amount, null included."""
+    value = facade._read_config_flag(LIMIT_KEY, DEFAULT_DAILY_USD)
+    return _amount(value)
+
+
 def env_known(env, *, headless):
     switches = SWITCHES + ((HEADLESS_SWITCH,) if headless else ())
     return all(str(env.get(name, '')).strip().lower() in KNOWN_ENV for name in switches)
@@ -228,7 +234,7 @@ def notice(facade, hook_input, env=None, owner=None):
         if (env.get('PYTEST_CURRENT_TEST') or env.get(facade._KEEPWARM_PING_ENV)
                 or hook_input.get('source') not in ('startup', 'resume')
                 or 'agent_id' in hook_input
-                or not settings_known(facade) or not env_known(env, headless=False) or not unanswered(facade) or daily_limit(facade) <= 0
+                or not settings_known(facade) or not limit_known(facade) or not env_known(env, headless=False) or not unanswered(facade) or daily_limit(facade) <= 0
                 or facade._keepwarm_llm_ping_disabled(env)
                 or default_blocked(facade) != 'notice-needed'
                 or facade.keepwarm_tripwire_mode() == 'off'):

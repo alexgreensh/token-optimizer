@@ -29,6 +29,10 @@ HEADLESS_STOP = 'Headless keep-warm stopped for this installation: a warm-up fai
 
 
 def _enabled(facade, env=None):
+    return _chosen(facade, env) and keepwarm_budget.limit_known(facade)
+
+
+def _chosen(facade, env=None):
     env = facade.os.environ if env is None else env
     preference = facade._read_config_flag('keepwarm_auto', None)
     if (preference is False or facade.keepwarm_consent() == 'declined'
@@ -410,7 +414,8 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
 
 def plan_item(facade):
     try:
-        if _enabled(facade) or not _mod_active(facade, facade.time.time()):
+        # An unreadable limit stops pings, but it is not a reason to offer keep-warm again.
+        if _enabled(facade) or _chosen(facade) or not _mod_active(facade, facade.time.time()):
             return None
         estimate = facade.keepwarm_forecast(days=30, automatic=True)
         if not estimate.get('positive') or estimate['net_usd'] <= 0:
@@ -622,7 +627,7 @@ def _parse_args(args):
 def main(facade, args):
     if args in (['set', 'on'], ['set', 'off']):
         _set_flag(facade, args[1] == 'on')
-        limit = keepwarm_budget.daily_limit(facade)
+        limit = keepwarm_budget.daily_limit(facade) if keepwarm_budget.limit_known(facade) else 0
         if args[1] == 'off':
             print('Automatic keep-warm is off in session and headless.')
         elif not limit:

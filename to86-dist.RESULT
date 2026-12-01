@@ -1,0 +1,38 @@
+sha=6b3f6b6af643e59b717f0070c648a9b8e5d10cd1
+rc=0
+head (work commit): f10339f9 openclaw/dist rebuild on cloud/to86-dist. Model: claude-opus-5-5.
+
+DIST: npm ci --ignore-scripts (tsc 5.9.3, locked), rm dist, npm run build, run twice: byte-identical (116 files, sha256 match).
+  Rebuilt dist vs v5.13.85: 10 modules differ (checkpoint-policy, continuity, dashboard, event-pricing,
+  prices.generated, pricing, read-cache, savings, session-parser, smart-compact; js/d.ts/maps). Each is explained by
+  openclaw/src changes in the same file: path/checkpoint redaction (checkpoint-policy, continuity, read-cache,
+  smart-compact), dated price cards and new models (prices.generated, pricing, event-pricing, savings, session-parser),
+  and CORE_VERSION_FALLBACK 5.13.86 (dashboard). Unexplained: none.
+  FINDING (medium, now fixed): dist committed at the pinned sha was stale. Those 31 files still equalled v5.13.85
+  output, so the release would have shipped without the new redaction or dated pricing. f10339f9 fixes it.
+
+TESTS (temp HOME/CLAUDE_CONFIG_DIR/CODEX_HOME/TOKEN_OPTIMIZER_PLUGIN_DATA, niced, one at a time):
+  openclaw: 34/34 test files pass (bun test, one process per file, as in CI)
+  opencode: typecheck ok; bun test 337 pass / 1 skip / 0 fail
+  tests/test_openclaw_dist_prices.py 2 passed
+  tests/test_run_memo_parity.py, TO_TEST_RUNTIME=claude|codex|antigravity: 8 passed each
+  tests/test_dated_savings.py 63 passed
+  NOT RUN: tests/test_hermes_desktop_bar_install.py, hermes/desktop/tests/test_api.py,
+    hermes/desktop/tests/renderer-integration.cjs. Withdrawn by the delegating session before any ran; none ran.
+
+SECURITY (manual pass; repo-forensics not available here). Full list in /tmp/to86-scan.json (not committed).
+  No secrets, no new outbound hosts, no eval of untrusted input, no untrusted deserialization.
+  low  hermes/desktop/token-optimizer-bar/dashboard/plugin_api.py:154 runs locator-named measure.py; only a no-symlink check on it, no owner/write check
+  low  hermes/desktop/token-optimizer-bar/dashboard/plugin_api.py:134 accepts any non-http(s) Origin (browser-extension schemes)
+  low  skills/token-optimizer/scripts/_measure/cold_guard.py:126 `python -c` without -I/private cwd (cwd on sys.path), unlike hermes_doctor.py:571
+  info evidence_parallel.py:57 pythonw sibling (Windows PR): no new trust boundary
+  info hermes_desktop_bar.py:55 opt-in write into HERMES_HOME/plugins; subdir links not checked
+  info jcode_install.py:334 new adapter edits jcode config (backup, O_NOFOLLOW writes)
+  info antigravity_install.py:165 new SessionStart hook; restore narrowed to one fixed sentence (hardening)
+  info refresh-prices.yml:28 permissions narrowed to read; write only in publish (:225); tests.yml:221 new bar job, contents:read, tag-pinned actions
+  info keepwarm_budget.py:7 keep-warm on by default, capped at $1/day after one notice
+  info antigravity_state.py:347 tool-name keys uncapped
+
+NOT PROVEN: Hermes bar behaviour (tests withdrawn); Windows-only paths not executed; Antigravity memo parity
+  only via the suite's TO_TEST_RUNTIME switch (the test's own params are claude/codex); docs not scanned;
+  no PR opened, no Actions run (per brief).

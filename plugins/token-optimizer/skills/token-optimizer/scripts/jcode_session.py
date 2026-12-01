@@ -72,7 +72,19 @@ def _is_link(path: Path) -> bool:
         return True
 
 
-def _load_json(path: Path):
+def _load_json(path: Path, home: Path | None = None):
+    """The snapshot object. With ``home`` it is read through one handle that
+    was verified as a regular file below the home (never reopened by name)."""
+    if home is not None:
+        try:
+            fd = state.open_regular(home, path, max_bytes=_MAX_SESSION_BYTES)
+            if fd is None:
+                return None
+            with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError, state.ContainmentError):
+            return None
+        return data if isinstance(data, dict) else None
     try:
         if _is_link(path) or not path.is_file():
             return None
@@ -103,7 +115,7 @@ def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
 
     With ``home``, the journal is read only when every level from the jcode
     home down to it is real (a linked journal is skipped, quietly)."""
-    data = _load_json(snapshot)
+    data = _load_json(snapshot, home)
     if data is None:
         return None
     messages = data.get("messages") if isinstance(data.get("messages"), list) else []
@@ -179,9 +191,9 @@ def iter_snapshots(home: Path | None = None):
     """Session snapshots under ``<home>/sessions``. Read-only and quiet: a
     linked (symlink or junction) sessions folder yields nothing, and a linked
     snapshot file is skipped."""
-    home = home if home is not None else state.jcode_home()
-    root = state.sessions_dir(home)
     try:
+        home = state.pin_home(home if home is not None else state.jcode_home())
+        root = state.sessions_dir(home)
         state.check_contained(home, root, final="dir")
         if not root.is_dir():
             return []
@@ -203,7 +215,10 @@ def collect(home: Path | None = None, days: int | None = None, now=None) -> list
     now = time.time() if now is None else now
     cutoff = None if days is None else now - days * 86400
     out = []
-    home = home if home is not None else state.jcode_home()
+    try:
+        home = state.pin_home(home if home is not None else state.jcode_home())
+    except state.ContainmentError:
+        return out
     for snapshot in iter_snapshots(home):
         summary = read_session(snapshot, home=home)
         if summary is None:
@@ -267,9 +282,9 @@ def main(argv=None) -> int:
     parser.add_argument("--home", type=Path, default=None, help="jcode home (default: $JCODE_HOME or ~/.jcode)")
     args = parser.parse_args(argv)
     days = max(1, args.days)
-    home = args.home
-    sessions = collect(home, days=days)
     try:
+        home = state.pin_home(args.home if args.home is not None else state.jcode_home())
+        sessions = collect(home, days=days)
         rows = state.ledger_rows(home)
     except state.ContainmentError as exc:
         print(f"[Token Optimizer] {exc}", file=sys.stderr)

@@ -91,12 +91,20 @@ command to each of `turn_end`, `session_start` and `session_end` under
 array per key and runs every entry. The edit keeps comments and other tables,
 is checked by parsing the result before writing, and refuses (printing the
 lines to add by hand) when `hooks` is written as an inline table or dotted
-keys. The previous config is copied to `~/.jcode/token-optimizer/backups/`.
+keys. The previous config is copied to a new, uniquely named file in
+`~/.jcode/token-optimizer/backups/`, and if `config.toml` changes while the
+install runs, it is left alone and the run stops.
 
 The hook command is an absolute python, the bridge path and the event name.
 JCode runs it directly, without a shell. `JCODE_HOME` and
 `TOKEN_OPTIMIZER_JCODE_HOME` are honoured when they point inside your home
-directory; use `--home DIR` otherwise.
+directory; use `--home DIR` otherwise. The bridge records into the home it was
+installed in, so a `--home` install keeps its profile when JCode runs the hook
+without `JCODE_HOME`.
 
-Uninstall removes only commands of the exact shape install wrote, and the
-plugin folder. The turn ledger stays.
+Uninstall removes only this home's own bridge commands (another profile's
+bridge is left alone) and keeps any hook line it did not need to change
+exactly as written. It then removes the three installed modules by name, and
+the plugin folder only if nothing else is in it. On platforms where that
+removal cannot be done without a link race (Windows), the files are left in
+place and the command says so. The turn ledger stays.

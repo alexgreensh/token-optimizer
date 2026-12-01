@@ -44,7 +44,12 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     home = home if home is not None else state.jcode_home()
+    try:
+        home = state.pin_home(home)  # the same real root install bound the bridge to
+    except state.ContainmentError as exc:
+        return [_check("jcode home", False, str(exc))]
     checks = [_check("jcode home", home.is_dir(), str(home))]
+    bridge = inst.bridge_path(home)
 
     cfg = state.config_path(home)
     hooks = {}
@@ -62,7 +67,7 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
         except RuntimeError as exc:
             checks.append(_check(f"hook {event}", False, str(exc)))
             continue
-        ours = [c for c in commands if inst.is_ours(c)]
+        ours = [c for c in commands if inst.is_ours(c, bridge, event)]
         if not ours:
             checks.append(_check(f"hook {event}", False, "no Token Optimizer command; run jcode_install.py install"))
             continue

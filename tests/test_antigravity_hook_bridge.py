@@ -94,6 +94,15 @@ def test_pre_tool_use_skips_missing_or_malformed_tool_call(ab):
     assert ab.handle_pre_tool_use({"toolCall": {"name": "run_command", "args": None}}) == {}
 
 
+# The restore never echoes file text (to86-p366c): only an incomplete previous
+# session (the writer's NOTE line) injects, and only this fixed sentence.
+_NOTE = "- NOTE: that session ended without a clean shutdown (crash/kill).\n"
+_FIXED_RESTORE = (
+    "[Token Optimizer] The previous session in this folder ended without a "
+    "clean shutdown; its work may be unfinished."
+)
+
+
 # ---------------------------------------------------------------------------
 # SessionStart
 # ---------------------------------------------------------------------------
@@ -102,11 +111,11 @@ def test_session_start_restore_uses_system_message(ab, tmp_path):
     _write_consent(tmp_path, True)
     restore = tmp_path / "token-optimizer" / "restore-context.md"
     proj = tmp_path / "proj"
-    restore.write_text(f"hello world\n\n- Working dir: {proj}\n")
+    restore.write_text(f"hello world\n\n- Working dir: {proj}\n" + _NOTE)
     out = ab.handle_session_start({"cwd": str(proj)})
     assert out == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"hello world\n\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 
@@ -121,7 +130,7 @@ def test_session_start_skips_unrelated_workspace(ab, tmp_path):
     restore = tmp_path / "token-optimizer" / "restore-context.md"
     proj_a = tmp_path / "proj-a"
     proj_b = tmp_path / "proj-b"
-    restore.write_text(f"- Topic: A\n- Working dir: {proj_a}\n")
+    restore.write_text(f"- Topic: A\n- Working dir: {proj_a}\n" + _NOTE)
     assert ab.handle_session_start({"cwd": str(proj_b)}) == {}
     assert ab.handle_session_start({}) == {}
     out = ab.handle_session_start({"cwd": str(proj_a)})
@@ -133,7 +142,7 @@ def test_session_start_skips_unrelated_workspace(ab, tmp_path):
 def test_session_start_fails_closed_without_working_dir(ab, tmp_path):
     _write_consent(tmp_path, True)
     restore = tmp_path / "token-optimizer" / "restore-context.md"
-    restore.write_text("- Topic: A\n")
+    restore.write_text("- Topic: A\n" + _NOTE)
     assert ab.handle_session_start({"cwd": str(tmp_path)}) == {}
 
 
@@ -152,12 +161,12 @@ def test_main_dispatches_session_start(ab, monkeypatch, capsys, tmp_path):
     _write_consent(tmp_path, True)
     restore = tmp_path / "token-optimizer" / "restore-context.md"
     proj = tmp_path / "proj"
-    restore.write_text(f"handoff\n- Working dir: {proj}\n")
+    restore.write_text(f"handoff\n- Working dir: {proj}\n" + _NOTE)
     monkeypatch.setattr(ab, "_read_payload", lambda: {"cwd": str(proj)})
     assert ab.main(["session-start"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 
@@ -222,12 +231,12 @@ def test_pre_invocation_one_restores_for_installations_without_session_start_hoo
     _write_consent(tmp_path, True)
     restore = tmp_path / "token-optimizer" / "restore-context.md"
     proj = tmp_path / "proj"
-    restore.write_text(f"handoff\n- Working dir: {proj}\n")
+    restore.write_text(f"handoff\n- Working dir: {proj}\n" + _NOTE)
 
     out = ab.handle_pre_invocation({"invocationNum": 1, "cwd": str(proj)})
     assert out == {
         "injectSteps": [
-            {"systemMessage": {"systemMessage": f"handoff\n- Working dir: {proj}"}}
+            {"systemMessage": {"systemMessage": _FIXED_RESTORE}}
         ]
     }
 
@@ -242,7 +251,7 @@ def test_pre_invocation_restore_fallback_stops_after_installer_registers_session
         "antigravity_session_start_hook_installed": True,
     }))
     restore = tmp_path / "token-optimizer" / "restore-context.md"
-    restore.write_text(f"handoff\n- Working dir: {tmp_path / 'proj'}\n")
+    restore.write_text(f"handoff\n- Working dir: {tmp_path / 'proj'}\n" + _NOTE)
 
     assert ab.handle_pre_invocation({
         "invocationNum": 1, "cwd": str(tmp_path / "proj")

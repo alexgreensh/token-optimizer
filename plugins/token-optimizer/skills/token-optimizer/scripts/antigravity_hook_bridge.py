@@ -29,8 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
-from urllib.parse import unquote
+from pathlib import Path, PurePath
+from urllib.parse import unquote, urlsplit
 
 try:
     from utf8_io import enforce_utf8_io  # noqa: PLC0415
@@ -127,7 +127,23 @@ def _emit(obj: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _restore_message(home: Path) -> str | None:
+# What the restore may put in front of the model (to86-p366c). The file holds
+# a conversation title, a folder path and a model name; all are free text a
+# hostile title, repo or file can control, and injectSteps.systemMessage
+# reaches the model at system level. So NO string read from the file is ever
+# emitted, the model name included. The only restore text is one fixed
+# sentence, sent only when the previous session in this folder ended without
+# a clean shutdown; a clean previous session injects nothing. The working dir
+# is read only to gate the restore to the same folder.
+_WORKING_DIR_PREFIX = "- Working dir:"
+_INCOMPLETE_LINE = "- NOTE: that session ended without a clean shutdown (crash/kill)."
+_RESTORE_INCOMPLETE_TEXT = (
+    "[Token Optimizer] The previous session in this folder ended without a "
+    "clean shutdown; its work may be unfinished."
+)
+
+
+def _read_restore_text(home: Path) -> str | None:
     restore_path = _to_dir(home) / "restore-context.md"
     try:
         if (
@@ -138,11 +154,43 @@ def _restore_message(home: Path) -> str | None:
         content = restore_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    return content or None
+
+
+def _parse_restore(content: str) -> dict:
+    """Parse the restore file as untrusted input into two typed fields.
+
+    Known lines only; every other line (header, ``- Topic:``, ``- Model:``,
+    anything an attacker appended) is ignored. ``working_dir`` gates the
+    restore and is never emitted. ``incomplete`` is True only for the exact
+    NOTE line the writer produces.
+    """
+    rec: dict = {"working_dir": None, "incomplete": False}
+    for line in str(content or "").splitlines():
+        if rec["working_dir"] is None and line.startswith(_WORKING_DIR_PREFIX):
+            wd = _clean_field(line[len(_WORKING_DIR_PREFIX):])
+            rec["working_dir"] = wd or None
+            continue
+        if line.rstrip("\r") == _INCOMPLETE_LINE:
+            rec["incomplete"] = True
+    return rec
+
+
+def _restore_reply(home: Path, payload: dict) -> dict:
+    """The restore injection for this payload, or ``{}`` (fail closed).
+
+    Injects the one fixed sentence only when the previous session ended
+    without a clean shutdown AND the workspace matches; otherwise nothing.
+    """
+    content = _read_restore_text(home)
     if not content:
-        return None
-    # Defense-in-depth: re-clean every line (printable, single-line, capped).
-    cleaned = "\n".join(_clean_field(line) for line in content.splitlines())
-    return cleaned.strip() or None
+        return {}
+    rec = _parse_restore(content)
+    if rec.get("incomplete") is not True:
+        return {}
+    if not _workspace_matches(rec.get("working_dir"), payload):
+        return {}
+    return _inject_system_message(_RESTORE_INCOMPLETE_TEXT)
 
 
 def _inject_system_message(message: str) -> dict:
@@ -154,13 +202,38 @@ def _inject_system_message(message: str) -> dict:
 
 
 def _norm_workspace_path(raw_path: str) -> Path | None:
+    """Normalize a workspace path or ``file:`` URI for comparison.
+
+    Returns None (no match possible, fail closed) for anything that cannot be
+    pinned to an absolute local path: relative paths, non-local ``file://host``
+    URIs, or unparseable text. ``~`` and a literal ``$HOME``/``${HOME}`` prefix
+    expand to the real home, and doubled slashes collapse, so ``$HOME//proj``,
+    ``~//proj`` and ``/home/u/proj`` compare equal.
+    """
     text = str(raw_path or "").strip()
     if not text:
         return None
-    if text.startswith("file://"):
-        text = unquote(text[len("file://") :])
+    if text[:5].lower() == "file:":
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            return None
+        if parts.netloc and parts.netloc.lower() != "localhost":
+            return None
+        text = unquote(parts.path)
+    else:
+        for prefix in ("${HOME}", "$HOME"):
+            if text == prefix or text.startswith(prefix + "/") or text.startswith(prefix + "\\"):
+                text = "~" + text[len(prefix):]
+                break
+        if text == "~" or text.startswith("~/") or text.startswith("~\\"):
+            text = os.path.expanduser(text)
+            if text.startswith("~"):
+                return None
     if os.name == "nt" and len(text) >= 3 and text[0] in ("/", "\\") and text[2] == ":":
         text = text[1:]
+    if not text or not os.path.isabs(text):
+        return None
     try:
         resolved = Path(text).resolve(strict=False)
         return Path(os.path.normcase(str(resolved)))
@@ -168,13 +241,36 @@ def _norm_workspace_path(raw_path: str) -> Path | None:
         return Path(os.path.normcase(os.path.normpath(text)))
 
 
+def _broad_dirs() -> set[Path]:
+    """Directories too broad to act as an ancestor match (root, home)."""
+    out: set[Path] = set()
+    for raw in ("/", os.path.expanduser("~")):
+        norm = _norm_workspace_path(raw)
+        if norm is not None:
+            out.add(norm)
+    return out
+
+
+def _is_broad_dir(path: PurePath, broad: set) -> bool:
+    """A filesystem root (posix ``/``, a Windows drive, a UNC share root:
+    any path that is its own parent) or a listed broad dir such as $HOME."""
+    return path == path.parent or path in broad
+
+
 def _restore_matches_workspace(message: str, payload: dict) -> bool:
-    """Fail closed: only inject restore context when workspace matches."""
-    restore_wd = None
-    for line in message.splitlines():
-        if line.startswith("- Working dir:"):
-            restore_wd = _norm_workspace_path(line[len("- Working dir:") :].strip())
-            break
+    """Fail closed: only inject restore context when the workspace matches.
+
+    A match is the same directory, or the current workspace sitting inside
+    the restored one (the agent was opened in a subfolder of the previous
+    project). The reverse is NOT a match: a session opened in ``$HOME`` or
+    ``/`` must not receive the continuity of every project beneath it, and a
+    restore recorded at ``$HOME`` or a filesystem root only matches exactly.
+    """
+    return _workspace_matches(_parse_restore(message).get("working_dir"), payload)
+
+
+def _workspace_matches(raw_wd, payload: dict) -> bool:
+    restore_wd = _norm_workspace_path(raw_wd) if isinstance(raw_wd, str) else None
     if restore_wd is None:
         return False
 
@@ -195,11 +291,14 @@ def _restore_matches_workspace(message: str, payload: dict) -> bool:
     if not candidates:
         return False
 
+    restore_is_broad = _is_broad_dir(restore_wd, _broad_dirs())
     for cand in candidates:
         if restore_wd == cand:
             return True
+        if restore_is_broad:
+            continue
         try:
-            if restore_wd.is_relative_to(cand) or cand.is_relative_to(restore_wd):
+            if cand.is_relative_to(restore_wd):
                 return True
         except ValueError:
             continue
@@ -211,10 +310,7 @@ def handle_session_start(payload: dict) -> dict:
         from runtime_env import antigravity_home
     except Exception:
         return {}
-    message = _restore_message(antigravity_home())
-    if not message or not _restore_matches_workspace(message, payload):
-        return {}
-    return _inject_system_message(message)
+    return _restore_reply(antigravity_home(), payload)
 
 
 def _session_start_hook_installed(home: Path) -> bool:
@@ -358,6 +454,36 @@ def _sweep_nudge_state(home: Path) -> None:
         pass
 
 
+def _invocation_num(payload: dict) -> int | None:
+    """invocationNum as an int; 0 is a real value, not "missing"."""
+    raw = payload.get("invocationNum") if isinstance(payload, dict) else None
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return None
+
+
+def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
+    conversation_id = str(payload.get("conversationId") or "")
+    has_id = bool(_CONVERSATION_ID_RE and _CONVERSATION_ID_RE.match(conversation_id))
+    # Without a valid id there is nothing to dedupe on; live agy payloads
+    # always carry conversationId, so that path is legacy/synthetic only.
+    if has_id and _nudge_already_sent(home, conversation_id, "restore"):
+        return {}
+    reply = _restore_reply(home, payload)
+    if not reply:
+        return {}
+    if has_id:
+        try:
+            _record_nudge(home, conversation_id, "restore")
+        except OSError:
+            return {}  # cannot record: do not risk a repeat injection
+    return reply
+
+
 def handle_pre_invocation(payload: dict) -> dict:
     try:
         from runtime_env import antigravity_home
@@ -365,13 +491,14 @@ def handle_pre_invocation(payload: dict) -> dict:
         return {}
     home = antigravity_home()
 
-    if (
-        str(payload.get("invocationNum") or "") == "1"
-        and not _session_start_hook_installed(home)
-    ):
-        message = _restore_message(home)
-        if message and _restore_matches_workspace(message, payload):
-            return _inject_system_message(message)
+    # Fallback restore for installs whose hooks.json predates SessionStart.
+    # agy 1.5.18 numbers the first invocation 0; older builds used 1. Accept
+    # both, and dedupe per conversation so a 0 followed by a 1 injects once.
+    invocation_num = _invocation_num(payload)
+    if invocation_num in (0, 1) and not _session_start_hook_installed(home):
+        restored = _fallback_restore(home, payload, invocation_num)
+        if restored:
+            return restored
 
     fill = _current_fill_from_payload(home, payload)
     try:

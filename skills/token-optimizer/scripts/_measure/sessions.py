@@ -2952,9 +2952,10 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
 def _antigravity_restore_clean(value) -> str:
     """R22 filter: printable-only, single-line, 200-char cap.
 
-    Conversation titles and workspace paths are untrusted input injected into
-    the next session's context, so newlines/control chars are stripped and the
-    length is capped exactly like the Copilot continuity filter.
+    Conversation titles and workspace paths are untrusted input written to the
+    restore file, so newlines/control chars are stripped and the length is
+    capped exactly like the Copilot continuity filter. (The bridge never
+    injects them; see _write_antigravity_restore_context.)
     """
     _measure_facade = _compat.facade()
     text = str(value or "")
@@ -2963,10 +2964,14 @@ def _antigravity_restore_clean(value) -> str:
 
 
 def _write_antigravity_restore_context(sessions, quiet=None):
-    """Maintain the continuity file the PreInvocation hook injects.
+    """Maintain the continuity file the Antigravity restore hooks read.
 
-    Summarizes the most recent completed Antigravity session so a new session
-    starts grounded. Capped well under the bridge's 16KB read limit.
+    Summarizes the most recent completed Antigravity session. Capped well under
+    the bridge's 16KB read limit. The bridge reads this file back as untrusted
+    input and emits none of its text: it injects one fixed sentence, only
+    when the NOTE line marks an incomplete session in the same folder. Keep
+    the ``- Working dir:`` and ``- NOTE:`` line shapes in step with
+    ``antigravity_hook_bridge._parse_restore``.
     """
     _measure_facade = _compat.facade()
     try:

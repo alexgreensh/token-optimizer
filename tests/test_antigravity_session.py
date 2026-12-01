@@ -166,3 +166,14 @@ def test_normalize_preserves_tool_breakdown_errors_response_and_gaps():
     assert s["avg_call_gap_seconds"] is None
     assert s["max_call_gap_seconds"] is None
     assert s["p95_call_gap_seconds"] is None
+
+
+def test_tool_calls_never_carry_a_total_key():
+    """PR #366 finding: _sum_tool_calls sums every key of tool_calls_json, so a
+    'total' entry would be counted as a tool named 'total' (and double-count)."""
+    s = normalize_session(_raw(tool_call_count=7))
+    assert s is not None
+    assert "total" not in s["tool_calls"]
+    s = normalize_session(_raw(tool_calls_by_name={"total": 3}))
+    assert s is not None
+    assert s["tool_calls"] == {}

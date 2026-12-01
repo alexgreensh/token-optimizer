@@ -115,6 +115,7 @@ def _hit_driver(tmp_path: Path) -> str:
     """
     hooks_dir = tmp_path / "hooks"
     hooks_dir.mkdir(exist_ok=True)
+    (hooks_dir / "run.py").write_text("")  # a missing one ends 0 before the exec
     return _defs() + r'''
 OSTYPE=msys
 MSYSTEM=MINGW64
@@ -160,6 +161,7 @@ def _run_hit(tmp_path: Path, *, pythonw: bool):
     result = subprocess.run(
         ["/bin/bash", "-c", script, str(tmp_path / "hooks" / "python-launcher.sh")],
         env=env,
+        cwd=str(tmp_path),
         capture_output=True,
         text=True,
         timeout=60,

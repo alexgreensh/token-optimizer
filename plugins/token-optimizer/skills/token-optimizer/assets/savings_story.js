@@ -333,7 +333,7 @@ function savingsStoryHtml(data, extras) {
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
           tipCard('st-tip-tokens', tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context', tipTokLines) +
-          '<span class="st-mega__unit">tokens kept out of context in ' + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
+          '<span class="st-mega__unit">' + (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ' + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
         capacity +
       '</div>' +
       (capacity ? savingsCapacityNote(s.capacity_gain) : '') +

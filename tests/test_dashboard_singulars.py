@@ -7,23 +7,25 @@ import test_savings_story_render as tr
 
 ASSETS = tr.ASSETS
 NOUNS = ('tokens|sessions|days|hours|times|calls|lines|skills|servers|tools|pings|threads|warnings|compressions|'
-         'compactions|events|actions|outputs|characters|commands')
+         'compactions|events|actions|outputs|characters|commands|features')
 # EXPR + ' plural': a count glued to a plural with no singular beside it.
-GLUED = re.compile(r"(\w+|\)) \+ '(?:</?\w[^>']*>)?~? ?(?:(?:user|plugin|more|main-thread|API|Opus) )?(?:" + NOUNS + r")\b")
-BRACKET = re.compile(r"' (?:thread|warning|session|line|skill)\(s\)")
+GLUED = re.compile(r"(\w+|\)) \+\s+'(?:</?\w[^>']*>)?~? ?(?:(?:user|plugin|more|more recommended|main-thread|API|Opus) )?(?:" + NOUNS + r")\b")
+BRACKET = re.compile(r"'[^'\n()]* \w+\(s\)(?=[ .,'])")
 
 
 @pytest.mark.parametrize('name', sorted(p.name for p in ASSETS.glob('*.js')) + ['dashboard.html'])
 def test_no_count_is_glued_to_a_plural(name):
+    # Whole text, not line by line: a count may end one line and its noun open the next.
+    text = (ASSETS / name).read_text(encoding='utf-8')
     found = []
-    for i, line in enumerate((ASSETS / name).read_text(encoding='utf-8').splitlines(), 1):
-        for m in list(GLUED.finditer(line)) + list(BRACKET.finditer(line)):
-            # A name, not a count: "Claude Code sessions found", "the last 3 days' tokens".
-            if re.search(r"(runtime_label \|\| '[^']*'\)|this runtime'\)|rwRoutingWindowTxt|roLabel)$", line[:m.end()].rsplit(" + '", 1)[0]):
-                continue
-            if "=== 1 ? '1 day tracked' : " in line[:m.end()] and m.group(1) == 'trackedDays':
-                continue  # its singular is the other branch
-            found.append('%d: %s' % (i, line[max(0, m.start() - 40):m.end() + 10]))
+    for m in list(GLUED.finditer(text)) + list(BRACKET.finditer(text)):
+        before = text[max(0, m.start() - 400):m.end()].rsplit("'", 1)[0].rstrip(" +\n")
+        # A name, not a count: "Claude Code sessions found", "the last 3 days' tokens".
+        if re.search(r"(runtime_label \|\| '[^']*'\)|this runtime'\)|rwRoutingWindowTxt|roLabel)$", before):
+            continue
+        if "=== 1 ? '1 day tracked' : " in text[m.start() - 60:m.end()] and m.group(1) == 'trackedDays':
+            continue  # its singular is the other branch
+        found.append('%d: %s' % (text.count('\n', 0, m.start()) + 1, text[max(0, m.start() - 40):m.end() + 10]))
     assert not found, '\n'.join(found)
 
 

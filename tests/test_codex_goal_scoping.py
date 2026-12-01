@@ -1027,8 +1027,7 @@ def test_dashboard_marks_partial_codex_memory_total():
         )
         assert json.loads(subprocess.run([node, "-e", rjs], capture_output=True, text=True,
                                          check=True).stdout) == [
-            # the tab writes the plural out (5 is many, and "5+" always is); the CLI line keeps its own form
-            "9 tokens / 5+ threads (partial: scan cap reached)", "9 tokens / 5 threads", "unavailable (Codex state database not found or unreadable)"]
+            "9 tokens / 5+ threads (partial: scan cap reached)", "9 tokens / 5 threads", "unavailable (Codex state database not found or unreadable)"]  # 5 is many, "5+" always is; the CLI line keeps its own form
         assert "codexMemRuntimeValue(mem, fn)" in html
         assert "mr.codex" in html and "Codex Memory</span>" in html
         assert "lines across Codex memory files" not in html

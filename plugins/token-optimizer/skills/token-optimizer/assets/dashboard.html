@@ -3045,8 +3045,9 @@ var DB = (function() {
     var aggressive = totalImpact + additional + moderate;
     var recText;
     if (totalImpact > 0) {
-      recText = 'Turn on ' + disabled.filter(function(f){return f.recommended;}).length +
-        ' more recommended feature(s) to save up to ' + totalImpact + '% more tokens per session';
+      var recN = disabled.filter(function(f){return f.recommended;}).length;
+      recText = 'Turn on ' + recN +
+        (recN === 1 ? ' more recommended feature' : ' more recommended features') + ' to save up to ' + totalImpact + '% more tokens per session';
     } else if (aggressive > 0) {
       recText = 'All recommended features are on. Enable opt-in features for up to ' + aggressive + '% more savings (with trade-offs)';
     } else {
@@ -4801,7 +4802,7 @@ var DB = (function() {
       // letting an empty or partial routing figure read as complete coverage.
       (Number(mr.unsplit_tokens) > 0
         ? '<p class="plain-line">' + Number(mr.unsplit_tokens).toLocaleString() +
-          ' tokens without a token-class split are left out of model routing.</p>' : '') +
+          (mr.unsplit_tokens == 1 ? ' token without a token-class split is' : ' tokens without a token-class split are') + ' left out of model routing.</p>' : '') +
       fold('Breakdown and method',
         countedList([
           s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? 'Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.' : '',
@@ -4858,11 +4859,11 @@ var DB = (function() {
           ? '<p>Models without a known price (' +
             esc((mr.unpriced_models || []).concat(mr.free_models || []).slice(0, 3).join(', ')) + ', ' +
             (Number(mr.unpriced_tokens || 0) + Number(mr.free_tokens || 0)).toLocaleString() +
-            ' tokens) are left out of the routing comparison, not counted as free.</p>' : '') +
+            (Number(mr.unpriced_tokens || 0) + Number(mr.free_tokens || 0) === 1 ? ' token' : ' tokens') + ') are left out of the routing comparison, not counted as free.</p>' : '') +
         ((s.reprice_detail && Number(s.reprice_detail.delta_usd) !== 0)
           ? '<p>Model-rate allocation: ' + money(Number(s.reprice_detail.delta_usd)) +
             ' across ' + Number(s.reprice_detail.repriced_tokens || 0).toLocaleString() +
-            ' tokens. Tokens without a session match retain their logged rate.</p>' : '') +
+            (s.reprice_detail.repriced_tokens == 1 ? ' token' : ' tokens') + '. Tokens without a session match retain their logged rate.</p>' : '') +
         '<div class="savings-split"><span>Setup <strong>' + money(periodValue(structMo)) + '</strong></span>' +
           '<span>Runtime <strong>' + money(periodValue(runtimeMo + rereadMo)) + '</strong></span>' +
           '<span>Habits <strong>' + money(periodValue(behavMo)) + '</strong></span></div>' +
@@ -4916,7 +4917,7 @@ var DB = (function() {
               (sia.routing_measured_baseline_realized_cost_usd != null ? '; the same comparison gives ' + money(sia.routing_measured_baseline_realized_cost_usd) : '') + '.</p>' : '') +
           (Number(sia.routing_unsplit_tokens) > 0
             ? '<p>' + Number(sia.routing_unsplit_tokens).toLocaleString() +
-              ' tokens without a token-class split are left out of model routing.</p>' : '') +
+              (sia.routing_unsplit_tokens == 1 ? ' token without a token-class split is' : ' tokens without a token-class split are') + ' left out of model routing.</p>' : '') +
           '<p>Repeat reads avoided: <strong>' + money(siaParts.reread) + '</strong> (modeled).</p>' +
           '<p>Logged actions: <strong>' + money((Number(siaParts.logged) || 0) + (Number(siaParts.class_premium) || 0)) + '</strong>.</p>' +
           '<p>Other estimates: <strong>' + money(sia.estimated_usd) + '</strong>.</p>' +

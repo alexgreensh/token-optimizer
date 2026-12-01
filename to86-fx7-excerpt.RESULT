@@ -1,0 +1,6 @@
+sha=be3f6162a3182fe0046ff3fd7a693980605b709c
+rc=0
+H20 REAL (also in v5.13.85). Fix commit 83c29586: related files are redacted whole before excerpt selection, skipped when redaction fails, outbound block scrubbed as backstop; raw map kept only when it holds no piece of a removed value.
+Red on base: tests/test_periphery_excerpt_redaction.py 5 failed, 1 passed (the passing one guards that a clean raw map is kept). Green: 6 passed. Also green: test_periphery_shown_paths (6), test_path_privacy_names (30), test_structure_map_v2_relationships (15), test_first_read_repromotion (4), test_path_privacy (67), test_duplicate_script_sync (2), test_cloud_parity (79, 1 skipped), test_savings_invariants (7).
+Timing, one related file through build_periphery_skeleton, median: 97 KB 31 -> 75 ms; 380 KB 209 -> 356 ms (hook limit 10 s).
+Left: a file whose redaction false positives break its parse and whose removed pieces also appear in its raw map shows a redacted digest instead of a signatures map. The target-file digest (_render_digest) is unchanged: the user opened that file.

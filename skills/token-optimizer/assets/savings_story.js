@@ -341,7 +341,7 @@ function savingsStoryHtml(data, extras) {
     cards.push('<div class="card st-card st-reread">' +
       '<h2 class="st-h">' + (as.reread_available !== false && has(as.reread_usd) && num(as.reread_usd) > 0 && bigTotal > 0 ? usd(as.reread_usd) + ' of your ' + usd(bigTotal) + ' came from re-reads avoided' : 'Removed once, saved on every later turn') + '</h2>' +
       '<div class="st-reread__body"><p class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--tok st-mega--card">' + Math.round(carryN) + '&times;</span><span class="st-mega__unit">each token removed was not re-read ' + Math.round(carryN) + ' times</span></p>' +
-      '<p class="st-lead">Removing <strong>' + tok(removedOnce) + ' tokens</strong>' + removedLabel + ' once kept <strong>' + tok(rereads) + ' tokens</strong> from being re-sent on later turns' +
+      '<p class="st-lead">Removing <strong>' + tok(removedOnce) + ' tokens</strong> once' + removedLabel + ' kept <strong>' + tok(rereads) + ' tokens</strong> from being re-sent on later turns' +
         (has(cp.reread_usd) ? '. Worth ' + usd(cp.reread_usd) + ' at API prices.' : '.') + '</p></div>' +
       '</div>');
   }

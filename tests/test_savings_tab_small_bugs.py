@@ -70,8 +70,8 @@ def _reread(counted, removed=2_000_000):
 def test_the_reread_card_says_it_counts_only_removals_that_could_be_followed():
     # The hover's 2.0M also holds removals with no usable transcript and search estimates; the card's 1.8M does not.
     card = _reread(1_800_000)
-    assert ("Removing <strong>1.8M tokens</strong> (the part of the 2.0M removed whose later turns could be counted) "
-            "once kept <strong>80.0M tokens</strong>") in card
+    assert ("Removing <strong>1.8M tokens</strong> once (the part of the 2.0M removed whose later turns could be counted) "
+            "kept <strong>80.0M tokens</strong>") in card
 
 
 @pytest.mark.parametrize("counted, removed", [(2_000_000, 2_000_000), (1_999_000, 2_000_000)])
@@ -82,7 +82,7 @@ def test_the_reread_card_adds_no_label_when_both_show_the_same_number(counted, r
 def test_the_reread_card_never_calls_a_larger_count_a_part_of_a_smaller_one():
     card = _reread(2_200_000)
     assert "the part of" not in card
-    assert "Removing <strong>2.2M tokens</strong> (removals whose later turns could be counted) once kept" in card
+    assert "Removing <strong>2.2M tokens</strong> once (removals whose later turns could be counted) kept" in card
 
 
 def _css():

@@ -315,18 +315,28 @@ Transformation subagent accounting: parent activity rows use the combined parent
   rejected. Most of the messages it drops are matched by request claims, the ledger's own dedup
   (that is not independent proof of their dollars); the rest are unmatched and may be real prompts.
   Replies copied onto a billed day leave the count when that transcript is collected. Rows stored
-  before that rule carry no `messages_version` stamp: collect re-parses them a few at a time, within
-  its per-pass caps and newest first, never as one full rescan. Until then, and for good when the
-  transcript is gone, their messages count as missing (their tokens as message-less), so they cannot
-  corroborate the headline; an upgrade and a fresh install then reach the same counts,
+  before that rule carry no `messages_version` stamp. The rule only drops a reply another session
+  also claims, so on the first collect after upgrade a row that shares no request with any other
+  session (no resume, fork or teleport copy, read from the stored request claims) is stamped at once,
+  transcript or not: its count already follows the rule. A row that shares one is re-parsed a few at
+  a time, within collect's per-pass caps (150 transcripts) and newest transcript first, so the rows
+  of the current 30-day window go before older ones; never one full rescan. If every row shared a
+  copy, 1,500 sessions in the window take at most 10 passes and 6,000 at most 40. The two sides
+  treat a row still waiting differently. In the current period its messages count as missing (its
+  tokens as message-less): a replayed reply there makes today look cheaper per message and would
+  raise the saving. That holds for good when its transcript is gone, until the row ages out of the
+  30-day window, so no ledger stays dark for longer than that. In the baseline its stored count
+  stands, transcript or not: extra messages there make the past look cheaper per message, so they
+  can only understate the saving (`test_message_count_direction.py` works it by hand). An upgrade
+  and a fresh install then reach the same counts,
   and copied user prompts on billed days carry no request id, so they stay in both periods.
   If the session that holds a copied request's claim is deleted (retention is off by default), both
   copies stay out until the remaining one is collected again: its dollars and messages leave together. A pinned baseline counts only messages on billed days in its window, after
   request dedup: the same rule as the current period. A session with no dated messages counts its
   whole total only when its billed requests fall on one day; a multiday one counts as missing. A
   baseline frozen under an earlier counting rule (`messages_basis` below 3) is re-counted from the
-  ledger while it still holds that window; otherwise the larger count stays and can only
-  understate the saving.
+  ledger while it still holds that window, never when that would leave a complete baseline with
+  too few messages to lead; otherwise the larger count stays and can only understate the saving.
 - API calls count every billed request once, delegated (subagent) ones included, in the baseline
   and in the weekly figure alike; messages stay the parent's own.
 - The baseline and the current window never share a day: when the baseline reaches into the

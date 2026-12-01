@@ -4,12 +4,20 @@ import sqlite3
 from datetime import date
 
 # Bump when a stored row's message count changes meaning. 1: replayed replies
-# (resume, fork, teleport copies) netted at collection. A collector row stamped
-# below it is re-parsed a few at a time; until then, and for good when its
-# transcript is gone, its messages count as missing, never as evidence.
+# (resume, fork, teleport copies) netted at collection. A row that shares no
+# request with another session had nothing to net, so collect stamps it at once
+# (see sessions._stamp_unshared_message_rows). A row that does share one is
+# re-parsed a few at a time, newest first.
 MESSAGES_VERSION = 1
+# CURRENT side: an unstamped collector row's count may hold replayed replies,
+# which would make today look cheaper per message, so it counts as missing
+# until re-parsed (for good when its transcript is gone; it ages out of the
+# 30-day window).
 MESSAGES_SQL = ("CASE WHEN usage_parser_version IS NOT NULL AND COALESCE(messages_version,0)<%d "
                 "THEN 0 ELSE COALESCE(message_count,0) END" % MESSAGES_VERSION)
+# BASELINE side: the stored count stands. Extra messages there make the past
+# look cheaper per message, so they can only understate a saving.
+BASELINE_MESSAGES_SQL = "COALESCE(message_count,0)"
 
 
 def activity_days(usage):
@@ -77,10 +85,12 @@ def window_messages(parsed, before, after, start, end, base_key):
 
 
 def ledger_window_units(conn, start, end, parser_version):
-    """(messages on billed days, tokens, tokens on days with no message) of a window."""
+    """(messages on billed days, tokens, tokens on days with no message) of a
+    baseline window. Stored counts stand (BASELINE_MESSAGES_SQL)."""
+    sql = BASELINE_MESSAGES_SQL
     row = conn.execute(
-        f"SELECT SUM({MESSAGES_SQL}), SUM(input_tokens+output_tokens), "
-        f"SUM(CASE WHEN ({MESSAGES_SQL})=0 THEN input_tokens+output_tokens ELSE 0 END) "
+        f"SELECT SUM({sql}), SUM(input_tokens+output_tokens), "
+        f"SUM(CASE WHEN ({sql})=0 THEN input_tokens+output_tokens ELSE 0 END) "
         "FROM session_activity WHERE input_tokens IS NOT NULL AND date BETWEEN ? AND ? "
         "AND (COALESCE(is_sidechain,0)=0 OR COALESCE(usage_parser_version,0)>=?) "
         "AND input_tokens+output_tokens>0", (start, end, parser_version)).fetchone()

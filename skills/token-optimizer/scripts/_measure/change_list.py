@@ -32,6 +32,8 @@ OVERLAPS = {frozenset(pair) for pair in (
 # The plan total, used when its items are unknown, can hold any plan pool.
 OVERLAPS |= {frozenset(('apply_safe', pool)) for pool in
              ('skills', 'mcp', 'skill_list', 'window', 'cold_fresh', 'keepwarm')}
+# That total may already add overlapping items, so it is shown but never counted.
+UNCOUNTED_POOLS = {'apply_safe'}
 
 
 def _line(ident, pool, label, usd, bound, how):
@@ -124,7 +126,7 @@ def build(facade, report, now=None):
     lines.sort(key=lambda line: (line['usd_month'] is None, -(line['usd_month'] or 0), line['id']))
     pools = {}
     for line in lines:
-        if line['usd_month'] is not None:
+        if line['usd_month'] is not None and line['pool'] not in UNCOUNTED_POOLS:
             pools[line['pool']] = pools.get(line['pool'], 0.0) + line['usd_month']
     chosen, total = _pick(pools)
     for number, line in enumerate(lines, 1):
@@ -161,6 +163,8 @@ def render(result):
             note = ' (same dollars as {}, not in the total)'.format(
                 ', '.join('#{}'.format(n) for n in line['overlaps'][:3])
                 + (' and more' if len(line['overlaps']) > 3 else ''))
+        elif line['usd_month'] is not None and not line['in_total']:
+            note = ' (not in the total)'
         out.append('{:>3}. {}  {}. {}{}'.format(line['n'], amount, line['label'], line['how'], note))
     counted = sum(1 for line in lines if line['in_total'])
     if counted:

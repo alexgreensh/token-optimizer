@@ -29,7 +29,9 @@ CSS = ".a{color:red}" * 4000
 SNAP = "".join("exports[`case %d 1`] = `\n<div>%d</div>\n`;\n\n" % (n, n) for n in range(2500))
 TSV = "a\tb\tc\n" + "".join("%d\t%d\t%d\n" % (n, n, n) for n in range(4000))
 GEN = "".join("generated line %d of the output file here\n" % n for n in range(2000))
-BUILDS = [("lockfile", ".json", LOCK, "lockfileVersion=3"), ("minified", ".map", MAP, "SourceMap v3"),
+PLAIN_LOCK = "".join("pkg-%d = 1.0.%d some resolved entry text\n" % (n, n) for n in range(2000))
+BUILDS = [("lockfile", ".json", LOCK, "lockfileVersion=3"), 
+          ("lockfile", ".lock", PLAIN_LOCK, "Shape: format="), ("minified", ".map", MAP, "SourceMap v3"),
           ("minified", ".min.css", CSS, "minified CSS"), ("generated", ".snap", SNAP, "exports"),
           ("csv", ".tsv", TSV, "TSV (tab)"), ("generated", ".out", GEN, "generated file (")]
 
@@ -64,3 +66,11 @@ def test_a_hidden_path_never_becomes_a_read_argument(path):
     _clean(shown)
     assert "file_path=" not in shown and "call Read on this file with offset=" in shown
     assert "limit=200" in shown
+
+
+@pytest.mark.parametrize("name", ["Cargo.lock", "uv.lock", "poetry.lock"])
+def test_a_fixed_lockfile_name_is_shown_even_without_the_redactor(monkeypatch, name):
+    monkeypatch.setitem(sys.modules, "credential_patterns", None)
+    text = "".join('[[package]]\nname = "p%d"\nversion = "1.0.%d"\n\n' % (n, n) for n in range(1500))
+    # one [[package]] block per n in range(1500) = 1,500 packages
+    assert "format=%s, packages=1,500" % name.lower() in _preview("/x/" + name, "lockfile", text)["context"]

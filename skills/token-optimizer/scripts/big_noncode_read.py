@@ -357,7 +357,7 @@ def _preview_lockfile(content: str, file_path: str, lines: list[str]) -> tuple[s
                     pkg_names.append(m.group(1))
                     in_pkg = False
         pkg_count = len(pkg_names)
-        summary_lines.append(f"Shape: format={shown_name}, packages={pkg_count:,}")
+        summary_lines.append(f"Shape: format={name}, packages={pkg_count:,}")
     elif name == "go.sum":
         mods = {ln.split()[0] for ln in lines if ln.strip()}
         pkg_count = len(mods)

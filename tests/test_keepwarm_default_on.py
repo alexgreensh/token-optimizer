@@ -505,6 +505,16 @@ def test_an_unreadable_cost_stops_pings(fresh, path, bad):
     assert (result['action'], result['reason']) == ('stop', 'accounting-unavailable')
 
 
+@BOTH
+@pytest.mark.parametrize('bad', [{}, {'est_cost_usd': 'x'}, {'est_cost_usd': float('nan')}, {'est_cost_usd': None},
+                                 {'est_cost_usd': -5}])
+def test_an_unreadable_reservation_stops_pings(fresh, path, bad):
+    """No receipt and no snapshot: the reservation is the only price, so it must not read as $0."""
+    told(fresh.f)
+    result = path(fresh.f, fresh.now, [dict(ping(1, fresh.now, status='firing'), **bad)])
+    assert (result['action'], result['reason']) == ('stop', 'accounting-unavailable')
+
+
 def test_the_reservation_rechecks_the_money_under_the_spend_lock(fresh):
     told(fresh.f)
     row = ping(1, fresh.now, 1.0, ts=fresh.now - 100)

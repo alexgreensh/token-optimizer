@@ -237,7 +237,12 @@ def main(argv=None) -> int:
     days = max(1, args.days)
     home = args.home
     sessions = collect(home, days=days)
-    ledger = state.summarize_ledger(state.ledger_rows(home), since_ts=time.time() - days * 86400)
+    try:
+        rows = state.ledger_rows(home)
+    except state.ContainmentError as exc:
+        print(f"[Token Optimizer] {exc}", file=sys.stderr)
+        return 1
+    ledger = state.summarize_ledger(rows, since_ts=time.time() - days * 86400)
     if args.json:
         print(json.dumps({"days": days, "session_store": totals(sessions), "sessions": sessions,
                           "turn_ledger": ledger}, indent=2, sort_keys=True))

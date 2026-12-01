@@ -49,7 +49,7 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
     cfg = state.config_path(home)
     hooks = {}
     try:
-        text, _mode = inst._read_config(cfg)
+        text, _mode = inst._read_config(home, cfg)
         doc = inst._toml_loads(text) if text else {}
         hooks = doc.get("hooks", {}) if isinstance(doc.get("hooks", {}), dict) else {}
         checks.append(_check("config.toml", bool(text), str(cfg) if text else f"{cfg} missing"))
@@ -82,7 +82,12 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
         checks.append(_check("JCODE_HOOKS_DISABLED", False,
                              "set in this shell; jcode started from here runs no hooks", level="warn"))
 
-    rows = state.ledger_rows(home)
+    try:
+        rows = state.ledger_rows(home)
+        events = state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME, home=home)
+    except state.ContainmentError as exc:
+        checks.append(_check("data folder", False, str(exc)))
+        rows, events = [], []
     turns = [r for r in rows if r.get("event") == "turn_end" and state.valid_ts(r.get("ts"))]
     if turns:
         last = max(r["ts"] for r in turns)
@@ -92,7 +97,6 @@ def run_checks(home: Path | None = None, env=None, now=None) -> list:
     else:
         checks.append(_check("turn_end ledger", False,
                              "no turns recorded yet; finish one jcode turn after install", level="warn"))
-    events = state.read_jsonl(state.data_dir(home) / state.EVENTS_NAME)
     checks.append(_check("session events", bool(events),
                          f"{len(events)} session_start/session_end rows" if events else "none recorded yet",
                          level=None if events else "warn"))

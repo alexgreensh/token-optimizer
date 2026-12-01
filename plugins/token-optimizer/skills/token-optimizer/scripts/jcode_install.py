@@ -25,6 +25,11 @@ plain argv in jcode's shell-style quoting: absolute python, bridge path, event.
 Uninstall removes only commands that run ``jcode_hook_bridge.py`` and the
 plugin dir. The turn ledger stays.
 
+Containment (jcode_state.check_contained): every folder from the jcode home
+down to what is written, locked or deleted must be a real folder, never a
+symlink or junction; the home itself may be a link. Anything else refuses
+with exit 1 before config.toml, the lock or the plugin dir is touched.
+
 Usage:
     python3 jcode_install.py install [--dry-run] [--home DIR]
     python3 jcode_install.py uninstall [--dry-run] [--home DIR]
@@ -38,7 +43,6 @@ import re
 import shlex
 import shutil
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -270,50 +274,55 @@ def _verify(old_doc: dict, new_text: str, wanted: dict) -> None:
                            "nothing written. Add by hand:\n" + _manual_lines(wanted))
 
 
-def _atomic_write(path: Path, data: bytes, mode: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)  # swaps a symlink at dest, never follows it
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
 @contextmanager
 def _lock(home: Path):
     from hook_runtime import lease_lock
 
     lock_dir = state.data_dir(home)
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    with lease_lock(lock_dir / ".install.lock", acquire_timeout=5.0, lease_seconds=120.0,
+    lock = lock_dir / ".install.lock"
+    # The lock file lives in token-optimizer/: check that level (and the lock
+    # file) before creating anything there, and again once the lease is held.
+    real_dir = state.check_contained(home, lock_dir, final="dir")
+    state.check_contained(home, lock, final="file")
+    if state.HAS_DIR_FD:
+        os.close(state.open_dir_chain(home, lock_dir, create=True))
+    else:
+        os.makedirs(real_dir, exist_ok=True)
+        state.check_contained(home, lock_dir, final="dir")
+    with lease_lock(real_dir / ".install.lock", acquire_timeout=5.0, lease_seconds=120.0,
                     cohort_throttle=False) as acquired:
         if not acquired:
             raise RuntimeError("another JCode install/uninstall is in progress; re-run in a moment")
+        state.check_contained(home, lock_dir, final="dir")
         yield
 
 
-def _read_config(path: Path) -> tuple[str, int]:
+def _check_tree(home: Path) -> None:
+    """Every path install/uninstall touches, checked before anything changes."""
+    for target, final in ((state.data_dir(home), "dir"), (state.plugin_dir(home), "dir"),
+                          (state.data_dir(home) / "backups", "dir")):
+        state.check_contained(home, target, final=final)
+    for name in PAYLOAD_MODULES:
+        state.check_contained(home, state.plugin_dir(home) / name, final="file")
+
+
+def _read_config(home: Path, path: Path) -> tuple[str, int]:
     if path.is_symlink():
         raise RuntimeError(f"{path} is a symlink; refusing to write through it")
-    if not path.exists():
+    real = state.check_contained(home, path, final="file")
+    if not real.exists():
         return "", 0o600
     try:
-        return path.read_text(encoding="utf-8"), path.stat().st_mode & 0o777
+        return real.read_text(encoding="utf-8"), real.stat().st_mode & 0o777
     except (OSError, UnicodeDecodeError) as exc:
         raise RuntimeError(f"cannot read {path}: {exc}") from exc
 
 
 def _plan(home: Path, command_for) -> dict:
     """Validate and plan the config edit. Writes nothing; raises on any doubt."""
+    _check_tree(home)
     cfg = state.config_path(home)
-    text, mode = _read_config(cfg)
+    text, mode = _read_config(home, cfg)
     new_text, wanted = plan_config(text, command_for)
     return {"cfg": cfg, "text": text, "mode": mode, "new_text": new_text, "wanted": wanted}
 
@@ -327,8 +336,8 @@ def _apply(home: Path, command_for, dry_run: bool, plan: dict | None = None) -> 
     if changed and not dry_run:
         if text:
             backup = state.data_dir(home) / "backups" / f"config.toml.{int(time.time())}"
-            _atomic_write(backup, text.encode("utf-8"), 0o600)
-        _atomic_write(cfg, new_text.encode("utf-8"), mode)
+            state.write_file(home, backup, text.encode("utf-8"), 0o600)
+        state.write_file(home, cfg, new_text.encode("utf-8"), mode)
     return {"config": str(cfg), "changed": changed, "backup": str(backup) if backup else None,
             "hooks": wanted}
 
@@ -351,7 +360,7 @@ def install(*, dry_run: bool = False, home: Path | None = None) -> dict:
         with _lock(home):
             plan = _plan(home, command_for)  # re-read under the lock
             for name in PAYLOAD_MODULES:
-                _atomic_write(plugin / name, (_SCRIPT_DIR / name).read_bytes(), 0o644)
+                state.write_file(home, plugin / name, (_SCRIPT_DIR / name).read_bytes(), 0o644)
             result = _apply(home, command_for, False, plan)
     result.update({"dry_run": dry_run, "copied": list(PAYLOAD_MODULES), "plugin_dir": str(plugin)})
     return result
@@ -363,12 +372,15 @@ def uninstall(*, dry_run: bool = False, home: Path | None = None) -> dict:
     if dry_run:
         result = _apply(home, lambda e: None, True)
     else:
+        # Check the whole tree before taking the lock, so a refusal changes
+        # nothing (no lock dir, no config write, no delete).
+        _plan(home, lambda e: None)
         with _lock(home):
-            result = _apply(home, lambda e: None, False)
-            if plugin.is_dir() and not plugin.is_symlink():
-                shutil.rmtree(plugin)
-            elif plugin.is_symlink():
-                plugin.unlink()
+            plan = _plan(home, lambda e: None)  # re-check under the lock
+            result = _apply(home, lambda e: None, False, plan)
+            # A link swapped in after the check is not followed (dir_fd where
+            # the platform has it); see state.remove_tree.
+            state.remove_tree(home, plugin)
     result.update({"dry_run": dry_run, "plugin_dir": str(plugin)})
     return result
 

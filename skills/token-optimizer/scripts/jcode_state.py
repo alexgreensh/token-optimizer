@@ -29,6 +29,10 @@ import json
 import math
 import os
 import re
+import secrets
+import shutil
+import stat as _stat
+import sys
 import time
 from pathlib import Path
 
@@ -91,6 +95,253 @@ def data_dir(home: Path | None = None) -> Path:
 
 def plugin_dir(home: Path | None = None) -> Path:
     return data_dir(home) / "plugin"
+
+
+# --- Path containment -------------------------------------------------------
+# Everything Token Optimizer writes, reads or deletes for JCode sits below the
+# jcode home. Every directory from the home down to the target must be a real
+# directory: a symlink or a Windows junction at any level would send a write
+# or an rmtree into another directory. The home itself MAY be a link (people
+# symlink dotfolders such as ~/.jcode into a dotfiles repo); it is resolved
+# once and all work happens under that real path, so a later swap of the home
+# link does not redirect anything. A dangling or looping home link is refused.
+#
+# Windows: os.lstat fills st_reparse_tag (Python 3.8+, so 3.9 sees it) and
+# st_file_attributes. A tag with the name-surrogate bit (symlink, junction,
+# WSL symlink) is a link. A reparse point whose tag is unreadable is refused
+# too. os.path.islink() does not see junctions before 3.12 and
+# os.path.isjunction() only exists from 3.12, so neither is used. A reparse
+# point without the surrogate bit (e.g. a OneDrive placeholder) is a real
+# folder in place and is allowed.
+
+_NAME_SURROGATE = 0x20000000
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# fd-relative walk: open each level with O_NOFOLLOW from the fd above, so a
+# link swapped in after the check fails the open instead of being followed.
+# POSIX only; os.replace is not in supports_dir_fd but os.rename is, and on
+# POSIX rename replaces atomically.
+# Checked by name: a wrapped os.stat (test guards, profilers) is not the object
+# in supports_dir_fd but still forwards dir_fd.
+HAS_DIR_FD = (os.name == "posix" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+              and {"open", "mkdir", "rename", "unlink", "stat"}
+              <= {getattr(f, "__name__", "") for f in os.supports_dir_fd})
+# shutil.rmtree(dir_fd=...) arrived in 3.11; avoids_symlink_attacks is True
+# where rmtree walks by fd (Linux, macOS; not Windows).
+RMTREE_DIR_FD = HAS_DIR_FD and sys.version_info >= (3, 11) and shutil.rmtree.avoids_symlink_attacks
+
+
+class ContainmentError(RuntimeError):
+    """A path under the jcode home is a link or escapes the home."""
+
+
+def is_link_stat(st) -> bool:
+    if _stat.S_ISLNK(st.st_mode):
+        return True
+    tag = getattr(st, "st_reparse_tag", 0) or 0
+    if tag & _NAME_SURROGATE:
+        return True
+    attrs = getattr(st, "st_file_attributes", 0) or 0
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT) and not tag
+
+
+def _refuse(path, why: str):
+    return ContainmentError(
+        f"refusing: {path} {why}. Token Optimizer only writes, reads or deletes in real "
+        "folders inside the jcode home; nothing was changed. Replace the link with a real "
+        "folder (or remove it) by hand, then re-run.")
+
+
+def real_home(home: Path) -> Path:
+    """The jcode home resolved once. A link is allowed; dangling/looping is not."""
+    home = Path(home)
+    try:
+        st = os.lstat(home)
+    except FileNotFoundError:
+        return Path(os.path.realpath(home))
+    except OSError as exc:
+        raise _refuse(home, f"cannot be inspected ({exc})") from exc
+    if is_link_stat(st):
+        try:
+            resolved = home.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise _refuse(home, f"is a jcode home link that does not resolve ({exc})") from exc
+        if not resolved.is_dir():
+            raise _refuse(home, "is a jcode home link that does not point at a folder")
+        return resolved
+    if not _stat.S_ISDIR(st.st_mode):
+        raise _refuse(home, "is not a folder")
+    return Path(os.path.realpath(home))
+
+
+def _rel_parts(home: Path, target: Path) -> tuple:
+    try:
+        parts = Path(target).relative_to(Path(home)).parts
+    except ValueError as exc:
+        raise _refuse(target, f"is not under the jcode home {home}") from exc
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise _refuse(target, f"is not a plain path below the jcode home {home}")
+    return parts
+
+
+def check_contained(home: Path, target: Path, *, final: str = "any") -> Path:
+    """Check every level from ``home`` (exclusive) to ``target``; return the
+    target under the real home. Missing levels are fine (they will be created
+    as real folders). ``final`` is "dir", "file" or "any" for an existing target.
+    Raises ContainmentError."""
+    home = Path(home)
+    rhome = real_home(home)
+    parts = _rel_parts(home, target)
+    cur, deepest = rhome, rhome
+    for i, name in enumerate(parts):
+        cur = cur / name
+        shown = home.joinpath(*parts[:i + 1])
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            raise _refuse(shown, f"cannot be inspected ({exc})") from exc
+        if is_link_stat(st):
+            raise _refuse(shown, "is a symlink or junction")
+        last = i == len(parts) - 1
+        if not last and not _stat.S_ISDIR(st.st_mode):
+            raise _refuse(shown, "is not a folder")
+        if last and final == "dir" and not _stat.S_ISDIR(st.st_mode):
+            raise _refuse(shown, "is not a folder")
+        if last and final == "file" and not _stat.S_ISREG(st.st_mode):
+            raise _refuse(shown, "is not a regular file")
+        deepest = cur
+    real = os.path.realpath(deepest)
+    if os.path.commonpath([real, str(rhome)]) != str(rhome):
+        raise _refuse(home.joinpath(*parts), f"resolves outside the jcode home ({real})")
+    return rhome.joinpath(*parts)
+
+
+def open_dir_chain(home: Path, target_dir: Path, *, create: bool = False) -> int:
+    """POSIX: an fd for ``target_dir`` opened level by level with O_NOFOLLOW
+    from the real home, creating missing levels when ``create``. A link at any
+    level (even one swapped in after check_contained) fails the open."""
+    rhome = real_home(home)
+    parts = _rel_parts(home, target_dir) if Path(target_dir) != Path(home) else ()
+    if create:
+        os.makedirs(rhome, exist_ok=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    try:
+        fd = os.open(str(rhome), flags)
+    except OSError as exc:
+        raise _refuse(home, f"cannot be opened ({exc})") from exc
+    try:
+        for i, name in enumerate(parts):
+            if create:
+                try:
+                    os.mkdir(name, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                nfd = os.open(name, flags | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as exc:
+                raise _refuse(Path(home).joinpath(*parts[:i + 1]),
+                              f"is not a real folder ({exc.strerror})") from exc
+            os.close(fd)
+            fd = nfd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _mkdirs_checked(home: Path, target_dir: Path) -> None:
+    """Path-based fallback (no dir_fd): create each level, re-check after."""
+    rhome = real_home(home)
+    os.makedirs(rhome, exist_ok=True)
+    cur = rhome
+    for name in _rel_parts(home, target_dir):
+        cur = cur / name
+        try:
+            os.mkdir(cur)
+        except FileExistsError:
+            pass
+        check_contained(home, Path(home).joinpath(*cur.relative_to(rhome).parts), final="dir")
+
+
+def write_file(home: Path, target: Path, data: bytes, mode: int) -> None:
+    """Atomically replace ``target`` below ``home`` without following a link
+    at any level. Raises ContainmentError or OSError."""
+    real = check_contained(home, target, final="file")
+    parent = Path(target).parent
+    if not HAS_DIR_FD:
+        if parent == Path(home):
+            os.makedirs(real.parent, exist_ok=True)
+        else:
+            _mkdirs_checked(home, parent)
+        _write_path(real, data, mode)
+        return
+    fd = open_dir_chain(home, parent, create=True)
+    name, tmp = real.name, f".{real.name}.{secrets.token_hex(6)}.tmp"
+    try:
+        tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(tfd, view):]
+            os.fchmod(tfd, mode)
+        finally:
+            os.close(tfd)
+        os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)  # replaces a link, never follows it
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(fd)
+
+
+def _write_path(path: Path, data: bytes, mode: int) -> None:
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)  # swaps a symlink at dest, never follows it
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def remove_tree(home: Path, target: Path) -> bool:
+    """Delete the real folder ``target`` below ``home``. Returns False when it
+    is absent. Raises ContainmentError for a link at any level.
+
+    With dir_fd (POSIX, Python 3.11+) the parent is held open by fd and
+    rmtree runs relative to it, so a link swapped in after the check is not
+    followed. Without it (Windows; POSIX on 3.9/3.10) the check-to-delete gap
+    stays open for the parent chain: rmtree still refuses a link at the top
+    (and on Windows unlinks a junction without entering it, 3.8+)."""
+    real = check_contained(home, target, final="dir")
+    if RMTREE_DIR_FD:
+        fd = open_dir_chain(home, Path(target).parent)
+        try:
+            name = Path(target).name
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            if not _stat.S_ISDIR(st.st_mode):
+                raise _refuse(target, "is not a real folder")
+            shutil.rmtree(name, dir_fd=fd)
+            return True
+        finally:
+            os.close(fd)
+    if not os.path.lexists(real):
+        return False
+    shutil.rmtree(real)
+    return True
 
 
 def sanitize_session_id(value) -> str:
@@ -162,35 +413,81 @@ def turn_record(env, payload=None, now=None) -> dict:
     return row
 
 
-def append_jsonl(path: Path, row: dict) -> bool:
-    """Append one JSON line with a single write. Never raises."""
+def append_jsonl(path: Path, row: dict, home: Path | None = None) -> bool:
+    """Append one JSON line with a single write. Never raises.
+
+    With ``home``, every level from the jcode home down to ``path`` must be a
+    real folder (see check_contained); otherwise nothing is written."""
     try:
-        # O_NOFOLLOW does not exist on Windows; refuse a link explicitly so the
-        # ledger never writes through one there either.
-        if path.is_symlink():
-            return False
-        path.parent.mkdir(parents=True, exist_ok=True)
-        line =(json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")
+        line = (json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(path), flags, 0o600)
+        if home is not None:
+            real = check_contained(home, path, final="file")
+            if HAS_DIR_FD:
+                dfd = open_dir_chain(home, Path(path).parent, create=True)
+                try:
+                    fd = os.open(real.name, flags, 0o600, dir_fd=dfd)
+                finally:
+                    os.close(dfd)
+            else:
+                _mkdirs_checked(home, Path(path).parent)
+                if os.path.lexists(real) and is_link_stat(os.lstat(real)):
+                    return False
+                fd = os.open(str(real), flags, 0o600)
+        else:
+            # O_NOFOLLOW does not exist on Windows; refuse a link explicitly so
+            # the ledger never writes through one there either.
+            if path.is_symlink():
+                return False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(path), flags, 0o600)
         try:
             os.write(fd, line)
         finally:
             os.close(fd)
         return True
-    except OSError:
+    except (OSError, ContainmentError):
         return False
 
 
-def read_jsonl(path: Path) -> list:
-    """Rows of a JSONL file; malformed lines are skipped, never guessed at."""
+def read_jsonl(path: Path, home: Path | None = None) -> list:
+    """Rows of a JSONL file; malformed lines are skipped, never guessed at.
+
+    With ``home``, a link at any level from the jcode home down raises
+    ContainmentError instead of reading another directory's file."""
     rows = []
+    if home is not None:
+        real = check_contained(home, path, final="any")
+        if not os.path.lexists(real):
+            return rows
+        if HAS_DIR_FD:
+            dfd = open_dir_chain(home, Path(path).parent)
+            try:
+                fd = os.open(real.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+            except OSError:
+                return rows
+            finally:
+                os.close(dfd)
+            st = os.fstat(fd)
+            if not _stat.S_ISREG(st.st_mode) or st.st_size > _MAX_READ_BYTES:
+                os.close(fd)
+                return rows
+            return _parse_lines(os.fdopen(fd, "r", encoding="utf-8", errors="replace"))
+        path = real
     try:
         if path.is_symlink() or not path.is_file():
             return rows
         if path.stat().st_size > _MAX_READ_BYTES:
             return rows
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return _parse_lines(path.open("r", encoding="utf-8", errors="replace"))
+    except OSError:
+        return []
+
+
+def _parse_lines(fh) -> list:
+    rows = []
+    try:
+        with fh:
             for line in fh:
                 line = line.strip()
                 if not line:
@@ -207,7 +504,9 @@ def read_jsonl(path: Path) -> list:
 
 
 def ledger_rows(home: Path | None = None) -> list:
-    return read_jsonl(data_dir(home) / LEDGER_NAME)
+    """Ledger rows. Raises ContainmentError when a level is a link."""
+    home = home if home is not None else jcode_home()
+    return read_jsonl(data_dir(home) / LEDGER_NAME, home=home)
 
 
 def summarize_ledger(rows, since_ts=None) -> dict:

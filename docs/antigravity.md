@@ -84,23 +84,24 @@ persisted. See `PRIVACY.md`.
 | Status line | 🔴 red | Antigravity owns its status-line data model; no hook surface |
 | Keep-warm | 🔴 red | no cache-TTL ping surface |
 
-## Live validation and experiment report (2026-11-27)
+## Live hook-contract observations (2026-11-27)
 
-This report records a Windows workstation experiment. It does **not** establish
-parity with Claude Code, and the synthetic results below are not sufficient to
-approve a general-purpose optimization. The CLI was the only surface exercised
-live.
+These are a contributor's observations of the hook contract on one Windows
+workstation. They do **not** establish parity with Claude Code, and no token or
+timing benchmark is claimed here: an earlier draft's A/B numbers were dropped
+because their run logs and harness are not in this repository and cannot be
+reproduced from it. The CLI was the only surface exercised live.
 
 ### Environment and scope
 
 | Surface | Version observed | Live status | Notes |
 |---|---|---|---|
-| `agy` CLI | `1.5.18` | **Confirmed** | Full hook lifecycle and 5-rep balanced multi-file experiments run |
+| `agy` CLI | `1.5.18` | **Confirmed** | Hook lifecycle events and payload field names observed |
 | Antigravity desktop app | `2.32.2.0` (`44.9.1` wrapper) | **Blocked** | Installed, no headless CLI or non-disruptive targetable window; hooks not exercised live |
 | Antigravity VS Code / IDE | `google.google-antigravity 1.13.0` / IDE `2.5.5` | **Blocked** | Installed, no headless automation hook probe without disrupting active user IDE session |
 
 The Token Optimizer plugin was absent from the global Antigravity plugin
-directory and was **not installed** during these experiments. No global
+directory and was **not installed** during these probes. No global
 permissions or settings were changed. Headless command-permission failures
 were left in place; `--dangerously-skip-permissions` was not used.
 
@@ -117,8 +118,8 @@ Source reference: Antigravity built-in customization guide (`agy-customizations/
 
 | Event | Additional observed fields | Response/result observed | Status & limits |
 |---|---|---|---|
-| `SessionStart` | None beyond common fields | `injectSteps.systemMessage` reached the model in live CLI runs | **Confirmed** on CLI; desktop/IDE **not confirmed**. Bridge now gates restore by matching `- Working dir:` against `cwd`/`workspacePaths` |
-| `PreInvocation` | `invocationNum` (`0`, `1`, ...), `initialNumSteps` | Single or multiple plain `injectSteps.systemMessage` entries reached the model on `invocationNum=0` (alone and combined with `SessionStart`) | **Confirmed** on CLI; **doc caveat:** adding `metadata.user_markdown` inside `systemMessage` suppressed the `systemMessage` text from reaching the model on `agy 1.5.18` (contrary to `hooks.md`) |
+| `SessionStart` | None beyond common fields | `injectSteps.systemMessage` reached the model in live CLI runs | **Confirmed** on CLI; desktop/IDE **not confirmed**. Bridge gates restore by matching `- Working dir:` against `cwd`/`workspacePaths`: same directory or a subfolder of it; `$HOME` and `/` never match as ancestors |
+| `PreInvocation` | `invocationNum` (`0`, `1`, ...; first turn is `0`), `initialNumSteps` | Single or multiple plain `injectSteps.systemMessage` entries reached the model on `invocationNum=0` (alone and combined with `SessionStart`) | **Confirmed** on CLI; **doc caveat:** adding `metadata.user_markdown` inside `systemMessage` suppressed the `systemMessage` text from reaching the model on `agy 1.5.18` (contrary to `hooks.md`) |
 | `PostInvocation` | `invocationNum`, `initialNumSteps` | `{}` accepted for invocations `0` and `1` | **Confirmed** on CLI; no post-result rewrite observed |
 | `PreToolUse` | `stepIdx`, `toolCall` (`name`, `args`) | `{"decision":"ask","overwrite":{"Path":"..."}}` redirected reads | **Confirmed** on CLI. Tool names in **historical** DBs differ (`antigravity-cli`/`antigravity` use `read_file`/`edit_file`/`write_file`/`run_command`; legacy `antigravity-ide` rows show `view_file`/`replace_file_content`/`grep_search`/`list_dir`, which do not confirm current IDE extension behavior) |
 | `PostToolUse` | `stepIdx`, `toolCall`, `error` | `{}` accepted after reads (including redirected reads) | **Confirmed** on CLI; result rewriting **unsupported** |

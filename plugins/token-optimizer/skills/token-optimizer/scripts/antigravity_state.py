@@ -59,10 +59,12 @@ _IDLE_SECONDS = 60.0
 # name, not a fixed step_type list, because the tool step-type enum is large
 # and has shifted between releases (e.g. run_command=21, view_file=8).
 _USER_INPUT_STEP_TYPE = 14
-# Step status enum codes observed in agy 1.5.18 conversation DBs (4 =
-# rejected/aborted, 6 = canceled/timed-out, 7 = failed). Used as a metadata-only
-# fallback alongside ``error_details IS NOT NULL`` without ever selecting error
-# text (R21).
+# ``steps.status`` codes the contributor saw alongside non-null
+# ``error_details`` in local agy 1.5.18 conversation DBs. Antigravity publishes
+# no enum for this column, so the codes are empirical and their meanings
+# (roughly rejected / canceled / failed) are inferred, not documented. Used
+# only as a metadata fallback next to ``error_details IS NOT NULL``; the error
+# text itself is never selected (R21). Re-check when agy's schema changes.
 _ERROR_STEP_STATUSES = frozenset({4, 6, 7})
 
 # Summaries columns we read (R21); nothing else from that table.

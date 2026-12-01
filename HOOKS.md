@@ -108,7 +108,7 @@ events:
 | Event | Handler | Purpose |
 |-------|---------|---------|
 | `SessionStart` | `antigravity_hook_bridge.py session-start` | Continuity restore via `systemMessage` |
-| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Context nudge via `systemMessage`, deduplicated per conversation and threshold |
+| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Context nudge via `systemMessage`, deduplicated per conversation and threshold; on installs whose `hooks.json` predates `SessionStart`, also the one-time continuity restore on the first invocation (`invocationNum` 0, or 1 on older builds) |
 | `PreToolUse[run_command]` | `antigravity_hook_bridge.py pre-tool-use` | Bash output compression via `bash_compress.py` (R13a re-validates argv) |
 | `Stop` | `antigravity_hook_bridge.py stop` | Detached, lease-debounced rollup + dashboard regeneration |
 

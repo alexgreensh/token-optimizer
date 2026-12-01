@@ -83,8 +83,8 @@ Antigravity's hook contract is synchronous and command-only, with no
 `PreCompact`/`SessionEnd` and no payload token counts. The
 full feature-by-feature status lives in [`docs/antigravity.md`](../docs/antigravity.md):
 
-- **green** — token/cache/thinking totals, model, duration, tool-call counts, context fill, quality grade, trends + dashboard, continuity restore, bash compression, stop-time rollup, doctor, install/uninstall.
-- **partial** — context-growth nudges (derived from the live conversation's last decoded generation, not hook payload), crash recovery (a killed conversation flags its partial totals as incomplete).
+- **green** — token/cache/thinking totals, model, duration, tool-call counts, context fill, quality grade, trends + dashboard, bash compression (macOS/Linux), stop-time rollup, doctor, install/uninstall.
+- **partial** — continuity restore (`SessionStart` live-checked on the `agy` CLI only; desktop app and IDE not yet), context-growth nudges (derived from the live conversation's last decoded generation, not hook payload), crash recovery (a killed conversation flags its partial totals as incomplete).
 - **red** — compaction steering (no PreCompact), read-interception / Delta Mode / Structure Map (no PostToolUse output rewrite), status line (Antigravity owns its status-line data model), keep-warm.
 
 Pricing is the same list-price estimate shown to users on the Gemini rate card;

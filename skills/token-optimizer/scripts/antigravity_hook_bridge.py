@@ -30,7 +30,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 try:
     from utf8_io import enforce_utf8_io  # noqa: PLC0415
@@ -154,13 +154,38 @@ def _inject_system_message(message: str) -> dict:
 
 
 def _norm_workspace_path(raw_path: str) -> Path | None:
+    """Normalize a workspace path or ``file:`` URI for comparison.
+
+    Returns None (no match possible, fail closed) for anything that cannot be
+    pinned to an absolute local path: relative paths, non-local ``file://host``
+    URIs, or unparseable text. ``~`` and a literal ``$HOME``/``${HOME}`` prefix
+    expand to the real home, and doubled slashes collapse, so ``$HOME//proj``,
+    ``~//proj`` and ``/home/u/proj`` compare equal.
+    """
     text = str(raw_path or "").strip()
     if not text:
         return None
-    if text.startswith("file://"):
-        text = unquote(text[len("file://") :])
+    if text[:5].lower() == "file:":
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            return None
+        if parts.netloc and parts.netloc.lower() != "localhost":
+            return None
+        text = unquote(parts.path)
+    else:
+        for prefix in ("${HOME}", "$HOME"):
+            if text == prefix or text.startswith(prefix + "/") or text.startswith(prefix + "\\"):
+                text = "~" + text[len(prefix):]
+                break
+        if text == "~" or text.startswith("~/") or text.startswith("~\\"):
+            text = os.path.expanduser(text)
+            if text.startswith("~"):
+                return None
     if os.name == "nt" and len(text) >= 3 and text[0] in ("/", "\\") and text[2] == ":":
         text = text[1:]
+    if not text or not os.path.isabs(text):
+        return None
     try:
         resolved = Path(text).resolve(strict=False)
         return Path(os.path.normcase(str(resolved)))
@@ -168,8 +193,25 @@ def _norm_workspace_path(raw_path: str) -> Path | None:
         return Path(os.path.normcase(os.path.normpath(text)))
 
 
+def _broad_dirs() -> set[Path]:
+    """Directories too broad to act as an ancestor match (root, home)."""
+    out: set[Path] = set()
+    for raw in ("/", os.path.expanduser("~")):
+        norm = _norm_workspace_path(raw)
+        if norm is not None:
+            out.add(norm)
+    return out
+
+
 def _restore_matches_workspace(message: str, payload: dict) -> bool:
-    """Fail closed: only inject restore context when workspace matches."""
+    """Fail closed: only inject restore context when the workspace matches.
+
+    A match is the same directory, or the current workspace sitting inside
+    the restored one (the agent was opened in a subfolder of the previous
+    project). The reverse is NOT a match: a session opened in ``$HOME`` or
+    ``/`` must not receive the continuity of every project beneath it, and a
+    restore recorded at ``$HOME`` or ``/`` only matches exactly.
+    """
     restore_wd = None
     for line in message.splitlines():
         if line.startswith("- Working dir:"):
@@ -195,11 +237,14 @@ def _restore_matches_workspace(message: str, payload: dict) -> bool:
     if not candidates:
         return False
 
+    restore_is_broad = restore_wd in _broad_dirs()
     for cand in candidates:
         if restore_wd == cand:
             return True
+        if restore_is_broad:
+            continue
         try:
-            if restore_wd.is_relative_to(cand) or cand.is_relative_to(restore_wd):
+            if cand.is_relative_to(restore_wd):
                 return True
         except ValueError:
             continue
@@ -358,6 +403,36 @@ def _sweep_nudge_state(home: Path) -> None:
         pass
 
 
+def _invocation_num(payload: dict) -> int | None:
+    """invocationNum as an int; 0 is a real value, not "missing"."""
+    raw = payload.get("invocationNum") if isinstance(payload, dict) else None
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return None
+
+
+def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
+    conversation_id = str(payload.get("conversationId") or "")
+    has_id = bool(_CONVERSATION_ID_RE and _CONVERSATION_ID_RE.match(conversation_id))
+    # Without a valid id there is nothing to dedupe on; live agy payloads
+    # always carry conversationId, so that path is legacy/synthetic only.
+    if has_id and _nudge_already_sent(home, conversation_id, "restore"):
+        return {}
+    message = _restore_message(home)
+    if not message or not _restore_matches_workspace(message, payload):
+        return {}
+    if has_id:
+        try:
+            _record_nudge(home, conversation_id, "restore")
+        except OSError:
+            return {}  # cannot record: do not risk a repeat injection
+    return _inject_system_message(message)
+
+
 def handle_pre_invocation(payload: dict) -> dict:
     try:
         from runtime_env import antigravity_home
@@ -365,13 +440,14 @@ def handle_pre_invocation(payload: dict) -> dict:
         return {}
     home = antigravity_home()
 
-    if (
-        str(payload.get("invocationNum") or "") == "1"
-        and not _session_start_hook_installed(home)
-    ):
-        message = _restore_message(home)
-        if message and _restore_matches_workspace(message, payload):
-            return _inject_system_message(message)
+    # Fallback restore for installs whose hooks.json predates SessionStart.
+    # agy 1.5.18 numbers the first invocation 0; older builds used 1. Accept
+    # both, and dedupe per conversation so a 0 followed by a 1 injects once.
+    invocation_num = _invocation_num(payload)
+    if invocation_num in (0, 1) and not _session_start_hook_installed(home):
+        restored = _fallback_restore(home, payload, invocation_num)
+        if restored:
+            return restored
 
     fill = _current_fill_from_payload(home, payload)
     try:

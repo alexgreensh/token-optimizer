@@ -304,3 +304,39 @@ def test_surface_dirs_lists_existing(tmp_path):
     (home / "antigravity").mkdir(parents=True)
     dirs = surface_dirs(home)
     assert {s for s, _ in dirs} == {"antigravity-cli", "antigravity"}
+
+
+def test_status_enum_fallback_counts_4_but_not_other_codes(tmp_path):
+    """PR #366 finding: the empirical status codes {4, 6, 7} count as tool
+    errors even without error_details; any other status with NULL details
+    does not. Error text is never selected (R21)."""
+    db = tmp_path / "enum.db"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+    con.execute("INSERT INTO gen_metadata VALUES (0, ?, 0)", (_gen_blob(10, 10),))
+    con.execute(
+        "CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB, status INTEGER, error_details TEXT)"
+    )
+    rows = [(0, 4, "read_file"), (1, 5, "read_file"), (2, 3, "run_command"), (3, 0, "edit_file")]
+    for idx, status, tool in rows:
+        con.execute(
+            "INSERT INTO steps VALUES (?, 132, ?, ?, NULL)",
+            (idx, _step_blob(100 + idx, tool), status),
+        )
+    con.commit()
+    con.close()
+    s = read_conversation(db, surface="antigravity-cli")
+    assert s is not None
+    assert s["tool_call_count"] == 4
+    assert s["tool_error_count"] == 1
+
+
+def test_reader_emits_step_gaps_not_api_call_gap_columns(tmp_path):
+    """PR #366 finding (gap columns): tool-step gaps must not be written under
+    the session_log *_call_gap_seconds keys, which mean API-call gaps."""
+    db = tmp_path / "gaps.db"
+    _make_db(db, gens=[_gen_blob(10, 10)])
+    s = read_conversation(db, surface="antigravity-cli")
+    assert s is not None
+    assert "step_gaps_seconds" in s
+    assert not any(k.endswith("_call_gap_seconds") for k in s)

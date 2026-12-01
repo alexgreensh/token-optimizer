@@ -2903,6 +2903,23 @@ def _is_localhost_origin(origin):
     return origin.startswith("file://")
 
 
+def _is_viewable_host(hosts):
+    """True iff the one Host header is localhost, an IP address, this machine's name or *.ts.net."""
+    import ipaddress, re, socket
+    m = re.fullmatch(r"(\\[[0-9A-Fa-f:.]+\\]|[0-9A-Za-z._-]+)(?::([0-9]{{1,5}}))?", hosts[0]) if len(hosts) == 1 else None
+    if not m or int(m.group(2) or 0) > 65535:
+        return False
+    name = m.group(1).lower()
+    try:
+        ipaddress.IPv6Address(name[1:-1]) if name[0] == "[" else ipaddress.IPv4Address(name)
+        return True
+    except ValueError:
+        own = socket.gethostname().lower().rstrip(".")
+    label = own.split(".")[0]
+    return (name == "localhost" or bool(label) and name in (own, label, label + ".local")
+            or bool(re.fullmatch(r"(?:[0-9a-z](?:[0-9a-z-]*[0-9a-z])?\\.)+ts\\.net", name)))
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     # Slowloris defense: StreamRequestHandler.setup() applies this
     # as self.connection.settimeout(...), so a peer that connects but never finishes
@@ -2949,8 +2966,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _send_allowed_origin(self):
         # One rule for both modes: only a local Origin is ever named.
         origin = self.headers.get("Origin", "")
-        allowed = origin if _is_localhost_origin(origin) else "http://localhost:{_measure_facade.DAEMON_PORT}"
-        self.send_header("Access-Control-Allow-Origin", allowed)
+        self.send_header("Access-Control-Allow-Origin", origin if _is_localhost_origin(origin) else "http://localhost:{_measure_facade.DAEMON_PORT}")
+        self.send_header("Access-Control-Allow-Credentials", "true")
 
     def _json_response(self, code, data):
         body = json.dumps(data).encode("utf-8")
@@ -2958,21 +2975,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self._send_allowed_origin()
-        self.send_header("Access-Control-Allow-Credentials", "true")
         self.end_headers()
         self.wfile.write(body)
 
     def _require_localhost(self):
-        """Reject non-localhost Host headers unless NETWORK_MODE is active.
-        H-1 DNS rebinding defense — fires before we look at Origin/token.
-        In network mode any Host may view the page (remote clients send their own).
-        """
-        if NETWORK_MODE:
-            return True
-        if not _is_localhost_host(self.headers.get("Host", "")):
+        """H-1 Host rule for the page: localhost, or in network mode a viewable Host.
+        Fires before any refresh is started."""
+        ok = _is_viewable_host(self.headers.get_all("Host") or []) if NETWORK_MODE else _is_localhost_host(self.headers.get("Host", ""))
+        if not ok:
             self.send_error(421, "Misdirected Request")
-            return False
-        return True
+        return ok
 
     def _serve_or_redirect(self, method):
         if self._is_identity_request():
@@ -2983,19 +2995,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json_response(200, {{"ok": True, "server": "token-optimizer-daemon", "version": TOKEN_OPTIMIZER_DAEMON_VERSION}})
             return
         if clean == "api/token":
-            # v5.11.1: the token endpoint is loopback-locked in BOTH modes.
-            # In network mode we serve the dashboard HTML to LAN visitors (view-
-            # only) but only hand out the CSRF token to clients connecting FROM
-            # the machine itself (client_address loopback), so a LAN visitor can
-            # never obtain the token and therefore can never toggle. Mutations
-            # are localhost-only. Both modes also require a localhost Host and
-            # no Origin or a localhost one (anti-exfiltration / DNS-rebind).
+            # v5.11.1: the token endpoint is loopback-locked in BOTH modes, so a LAN
+            # visitor can view but never change anything. Both modes also require a
+            # localhost Host and no Origin or a localhost one.
             if NETWORK_MODE and self.client_address[0] not in ("127.0.0.1", "::1"):
                 self._json_response(403, {{"ok": False, "msg": "token endpoint is loopback-only"}})
                 return
             origin = self.headers.get("Origin", "")
-            origin_ok = (not origin) or _is_localhost_origin(origin)
-            if not origin_ok or not _is_localhost_host(self.headers.get("Host", "")):
+            if (origin and not _is_localhost_origin(origin)) or not _is_localhost_host(self.headers.get("Host", "")):
                 self.send_error(403, "Forbidden")
                 return
             self._json_response(200, {{"token": _read_token()}})
@@ -3095,7 +3102,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self._send_allowed_origin()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TO-Token")
-        self.send_header("Access-Control-Allow-Credentials", "true")
         self.end_headers()
 
     def do_POST(self):
@@ -3351,8 +3357,8 @@ if not _thrash_check_and_update():
     sys.exit(0)
 
 # Bind address. Default: localhost only. TOKEN_OPTIMIZER_DASHBOARD_HOST=0.0.0.0 enables
-# network access (Tailscale Funnel, LAN). When network-bound, any Host may
-# view the page. The token and every change still need a localhost Host and Origin.
+# network access (Tailscale Funnel, LAN). When network-bound, the page
+# is served to a _is_viewable_host Host. The token and every change still need a localhost Host and Origin.
 # Resolution: env var -> persisted host file (HOST_PATH, written by
 # setup-daemon) -> 127.0.0.1. The service manager starts us with an empty
 # environment, so the env var is usually absent here; the host file carries the

@@ -70,7 +70,7 @@ def start(tmp_path, monkeypatch):
     import measure
     running = []
 
-    def boot(host="0.0.0.0", peer=None):
+    def boot(host="0.0.0.0", peer=None, hostname="desk"):
         root = tmp_path / ("d%d" % len(running))
         fake = root / "install/invented/token-optimizer/9.9.9/skills/token-optimizer/scripts/measure.py"
         fake.parent.mkdir(parents=True)
@@ -94,10 +94,11 @@ def start(tmp_path, monkeypatch):
         src = src.replace(BIND, '_DaemonServer(("127.0.0.1", PORT), Handler)')
         assert "((HOST, PORT)" not in src
         script = root / "daemon.py"
-        script.write_text(src)
+        script.write_text("import os, socket\nsocket.gethostname = lambda: os.environ['TEST_NAME']\n" + src)
         env = {k: v for k, v in os.environ.items()
                if k not in ("TOKEN_OPTIMIZER_DASHBOARD_HOST", "TOKEN_OPTIMIZER_HOST")}
         env["HOME"] = env["USERPROFILE"] = str(root)
+        env["TEST_NAME"] = hostname
         if peer:
             env["TEST_PEER"] = peer
         with open(root / "err.txt", "w") as err:

@@ -1,0 +1,3 @@
+sha=be3f6162a3182fe0046ff3fd7a693980605b709c
+rc=0
+H2 REAL (also in v5.13.85): fallback digest now redacts the whole file before taking first/last lines (0bf1c20f). H7 REAL in TS, not in v5.13.85 (no dated cards there): offset-free stamps are validated whole, impossible clock -> unknown day -> cheaper card (346fd8ec). openclaw/dist rebuilt twice byte-identical (d098b7b1). Left: Python dated_cards.py utc_day/day_of and span_cost endpoint copy belong to the Python lane.

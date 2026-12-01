@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from test_keepwarm_arm_dedup import m  # isolated measure facade fixture
 
-from _measure import keepwarm_auto as auto, keepwarm_economics as economics, keepwarm_safety as safety
+from _measure import keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_economics as economics, keepwarm_safety as safety
 
 
 NOW = 100 * auto.DAY
@@ -219,7 +219,9 @@ def test_approval_requires_mod_activity_and_positive_capped_replay(policy, monke
     item = auto.plan_item(policy)
     assert item['basis'].endswith('1 returns within the hour, 3 pings')
     assert item['net_usd_month'] == 1 and item['own_cost_usd_month'] == 2
-    assert auto.apply_item(policy, item) == {'ok': True, 'before': False, 'after': True}
+    assert auto.apply_item(policy, item) == {'ok': True, 'before': False, 'after': True, 'settings': {
+        'before': {'keepwarm_auto': [True, False], 'v5_keepwarm': [False, None], 'keepwarm_consent': [False, None]},
+        'after': {'keepwarm_auto': [True, True], 'v5_keepwarm': [False, None], 'keepwarm_consent': [False, None]}}}
     assert auto.plan_item(policy) is None
 
 
@@ -255,6 +257,9 @@ def ready_install(m, monkeypatch):
     conn = facade._init_trends_db()
     conn.close()
     history(facade, stamp=now, at_risk=30, returned=30)
+    # This install bills dollars, and a miss reserves the longest answer too: 126,000 x $6/M
+    # + 1,000 x $3/M + 128,000 x $15/M = $2.679. Its owner raised the daily limit to fit one.
+    facade._write_config_flag('keepwarm_daily_usd', 3.0)
     monkeypatch.setattr(facade, '_keepwarm_resolve_claude_bin', lambda: '/fixture/claude')
     monkeypatch.setattr(facade, '_keepwarm_extract_cwd', lambda path: str(tmp))
     monkeypatch.setattr(facade, 'classify_keepwarm_record', lambda *a, **kw: 'still_paused')
@@ -309,7 +314,10 @@ def test_headless_missing_usage_is_a_priced_failure(m, monkeypatch):
     result = safety.fire_headless(facade, record, now=now, runner=lambda *a: SimpleNamespace(
         returncode=0, stdout='{"usage":{"cache_read_input_tokens":120000}}'))
     assert result['fired'] and result['proof'] is False
-    assert result['cost_usd'] > 0
+    # No price from the host is no receipt: the whole reservation keeps counting.
+    assert 'cost_usd' not in result and result['fallback_cost_usd'] > 0
+    rows = facade._keepwarm_load_ledger_rows()
+    assert budget.spent(facade, rows, now + 60) == pytest.approx(rows[0]['est_cost_usd'])
     assert safety.headless_disabled(facade) == 'headless-proof'
 
 
@@ -365,7 +373,9 @@ def test_transient_headless_error_keeps_receipt_without_stopping_install(m, monk
     assert (result['reason'], result['status']) == ('timeout' if error == 'timeout' else 'rate-limited', status)
     rows = facade._keepwarm_load_ledger_rows()
     assert [row['status'] for row in rows] == ['firing', status]
-    assert rows[-1]['cost_usd'] > 0
+    assert 'cost_usd' not in rows[-1] and rows[-1]['fallback_cost_usd'] > 0
+    assert rows[-1]['fallback_cost_usd'] < rows[0]['est_cost_usd']
+    assert budget.spent(facade, rows, now + 60) == pytest.approx(rows[0]['est_cost_usd'])
     assert decide(facade, now=facade.time.time(), headless=True, rows=rows)['reason'] == 'failed-proof'
     assert safety.headless_disabled(facade) is None
 
@@ -436,7 +446,7 @@ def test_keepwarm_off_after_reservation_cancels_without_spend(m, monkeypatch):
 
 
 @pytest.mark.parametrize('has_fchmod', [True, False], ids=['native', 'no-fchmod'])
-def test_apply_undo_stops_headless_for_a_user_who_had_no_preference(m, monkeypatch, has_fchmod):
+def test_apply_undo_restores_the_default_for_a_user_who_had_no_preference(m, monkeypatch, has_fchmod):
     from _measure import apply_safe
 
     facade, now, record = ready_install(m, monkeypatch)
@@ -449,14 +459,16 @@ def test_apply_undo_stops_headless_for_a_user_who_had_no_preference(m, monkeypat
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: plan)
     assert facade._read_config_flag('keepwarm_auto', None) is None
     assert safety.headless_disabled(facade) is None
+    consent = facade.keepwarm_consent()
     applied = apply_safe.apply(facade, plan, [item['id']], apply_safe.plan_token([item]))
     assert applied['receipt']['items'][0]['ok'], applied
     assert facade._read_config_flag('keepwarm_auto') is True
     undone = apply_safe.undo(facade, applied['receipt']['receipt_id'])
     assert undone['ok'] and undone['items'] == [{'id': item['id'], 'ok': True}]
-    runner = lambda *a: pytest.fail('An undone approval reached the model runner')
-    assert safety.fire_headless(facade, record, now=now, runner=runner) == {
-        'fired': False, 'reason': 'settings-disabled'}
+    # Undo puts back the state the approval replaced. It never writes an explicit off.
+    assert facade._read_config_flag('keepwarm_auto', None) is None
+    assert facade.keepwarm_consent() == consent
+    assert safety.headless_disabled(facade) is None
 
 
 def test_status_bar_keeps_signed_amount_even_below_headline_threshold(policy):
@@ -544,6 +556,7 @@ def test_in_session_reservation_checks_proof_before_tracking_a_return(m, monkeyp
     facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     history(facade, stamp=now, at_risk=30, returned=30)
     facade._write_config_flag('keepwarm_auto', True)
+    facade._write_config_flag('keepwarm_daily_usd', 3.0)
     conn = facade._init_trends_db()
     conn.close()
     path = tmp / (SID + '.jsonl')

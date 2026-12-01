@@ -436,8 +436,9 @@ def _run_ping(facade, runner, command, cwd, env, context, fallback_cost):
     import math
     from .keepwarm_auto import proof_ok
 
+    # cost_usd is only ever the host's receipt. Without one the full reservation keeps counting.
     row = {'status': 'error', 'reason': 'unproved-cache-read', 'proof': False,
-           'cost_usd': fallback_cost}
+           'fallback_cost_usd': fallback_cost}
     try:
         if runner is None:
             def runner(args, folder, environment, timeout):
@@ -531,8 +532,10 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
         common = {'source': 'keepwarm-headless', 'action': 'warm', 'auto': True,
                   'session_id': sid, 'action_id': action_id, 'attempt_key': action_id,
                   'pause_key': pause_key, 'model': model, 'prefix_proxy': context}
+        reserve = max(fallback, decision['reserve_usd'])
+        # The host checks this after a request, so it cannot cap one: the reservation holds the worst case.
         command = facade._keepwarm_build_ping_cmd(sid, model, binary,
-                   budget_usd=max(facade._KEEPWARM_PING_BUDGET_USD, 2 * decision['ping_cost_usd']))
+                   budget_usd=min(reserve, decision['day_usd_left']))
         # Ask rules preserve the tool definitions while unattended prompts deny tool calls.
         settings = json.dumps({'disableAllHooks': True, 'permissions': {'ask': ['*']}})
         command.extend(['--max-turns', '1', '--permission-mode', 'default',
@@ -546,7 +549,7 @@ def fire_headless(facade, record, *, now, env=None, runner=None, live=None, mete
             return {'fired': False, 'reason': 'accounting-unavailable'}
         try:
             _append(facade._keepwarm_ledger_path(), {**common, 'status': 'firing',
-                    'ts': now, 'est_cost_usd': max(fallback, decision['reserve_usd'])})
+                    'ts': now, 'est_cost_usd': reserve})
             keepwarm_rearm.verify_spend(held)
             reason = _headless_preference_disabled(facade, env) if live() else 'session-changed'
             if reason:

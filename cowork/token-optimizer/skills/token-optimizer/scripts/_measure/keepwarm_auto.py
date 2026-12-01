@@ -451,8 +451,16 @@ def _choice_state(facade):
     """Each setting an approval can write, as [saved, value], from the user's own file only:
     a repository's value was never this person's to restore."""
     from . import config_cache
-    own = config_cache.read(facade.CONFIG_PATH, facade.json)
-    return {key: [key in own, own.get(key)] for key in CHOICE_KEYS}
+    project = getattr(facade, 'project_config_value', lambda key: None)
+    state = {}
+    for key in CHOICE_KEYS:
+        value = facade._read_config_flag(key, config_cache.DELETE)
+        if value is config_cache.DELETE or (
+                project(key) is not None and key not in config_cache.read(facade.CONFIG_PATH, facade.json)):
+            state[key] = [False, None]
+        else:
+            state[key] = [True, value]
+    return state
 
 
 def apply_item(facade, item):

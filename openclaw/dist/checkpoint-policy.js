@@ -55,6 +55,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const fs_utils_1 = require("./fs-utils");
 const quality_1 = require("./quality");
+const redact_1 = require("./redact");
 exports.FILL_BANDS = [20, 35, 50, 65, 80];
 exports.QUALITY_THRESHOLDS = [80, 70, 50, 40];
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
@@ -570,6 +571,15 @@ function cleanupPolicyArtifacts(maxAgeDays = 7) {
     }
     return cleaned;
 }
+/** The doctor command prints these paths, and an agent may be the one reading them. */
+function shownPath(p) {
+    try {
+        return (0, redact_1.redact)(p);
+    }
+    catch {
+        return "[path withheld]";
+    }
+}
 function getCheckpointHealth() {
     const issues = [];
     let sessionCount = 0;
@@ -591,7 +601,7 @@ function getCheckpointHealth() {
             const fullDir = path.join(root, dir);
             const safeDir = resolveSafeExistingCheckpointDir(fullDir);
             if (!safeDir) {
-                issues.push(`Skipped unsafe checkpoint directory: ${fullDir}`);
+                issues.push(`Skipped unsafe checkpoint directory: ${shownPath(fullDir)}`);
                 continue;
             }
             sessionCount += 1;
@@ -599,7 +609,7 @@ function getCheckpointHealth() {
                 const filePath = path.join(safeDir, file);
                 const safeFile = resolveSafeExistingCheckpointFile(filePath, safeDir);
                 if (!safeFile) {
-                    issues.push(`Skipped unsafe checkpoint file: ${filePath}`);
+                    issues.push(`Skipped unsafe checkpoint file: ${shownPath(filePath)}`);
                     continue;
                 }
                 try {

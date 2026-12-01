@@ -423,7 +423,8 @@ function restoreCheckpoint(sessionId) {
         for (const entry of ranked) {
             try {
                 const content = fs.readFileSync(entry.path, "utf-8");
-                return _safeSlice(content, _CHECKPOINT_MAX_CHARS);
+                // Older versions stored raw text. Redact before the cut; a throw withholds this checkpoint.
+                return _safeSlice((0, redact_1.redact)(content), _CHECKPOINT_MAX_CHARS);
             }
             catch {
                 continue;

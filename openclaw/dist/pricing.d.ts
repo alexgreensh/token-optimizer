@@ -85,6 +85,8 @@ export declare function simulateModelSwitch(tokens: TokenBreakdown, currentModel
     savingsUsd: number;
     savingsPct: number;
 };
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+export declare function datedCard(key: string, asOf?: Date | string | null): ModelPricing | null;
 /** Calculate USD cost. Uses user config pricing if available, then defaults.
  *
  * For Claude models pass cacheWriteSplit to apply
@@ -92,5 +94,5 @@ export declare function simulateModelSwitch(tokens: TokenBreakdown, currentModel
  * the split is unavailable, or when a remainder is unsplit, those tokens use
  * the 5m rate.
  */
-export declare function calculateCost(tokens: TokenBreakdown, model: string, openclawDir?: string, cacheWriteSplit?: CacheWriteSplit): number;
+export declare function calculateCost(tokens: TokenBreakdown, model: string, openclawDir?: string, cacheWriteSplit?: CacheWriteSplit, asOf?: Date | string | null): number;
 //# sourceMappingURL=pricing.d.ts.map

@@ -46,6 +46,7 @@ exports.referenceCardKey = referenceCardKey;
 exports.stripRoutePrefixes = stripRoutePrefixes;
 exports.stripClaudeRouteDecorations = stripClaudeRouteDecorations;
 exports.simulateModelSwitch = simulateModelSwitch;
+exports.datedCard = datedCard;
 exports.calculateCost = calculateCost;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
@@ -649,6 +650,14 @@ function simulateModelSwitch(tokens, currentModel, targetModel, openclawDir) {
         savingsPct: Math.round(savingsPct * 10) / 10,
     };
 }
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+function datedCard(key, asOf) {
+    if (!Object.prototype.hasOwnProperty.call(prices_generated_1.GENERATED_DATED_PRICING, key))
+        return null;
+    const fallback = process.env.TOKEN_OPTIMIZER_PRICING_AS_OF || new Date().toISOString();
+    const day = (asOf instanceof Date ? asOf.toISOString() : asOf || fallback).slice(0, 10);
+    return prices_generated_1.GENERATED_DATED_PRICING[key].find((step) => day < step.before)?.card ?? null;
+}
 /** Calculate USD cost. Uses user config pricing if available, then defaults.
  *
  * For Claude models pass cacheWriteSplit to apply
@@ -656,7 +665,7 @@ function simulateModelSwitch(tokens, currentModel, targetModel, openclawDir) {
  * the split is unavailable, or when a remainder is unsplit, those tokens use
  * the 5m rate.
  */
-function calculateCost(tokens, model, openclawDir, cacheWriteSplit) {
+function calculateCost(tokens, model, openclawDir, cacheWriteSplit, asOf) {
     const pricing = getPricing(openclawDir);
     // Own properties only: a model id like "__proto__" must not resolve to
     // Object.prototype (that produced a NaN cost).
@@ -678,7 +687,7 @@ function calculateCost(tokens, model, openclawDir, cacheWriteSplit) {
         && requestInputTokens > longThreshold
         && Object.prototype.hasOwnProperty.call(longTable, pricingKey)
         ? longTable[pricingKey]
-        : baseRates;
+        : baseRates === exports.DEFAULT_PRICING[pricingKey] ? datedCard(pricingKey, asOf) ?? baseRates : baseRates;
     const multiplier = tierMultiplier(loadPricingTier(openclawDir), pricingKey);
     let cacheWriteCost;
     let split1h = Math.max(0, cacheWriteSplit?.cacheWrite1hTokens ?? 0);

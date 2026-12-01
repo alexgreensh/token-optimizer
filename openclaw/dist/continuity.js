@@ -77,6 +77,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const prompt_function_words_js_1 = require("./prompt-function-words.js");
 const pt_resume_cues_js_1 = require("./pt-resume-cues.js");
+const redact_1 = require("./redact");
 // checkpointSessionDir is used only for the sanitized-ID pattern; the
 // safe-resolve helpers in checkpoint-policy are module-private so we
 // re-implement the minimal path-safety logic locally.
@@ -608,7 +609,7 @@ function findBestContinuityCheckpoint(promptText, currentSessionId, cwd, maxAgeD
  * Mirrors the lines[] block in measure.py:_continuity_prompt_hint() (~15883).
  */
 function buildContinuityHint(candidate, promptText = "", cwd = "") {
-    const { entry, score, content } = candidate;
+    const { entry, score, content } = { ...candidate, content: (0, redact_1.redact)(candidate.content) };
     // Parse a human-readable date from createdAt
     const dateStr = new Date(entry.createdAt).toISOString().slice(0, 16).replace("T", " ");
     // Extract a brief summary from the checkpoint content (first heading or
@@ -1091,7 +1092,7 @@ function estimateTokens(text) {
 function buildResumeLeanBlock(entry, content, maxChars = 3500, promptText = "", cwd = "") {
     const dateStr = new Date(entry.createdAt).toISOString().slice(0, 10);
     const sessionLabel = entry.sessionDirName.slice(0, 8);
-    const { keyDecisions, fileChanges, userInstructions, activeTaskGuess, headerMeta } = parseCheckpointSections(content);
+    const { keyDecisions, fileChanges, userInstructions, activeTaskGuess, headerMeta } = parseCheckpointSections((0, redact_1.redact)(content));
     // Per-item relevance filter. Filter FIRST, then slice. Disclosure
     // counts = filter drops ONLY, never slice truncation. Kept items pass through
     // byte-for-byte (no cascading drops). Enable-gate is AND: filtering activates

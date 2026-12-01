@@ -15,7 +15,41 @@ from datetime import date, datetime, timedelta, timezone
 UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards"
 UNDATED = ""  # as_of for historical usage that names no day: the cheaper card, never the clock
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-_OFFSET = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$")
+_OFFSET = re.compile(r"(?:[Zz]|[+-]\d{2}:?\d{2})$")
+# One grammar on every Python and in TypeScript (openclaw/src/pricing.ts utcDay),
+# never datetime.fromisoformat, whose accepted forms differ between 3.9/3.10 and 3.11+.
+_STAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?"
+                    r"(?:([Zz])|([+-])(\d{2}):?(\d{2}))")
+
+
+def _calendar_day(text):
+    """date of a YYYY-MM-DD prefix that names a real calendar day, else None."""
+    day = text[:10]
+    if not _DAY.fullmatch(day):
+        return None
+    try:
+        return date(int(day[:4]), int(day[5:7]), int(day[8:10]))
+    except ValueError:
+        return None
+
+
+def _stamp(value):
+    """Aware datetime of a string that ends in an offset, or None when it is not a valid stamp."""
+    m = _STAMP.fullmatch(value)
+    if not m or _calendar_day(value) is None:
+        return None
+    hour, minute, second = int(m.group(4)), int(m.group(5) or 0), int(m.group(6) or 0)
+    off_h, off_m = int(m.group(9) or 0), int(m.group(10) or 0)
+    if hour > 23 or minute > 59 or second > 59 or off_h > 23 or off_m > 59:
+        return None
+    offset = (off_h * 60 + off_m) * (-1 if m.group(8) == "-" else 1)
+    return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), hour, minute, second,
+                    tzinfo=timezone(timedelta(minutes=offset)))
+
+
+def _bare_day(value):
+    day = _calendar_day(value)
+    return day.isoformat() if day else None
 
 
 def day_of(value):
@@ -23,10 +57,9 @@ def day_of(value):
     try:
         if isinstance(value, str):
             if len(value) > 10 and _OFFSET.search(value[10:]):
-                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                value = _stamp(value)
             else:
-                day = value[:10]
-                return day if _DAY.fullmatch(day) and datetime.strptime(day, "%Y-%m-%d") else None
+                return _bare_day(value)
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             return datetime.fromtimestamp(value).strftime("%Y-%m-%d") if math.isfinite(value) and value > 0 else None
         if isinstance(value, datetime):
@@ -44,10 +77,9 @@ def utc_day(value):
     try:
         if isinstance(value, str):
             if len(value) > 10 and _OFFSET.search(value[10:]):
-                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                value = _stamp(value)
             else:
-                day = value[:10]
-                return day if _DAY.fullmatch(day) and datetime.strptime(day, "%Y-%m-%d") else None
+                return _bare_day(value)
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             ok = math.isfinite(value) and value > 0
             return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d") if ok else None
@@ -128,18 +160,63 @@ def card_on(facade, key, rates, when):
         return rates
     day = day_of(when)
     if day is None:
-        return min([s["card"] for s in dated] + [rates], key=lambda card: card["input"])
+        return floor_card([s["card"] for s in dated] + [rates])
     return next((s["card"] for s in dated if day < s["before"]), rates)
 
 
+_PROMPT_RATES = ("input", "cache_read", "cache_write", "cache_write_1h")
+
+
+def cheapest(cards, cost):
+    """The card on which this request's own token mix costs least; the first on a tie."""
+    best = None
+    for card in cards:
+        value = cost(card)
+        if best is None or value < best[0]:
+            best = (value, card)
+    return best[1]
+
+
+def floor_card(cards):
+    """A card for a day that is unknown when the token mix is unknown too.
+
+    Every rate is at most that rate on every card, and every gap between two rates
+    (input over cache read, say) is at most that gap on every card, so neither a
+    saving priced at one rate nor one priced at a difference of two rates can come
+    out larger than under any of the cards. A card at or below every other card
+    on every rate and every gap is returned as is (a price step that moves every
+    rate by the same factor); otherwise the per-rate minimum is scaled down until
+    every gap holds. Gaps are taken between the classes one prompt token can be billed
+    at (fresh input, cache read, cache write): output is never a substitute for one."""
+    cards = [c for c in cards if c]
+    if len(cards) == 1:
+        return cards[0]
+    # Only rates every card names: a missing rate has its caller's own fallback.
+    fields = sorted(set(cards[0]).intersection(*cards[1:]))
+    low = {f: min(c[f] for c in cards) for f in fields}
+    scale = 1.0
+    prompt = [f for f in fields if f in _PROMPT_RATES]
+    for f in prompt:
+        for g in prompt:
+            gap = low[f] - low[g]
+            if gap > 0:
+                bound = min(c[f] - c[g] for c in cards)
+                scale = min(scale, max(0.0, bound) / gap)
+    for card in cards:
+        if all(card[f] == low[f] for f in fields) and scale == 1.0:
+            return card
+    return {f: low[f] * scale for f in fields}
+
+
 def pricing_day(facade, model, when):
-    """`as_of` for _get_model_cost: the day, else a day on the cheaper card.
+    """`as_of` for _get_model_cost: the day, else UNDATED, on which _get_model_cost
+    takes the card that is cheapest for that call's own token mix.
 
     None for an undated model, so its path (clock and all) is untouched."""
     dated = steps(facade, model)
     if not dated:
         return None
-    return day_of(when) or min(_days(dated), key=lambda d: facade._get_model_cost(model, 1_000_000, 0, 0, 0, as_of=d))
+    return day_of(when) or UNDATED
 
 
 def unknown_day(facade, model, when):

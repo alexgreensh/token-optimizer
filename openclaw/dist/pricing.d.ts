@@ -86,11 +86,18 @@ export declare function simulateModelSwitch(tokens: TokenBreakdown, currentModel
     savingsPct: number;
 };
 export declare const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
-/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day. */
+/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day.
+ * One grammar with dated_cards.utc_day in Python (tests/fixtures/utc_day_stamps.json), never Date.parse. */
 export declare function utcDay(asOf: Date | string | null): string | null;
+/** The card on which a request's own token mix costs least; the first on a tie. */
+export declare function cheapestCard(cards: ModelPricing[], cost: (card: ModelPricing) => number): ModelPricing;
+/** A card for an unknown day when the token mix is unknown too: every rate, and every
+ * gap between two prompt-token rates, at most what it is on any of the cards (dated_cards.floor_card). */
+export declare function floorCard(cards: ModelPricing[]): ModelPricing;
 /** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
- * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the cheaper card. */
-export declare function datedCard(key: string, asOf?: Date | string | null): ModelPricing | null;
+ * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the card its own
+ * token mix (`cost`) is cheapest on, or with no mix the floor card. */
+export declare function datedCard(key: string, asOf?: Date | string | null, cost?: (card: ModelPricing) => number): ModelPricing | null;
 /** UNKNOWN_DAY_BASIS when past usage of a dated model names no usable day, else undefined. */
 export declare function unknownDayBasis(model: string, openclawDir: string | undefined, asOf: Date | string | null): string | undefined;
 /** Calculate USD cost. Uses user config pricing if available, then defaults.

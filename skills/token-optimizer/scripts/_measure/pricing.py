@@ -1166,9 +1166,9 @@ def _session_model_reprice(conn, cutoff, session_uuid=None, by_day=None, unprice
     _resolve_session_model(), which falls back to "sonnet" whenever the session
     JSONL cannot be read (sub-agent / sidechain sessions, sessions still open when
     the event is written); older rows carry model IS NULL and are priced at the
-    flat _estimate_compression_cost_per_mtok fallback. Measured on the real ledger
-    (30d, 2026-08-29): 18.9M saved tokens carry model IS NULL and 13.9M carry
-    model='sonnet', while the session_log rows they join to record 17.8M and 4.6M
+    flat _estimate_compression_cost_per_mtok fallback. Invented
+    example: 10M saved tokens carry model IS NULL and 5M carry
+    model='sonnet', while the session_log rows they join to record 8M and 2M
     of those same tokens inside sessions whose OWN token-weighted usage is Opus.
     The rate card is correct; the per-row model stamp is not.
 

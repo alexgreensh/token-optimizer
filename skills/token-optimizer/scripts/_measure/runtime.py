@@ -989,7 +989,7 @@ def _skill_scan_dirs():
     Project-scoped skills (`<cwd>/.claude/skills`) are injected into the
     skill listing for every session in that cwd, exactly like `~/.claude/skills`,
     but measure.py only ever scanned the global dir. Any project using them was
-    under-reported (~5-7% on a measured real project) and the shortfall was
+    under-reported and the shortfall was
     absorbed by the calibration-gap line as if it were unmeasurable overhead.
 
     GLOBAL FIRST, deliberately: name maps built from this order let a global

@@ -94,13 +94,13 @@ RECLAIM_SWEEP_STALE_SECONDS = 300.0
 
 # WS4: Agent/Task result progressive disclosure — shipped MEASURE-ONLY.
 #
-# A head+tail+pointer treatment WOULD save ~74% of the agent-result pool, but the
-# 2026-06-11 history backfill measured a 39.1% harm proxy: in 39% of cases the
+# A head+tail+pointer treatment WOULD save most of the agent-result pool, but the
+# history backfill's harm proxy failed the gate: too often the
 # parent's NEXT assistant turn quotes (>=20-char verbatim) text from the
 # would-be-elided MIDDLE. Sub-agents put their findings in the middle (head =
 # preamble, tail = usage/continuation block), so an active replacement would lose
-# content the parent needs. Per the configured exception rule the DATA decides: 39.1%
-# >> the 15% gate, so this ships measure-only. We log the would-be saving as an
+# content the parent needs. Per the configured exception rule the DATA decides: far
+# above the 15% gate, so this ships measure-only. We log the would-be saving as an
 # OPPORTUNITY-tier event (never the realized headline) so the dashboard shows the
 # pool + the harm number; the full result is archived for `expand` either way.
 # Re-evaluate active only if a middle-preserving treatment lands a sub-15% proxy.
@@ -1162,7 +1162,7 @@ def _log_agent_result_opportunity(tool_response: str, session_id: str | None) ->
             command_pattern="agent",
             tier="opportunity",
             verified=False,
-            quality_preserved=False,  # 39.1% harm proxy: a skeleton WOULD elide value
+            quality_preserved=False,  # harm proxy over the gate: a skeleton WOULD elide value
             detail=f"would-be head+tail; harm_proxy={_AGENT_RESULT_HARM_PCT}%",
             original_tokens=orig_tokens,
             compressed_tokens=would_be_tokens,

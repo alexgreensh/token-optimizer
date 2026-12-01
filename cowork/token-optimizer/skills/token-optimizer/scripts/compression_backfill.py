@@ -343,7 +343,7 @@ def print_report(report):
 # Agent/Task result compression backfill (WS4).
 #
 # Agent (sub-agent) results enter the parent context whole and are large
-# (a typical 30d sample: ~1.3M tokens of Agent results). The proposed active treatment is
+# (invented example, 30 days: 1M tokens of Agent results). The proposed active treatment is
 # a progressive-disclosure replacement: keep HEAD (first _AGENT_HEAD_CHARS) +
 # TAIL (last _AGENT_TAIL_CHARS) inline plus an expand pointer, archiving the full
 # result. The MIDDLE is elided. Because sub-agents often put findings in the

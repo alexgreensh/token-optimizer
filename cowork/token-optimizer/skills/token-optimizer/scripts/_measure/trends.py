@@ -268,9 +268,9 @@ def _repair_osrc_sidechain_misflag(conn):
     line) for OSRC::PROGRESS / OSRC::DONE. The marker therefore matched inside
     tool RESULTS, so a human session that merely *watched* a delegate (running
     `outsourcerer.sh status/watch/result`, whose output echoes the marker)
-    classified itself as the delegation it was watching. On the author's own
-    machine that mislabelled 234 of 3,312 30-day rows holding 8.87B of 15.5B
-    input tokens (57%) -- the longest genuine working sessions -- and removed
+    classified itself as the delegation it was watching. Invented
+    example: it mislabels 100 of 1,000 rows holding 4B of 10B
+    input tokens (40%) -- the longest genuine working sessions -- and removed
     them from the human pool every cost comparison runs on.
 
     Fixing the classifier is not enough: `_backfill_outsourcerer_sidechain` is

@@ -803,8 +803,8 @@ def measure_components():
     # Claude Code injects PROJECT-scoped skills (<cwd>/.claude/skills) into
     # the skill listing for every session in that cwd, exactly like the global
     # ones. Scanning only CLAUDE_DIR under-reported any project that uses them --
-    # measured at 28 skills / ~1,426 frontmatter tokens on one real project, which
-    # made the reported total low by 5-7%. Worse, the miss landed in the
+    # invented example: 10 skills / ~500 frontmatter tokens missed, which
+    # makes the reported total too low. Worse, the miss landed in the
     # "estimated vs real" calibration line, so the number whose whole job is to
     # flag our inaccuracy was quietly absorbing a KNOWN inaccuracy.
     #
@@ -897,7 +897,7 @@ def measure_components():
     # and <cwd>/.claude/agents/, injected into the system prompt like skills.
     # Without this count the "estimated vs real" calibration line silently
     # absorbs the agent frontmatter tokens, understating the reported total
-    # by the same 5-7% the skills half of the agent-scan fix measured.)
+    # just as missing project skills does.)
     agent_count = 0
     agent_tokens = 0
     agent_names = []

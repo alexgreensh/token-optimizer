@@ -3189,7 +3189,7 @@ _SUBAGENT_CACHE_TRIPWIRE_MIN_REQUESTS = 200
 # The "turn it on" recommendation is evidence-gated on the user's own last 30
 # days: at least _SUBAGENT_CACHE_TRIPWIRE_MIN_REQUESTS subagent requests AND
 # an estimated saving of at least this multiple of the estimated 1h write
-# premium. A heavy subagent user measured -$25 net at 1.0x, so break-even is
+# premium. At 1.0x a heavy user can still come out behind, so break-even is
 # not enough: the 15% margin keeps "roughly a wash" from being recommended.
 _SUBAGENT_CACHE_AUTO_ENABLE_MARGIN = 1.15
 # The payoff scan walks real transcripts (about 9 s on a heavy history), so it
@@ -6626,7 +6626,7 @@ V5_FEATURES = {**__import__('_measure.keepwarm_economics', fromlist=['feature_se
         "label": "Delta Mode (Smart Re-reads)",
         "what": "When the AI re-reads a file after editing it, shows only what changed instead of the whole file.",
         "value": "This is the biggest single win. Typical sessions re-read the same file 2-5 times. Delta mode sends only what changed.",
-        "impact_pct": 20,  # based on analysis of real sessions (65%+ re-read rate)
+        "impact_pct": 20,  # rough ranking weight, not a measured saving
         "how": "Stores file content (up to 50KB per file) in a local cache. On re-read, computes a compact diff. Falls back to full re-read if the diff is too large or the file is too big.",
         "risk": "Low. If the AI needed the full file to understand the change in context, the diff alone might not be enough. This is why we fall back to full re-read on large changes (>1500 chars) and big files (>2000 lines).",
         "risk_level": "low",

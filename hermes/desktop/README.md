@@ -5,7 +5,7 @@ An optional bar above the Hermes Desktop composer. It shows, for the session you
 - **Quality**: Token Optimizer's context quality score, from the same scorer as the dashboard, so the same context numbers give the same score.
 - **Context**: how full the context is, as Hermes reports it.
 - **Cache**: time left in the prompt-cache window, from Hermes's own cache clock, and the cache hit rate.
-- **Savings**: tokens saved in the last 30 days (the dashboard's headline figure) and in this session.
+- **Savings**: tokens saved in the last 30 days (including estimates) and in this session.
 - **Details** (the arrow): branch, session age, tool calls, compactions and the newest checkpoint.
 
 It is read-only. It never sends a request to a model, never changes or compacts a session and never sends keep-warm pings. The one action, **Add checkpoint to draft**, appends the session's newest checkpoint to the end of your own draft for you to review; it does not replace or send the draft. Checkpoint text is wrapped as inert recovered data first.
@@ -25,6 +25,10 @@ Remove it with `hermes-install --uninstall` (this removes the main plugin too). 
 ## Limits
 
 - Local only. The backend answers only the desktop app on the same computer; a remote Hermes backend gets no data, and the bar says so.
+- Authentication is Hermes's alone: Hermes checks the session token or the desktop grant before any plugin code runs. The bar adds only a same-computer check on top and cannot tell an authenticated request from an unauthenticated one.
+- Another user of the same computer who can reach the Hermes backend can read what the bar shows, by Hermes's own design.
+- Checkpoint text and the branch name pass through Token Optimizer's credential and home-path redaction when they are read. If the engine cannot be reached, the bar shows no text rather than unredacted text.
+- On Windows the engine locator is protected by the ACL of your own profile folder, not by file mode bits, which Windows does not use.
 - A Hermes Desktop without the APIs the bar reads shows a one-line message instead of the bar.
 - Not in this release, because the host calls could not be proven on Hermes v0.23.5: starting a fresh session from a checkpoint, one-click cleanup (compaction), and 5-hour / weekly quota windows.
 

@@ -332,6 +332,7 @@ def _text_field(body, key):
     return value[:200] if isinstance(value, str) else ''
 
 
+# POST, not GET: the JSON body needs a CORS preflight from any other site, and the session id stays out of URLs and logs.
 @router.post('/status')
 def status(body: dict, request: Request = None):
     if not _local_caller(request):

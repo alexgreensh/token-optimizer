@@ -390,6 +390,34 @@ def guard(old: dict | None, new: dict) -> list[str]:
     return alarms
 
 
+def history_alarms(old: dict | None, new: dict) -> list[str]:
+    """Changes that would reprice usage already recorded, so a human must approve.
+
+    A shipped dated step may never change or go; new steps may be added. A
+    current card that changes needs a new dated step carrying the old card up to
+    its verified effective day, else every past request on it is repriced. The
+    feeds give no effective day, so an undated change always goes to review."""
+    if not old:
+        return []
+    alarms = []
+    old_dated, new_dated = old.get("dated") or {}, new.get("dated") or {}
+    for key, steps in old_dated.items():
+        for step in steps:
+            if step not in new_dated.get(key, []):
+                alarms.append(f"dated.{key}: shipped step before {step.get('before')} changed or removed")
+    for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
+        for key, before in (old.get(section) or {}).items():
+            after = (new.get(section) or {}).get(key)
+            if after is None or after == before:
+                continue  # a removal is guard()'s alarm
+            kept = "long_context" not in section and section != "anthropic" and any(
+                step not in old_dated.get(key, []) and step["card"] == before for step in new_dated.get(key, []))
+            if not kept:
+                alarms.append(f"{section}.{key}: current card changed with no verified effective day; "
+                              "past usage would be repriced")
+    return alarms
+
+
 def diff_lines(old: dict | None, new: dict) -> list[str]:
     lines = []
     for section in ("anthropic", "anthropic_long_context", "openai", "openai_long_context", "gemini", "gemini_long_context"):
@@ -495,7 +523,7 @@ def main(argv=None) -> int:
         print(f"ERROR: could not read the current {PRICES_JSON.name}: {exc}", file=sys.stderr)
         return 1
     changes = diff_lines(old, doc)
-    alarms = guard(old, doc)
+    alarms = guard(old, doc) + history_alarms(old, doc)
     doc["generated_at"] = (old or {}).get("generated_at") if not changes and old else \
         datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -503,7 +531,8 @@ def main(argv=None) -> int:
     summary += [f"- {n}" for n in notes] or ["- sources read cleanly"]
     summary += ["", f"## {len(changes)} change(s)", ""] + [f"- {c}" for c in changes]
     if alarms:
-        summary += ["", "## Needs review (moved beyond 2x or removed)", ""] + [f"- {a}" for a in alarms]
+        summary += ["", "## Needs review (moved beyond 2x, removed, or repricing past usage)", ""] + [
+            f"- {a}" for a in alarms]
     text = "\n".join(summary) + "\n"
     print(text)
     if args.summary:

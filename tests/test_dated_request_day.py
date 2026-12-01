@@ -80,7 +80,9 @@ def _transcript(tmp_path, stamp):
     return str(path)
 
 
-def test_a_transcript_turn_is_priced_on_its_utc_day_and_says_when_it_has_none(tmp_path):
+def test_a_transcript_turn_is_priced_on_its_utc_day_and_says_when_it_has_none(tmp_path, monkeypatch):
+    # A Claude-shaped transcript: the Claude parser, under every test runtime.
+    monkeypatch.setattr(measure, "_use_codex_session_adapter", lambda _path: False)
     [turn] = measure.parse_session_turns(_transcript(tmp_path, "2026-11-30T23:30:00-02:00"))
     assert turn["cost_usd"] == pytest.approx(NEW) and "price_basis" not in turn
     [turn] = measure.parse_session_turns(_transcript(tmp_path, None))

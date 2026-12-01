@@ -3,6 +3,7 @@
 
     price_patch.py verify --sha256 HEX prices.patch   # the patch is the one the build packed
     price_patch.py check  --sha256 HEX prices.patch   # ...and only edits the price files
+    price_patch.py decide --sha256 HEX prices.patch   # prints 10 (release) or 3 (review)
     price_patch.py staged-release --sha256 HEX        # what publish is about to commit
     price_patch.py staged-review  --sha256 HEX
     price_patch.py dist-hash                          # openclaw/dist as it stands in the index
@@ -19,6 +20,10 @@ refresh_prices.validate, carry exactly the committed dated cards, be the same
 bytes in the three payloads, and render byte for byte to both
 prices.generated.ts, so a price file cannot carry code. It does not look inside
 openclaw/dist (.js, .d.ts, maps).
+
+`decide` repeats refresh_prices' guard and history alarms on the trusted HEAD
+prices against the checked patch, so the publish job, not the job that fetched
+the feeds, decides whether a change may ship without review.
 
 `staged-*` reads the real index after `git add -A`: the same rule, against the
 exact list of files a price release (or a review PR) may change. Then the staged
@@ -72,7 +77,7 @@ def verify(path: str, want: str) -> str | None:
     return None if got == want else f"sha256 {got} is not the packed {want}"
 
 
-def check_paths(path: str) -> str | None:
+def check_paths(path: str, then=None) -> str | None:
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
 
@@ -84,7 +89,30 @@ def check_paths(path: str) -> str | None:
         res = git("apply", "--cached", "--", os.path.abspath(path))
         if res.returncode:
             return f"it does not apply: {res.stderr.decode(errors='replace').strip()[:300]}"
-        return plain_edits(git, ALLOWED) or check_rendered(lambda name: git("show", f":{name}"))
+        show = lambda name: git("show", f":{name}")  # noqa: E731
+        return plain_edits(git, ALLOWED) or check_rendered(show) or (then(show) if then else None)
+
+
+def _refresh_prices():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refresh_prices.py")
+    spec = importlib.util.spec_from_file_location("refresh_prices", path)
+    prices = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prices)
+    return prices
+
+
+def decide(show) -> str | None:
+    """Print 10 when the change may ship unreviewed, else 3 with the reasons on stderr."""
+    head, new = index_git("show", f"HEAD:{_PRICES}"), show(_PRICES)
+    if head.returncode or new.returncode:
+        return "could not read the trusted or the proposed prices"
+    prices = _refresh_prices()
+    old, doc = json.loads(head.stdout), json.loads(new.stdout)
+    alarms = prices.guard(old, doc) + prices.history_alarms(old, doc)
+    for alarm in alarms:
+        print(f"::warning::price change needs review: {alarm}", file=sys.stderr)
+    print(3 if alarms else 10)
+    return None
 
 
 def plain_edits(git, allowed) -> str | None:
@@ -115,10 +143,7 @@ def check_rendered(show) -> str | None:
     for name in _COPIES[1:]:
         if blobs[name] != blobs[_PRICES]:
             return f"{name} and {_PRICES} differ"
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refresh_prices.py")
-    spec = importlib.util.spec_from_file_location("refresh_prices", path)
-    prices = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(prices)
+    prices = _refresh_prices()
     try:
         doc = json.loads(blobs[_PRICES])
         # Values first: the renderer writes them into code as they are.
@@ -169,7 +194,7 @@ def staged(allowed, want) -> str | None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=("verify", "check", "staged-release", "staged-review", "dist-hash"))
+    ap.add_argument("command", choices=("verify", "check", "decide", "staged-release", "staged-review", "dist-hash"))
     ap.add_argument("--sha256")
     ap.add_argument("patch", nargs="?")
     args = ap.parse_intermixed_args(argv)  # before 3.12 parse_args drops a path that follows --sha256
@@ -182,11 +207,14 @@ def main(argv=None) -> int:
         elif args.patch is None:
             why = "no patch given"
         else:
-            why = verify(args.patch, args.sha256) or (check_paths(args.patch) if args.command == "check" else None)
+            then = decide if args.command == "decide" else None
+            why = verify(args.patch, args.sha256) or (check_paths(args.patch, then) if args.command != "verify" else None)
     except (OSError, ValueError) as exc:
         why = str(exc)
     if why:
         return refuse(why)
+    if args.command == "decide":
+        return 0
     print(f"price patch {args.command}: OK {args.sha256 or ''}".rstrip())
     return 0
 

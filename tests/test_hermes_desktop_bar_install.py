@@ -36,7 +36,7 @@ def _run(home: Path, *args: str) -> dict:
 
 
 def _files(root: Path) -> list[str]:
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 
 def test_bar_files_list_matches_the_shipped_package():
@@ -60,7 +60,8 @@ def test_desktop_bar_install_copies_exactly_the_package(home):
         assert (target / rel).read_bytes() == (BAR_SRC / rel).read_bytes(), rel
     assert not (home / ".hermes" / "desktop-plugins").exists(), "Hermes Desktop makes its own copy"
     locator = home / ".hermes" / "plugins" / "token-optimizer" / "measure-path"
-    assert locator.stat().st_mode & 0o022 == 0, "the bar refuses a group- or world-writable locator"
+    if sys.platform != "win32":  # every writable Windows file reports 0o666
+        assert locator.stat().st_mode & 0o022 == 0, "the bar refuses a group- or world-writable locator"
     assert "activation_result" in payload["details"] and "bar_activation_result" not in payload["details"]
 
 

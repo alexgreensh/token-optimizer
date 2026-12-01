@@ -1,6 +1,6 @@
-import { ModelPricing } from "./pricing";
+import { ModelPricing, UNKNOWN_DAY_BASIS } from "./pricing";
 export declare function resolvePricedModel(model: string, openclawDir: string): string | null;
-export declare const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
+export { UNKNOWN_DAY_BASIS };
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
 export declare function eventCard(key: string, card: ModelPricing, when: unknown): {
@@ -27,5 +27,4 @@ export declare function priceSavingsEvent(tokens: number, eventType: string, ses
     floorTokens: number;
     priceBasis?: string;
 };
-export {};
 //# sourceMappingURL=event-pricing.d.ts.map

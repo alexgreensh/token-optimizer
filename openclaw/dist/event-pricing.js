@@ -43,6 +43,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const prices_generated_1 = require("./prices.generated");
 const pricing_1 = require("./pricing");
+Object.defineProperty(exports, "UNKNOWN_DAY_BASIS", { enumerable: true, get: function () { return pricing_1.UNKNOWN_DAY_BASIS; } });
 function resolvePricedModel(model, openclawDir) {
     const pricing = (0, pricing_1.getPricing)(openclawDir);
     const own = (key) => Object.prototype.hasOwnProperty.call(pricing, key);
@@ -85,7 +86,6 @@ function resolvePricedModel(model, openclawDir) {
     }
     return null;
 }
-exports.UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
 /** The card in force on the day a past event happened. With no usable day, the
  * cheaper of the model's dated cards, and the basis says so. A user's own rate wins. */
 function eventCard(key, card, when) {
@@ -95,7 +95,7 @@ function eventCard(key, card, when) {
     if (Number.isFinite(at))
         return { card: (0, pricing_1.datedCard)(key, new Date(at)) ?? card };
     const all = [card, ...prices_generated_1.GENERATED_DATED_PRICING[key].map((step) => step.card)];
-    return { card: all.reduce((a, b) => (b.input < a.input ? b : a)), basis: exports.UNKNOWN_DAY_BASIS };
+    return { card: all.reduce((a, b) => (b.input < a.input ? b : a)), basis: pricing_1.UNKNOWN_DAY_BASIS };
 }
 const SAVINGS_EVENT_CLASSES = new Set(["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"]);
 function savingsEventClass(value) {

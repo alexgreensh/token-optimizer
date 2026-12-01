@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dated_cards
 
 
 def _safe_int(value):
@@ -906,8 +906,11 @@ def _billed_usage_parts(usage, model, tier=None):
 
 
 def _price_usage_parts(parts, tier=None, per_request=None, ttl_split=None, as_of=None):
-    """USD for _billed_usage_parts output; cache writes priced by TTL split."""
+    """USD for _billed_usage_parts output; cache writes priced by TTL split.
+
+    One historical request: with no stamp it takes the cheaper dated card, not today's."""
     _measure_facade = _compat.facade()
+    as_of = dated_cards.UNDATED if as_of is None else as_of
     total = 0.0
     for part_model, b in parts:
         if ttl_split and (b["cc_1h"] or b["cc_5m"]):

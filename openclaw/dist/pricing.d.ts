@@ -85,8 +85,14 @@ export declare function simulateModelSwitch(tokens: TokenBreakdown, currentModel
     savingsUsd: number;
     savingsPct: number;
 };
-/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies. */
+export declare const UNKNOWN_DAY_BASIS = "day unknown: priced at the cheaper of the model's dated cards";
+/** UTC billing day of a stamp; a bare day or a stamp with no offset is already UTC. null names no day. */
+export declare function utcDay(asOf: Date | string | null): string | null;
+/** Card in force on the usage day (UTC) when a list price has a dated step; null when none applies.
+ * asOf undefined is now. Past usage with no usable day (null, "", garbage) takes the cheaper card. */
 export declare function datedCard(key: string, asOf?: Date | string | null): ModelPricing | null;
+/** UNKNOWN_DAY_BASIS when past usage of a dated model names no usable day, else undefined. */
+export declare function unknownDayBasis(model: string, openclawDir: string | undefined, asOf: Date | string | null): string | undefined;
 /** Calculate USD cost. Uses user config pricing if available, then defaults.
  *
  * For Claude models pass cacheWriteSplit to apply

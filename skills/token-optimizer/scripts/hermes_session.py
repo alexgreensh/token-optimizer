@@ -283,6 +283,24 @@ def _compute_cost_fallback(
         return 0.0
 
 
+def _fallback_cost_and_basis(model, input_tokens, output_tokens, cache_read, cache_write, started, ended):
+    """(usd, price_basis) for a session total known only to fall between two stamps.
+
+    An undated model is priced at its start as always. A dated one is priced on
+    its UTC billing day when the session sits on one card, else at the cheaper
+    card with the range disclosed."""
+    measure = sys.modules.get("measure")
+    if _get_measure_helpers() is None or measure is None:
+        return 0.0, None
+    try:
+        from _measure import dated_cards  # noqa: PLC0415
+        return dated_cards.span_cost(measure, [model], started, ended, lambda day: _compute_cost_fallback(
+            model, input_tokens, output_tokens, cache_read, cache_write, as_of=day))
+    except Exception as exc:
+        logger.debug("[hermes_session] dated pricing fallback error for %r: %s", model, exc)
+        return _compute_cost_fallback(model, input_tokens, output_tokens, cache_read, cache_write, as_of=started), None
+
+
 def _resolve_model_family(model: str) -> str:
     """Return the TO model family label (opus/sonnet/haiku/unknown)."""
     helpers = _get_measure_helpers()
@@ -408,8 +426,10 @@ def normalize_session(row: dict[str, Any], *, context_tokens: int | None = None)
         cost_usd = None
         used_cost_source = "unknown"
 
+    price_basis = None
     if cost_usd is None:
-        cost_usd = _compute_cost_fallback(model, input_tokens, output_tokens, cache_read, cache_write, as_of=_parse_ts(row.get("started_at")))
+        cost_usd, price_basis = _fallback_cost_and_basis(model, input_tokens, output_tokens, cache_read, cache_write,
+                                                         _parse_ts(row.get("started_at")), _parse_ts(row.get("ended_at")))
         used_cost_source = "to_pricing_fallback"
 
     # Model family for downstream model_usage breakdown.
@@ -513,6 +533,7 @@ def normalize_session(row: dict[str, Any], *, context_tokens: int | None = None)
         # Cost
         "cost_usd": round(cost_usd, 6),
         "cost_source": used_cost_source,
+        **({"price_basis": price_basis} if price_basis else {}),
         # Model
         "model": model,
         "model_family": model_family if model_family != _UNKNOWN_MODEL else None,

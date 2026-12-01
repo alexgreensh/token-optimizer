@@ -44,11 +44,14 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
             if full_input > lc_threshold and key in lc_pricing:
                 rates = lc_pricing[key]
             else:
-                day = str(as_of or _measure_facade._pricing_as_of())[:10]
-                for step in _measure_facade.DATED_PRICES.get(key, ()):
-                    if day < step["before"]:
-                        rates = step["card"]
-                        break
+                # The UTC billing day of the usage; as_of=None is now. Historical
+                # usage that names no day (dated_cards.UNDATED) takes the cheaper card.
+                dated = _measure_facade.DATED_PRICES.get(key, ())
+                day = dated_cards.today(_measure_facade) if as_of is None else dated_cards.utc_day(as_of)
+                if day is None:
+                    rates = min([s["card"] for s in dated] + [rates], key=lambda card: card["input"])
+                else:
+                    rates = next((s["card"] for s in dated if day < s["before"]), rates)
             return (
                 input_tokens * rates["input"] / 1e6
                 + output_tokens * rates["output"] / 1e6

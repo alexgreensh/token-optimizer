@@ -41,6 +41,8 @@ export interface AgentRun {
     errorMessage?: string;
     /** First user message topic, extracted and truncated to 120 chars. */
     topic?: string;
+    /** Set when a request on a dated card named no usable day and took the cheaper card. */
+    priceBasis?: string;
 }
 export interface WasteFinding {
     system: "openclaw";

@@ -307,8 +307,7 @@ def _check_tree(home: Path) -> None:
 
 
 def _read_config(home: Path, path: Path) -> tuple[str, int]:
-    if path.is_symlink():
-        raise RuntimeError(f"{path} is a symlink; refusing to write through it")
+    # check_contained refuses a link (or junction) at config.toml itself.
     real = state.check_contained(home, path, final="file")
     if not real.exists():
         return "", 0o600

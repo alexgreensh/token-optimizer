@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -63,9 +64,17 @@ def _parse_time(value):
         return None
 
 
+def _is_link(path: Path) -> bool:
+    """A symlink, or (Windows) a junction / WSL link that is_symlink misses."""
+    try:
+        return state.is_link_stat(os.lstat(path))
+    except OSError:
+        return True
+
+
 def _load_json(path: Path):
     try:
-        if path.is_symlink() or not path.is_file():
+        if _is_link(path) or not path.is_file():
             return None
         if path.stat().st_size > _MAX_SESSION_BYTES:
             return None
@@ -89,8 +98,11 @@ def _usage(message):
     return usage, inp, out
 
 
-def read_session(snapshot: Path) -> dict | None:
-    """Summarise one session from its snapshot plus journal. None if unreadable."""
+def read_session(snapshot: Path, home: Path | None = None) -> dict | None:
+    """Summarise one session from its snapshot plus journal. None if unreadable.
+
+    With ``home``, the journal is read only when every level from the jcode
+    home down to it is real (a linked journal is skipped, quietly)."""
     data = _load_json(snapshot)
     if data is None:
         return None
@@ -98,7 +110,12 @@ def read_session(snapshot: Path) -> dict | None:
     meta = {k: data.get(k) for k in ("model", "provider_key", "working_dir", "updated_at")}
     journal = snapshot.with_name(snapshot.stem + ".journal.jsonl")
     journal_entries = 0
-    for entry in state.read_jsonl(journal):
+    try:
+        entries = state.read_jsonl(journal, home=home) if home is not None else (
+            [] if _is_link(journal) and os.path.lexists(journal) else state.read_jsonl(journal))
+    except state.ContainmentError:
+        entries = []
+    for entry in entries:
         journal_entries += 1
         appended = entry.get("append_messages")
         if isinstance(appended, list):
@@ -159,12 +176,26 @@ def read_session(snapshot: Path) -> dict | None:
 
 
 def iter_snapshots(home: Path | None = None):
+    """Session snapshots under ``<home>/sessions``. Read-only and quiet: a
+    linked (symlink or junction) sessions folder yields nothing, and a linked
+    snapshot file is skipped."""
+    home = home if home is not None else state.jcode_home()
     root = state.sessions_dir(home)
     try:
-        if root.is_symlink() or not root.is_dir():
+        state.check_contained(home, root, final="dir")
+        if not root.is_dir():
             return []
-        return sorted(p for p in root.glob("*.json") if not p.name.endswith(".journal.jsonl"))
-    except OSError:
+        out = []
+        for p in sorted(root.glob("*.json")):
+            if p.name.endswith(".journal.jsonl"):
+                continue
+            try:
+                state.check_contained(home, p, final="file")
+            except state.ContainmentError:
+                continue
+            out.append(p)
+        return out
+    except (OSError, state.ContainmentError):
         return []
 
 
@@ -172,8 +203,9 @@ def collect(home: Path | None = None, days: int | None = None, now=None) -> list
     now = time.time() if now is None else now
     cutoff = None if days is None else now - days * 86400
     out = []
+    home = home if home is not None else state.jcode_home()
     for snapshot in iter_snapshots(home):
-        summary = read_session(snapshot)
+        summary = read_session(snapshot, home=home)
         if summary is None:
             continue
         when = summary["updated_ts"] or summary["created_ts"]

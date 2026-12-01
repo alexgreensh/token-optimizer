@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup, connector_cache
+from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup, connector_cache, codex_quality
 
 
 def _int_env(key: str, default: int) -> int:
@@ -1828,16 +1828,16 @@ def _session_id_prefix_matches(prefix):
     ``status-bar --session`` takes a pasted, possibly truncated id
     (our own listings print ``s[:8]``). A short id sanitizes to "unknown"
     and a longer prefix finds no exact file; both used to degrade silently.
-    This collects every candidate so the caller can resolve a UNIQUE prefix
-    and say why when the match is zero or ambiguous. ``prefix`` must already
-    be reduced to the session-id charset (no glob metacharacters can sneak
-    in). Never raises; returns [] for runtimes without a projects tree.
+    This collects every candidate so the caller can resolve a UNIQUE prefix and say
+    why when zero or many match. ``prefix`` is already reduced to the session-id
+    charset (no globs). Never raises; [] for runtimes without session files.
     """
     _measure_facade = _compat.facade()
     if not prefix:
         return []
-    if (_measure_facade._use_codex_session_adapter() or _measure_facade._use_hermes_session_adapter()
-            or _measure_facade._use_antigravity_session_adapter()):
+    if _measure_facade._use_codex_session_adapter():
+        return list(codex_quality.session_prefix_matches(prefix).values())
+    if _measure_facade._use_hermes_session_adapter() or _measure_facade._use_antigravity_session_adapter():
         return []
     projects_base = _measure_facade.CLAUDE_DIR / "projects"
     if not projects_base.is_dir():

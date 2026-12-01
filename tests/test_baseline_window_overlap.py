@@ -45,13 +45,21 @@ def test_weekly_window_is_clipped_or_dropped():
     assert bp.clip_window(F, (start, end), "2026-12-09") is None
 
 
-def test_itemized_share_uses_the_days_that_were_compared(monkeypatch):
-    # 10 saved over 10 days; actual covers only the 2 compared days ($18).
-    # On that footing the saving is 10 x 2/10 = 2, share 2/20, +11% (unscaled it would be 30/48, +167%).
-    start = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+@pytest.mark.parametrize("saved,days,compared", [(10.0, 10, 2), (70.0, 7, 2), (70.0, 7, 6)])
+def test_a_clipped_window_shows_no_itemized_share(monkeypatch, saved, days, compared):
+    # The saving covers `days`, the spend only `compared`, and nobody dated the saving. $70 in 7 days
+    # against $100 over 2 of them: all inside gives 70/170, +70%; none inside gives 0%; an even spread
+    # gives 20/120, +20%. Three different answers, so none is shown.
+    start = (datetime.now() - timedelta(days=compared - 1)).strftime("%Y-%m-%d")
+    monkeypatch.setattr(pilot_report, "_window_split", lambda d: {"saved_usd": saved})
+    data = {"before_after": {"actual_monthly_usd": 100.0, "session_weight_pool": {"compared_from": start}}}
+    assert pilot_report._capacity_alt(data, days) is None
+
+
+def test_an_unreadable_compared_day_shows_no_itemized_share(monkeypatch):
     monkeypatch.setattr(pilot_report, "_window_split", lambda d: {"saved_usd": 10.0})
-    data = {"before_after": {"actual_monthly_usd": 18.0, "session_weight_pool": {"compared_from": start}}}
-    assert pilot_report._capacity_alt(data, 10)["capacity_pct"] == 11
+    data = {"before_after": {"actual_monthly_usd": 100.0, "session_weight_pool": {"compared_from": "soon"}}}
+    assert pilot_report._capacity_alt(data, 10) is None
 
 
 def test_seven_day_share_is_not_scaled_to_a_month(monkeypatch):

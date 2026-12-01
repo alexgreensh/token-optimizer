@@ -370,7 +370,7 @@ Transformation subagent accounting: parent activity rows use the combined parent
   runtime's rows, or shown as unavailable.
 - The same-budget capacity (1/(1-s)) divides the window's itemized saving by that same window's
   pooled spend, both as recorded: a 7-day window is never scaled to 30 days. When `compared_from`
-  shortens the spend to fewer days, the saving is prorated down to those days, never up.
+  shortens the spend to fewer days, the saving is not dated to those days, so the figure is not shown.
 - A before/after difference is a description of two periods. It is not attributed to Token
   Optimizer; what it itemizes is its own smaller figure (measured, estimated and routing).
 - **A before/after figure is shown only when its two units of work agree** (messages and API calls):

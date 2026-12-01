@@ -310,14 +310,15 @@ def _capacity_alt(data, days=30):
     # `actual` is the pooled spend for this same `days` window, recorded as
     # is (not a monthly projection), so the saving is never scaled up. When the
     # baseline ran into the window, `actual` covers only the compared days and
-    # the saving is prorated down to that same interval.
+    # nothing says on which days the saving fell, so there is no share to show.
     start = ((before_after.get("session_weight_pool") or {}).get("compared_from"))
     if start:
         try:
             compared = (datetime.now() - datetime.fromisoformat(start)).days + 1
         except ValueError:
-            compared = days
-        saved = saved * min(days, max(1, compared)) / days
+            return None
+        if compared < days:
+            return None
     denominator = actual + saved
     if denominator <= 0:
         return None

@@ -128,6 +128,7 @@ def _fresh_env(tmp):
 @pytest.fixture
 def measure(monkeypatch):
     tmp = tempfile.mkdtemp(prefix="to-undercount-test-")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the fixture is Claude's
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tmp)
     sys.path.insert(0, str(SCRIPTS))
     if "measure" in sys.modules:

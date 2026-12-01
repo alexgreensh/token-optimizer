@@ -100,6 +100,7 @@ def test_event_above_fixed_cap_still_carries_when_history_compacts_higher(m, tmp
 
 
 def test_thin_history_uses_effective_compaction_window(m, tmp_path, monkeypatch):
+    monkeypatch.setattr(m[0], "detect_runtime", lambda: "claude")  # Codex ignores Claude's compaction setting (#276)
     mod, carry = m
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000")
     _history(tmp_path, [700000] * 9)

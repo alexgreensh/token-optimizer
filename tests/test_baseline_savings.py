@@ -103,6 +103,7 @@ def _build_env(tmp, *, n_sessions, per_session_input, opus_share, hit=_BASE_HIT)
 def measure(monkeypatch):
     """Import measure.py fresh under a temp snapshot dir (env read at import time)."""
     tmp = tempfile.mkdtemp(prefix="to-baseline-test-")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the fixture is Claude's
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tmp)
     sys.path.insert(0, str(SCRIPTS))
     if "measure" in sys.modules:

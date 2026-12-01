@@ -29,6 +29,7 @@ ADVISOR = "claude-opus-5-5"
 
 @pytest.fixture
 def m(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")  # the fixture is Claude's
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "snap"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     if "measure" in sys.modules:

@@ -132,7 +132,7 @@ CONSTANTS = textwrap.dedent('''
 
 
 @pytest.fixture()
-def host(tmp_path, monkeypatch):
+def host(tmp_path, monkeypatch, pinned_sys_executable):
     pkg = tmp_path / "fakehost"
     (pkg / "hermes_cli").mkdir(parents=True)
     (pkg / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
@@ -145,12 +145,9 @@ def host(tmp_path, monkeypatch):
     (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
     day_ago = time.time() - 86400
     os.utime(plugin_dir / "__init__.py", (day_ago, day_ago))
-    # CI toolcache interpreters can fail py_trust; trust exactly the one running the tests.
-    import py_trust
-    real_reason = py_trust.py_trust_reason
-    me = os.path.realpath(sys.executable)
-    monkeypatch.setattr(py_trust, "py_trust_reason",
-                        lambda p: None if os.path.realpath(p) == me else real_reason(p))
+    # sys.executable is the pinned, gate-trusted real interpreter (conftest): the
+    # hosted-CI toolcache one sits in a world-writable folder, which the real
+    # gate refuses on purpose. The gate itself is never patched here.
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HERMES_HOME", str(hermes))

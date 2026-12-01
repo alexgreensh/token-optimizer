@@ -120,11 +120,13 @@ function savingsStoryBands(data) {
     : num(th.removed_tokens) - reloadTok;
   var measured = [
     { key: 'context', label: 'Context removed', usd: num(as.logged_usd) - trimMeasuredUsd + num(as.class_premium_usd),
-      tok: Math.max(0, removedTok - trimMeasuredTok), on: has(as.logged_usd) },
+      tok: Math.max(0, removedTok - trimMeasuredTok), on: has(as.logged_usd), known: true },
     { key: 'rereads', label: 'Re-reads avoided', usd: as.reread_usd, tok: th.reread_tokens, modeled: true,
-      on: as.reread_available !== false && has(as.reread_usd) },
-    { key: 'setup_measured', label: trimName('measured'), usd: trimMeasuredUsd, tok: trimMeasuredTok, on: trimLedger && trimMeasuredUsd > 0 }
+      on: as.reread_available !== false && has(as.reread_usd), known: as.reread_available !== false },
+    { key: 'setup_measured', label: trimName('measured'), usd: trimMeasuredUsd, tok: trimMeasuredTok, on: trimLedger && trimMeasuredUsd > 0, known: trimLedger }
   ];
+  // Tokens count once per row whether or not a price is known (H22).
+  var knownRows = measured.filter(function(r) { return r.known && num(r.tok) > 0; });
   var estimated = [
     { key: 'setup_estimated', label: trimName('estimated'), usd: trimInEst, tok: trimEst.tokens_saved,
       on: trimInEst > 0 },
@@ -145,9 +147,11 @@ function savingsStoryBands(data) {
   if (!orr.available && !has(orr.cost_saved_usd)) measuringNames.push('shorter answers that are not re-read');
   function sum(rows, k) { return rows.reduce(function(a, r) { return a + num(r[k]); }, 0); }
   var mUsd = sum(measured, 'usd'), eUsd = sum(estimated, 'usd');
-  var totalUsd = mUsd + eUsd, totalTok = sum(measured, 'tok') + sum(estimated, 'tok');
+  var totalUsd = mUsd + eUsd, totalTok = sum(knownRows, 'tok') + sum(estimated, 'tok');
+  var unpriced = knownRows.filter(function(r) { return measured.indexOf(r) < 0; });
   return { measured: measured, estimated: estimated, measuringNames: measuringNames, trimLedger: trimLedger, trims: trims,
-           mUsd: mUsd, eUsd: eUsd, totalUsd: totalUsd, totalTok: totalTok };
+           mUsd: mUsd, eUsd: eUsd, totalUsd: totalUsd, totalTok: totalTok, unpricedTok: sum(unpriced, 'tok'),
+           modeledTok: sum(knownRows.filter(function(r) { return r.modeled; }), 'tok') };
 }
 
 function savingsStoryHtml(data, extras) {
@@ -181,7 +185,7 @@ function savingsStoryHtml(data, extras) {
   var bigTotal = totalUsd + routing30, bandCents = savingsBandCents(B, routing30);
   var overall = s.overall_headline;
   function sum(rows, k) { return rows.reduce(function(a, r) { return a + num(r[k]); }, 0); }
-  if (overall || measured.length || estimated.length) {
+  if (overall || measured.length || estimated.length || totalTok > 0) {
     function cents(rows) { return rows.reduce(function(n, r) { return n + r.cents; }, 0); }
     function table(title, rows) {
       if (!rows.length) return '';
@@ -272,7 +276,8 @@ function savingsStoryHtml(data, extras) {
       (bashExpand ? '<p>Bash compression, net of re-expands: ' + usd(bashNet) + ' once, before repeat-reads.</p>' : '') +
       (num((as.estimates_usd || {}).expand_overhead) ? '<p>Estimated expand-command overhead: ' + usd(as.estimates_usd.expand_overhead) + '.</p>' : '') +
       (num((as.estimates_usd || {}).handover_rerun) > 0 ? '<p>Continuity handovers, ' + usd(as.estimates_usd.handover_rerun) + ' (estimated): sessions resumed from a saved checkpoint re-read fewer stale files than sessions that started cold, and that gap is counted here.</p>' : '') +
-      (totalTok > 0 ? '<p>The ' + tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') + '.</p>' : '') +
+      (totalTok > 0 ? '<p>The ' + tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') +
+        (B.modeledTok > 0 ? '; ' + tok(B.modeledTok) + ' are modeled re-reads' : '') + (B.unpricedTok > 0 ? '; ' + tok(B.unpricedTok) + ' have no price yet' : '') + '.</p>' : '') +
       '<p>Measured rows come from the ledger: each removal and the cache rate the next call would have paid. Modeled rows price every later turn that would have re-read it, up to the session&rsquo;s next compaction.</p>' +
       (s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? '<p>Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.</p>' : '') +
       savingsPerSessionHtml(ps, overhead) +

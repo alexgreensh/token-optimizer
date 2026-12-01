@@ -255,6 +255,14 @@ def weight_pool_caveat(anchor_label, provenance, unit=None):
     return text + (" " + note if note else "")
 
 
+def _own_baseline(facade):
+    """The frozen baseline when it belongs to the running runtime, None when there is
+    none to read, False when it is refused as another runtime's."""
+    from . import own_price_card
+    state = _read_json(facade.SNAPSHOT_DIR / "baseline_state.json")
+    return state if state is None or own_price_card.owner_ok(facade, state) else False
+
+
 def routing_baseline(facade):
     """(shares, source, stated, early_mix) for realized routing when the user
     has no stated baseline file: the mix captured at install, else the frozen
@@ -270,7 +278,7 @@ def routing_baseline(facade):
     except Exception:
         pass
     try:
-        frozen = _read_json(facade.SNAPSHOT_DIR / "baseline_state.json") or {}
+        frozen = _own_baseline(facade) or {}
         shares = frozen.get("model_shares")
         if (frozen.get("activity_basis") == 1 and isinstance(shares, dict)
                 and any(isinstance(v, (int, float)) and v > 0 for v in shares.values())):
@@ -290,8 +298,11 @@ def _routing_window(facade, source):
         end = _day(snap.get("timestamp"))
         return (_iso(end - timedelta(days=ROUTING_HISTORY_DAYS)), _iso(end)) if end else (None, None)
     if source == "frozen_baseline":
-        window = (_read_json(facade.SNAPSHOT_DIR / "baseline_state.json") or {}).get("window") or {}
-        return window.get("start"), window.get("end")
+        frozen = _own_baseline(facade)
+        if frozen is not False:
+            window = (frozen or {}).get("window") or {}
+            return window.get("start"), window.get("end")
+        source = "history"  # refused: another runtime's window is never shown
     if source == "history":
         first = _day((facade._earliest_model_mix() or {}).get("first_date"))
         return (_iso(first), _iso(first + timedelta(days=ROUTING_HISTORY_DAYS))) if first else (None, None)

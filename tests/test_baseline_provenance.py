@@ -213,6 +213,89 @@ def test_routing_snapshot_first_then_history_then_nothing(tmp_path):
     assert bp.routing_baseline(Facade(tmp_path, early))[1] == "snapshot"
 
 
+class Owned(Facade):
+    """A facade that says which runtime it runs in and can read its ledger."""
+    json, sqlite3 = json, sqlite3
+
+    def __init__(self, root, runtime, early=None):
+        super().__init__(root, early)
+        self.detect_runtime = lambda: runtime
+
+
+EARLY = {"shares": {"opus": 0.6, "sonnet": 0.4}, "first_date": "2026-06-01"}
+OTHER = {"claude": "codex", "codex": "claude", "hermes": "claude"}
+
+
+def _frozen(root, **stamp):
+    (Path(root) / "baseline_state.json").write_text(json.dumps(dict({
+        "activity_basis": 1, "model_shares": {"opus": 0.84, "sonnet": 0.16},
+        "opus_share_source": "robust_earliest",
+        "window": {"start": "2026-01-06", "end": "2026-02-05"}}, **stamp)))
+
+
+def _ledger(root, *paths):
+    conn = sqlite3.connect(str(Path(root) / "trends.db"))
+    conn.execute("CREATE TABLE session_log (jsonl_path TEXT)")
+    conn.executemany("INSERT INTO session_log VALUES (?)", [(p,) for p in paths])
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_routing_never_reads_another_runtimes_shares_or_window(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    f = Owned(tmp_path, runtime, EARLY)
+    assert bp.routing_baseline(f) == (EARLY["shares"], "history", False, EARLY)
+    # ROUTING_HISTORY_DAYS is 14: 2026-06-01 + 14 days = 2026-06-15.
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-06-01", "2026-06-15")
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_a_refused_baseline_with_no_history_yields_nothing(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    f = Owned(tmp_path, runtime)
+    assert bp.routing_baseline(f) == (None, None, False, None)
+    assert bp._routing_window(f, "frozen_baseline") == (None, None)
+
+
+@pytest.mark.parametrize("runtime", sorted(OTHER))
+def test_a_refused_window_never_reaches_the_page(tmp_path, runtime):
+    _frozen(tmp_path, runtime=OTHER[runtime])
+    prov = bp.routing(Owned(tmp_path, runtime, EARLY),
+                      {"baseline_source": "frozen_baseline", "baseline_opus_share": 0.6})
+    assert "2026-01-06" not in json.dumps(prov) and "2026-02-05" not in json.dumps(prov)
+    assert "2026-06-01 to 2026-06-15" in prov["lead"]
+
+
+def test_an_unstamped_baseline_beside_another_runtimes_rows_is_refused(tmp_path):
+    _frozen(tmp_path)
+    _ledger(tmp_path, "/home/u/.claude/projects/p/s.jsonl")
+    f = Owned(tmp_path, "hermes", EARLY)
+    assert bp.routing_baseline(f)[1] == "history"
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-06-01", "2026-06-15")
+
+
+@pytest.mark.parametrize("runtime, stamp, rows", [
+    ("claude", {"runtime": "claude"}, ()),
+    ("codex", {"runtime": "codex"}, ()),
+    ("hermes", {"runtime": "hermes"}, ("/home/u/.claude/projects/p/s.jsonl",)),
+    ("claude", {}, ()),
+    ("codex", {}, ()),
+    ("hermes", {}, ("hermes:session-1",)),
+])
+def test_routing_still_reads_this_runtimes_own_baseline(tmp_path, runtime, stamp, rows):
+    _frozen(tmp_path, **stamp)
+    _ledger(tmp_path, *rows)
+    f = Owned(tmp_path, runtime, EARLY)
+    assert bp.routing_baseline(f) == ({"opus": 0.84, "sonnet": 0.16}, "frozen_baseline", False, None)
+    assert bp._routing_window(f, "frozen_baseline") == ("2026-01-06", "2026-02-05")
+
+
+def test_a_missing_baseline_file_still_has_no_window(tmp_path):
+    f = Owned(tmp_path, "claude", EARLY)
+    assert bp._routing_window(f, "frozen_baseline") == (None, None)
+
+
 def test_routing_history_after_install_is_not_called_the_install_mix(tmp_path):
     _snapshot(tmp_path, "2026-01-05")
     early = {"shares": {"opus": 0.6}, "first_date": "2026-06-01"}

@@ -145,6 +145,11 @@ What moving work off premium models saved, compared with your own mix before ins
   unsplit token count, including when routing is unavailable.
 - **Pending:** while sessions in the window still need re-measuring, routing shows
   "pending" and is not added (R13).
+- **Windows:** each window is one signed sum (starting-mix cost minus actual cost), floored
+  at zero only when shown. A shorter window can show more than a longer one when the older
+  days ran costlier models than the starting mix. The pilot report and the Savings fold
+  then name that cost (`window_note`), or say why the two windows cannot be subtracted.
+  The note changes no figure.
 
 ### 3.3 Repeat reads avoided (modeled)
 

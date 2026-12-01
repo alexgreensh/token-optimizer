@@ -452,6 +452,10 @@ def collect(facade=None):
                               "estimated_usd": seven["estimated_usd"],
                               "routing_usd": seven["routing_usd"]}
         report["routing_basis"] = _routing_basis(data7, data)
+        from . import routing_credit
+        report["routing_note"] = routing_credit.window_note(
+            data7.get("model_routing"), 7, (data.get("since_install") or {}).get("all_in"),
+            days_installed, since["routing_usd"])
     except Exception:
         pass
     try:
@@ -518,6 +522,8 @@ def render(report):
     if any(p is not None for p in parts):
         args = tuple(p if p is not None else "$0.00" for p in parts) + (routing_label,)
         lines.append("Since install split - measured %s / estimated %s / routing %s%s" % args)
+        if report.get("routing_note"):
+            lines[-1] += ". Less routing than the last 7 days: %s" % report["routing_note"]
     else:
         lines.append("Since install split: not available yet")
 

@@ -20,6 +20,52 @@ def compute(days=30, since=None):
     return unrestricted(days=days, since=since)
 
 
+def window_net(routing):
+    """Signed routing for a window, before the floor at zero; None when it was not computed."""
+    r = routing or {}
+    if r.get('evidence') != 'estimated' or r.get('standardized_baseline_cost_usd') is None:
+        return None
+    return round(float(r['standardized_baseline_cost_usd']) - float(r.get('standardized_actual_cost_usd') or 0), 4)
+
+
+def comparison(routing):
+    """What a window was compared on. Two windows subtract only when these match."""
+    r = routing or {}
+    basis = r.get('baseline_rate_basis') or {}
+    priced = r.get('baseline_reference_priced') or []
+    return [r.get('baseline_source'), r.get('baseline_opus_share'), sorted(r.get('premium_models') or []),
+            [[f, basis.get(f)] for f in priced]]
+
+
+def window_note(routing, days, all_in, long_days, shown):
+    """Why a shorter window shows more routing than since install, or ''. Changes no figure."""
+    short, a = window_net(routing), all_in or {}
+    if short is None or round(short, 2) <= round(shown or 0, 2):
+        return ''
+    if a.get('routing_pending'):
+        return 'older sessions are still being re-read, so since install shows no routing yet'
+    net = a.get('routing_net_usd')
+    if net is None:
+        return ''
+    # The cutoff day is inside the window, so it spans days + 1 dates.
+    if long_days and long_days < days + 1:
+        return 'the last %d days start before the install date' % days
+    if round(net, 2) > round(shown or 0, 2) and net > 0:
+        return 'the since-install total leaves routing out here'
+    if comparison(routing) != a.get('routing_comparison'):
+        return 'the two windows compare different models, so they do not add up'
+    return 'older days ran costlier models than your starting mix and cost $%s more%s' % (
+        format(short - net, ',.2f'), '; a negative total is shown as $0.00' if net < 0 else '')
+
+
+def with_note(si, data, days):
+    """The since-install part and the note for the page that shows both windows."""
+    all_in = (si or {}).get('all_in') or {}
+    shown = (all_in.get('components_usd') or {}).get('routing_estimated')
+    return {'since_install': si, 'routing_window_note': window_note(
+        (data or {}).get('model_routing'), days or 30, all_in, (si or {}).get('days'), shown)}
+
+
 def baseline(f):
     """Choose the most specific measured baseline before any stated share."""
     from . import baseline_provenance

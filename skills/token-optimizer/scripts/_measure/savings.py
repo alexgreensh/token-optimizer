@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, run_memo
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -1204,7 +1204,7 @@ def _dashboard_savings_data(days=None, include_billing_mode=None, fail_open=None
         savings_data["cost_per_message_trend"] = []
     savings_data["skill_listing_budget"] = structural_report.skill_listing_budget(days or 30)
     try:
-        savings_data["since_install"] = _measure_facade._savings_since_install()
+        savings_data.update(routing_credit.with_note(_measure_facade._savings_since_install(), savings_data, days))
     except Exception:
         pass
     try:
@@ -6299,7 +6299,7 @@ def _savings_since_install():
                 "routing_baseline_opus_share": full_routing.get("baseline_opus_share"), "routing_baseline_source": routing_source,
                 "routing_baseline_basis": full_routing.get("baseline_source"), "routing_baseline_provenance": full_routing.get("baseline_provenance"),
                 "routing_measured_baseline_opus_share": full_routing.get("measured_baseline_opus_share"), "routing_measured_baseline_realized_cost_usd": full_routing.get("measured_baseline_realized_cost_usd"),
-                "routing_pending": full_routing.get("evidence") == "pending",
+                "routing_pending": full_routing.get("evidence") == "pending", "routing_net_usd": routing_credit.window_net(full_routing), "routing_comparison": routing_credit.comparison(full_routing),
                 "routing_pending_sessions": int(full_routing.get("pending_sessions") or 0),
                 "routing_unsplit_tokens": int(full_routing.get("unsplit_tokens") or 0),
                 "remeasuring": bool(counted.get("remeasuring")),

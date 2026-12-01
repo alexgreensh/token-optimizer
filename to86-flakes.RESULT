@@ -1,0 +1,67 @@
+sha=87a6e8021b243449db3260079de1e5cc0eaae547
+rc=0
+Work head: 0084e65572a9eb9bdf00fcd196021416a338fa17 (branch cloud/to86-flakes; this RESULT and the READY marker are the two commits after it).
+Format note: the task text asked for "sha=<work head> rc=<n>" on line 1; the contract asked for the pinned sha on line 1 and rc on line 2. I followed the contract and name the work head here.
+Linux container (4 cores, Python 3.13), HOME/config pinned to a temp folder outside the repo, nothing installed, no subagents, no PR, no Actions run.
+
+1. Did the product get slower? NO (evidence).
+   Worktrees e48ead24 (A) and 87a6e802 (B); the real launcher (hooks/run.py -> posttooluse_runner) on each _make_payloads payload.
+   Hooks, launcher and interpreter path: unchanged (no diff under hooks/, hook_io, hook_fastpath, hook_runtime).
+   Load-independent counts per pass-through event (edit / bash_34b / read_100), A -> B:
+     modules imported 240->241 / 236->237 / 231->232 (only +path_privacy);
+     files opened +1; execve 2->2, clones 5->5; syscalls (strace -f -c) +14..+19 of ~3400-3800;
+     Python call events (sys.setprofile, all processes) +195 of ~65-69k (+0.3%), all in the import machinery.
+   path_privacy imports only re (already loaded); warm import 0.18-0.25 ms.
+   Interleaved A/B, 60 pairs each, alternating order:
+     edit      A med 141.0 min 119.5 | B med 140.3 min 121.5 ms | paired diff med -3.2 ms, B slower 26/60
+     bash_34b  A med 126.1 min 109.2 | B med 121.7 min 111.4 ms | paired diff med -5.0 ms, B slower 22/60
+     read_100  A med 117.5 min  98.6 | B med 114.7 min  98.3 ms | paired diff med -2.1 ms, B slower 28/60
+     grep_30k  A med 219.0 min 183.9 | B med 215.1 min 190.6 ms | paired diff med -6.2 ms, B slower 27/60
+   No pass-through hook change was needed. The Windows 3.14 numbers (edit runs 0.285 0.281 0.337 then 0.698 0.790 0.659, per-file time 35.7->62.7 s) fit load on the runner, not new work.
+   One CLI-commit regression WAS found on a check, not on timing: 302555b put "; import path_privacy" on the import line of
+   _measure/continuity.py and _measure/quality_archive.py, and scripts/check_measure_split.py fails on 87a6e802 (passes on e48ead24).
+   Fixed (0084e65) by importing path_privacy where the name is shown; test_path_privacy fails 3 tests if either redaction is removed.
+
+2. Tests made to measure what they mean (no limit raised, no skip, no retry):
+   a. test_hook_latency_budget: runs are taken round-robin across payloads (same 7 rounds, same warmup discard, same p50/p95/ceiling/scaling limits);
+      the failure message adds min and all runs. A burst on a shared runner now hits one run of many payloads, not most runs of one.
+      Still catches: an injected 150 ms sleep on every PostToolUse -> "edit p50=0.280s min=0.272s" (limit 0.240), FAILED;
+      an injected quadratic scan of Bash output -> "grep_1m max=4.241s", FAILED.
+      NOT PROVEN: that round-robin alone keeps a Windows 3.14 runner under sustained load green (that runner was not available).
+   b. test_over_96mb_matches_small_metrics: every slice's own CPU time < 1.0 s (process_time), and wall time judged by the median and the minimum
+      over slices < 1.0 s. New counted tests: test_slice_stops_at_its_budget_on_a_fake_clock (10 ms per clock read, <= 16 records per 0.15 s slice)
+      and test_a_large_record_mid_slice_opens_the_next_slice (offsets only).
+      Injections: deadline ignored -> fake-clock test and test_budget_and_diagnostic FAILED; deferral removed -> large-record test FAILED;
+      1.0 s stall in every slice's setup -> 96 MB test (median wall) FAILED; per-record cost growing with record size -> 96 MB test
+      (CPU 2.25 s against 1.0) FAILED. A plain 40x scan per record is NOT caught: the deadline still bounds the slice (throughput only).
+
+3. (b) budget checks inside one slice: PRODUCT BUG, fixed (23673e2).
+   The 0.15 s budget is checked once per record, and a record (up to 16 MiB) is read and parsed in one step. With the machine idle,
+   200 small records followed by an 11.5 MB record gave one slice of 337 ms. Now, after a slice's first record, a record over 64 KiB starts
+   only if a conservative parse rate (32 MiB/s) says it ends by the deadline; otherwise it is read first in the next slice. Same case:
+   21 ms, then 332 ms for that record alone (the first record of a slice always lands, so progress is kept). In the CI test's own data
+   (1 MB lines) single steps are ~3 ms, so the 1.28 s Windows slice was not a single-step overrun: under 2x CPU oversubscription here,
+   slices stretch to ~0.3-0.38 s with time spread across setup, loop and read-back (descheduling, not one step).
+
+4. Lease: PRODUCT BUG, fixed (2373b00). hook_runtime.LeaseLock.acquire checked monotonic() >= stop, then read the clock again for the
+   sleep length; a tick between the reads (Windows steps ~15.6 ms) gave sleep() a negative length. Now one read for both.
+   The new fake-clock test fails on the old code with "ValueError: sleep length must be non-negative" and passes on the fix.
+   Envelope test_every_hook_envelope_names_the_event_that_fired_it[cli_config_dir]: NOT REPRODUCED.
+   Alone: 200 runs, 0 test failures; 11 runs exited 1 from the tree guard ("A test wrote to a git-TRACKED file", same bytes, new inode),
+   each while I was regenerating mirrors / restoring injected files in the same tree. 40 more runs on a quiet tree: 40/40 rc=0.
+   With its file (185 tests, ~100 s each): 200 runs did not fit (~5.5 h); ran 10: 10 x 185 passed, 0 test failures; runs 1,3-6 exited 1 from the same tree guard during my edits, runs 7-10 (quiet tree, after the last code commit) rc=0.
+
+5. Checks (final state): TO_TEST_RUNTIME claude, codex, antigravity, each file on its own, niced:
+   test_leaselock_acquire_free_retry 3, test_big_transcripts 13, test_hook_latency_budget 2, test_leaselock_cohort_throttle 3,
+   test_lease_reclaim_released 3, test_hook_runtime_parity 28, test_dashfix_binary_stream 4, test_dashfix_parallel_evidence 11,
+   test_path_privacy 67, test_path_privacy_names 30, test_payload_load_time_imports 25, test_compaction_recovery 75,
+   test_quality_v3_continuity 54, test_quality_top_drag 9, test_checkpoint_task_state 53, test_measure_split_packaging 37: all pass x3.
+   scripts/check_file_size.py --base 87a6e802 OK (16 files); scripts/check-mirror-sync.sh OK (plugins + cowork);
+   scripts/check_measure_split.py rc=0; scripts/check_measure_split_payload.py --mirrors rc=0.
+   Red on the base and fixed here (test-only): test_big_transcripts under codex (3 Claude-transcript tests read the cached
+   detect_runtime; now pinned to claude), and test_hook_runtime_parity::test_windows_simulation_uses_portable_config_and_tripwire_leases
+   (fails alone or as its own file on both e48ead24 and 87a6e802: hook_provenance binds its lock backend at first import; the Windows
+   simulation now sets that module's backend; a no-op Windows lock is caught: "assert True is False").
+   Not touched: CHECKSUMS.sha256 was already out of date at 87a6e802 for both product files (regenerated at release signing).
+
+Grade: product verdict (1) and the two product bugs (3, 4) are proven by counts and injections here; flake removal on the Windows CI runners is not proven (no Windows runner, no Actions run).

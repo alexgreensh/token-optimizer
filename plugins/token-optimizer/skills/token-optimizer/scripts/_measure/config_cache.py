@@ -6,7 +6,6 @@ import contextvars
 import threading
 from contextlib import contextmanager
 
-DELETE = object()
 _cache = {}
 _lock = threading.Lock()
 _tier = contextvars.ContextVar('status_bar_pricing_tier', default=None)

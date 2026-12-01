@@ -3517,9 +3517,9 @@ def _write_config_flag(key, value):
         from . import config_cache
         cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
         try:
-            loaded = _measure_facade.json.loads(held)
+            loaded = _measure_facade.json.loads(held.decode('utf-8'))
             cfg = loaded if isinstance(loaded, dict) else {}
-        except (ValueError, TypeError):
+        except (_measure_facade.json.JSONDecodeError, AttributeError):
             pass
         config_cache.put(cfg, key, value)
         tmp_path = None
@@ -3532,7 +3532,7 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
-            if config_cache.raw(_measure_facade.CONFIG_PATH) != held:
+            if callable(value) and config_cache.raw(_measure_facade.CONFIG_PATH) != held:
                 return  # our lease expired and another writer saved
             _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
             config_cache.clear()

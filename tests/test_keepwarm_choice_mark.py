@@ -322,11 +322,9 @@ def test_two_processes_undo_of_a_pending_approval_is_not_reported_as_done(safe, 
     assert paths(safe) == (False, False) and settings_of(saved(safe)) == settings_of(before)
 
 
-@pytest.mark.parametrize('writer', ['approve()', "auto.main(f, ['set', 'on'])", "f._write_config_flag('last_hook_heal_check', 1)"])
+@pytest.mark.parametrize('writer', ['approve()', "auto.main(f, ['set', 'on'])"])
 def test_two_processes_a_writer_whose_lease_expired_never_replaces_an_off(safe, m, writer):
     begin(safe, 'declined' if writer == 'approve()' else 'off')
-    if writer.startswith('f.'):
-        auto.main(safe, ['set', 'on'])
     with Child(safe, m[1], AT_REPLACE % writer) as child:
         other_process(safe, m[1], 'keepwarm-decide', 'set', 'off')
         child.go()

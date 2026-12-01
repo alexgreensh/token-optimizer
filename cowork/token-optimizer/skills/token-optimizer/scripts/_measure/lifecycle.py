@@ -3522,7 +3522,8 @@ def _write_config_flag(key, value):
                     cfg = loaded
             except (_measure_facade.json.JSONDecodeError, OSError):
                 pass
-        cfg[key] = value
+        from . import config_cache
+        config_cache.put(cfg, key, value)
         tmp_path = None
         try:
             tmp_fd, tmp_path = _measure_facade.tempfile.mkstemp(
@@ -3534,7 +3535,6 @@ def _write_config_flag(key, value):
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
             _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
-            from . import config_cache
             config_cache.clear()
             tmp_path = None
         except OSError:

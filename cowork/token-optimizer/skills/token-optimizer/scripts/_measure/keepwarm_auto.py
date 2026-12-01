@@ -445,16 +445,14 @@ def _set_flag(facade, enabled):
 
 
 CHOICE_KEYS = ('keepwarm_auto', 'v5_keepwarm', 'keepwarm_consent')
-_ABSENT = object()
 
 
 def _choice_state(facade):
-    """Each setting an approval can write, as [saved, value]."""
-    state = {}
-    for key in CHOICE_KEYS:
-        value = facade._read_config_flag(key, _ABSENT)
-        state[key] = [False, None] if value is _ABSENT else [True, value]
-    return state
+    """Each setting an approval can write, as [saved, value], from the user's own file only:
+    a repository's value was never this person's to restore."""
+    from . import config_cache
+    own = config_cache.read(facade.CONFIG_PATH, facade.json)
+    return {key: [key in own, own.get(key)] for key in CHOICE_KEYS}
 
 
 def apply_item(facade, item):
@@ -479,10 +477,13 @@ def undo_item(facade, receipt):
     if _choice_state(facade) != settings.get('after'):
         return False
     before = settings['before']
+    from . import config_cache
     for key in CHOICE_KEYS:
-        # A setting that was never saved reads the same as a saved null.
-        facade._write_config_flag(key, before[key][1])
-    if [_choice_state(facade)[key][1] for key in CHOICE_KEYS] != [before[key][1] for key in CHOICE_KEYS]:
+        saved, value = before[key]
+        if settings['after'][key] != [saved, value]:
+            # A saved null would hide a repository's false, so a setting never saved is removed.
+            facade._write_config_flag(key, value if saved else config_cache.DELETE)
+    if _choice_state(facade) != before:
         raise OSError('Keep-warm preference could not be restored')
     return True
 

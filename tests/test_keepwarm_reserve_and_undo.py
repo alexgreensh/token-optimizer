@@ -180,3 +180,131 @@ def test_undo_refuses_after_any_choice_setting_changed(fresh, later):
     after = state(fresh.f)
     assert auto.undo_item(fresh.f, receipt) is False
     assert state(fresh.f) == after
+
+
+# A setting that was never saved is removed again, not saved as null.
+
+def saved(f):
+    return json.loads(f.CONFIG_PATH.read_text(encoding='utf-8'))
+
+
+@pytest.fixture
+def team_off(fresh, monkeypatch):
+    """A cloud session whose repository turns keep-warm off; call it to commit that setting."""
+    import runtime_env
+    root = fresh.f.CONFIG_PATH.parent / 'checkout'
+    (root / '.claude').mkdir(parents=True)
+    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(root))
+    monkeypatch.setattr(runtime_env, 'is_claude_code_cloud', lambda: True)
+
+    def commit():
+        (root / '.claude' / 'token-optimizer.json').write_text('{"v5_keepwarm": false}', encoding='utf-8')
+        runtime_env._project_config_file.cache_clear()
+    runtime_env._project_config_file.cache_clear()
+    yield commit
+    runtime_env._project_config_file.cache_clear()
+
+
+def test_undo_removes_every_setting_the_approval_added(fresh):
+    told(fresh.f)
+    before = saved(fresh.f)
+    assert not set(before) & set(auto.CHOICE_KEYS)
+    receipt = json.loads(json.dumps(approve(fresh.f)))
+    assert saved(fresh.f)['keepwarm_auto'] is True
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert saved(fresh.f) == before
+
+
+def test_undo_keeps_a_null_that_really_was_saved(fresh):
+    told(fresh.f)
+    fresh.f._write_config_flag('v5_keepwarm', None)
+    before = saved(fresh.f)
+    receipt = json.loads(json.dumps(approve(fresh.f)))
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert saved(fresh.f) == before and before['v5_keepwarm'] is None
+
+
+def test_a_team_off_committed_after_the_approval_counts_again_after_undo(fresh, team_off):
+    told(fresh.f)
+    receipt = json.loads(json.dumps(approve(fresh.f)))
+    team_off()
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert 'v5_keepwarm' not in saved(fresh.f)
+    assert fresh.f._read_config_flag('v5_keepwarm', None) is False
+    assert paths_off(fresh.f)
+
+
+def test_undo_never_copies_the_team_off_into_the_users_file(fresh, team_off):
+    told(fresh.f)
+    team_off()
+    before = saved(fresh.f)
+    assert paths_off(fresh.f)
+    receipt = json.loads(json.dumps(approve(fresh.f)))
+    # The approval really did override the repository's setting.
+    assert fresh.f._read_config_flag('v5_keepwarm', None) is None
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert saved(fresh.f) == before and paths_off(fresh.f)
+
+
+def paths_off(f):
+    return not auto._enabled(f) and safety.headless_disabled(f) == 'consent-declined'
+
+
+def test_undo_that_could_not_be_saved_is_reported(fresh, monkeypatch):
+    told(fresh.f)
+    receipt = approve(fresh.f)
+    monkeypatch.setattr(fresh.f, '_write_config_flag', lambda *a: None)
+    with pytest.raises(OSError, match='could not be restored'):
+        auto.undo_item(fresh.f, receipt)
+
+
+def test_undo_waits_for_the_config_lock(fresh, monkeypatch):
+    from contextlib import contextmanager
+    told(fresh.f)
+    receipt = approve(fresh.f)
+    held = saved(fresh.f)
+
+    @contextmanager
+    def busy():
+        yield False
+    monkeypatch.setattr(fresh.f, '_config_lock', busy)
+    with pytest.raises(OSError, match='could not be restored'):
+        auto.undo_item(fresh.f, receipt)
+    assert saved(fresh.f) == held
+
+
+def test_undo_swaps_the_file_in_one_step(fresh, monkeypatch):
+    told(fresh.f)
+    receipt = approve(fresh.f)
+    real, swapped = fresh.f.os.replace, []
+
+    def replace(source, target):
+        if str(target) == str(fresh.f.CONFIG_PATH):
+            assert 'keepwarm_auto' in saved(fresh.f) or swapped
+            swapped.append(json.loads(open(source, encoding='utf-8').read()))
+        return real(source, target)
+    monkeypatch.setattr(fresh.f.os, 'replace', replace)
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert swapped and swapped[-1] == saved(fresh.f)
+    assert not set(swapped[-1]) & set(auto.CHOICE_KEYS)
+
+
+@pytest.mark.parametrize('before', [False, True])
+def test_a_receipt_from_an_older_version_keeps_its_undo(fresh, before):
+    told(fresh.f)
+    auto.apply_item(fresh.f, {'id': 'keepwarm_auto:on'})
+    assert auto.undo_item(fresh.f, {'ok': True, 'before': before, 'after': True}) is True
+    assert saved(fresh.f)['keepwarm_auto'] is before
+
+
+def test_a_receipt_written_before_deletion_existed_still_undoes(fresh):
+    """The exact shape the previous commit stored: merged values, null for a setting never saved."""
+    told(fresh.f)
+    before = saved(fresh.f)
+    approve(fresh.f)
+    receipt = {'ok': True, 'before': False, 'after': True, 'settings': {
+        'before': {key: [False, None] for key in auto.CHOICE_KEYS},
+        'after': {'keepwarm_auto': [True, True], 'v5_keepwarm': [False, None],
+                  'keepwarm_consent': [False, None]}}}
+    assert auto.undo_item(fresh.f, receipt) is True
+    assert saved(fresh.f) == before

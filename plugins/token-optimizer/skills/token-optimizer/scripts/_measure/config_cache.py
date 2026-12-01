@@ -6,10 +6,19 @@ import contextvars
 import threading
 from contextlib import contextmanager
 
+# _write_config_flag(key, DELETE) removes the key instead of saving a value.
+DELETE = object()
 _cache = {}
 _lock = threading.Lock()
 _tier = contextvars.ContextVar('status_bar_pricing_tier', default=None)
 _skip_scan = contextvars.ContextVar('status_bar_skip_cache_scan', default=False)
+
+
+def put(cfg, key, value):
+    if value is DELETE:
+        cfg.pop(key, None)
+    else:
+        cfg[key] = value
 
 
 def current_tier():

@@ -1,0 +1,63 @@
+sha=c7760be7982f4f20a887196d77bcb8a972a46181
+rc=2
+model: claude-opus-5-5 | head (fixes): 0cac77f (on e91fe1d) | branch: cloud/to86-fx2-price
+rc=2 because scripts/check_regression_guards.py exited 1: its clean run errors in
+tests/test_install_sh_copilot_wsl_issue78.py::test_wsl_root_targets_the_single_windows_profile
+(HOME-guard teardown). That test errors the same way on the base commit c7760be. It is outside
+this scope and was not touched.
+
+Findings
+- 13 High, FIXED. The base still priced Antigravity (sessions.py _price_antigravity_session) and the
+  Hermes fallback (hermes_session.py normalize_session) at the session's first timestamp.
+  Antigravity generations carry no time of their own: antigravity_proto.decode_generation has no time
+  field, so a per-request day cannot be recovered. The fix uses dated_cards.span_cost
+  (skills/token-optimizer/scripts/_measure/dated_cards.py). If the UTC days from first to last fall on
+  one card, the total is priced exactly on it. If they cross a step, it takes the cheaper card and
+  price_basis states the range. With no usable time, it takes the cheaper card with
+  UNKNOWN_DAY_BASIS. Hermes: hermes_session._fallback_cost_and_basis does the same with
+  started_at/ended_at. Models with no dated card keep the old path unchanged.
+- 14 High, FIXED.
+  - Python: _measure/pricing.py _get_model_cost reads dated_cards.utc_day(as_of) (offsets go to UTC;
+    a stamp with no offset is read as UTC; epochs are UTC). as_of=None is still "now". Historical
+    usage with no usable day takes the cheaper card.
+  - runtime.py _price_usage_parts treats a missing request stamp as historical (dated_cards.UNDATED),
+    not today.
+  - sessions.py: costly prompts and turns carry price_basis when they had no day.
+  - OpenClaw: src/pricing.ts gains utcDay; datedCard now treats null or garbage as the cheaper card.
+    src/session-parser.ts prices each request on its own record's stamp, not the last valid one, and
+    AgentRun.priceBasis reports a missing day.
+  - dist rebuilt with npm ci + tsc 5.9.3, built twice, byte-identical.
+  - docs/METHODOLOGY.md updated.
+- 15 High, FIXED. scripts/refresh_prices.py history_alarms (wired into main, exit 3 = review): a
+  changed shipped card needs a new dated step carrying the old card; otherwise it goes to review. A
+  shipped dated step that changes or is removed raises an alarm; new steps may be added. Claude and
+  long-context cards have no dated support, so any change to them goes to review.
+  price_patch check still requires dated == committed DATED_CARDS.
+- 19 Medium, FIXED. New scripts/price_patch.py decide recomputes guard + history_alarms from the
+  trusted HEAD prices against the checked patch. .github/workflows/refresh-prices.yml publish: the
+  apply step (id: apply) sets the decision; Release and Review route on steps.apply.outputs.code; a
+  fetch-job code other than 10 forces review. The workflow was not dispatched.
+
+Tests (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned to temp folders; one file at a time, niced)
+- 17 relevant pytest files: claude 788 passed / 0 failed; codex (TO_TEST_RUNTIME=codex)
+  788 passed / 0 failed. The first codex pass had one failure in the new test: a Claude-shaped
+  transcript went to the Codex adapter. Fixed by pinning the Claude parser in that test.
+- New tests that fail on base: test_dated_request_day.py (12 of 32 fail on base),
+  test_price_history.py (11 of 11), 3 new tests in test_price_patch.py, and
+  openclaw/src/dated-request-day.test.ts.
+- OpenClaw bun, every src/*.test.* file: 342 pass / 0 fail.
+- check-mirror-sync OK; check_file_size OK; check_measure_split OK; check_docs_claims rc 0.
+- check_regression_guards rc 1 (pre-existing, see above). Its first run in this session was launched
+  without HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pinned (a slip); the rerun was pinned.
+- Not run, as instructed: test_hermes_desktop_bar_install.py, hermes/desktop/tests/*,
+  test_payload_load_time_imports.py. Not run: the full suites.
+
+Not proven
+- Antigravity across a step gives a bounded estimate (cheaper card plus stated range), not the exact
+  per-request split. The source has no per-generation time.
+- The Codex-adapter turn path (sessions.py parse_session_turns, codex branch) and OpenClaw's
+  sessions.json fallback (run.timestamp) still read the clock when no stamp exists. No GPT card is
+  dated, so no figure moves today. They were not changed.
+- The decide step's behaviour inside Actions is proven only by unit and structure tests.
+
+Grade: B+ (all four findings fixed with failing-first tests; one pre-existing red guard keeps rc=2)

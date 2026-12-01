@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -129,27 +128,18 @@ def _emit(obj: dict) -> None:
 
 
 # What the restore may put in front of the model (to86-p366c). The file holds
-# a conversation title and a folder path; both are free text a hostile title or
-# repo name controls, and injectSteps.systemMessage reaches the model at system
-# level. So the injected text is built ONLY from fixed strings, integers, one
-# boolean, and a model id matched by this allowlist. Nothing read from the file
-# is passed through as text; the working dir is read only to gate the restore.
-_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._:/-]{1,80}", re.ASCII)
-_COUNT = r"([0-9]{1,3}(?:,[0-9]{3}){0,6}|[0-9]{1,20})"
-_MODEL_LINE_RE = re.compile(
-    r"- Model: ([A-Za-z0-9._:/-]{1,80}); " + _COUNT + r" in / " + _COUNT + r" out tokens",
-    re.ASCII,
-)
+# a conversation title, a folder path and a model name; all are free text a
+# hostile title, repo or file can control, and injectSteps.systemMessage
+# reaches the model at system level. So NO string read from the file is ever
+# emitted, the model name included. The only restore text is one fixed
+# sentence, sent only when the previous session in this folder ended without
+# a clean shutdown; a clean previous session injects nothing. The working dir
+# is read only to gate the restore to the same folder.
 _WORKING_DIR_PREFIX = "- Working dir:"
 _INCOMPLETE_LINE = "- NOTE: that session ended without a clean shutdown (crash/kill)."
-
-_RESTORE_HEADER = (
-    "[Token Optimizer] A previous Antigravity session was recorded in this "
-    "same workspace folder."
-)
-_RESTORE_NO_LOADER = (
-    "Token Optimizer has no command that loads that session's content, so "
-    "none is included here."
+_RESTORE_INCOMPLETE_TEXT = (
+    "[Token Optimizer] The previous session in this folder ended without a "
+    "clean shutdown; its work may be unfinished."
 )
 
 
@@ -168,66 +158,39 @@ def _read_restore_text(home: Path) -> str | None:
 
 
 def _parse_restore(content: str) -> dict:
-    """Parse the restore file as untrusted input into typed fields.
+    """Parse the restore file as untrusted input into two typed fields.
 
-    Known fields only; every other line (header, ``- Topic:``, anything an
-    attacker appended) is ignored. ``working_dir`` is used to gate the
-    restore and is never emitted. ``model`` passes only the strict allowlist;
-    the counts are ints; ``incomplete`` is True only for the exact NOTE line
-    the writer produces.
+    Known lines only; every other line (header, ``- Topic:``, ``- Model:``,
+    anything an attacker appended) is ignored. ``working_dir`` gates the
+    restore and is never emitted. ``incomplete`` is True only for the exact
+    NOTE line the writer produces.
     """
-    rec: dict = {
-        "working_dir": None,
-        "model": None,
-        "tokens_in": None,
-        "tokens_out": None,
-        "incomplete": False,
-    }
+    rec: dict = {"working_dir": None, "incomplete": False}
     for line in str(content or "").splitlines():
         if rec["working_dir"] is None and line.startswith(_WORKING_DIR_PREFIX):
             wd = _clean_field(line[len(_WORKING_DIR_PREFIX):])
             rec["working_dir"] = wd or None
             continue
-        if rec["model"] is None:
-            m = _MODEL_LINE_RE.fullmatch(line.rstrip("\r"))
-            if m and _MODEL_ID_RE.fullmatch(m.group(1)):
-                rec["model"] = m.group(1)
-                rec["tokens_in"] = int(m.group(2).replace(",", ""))
-                rec["tokens_out"] = int(m.group(3).replace(",", ""))
-                continue
         if line.rstrip("\r") == _INCOMPLETE_LINE:
             rec["incomplete"] = True
     return rec
 
 
-def _restore_text_from_record(rec: dict) -> str:
-    """Fixed text plus allowlisted values only. Never echoes file text."""
-    lines = [_RESTORE_HEADER]
-    model = rec.get("model")
-    tin, tout = rec.get("tokens_in"), rec.get("tokens_out")
-    if (
-        isinstance(model, str)
-        and _MODEL_ID_RE.fullmatch(model)
-        and type(tin) is int
-        and type(tout) is int
-    ):
-        lines.append(f"- Model: {model}")
-        lines.append(f"- Tokens: {int(tin)} in / {int(tout)} out")
-    if rec.get("incomplete") is True:
-        lines.append("- That session ended without a clean shutdown.")
-    lines.append(_RESTORE_NO_LOADER)
-    return "\n".join(lines)
-
-
 def _restore_reply(home: Path, payload: dict) -> dict:
-    """The restore injection for this payload, or ``{}`` (fail closed)."""
+    """The restore injection for this payload, or ``{}`` (fail closed).
+
+    Injects the one fixed sentence only when the previous session ended
+    without a clean shutdown AND the workspace matches; otherwise nothing.
+    """
     content = _read_restore_text(home)
     if not content:
         return {}
     rec = _parse_restore(content)
+    if rec.get("incomplete") is not True:
+        return {}
     if not _workspace_matches(rec.get("working_dir"), payload):
         return {}
-    return _inject_system_message(_restore_text_from_record(rec))
+    return _inject_system_message(_RESTORE_INCOMPLETE_TEXT)
 
 
 def _inject_system_message(message: str) -> dict:

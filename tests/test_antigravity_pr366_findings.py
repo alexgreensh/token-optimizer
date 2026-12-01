@@ -33,7 +33,10 @@ def _setup(tmp_path, workdir, *, session_start_installed=False) -> None:
     if session_start_installed:
         cfg["antigravity_session_start_hook_installed"] = True
     (d / "config.json").write_text(json.dumps(cfg))
-    (d / "restore-context.md").write_text(f"handoff\n- Working dir: {workdir}\n")
+    (d / "restore-context.md").write_text(
+        f"handoff\n- Working dir: {workdir}\n"
+        "- NOTE: that session ended without a clean shutdown (crash/kill).\n"
+    )
 
 
 def _matches(ab, workdir, payload) -> bool:
@@ -111,10 +114,11 @@ def test_subfolder_of_restored_project_still_matches(ab, tmp_path):
 # --- PreInvocation fallback + invocationNum 0 (finding + Neon) --------------
 
 CID = "0f0e-11aa"
-# to86-p366c: restore text is fixed; the file's own lines never pass through.
+# to86-p366c: only an incomplete previous session injects, and only this fixed
+# sentence; the file's own lines never pass through.
 _FIXED_RESTORE = (
-    "[Token Optimizer] A previous Antigravity session was recorded in this same workspace folder.\n"
-    "Token Optimizer has no command that loads that session's content, so none is included here."
+    "[Token Optimizer] The previous session in this folder ended without a "
+    "clean shutdown; its work may be unfinished."
 )
 
 

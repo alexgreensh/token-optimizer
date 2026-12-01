@@ -73,7 +73,7 @@ persisted. See `PRIVACY.md`.
 | Model + duration + tool-call counts | 🟢 green | |
 | Context fill + quality grade | 🟢 green | 3-signal subset, like Hermes/Copilot |
 | Trends DB + dashboard (port 24847) | 🟢 green | `platform=antigravity`, keyed per surface |
-| Continuity restore | 🟡 partial | `SessionStart` injection was observed in CLI `agy 1.5.18`; desktop app and IDE are not live-validated. Restore is injected only when its working dir matches the payload `cwd`/`workspacePaths` (fail-closed), and carries fixed text plus the previous model id and token counts, never the title or path (see [What the restore injects](#what-the-restore-injects)) |
+| Continuity restore | 🟡 partial | Crash notice only. When the previous session in the same folder ended without a clean shutdown, one fixed sentence is injected; a clean previous session injects nothing. No title, path, model or count is ever injected (see [What the restore injects](#what-the-restore-injects)). `SessionStart` injection was observed in CLI `agy 1.5.18`; desktop app and IDE are not live-validated |
 | Bash output compression | 🟢 green (macOS/Linux) | `PreToolUse` `run_command` rewrite, wrapper re-validates its argv (R13a). Not registered on native Windows. Existing Windows installs keep the registration until `antigravity-install` is run again |
 | Stop-time rollup | 🟢 green | detached, 60s budget, lease-debounced |
 | Doctor / install / uninstall | 🟢 green | |
@@ -118,7 +118,7 @@ Source reference: Antigravity built-in customization guide (`agy-customizations/
 
 | Event | Additional observed fields | Response/result observed | Status & limits |
 |---|---|---|---|
-| `SessionStart` | None beyond common fields | `injectSteps.systemMessage` reached the model in live CLI runs | **Confirmed** on CLI; desktop/IDE **not confirmed**. Bridge gates restore by matching `- Working dir:` against `cwd`/`workspacePaths`: same directory or a subfolder of it; `$HOME` and any filesystem root (`/`, a drive root, a UNC share root) never match as ancestors |
+| `SessionStart` | None beyond common fields | `injectSteps.systemMessage` reached the model in live CLI runs | **Confirmed** on CLI; desktop/IDE **not confirmed**. Bridge injects only the fixed crash sentence, only for an incomplete previous session, and gates it by matching `- Working dir:` against `cwd`/`workspacePaths`: same directory or a subfolder of it; `$HOME` and any filesystem root (`/`, a drive root, a UNC share root) never match as ancestors |
 | `PreInvocation` | `invocationNum` (`0`, `1`, ...; first turn is `0`), `initialNumSteps` | Single or multiple plain `injectSteps.systemMessage` entries reached the model on `invocationNum=0` (alone and combined with `SessionStart`) | **Confirmed** on CLI; **doc caveat:** adding `metadata.user_markdown` inside `systemMessage` suppressed the `systemMessage` text from reaching the model on `agy 1.5.18` (contrary to `hooks.md`) |
 | `PostInvocation` | `invocationNum`, `initialNumSteps` | `{}` accepted for invocations `0` and `1` | **Confirmed** on CLI; no post-result rewrite observed |
 | `PreToolUse` | `stepIdx`, `toolCall` (`name`, `args`) | `{"decision":"ask","overwrite":{"Path":"..."}}` redirected reads | **Confirmed** on CLI. Tool names in **historical** DBs differ (`antigravity-cli`/`antigravity` use `read_file`/`edit_file`/`write_file`/`run_command`; legacy `antigravity-ide` rows show `view_file`/`replace_file_content`/`grep_search`/`list_dir`, which do not confirm current IDE extension behavior) |
@@ -131,24 +131,29 @@ redirection was **not** added to the shipped bridge.
 ### What the restore injects
 
 `injectSteps.systemMessage` reaches the model at system level, so the bridge
-puts nothing there that a title or a folder name can control. The restore file
+emits no string read from the restore file. The file
 (`~/.gemini/token-optimizer/restore-context.md`) is written by Token Optimizer
-but read back as untrusted input: the bridge parses three known lines and
-ignores every other line. The injected text is:
+but read back as untrusted input: the bridge parses only the `- Working dir:`
+line and the writer's exact `- NOTE:` crash line, and ignores every other line,
+including the title (`- Topic:`) and the model line.
 
-- a fixed sentence saying a previous Antigravity session was recorded in this
-  same workspace folder;
-- the previous model id, only if it matches `^[A-Za-z0-9._:/-]{1,80}$`, with
-  its input and output token counts as integers;
-- a fixed sentence if that session ended without a clean shutdown;
-- a fixed sentence saying Token Optimizer has no command that loads that
-  session's content, so none is included.
+- If the previous session ended cleanly, nothing is injected.
+- If it ended without a clean shutdown, and the current `cwd`/`workspacePaths`
+  is the same folder or a subfolder of it, exactly this sentence is injected:
+  `[Token Optimizer] The previous session in this folder ended without a clean shutdown; its work may be unfinished.`
+- No title, path, model id, token count or file name is ever injected. The
+  working dir is used only for the folder check.
 
-The conversation title (`- Topic:`) is never injected. The working dir is read
-only to decide whether the restore applies, and is never injected. Token
-Optimizer has no read command for Antigravity that returns the previous
-session's content as tool output, so the restore does not point to one. The
-context-fill nudges are fixed strings.
+Token Optimizer has no read command for Antigravity that returns the previous
+session's content as tool output, so the restore does not point to one.
+
+What remains of the contributed continuity feature: the rollup still writes
+`restore-context.md` (topic, working dir, model, token totals, crash note) on
+disk; `SessionStart`, or the first `PreInvocation` on installs without
+`SessionStart`, still runs the folder check and dedupes per conversation; and
+the model is still told when the last session in this folder crashed. It no
+longer summarizes the previous session to the model. The context-fill nudges
+(70% and 85%) are unchanged fixed strings.
 
 ### `ephemeralMessage`: not tested
 

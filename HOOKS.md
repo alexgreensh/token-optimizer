@@ -107,8 +107,8 @@ events:
 
 | Event | Handler | Purpose |
 |-------|---------|---------|
-| `SessionStart` | `antigravity_hook_bridge.py session-start` | Continuity restore via `systemMessage` |
-| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Context nudge via `systemMessage`, deduplicated per conversation and threshold; on installs whose `hooks.json` predates `SessionStart`, also the one-time continuity restore on the first invocation (`invocationNum` 0, or 1 on older builds) |
+| `SessionStart` | `antigravity_hook_bridge.py session-start` | Crash notice via `systemMessage`: one fixed sentence, only when the previous session in the same folder ended without a clean shutdown |
+| `PreInvocation` | `antigravity_hook_bridge.py pre-invocation` | Context nudge via `systemMessage`, deduplicated per conversation and threshold; on installs whose `hooks.json` predates `SessionStart`, also that one-time crash notice on the first invocation (`invocationNum` 0, or 1 on older builds) |
 | `PreToolUse[run_command]` | `antigravity_hook_bridge.py pre-tool-use` | Bash output compression via `bash_compress.py` (R13a re-validates argv) |
 | `Stop` | `antigravity_hook_bridge.py stop` | Detached, lease-debounced rollup + dashboard regeneration |
 
@@ -118,13 +118,13 @@ Two disclosures specific to this adapter:
   check, the Antigravity bridge reads `~/.gemini/token-optimizer/config.json`
   itself; every handler no-ops to `{}` until the installer records
   `antigravity_consent: true` (R20). It fails open and never blocks a turn.
-- **Injected continuity text carries no titles or paths.** The restore file
-  records the previous session's model, token totals, topic, and workspace
+- **No restore-file text reaches the model.** The restore file records the
+  previous session's model, token totals, topic, and workspace
   (topic/workspace originate from Antigravity's `conversation_summaries.db`,
   filtered to printable characters and capped at 200 characters per field,
-  R22). The `SessionStart` restore injects only fixed text, the model id
-  (strict allowlist) and the token counts; the workspace gates the restore
-  and the topic is never sent.
+  R22). The bridge injects none of it: a clean previous session injects
+  nothing, and an incomplete one in the same folder injects one fixed
+  sentence. The workspace is used only for that folder check.
 
 ## Desktop status bar
 

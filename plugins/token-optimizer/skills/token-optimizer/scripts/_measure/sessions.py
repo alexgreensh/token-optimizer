@@ -2968,9 +2968,9 @@ def _write_antigravity_restore_context(sessions, quiet=None):
 
     Summarizes the most recent completed Antigravity session. Capped well under
     the bridge's 16KB read limit. The bridge reads this file back as untrusted
-    input and injects only fixed text, the allowlisted model id and the token
-    counts; the Topic and Working dir lines never reach the model. Keep the
-    ``- Working dir:``, ``- Model:`` and ``- NOTE:`` line shapes in step with
+    input and emits none of its text: it injects one fixed sentence, only
+    when the NOTE line marks an incomplete session in the same folder. Keep
+    the ``- Working dir:`` and ``- NOTE:`` line shapes in step with
     ``antigravity_hook_bridge._parse_restore``.
     """
     _measure_facade = _compat.facade()

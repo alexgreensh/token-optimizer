@@ -61,7 +61,9 @@ section 1 are enforced by tests; a rule without a test is a wish.
   time, per-request spend the UTC day, OpenClaw, OpenCode and the price step read UTC, so an event
   near midnight can land on either side of a step. A session known only by its first and
   last time (Antigravity, a Hermes total without its own cost) takes its card when both
-  fall on one, else the cheaper card with the range stated. A refresh that would change a
+  fall on one, else the cheaper card with the range stated. A missing or impossible first or last
+  time stays unknown: the span then reaches back past every step, or forward to today, and takes
+  one card only when all of it falls on one. A refresh that would change a
   current card without keeping the old one as a dated step goes to human review. So does
   any other new dated step: one dated today (UTC) or earlier, one before a shipped step,
   or one added while the current card stays as it was. Each could move recorded usage to

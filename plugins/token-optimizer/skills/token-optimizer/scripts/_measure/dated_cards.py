@@ -19,7 +19,7 @@ _OFFSET = re.compile(r"(?:[Zz]|[+-]\d{2}:?\d{2})$")
 # One grammar on every Python and in TypeScript (openclaw/src/pricing.ts utcDay),
 # never datetime.fromisoformat, whose accepted forms differ between 3.9/3.10 and 3.11+.
 _STAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,]\d+)?)?)?"
-                    r"(?:([Zz])|([+-])(\d{2}):?(\d{2}))")
+                    r"(?:([Zz])|([+-])(\d{2}):?(\d{2}))?")
 
 
 def _calendar_day(text):
@@ -34,7 +34,7 @@ def _calendar_day(text):
 
 
 def _stamp(value):
-    """Aware datetime of a string that ends in an offset, or None when it is not a valid stamp."""
+    """Aware datetime of a date-and-time string, UTC without an offset; None when invalid."""
     m = _STAMP.fullmatch(value)
     if not m or _calendar_day(value) is None:
         return None
@@ -48,8 +48,9 @@ def _stamp(value):
 
 
 def _bare_day(value):
+    """Day of a string with no offset: a bare day, or one followed by a valid clock."""
     day = _calendar_day(value)
-    return day.isoformat() if day else None
+    return day.isoformat() if day and (len(value) == 10 or _stamp(value)) else None
 
 
 def day_of(value):
@@ -98,26 +99,38 @@ def request_basis(facade, parts, when):
     return UNKNOWN_DAY_BASIS if dated and utc_day(when) is None else None
 
 
+_EARLIEST = "0001-01-01"
+
+
+def _now_day():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def span_cost(facade, models, first, last, price):
     """(usd, basis) for usage known only to fall between two stamps.
 
     `price(as_of)` prices all of it on one day. No dated model: price(first), as
     always. A span whose UTC days share one card: that card. A span across a
-    step: the cheaper card, with the range in basis. No usable stamp: the
+    step: the cheaper card, with the range in basis. One unusable stamp: the span
+    is open on that side, as far as now or the first card. No usable stamp: the
     cheaper card overall, with UNKNOWN_DAY_BASIS."""
     dated = [s for model in models for s in steps(facade, model)]
     if not dated:
         return price(first), None
-    a, b = utc_day(first) or utc_day(last), utc_day(last) or utc_day(first)
-    if a is None:
-        days = sorted({d for model in models if steps(facade, model) for d in _days(steps(facade, model))})
+    a, b = utc_day(first), utc_day(last)
+    if a is None and b is None:
+        days =sorted({d for model in models if steps(facade, model) for d in _days(steps(facade, model))})
         return min(price(d) for d in days), UNKNOWN_DAY_BASIS
+    # A missing end stays unknown: the usage may reach to now, or back past every step.
+    where = (f"up to {b} UTC, start unknown," if a is None else
+             f"from {a} UTC, end unknown," if b is None else f"between {min(a, b)} and {max(a, b)} UTC")
+    a, b = a or _EARLIEST, b or max(a, _now_day())
     a, b = min(a, b), max(a, b)
-    costs = [price(d) for d in [a] + sorted({s["before"] for s in dated if a < s["before"] <= b})]
+    costs =[price(d) for d in [a] + sorted({s["before"] for s in dated if a < s["before"] <= b})]
     low, high = min(costs), max(costs)
     if high - low < 1e-9:
         return costs[0], None
-    return low, (f"usage between {a} and {b} UTC spans a price step: priced at the cheaper card, "
+    return low, (f"usage {where} spans a price step: priced at the cheaper card, "
                  f"{low:.4f} USD; up to {high:.4f} USD at the dearer one")
 
 

@@ -801,5 +801,5 @@ DOCS = ['docs/METHODOLOGY.md', 'README.md'] + ['docs-site/src/content/docs/' + p
 @pytest.mark.parametrize('name', DOCS)
 def test_the_docs_say_on_inside_a_daily_limit(name):
     text = (Path(REPO) / name).read_text(encoding='utf-8')
-    assert 'set budget' in text and '$1' in text
+    assert 'set budget' in text and '$3' in text
     assert 'off until you' not in ' '.join(text.split()).lower()

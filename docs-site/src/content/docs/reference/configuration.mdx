@@ -191,7 +191,7 @@ Expired per-session file caches are removed when the read cache of all sessions 
 
 ## Keep-Warm
 
-Automatic pings are on by default in Claude Code after a one-line notice. On API billing they have a $1.00 rolling 24-hour budget you can raise, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. A subscription uses plan allowance, not dollars. `keepwarm-decide set off` turns them off and `keepwarm-decide set budget DOLLARS` changes the limit (0 is off). Each ping spends plan limits or API credits. An unknown value in a variable below is off, also after a yes. See [Keep-Warm](/features/keep-warm/).
+Automatic pings are on by default in Claude Code after a one-line notice. On API billing they have a $3.00 rolling 24-hour budget you can raise, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. A subscription uses plan allowance, not dollars. `keepwarm-decide set off` turns them off and `keepwarm-decide set budget DOLLARS` changes the limit (0 is off). Each ping spends plan limits or API credits. An unknown value in a variable below is off, also after a yes. See [Keep-Warm](/features/keep-warm/).
 
 | Variable | Default | Effect |
 |---|---|---|

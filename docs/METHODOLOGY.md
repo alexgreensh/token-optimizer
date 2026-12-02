@@ -632,13 +632,9 @@ fit the same limit, and the plan meters decide. A ping without a receipt counts 
 full rewrite of its prefix for the whole 24 hours, a row ahead of the clock counts, and an
 unreadable cost stops pings. `keepwarm-decide set budget
 DOLLARS` lowers or raises it and 0 is off. A repository and the environment cannot change it.
-The number is the smallest whole dollar at or above the 95th percentile of rolling 24-hour
-ping cost in a 30-day replay under the count caps, a rule fixed before the replay ran. Label:
-estimate. One heavy user, in-sample, and no real ping has been measured yet. In that replay
-the limit blocked nothing. It binds for very large prefixes. That replay used
-the predicted price, which is the subscription rule. Under the worst-case rule above the same
-replay sends far fewer pings and forecasts a small loss at $1.00, so for API billing the limit is
-protection and not a proven saving.
+The default is $3, the owner's choice from a 30-day replay of one heavy user's history under
+the worst-case rule above: at $3 a day the replay came out ahead, at $1 a day it forecast a
+small loss. Label: estimate. One heavy user, in-sample, and no real ping has been measured yet.
 
 **Answers.** No answer, and a question that was shown but not answered, follow the default.
 An existing decline is never asked and never pinged. An unreadable settings file or an unknown

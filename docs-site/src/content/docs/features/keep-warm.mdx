@@ -7,8 +7,8 @@ import { Aside } from '@astrojs/starlight/components';
 
 When a session pauses longer than its prompt-cache lifetime and then resumes, most of the prefix is written again at the cache-write rate. A Keep-Warm ping reads the cached prefix just before it expires, which refreshes it for another hour at roughly a tenth of the input price.
 
-<Aside type="caution" title="On by default. API billing: a $1.00 rolling 24-hour budget, checked before each ping.">
-Each ping spends plan limits on a subscription, or API credits on API billing. If you have not chosen, Token Optimizer first prints one line at the start of a terminal session: that Keep-Warm is on, that API billing has a $1.00 rolling 24-hour budget (checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours), that a subscription uses plan allowance and not dollars, and the command that turns it off. Before that line nothing pings, no pause is recorded and no watcher process starts. If you said no in an earlier version, nothing changes: no line and no ping.
+<Aside type="caution" title="On by default. API billing: a $3.00 rolling 24-hour budget, checked before each ping.">
+Each ping spends plan limits on a subscription, or API credits on API billing. If you have not chosen, Token Optimizer first prints one line at the start of a terminal session: that Keep-Warm is on, that API billing has a $3.00 rolling 24-hour budget (checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours), that a subscription uses plan allowance and not dollars, and the command that turns it off. Before that line nothing pings, no pause is recorded and no watcher process starts. If you said no in an earlier version, nothing changes: no line and no ping.
 
 Versions 5.13.76 through 5.13.85 sent headless pings by default, while this page said they were disabled. There was no notice and no dollar limit.
 </Aside>
@@ -54,7 +54,7 @@ A ping is a cache read of the whole session prefix, a small write of up to 5%, a
 | Per pause | 2 pings |
 | Per session, 24 hours | 4 pings |
 | Whole installation, 24 hours | 8 pings |
-| Money, 24 hours | API billing: a $1.00 rolling budget unless you raise it (`set budget`), checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. Subscription: plan allowance, not dollars |
+| Money, 24 hours | API billing: a $3.00 rolling budget unless you raise it (`set budget`), checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours. Subscription: plan allowance, not dollars |
 
 Subscription pings also need fresh readings of both limits, under 80% of the 5-hour limit and under 90% of the weekly limit. API billing has no such meter, so the caps and the daily dollar limit protect it.
 
@@ -62,7 +62,7 @@ On API billing, or when Token Optimizer cannot tell how a session is billed, a p
 
 A subscription counts as proven only when Claude Code is signed in with an account, fresh 5-hour and weekly meters exist, and no API key, gateway or cloud provider is set in the environment or in user, project or managed settings. Pings there use plan allowance, not dollars, and the meters above protect it.
 
-The default of $1 comes from a 30-day replay of one heavy subscription user's history, where it blocked nothing at predicted prices. Under the API rule the same replay sends far fewer pings and forecasts a small loss at $1.00, so on API billing the limit is protection and not a proven saving. No real ping has been measured yet.
+The default of $3 comes from a 30-day replay of one heavy user's history: under the API rule, $3 a day came out ahead and $1 a day forecast a small loss. It is an estimate from one user, not a guarantee. No real ping has been measured yet.
 
 ## When it pings
 

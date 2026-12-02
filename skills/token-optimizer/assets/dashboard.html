@@ -1729,6 +1729,8 @@ html { -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; 
 .st .card { padding: var(--s-4); border: 0; box-shadow: 0 0 0 1px rgba(255,255,255,.09), 0 2px 6px rgba(0,0,0,.12); } [data-theme="light"] .st .card { box-shadow: 0 0 0 1px rgba(0,0,0,.08), 0 2px 5px rgba(0,0,0,.06); } .st .st-table { box-shadow: 0 0 0 1px rgba(251,191,36,.4), 0 0 44px rgba(251,191,36,.1); }
 .st .st-limits-card { padding: var(--s-4); display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--s-4) var(--s-6, 48px); align-items: start; }
 .st-limits__mega { margin: var(--s-2) 0 0; }
+/* The weekly card's number carries a unit ("+13 hours"), too wide for the 2fr column: stack it. */
+.st .st-limits-card--stack { grid-template-columns: minmax(0, 1fr); }
 .st-limits__mega .st-mega { font-size: clamp(64px, 7vw, 104px); }
 .st-limits__body .fold { margin-top: var(--s-3); }
 .st-limitbar { margin-bottom: var(--s-4); }

@@ -52,7 +52,7 @@ function weeklyLimitCardHtml(data, warm) {
     '<li>Extra work that fits in the same limit: ' + savingsCents(saved) + ' ÷ ' + savingsCents(spend) + ' = ' + pct + '%. Over a 7-day week that is ' + plural(wholeHours, 'more hour') + ' of work.</li>' +
     '<li>Weekly limits are metered by the provider in its own units. Dollars at one fixed price card stand in for that meter, so this is an estimate.</li>' +
     '</ul>';
-  return '<div class="card st-card st-limits-card">' +
+  return '<div class="card st-card st-limits-card st-limits-card--stack">' +
     '<div class="st-limits__head">' +
       '<h2 class="st-h">Your weekly limit lasts longer</h2>' +
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + esc(big) + '</span></p>' +

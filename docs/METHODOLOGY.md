@@ -356,8 +356,9 @@ Transformation subagent accounting: parent activity rows use the combined parent
   session (no resume, fork or teleport copy, read from the stored request claims) is stamped at once,
   transcript or not: its count already follows the rule. A row that shares one is re-parsed a few at
   a time, within collect's per-pass caps (150 transcripts) and newest transcript first, so the rows
-  of the current 30-day window go before older ones; never one full rescan. 150 is the most a pass
-  re-parses, not a promise: at that rate 1,500 sessions take 10 passes and 6,000 take 40, and a full
+  of the current 30-day window go before older ones; never one full rescan. 150 is the most a collect pass
+  re-parses, not a promise, and the detached upgrade worker has no such cap (it can re-parse every
+  stale transcript in one pass): at that rate 1,500 sessions take 10 passes and 6,000 take 40, and a full
   time limit, a large transcript or a busy database makes it more. The two sides
   treat a row still waiting differently. In the current period its messages count as missing (its
   tokens as message-less): a replayed reply there makes today look cheaper per message and would

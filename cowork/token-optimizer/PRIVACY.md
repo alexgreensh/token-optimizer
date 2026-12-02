@@ -169,7 +169,7 @@ On Claude Code 2.1.243+, Token Optimizer measures whether `subagentPromptCacheTt
 
 ## Usage Recommendations
 
-On Claude Code, a daily background measurement reads your own session transcripts and writes two local files in Token Optimizer's data directory: `usage_recommendations.json` (the current record -- one item each for the compact window and the subagent cache lifetime) and `usage_recommendations_history.jsonl` (one compact line per measurement, capped at 180 lines, used to show measured "wins" after you change a setting yourself). They feed the `recommendations` command and the dashboard's "From your own usage" section. Nothing leaves the machine unless you open the dashboard to your network with a LAN host, and Token Optimizer never writes `autoCompactWindow` or `subagentPromptCacheTtl` for you.
+On Claude Code, a daily background measurement reads your own session transcripts and writes two local files in Token Optimizer's data directory: `usage_recommendations.json` (the current record -- one item each for the compact window and the subagent cache lifetime) and `usage_recommendations_history.jsonl` (one compact line per measurement, capped at 180 lines, used to show measured "wins" after you change a setting yourself). They feed the `recommendations` command and the dashboard's "From your own usage" section. Nothing leaves the machine unless you open the dashboard to your network with a LAN host, and this measurement never writes `autoCompactWindow` or `subagentPromptCacheTtl`. They change only when you approve that change (a compact-window item in the savings plan, or `subagent-cache enable`).
 
 ### Hermes hook-delivery heartbeat
 

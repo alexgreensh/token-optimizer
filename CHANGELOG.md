@@ -1,11 +1,11 @@
 # Changelog
 
-## [5.13.86] - 2026-12-01
+## [5.13.86] - 2026-12-02
 
-- **Come back to a warm session.** In Claude Code, keep-warm now runs on its own after one notice. Subscriptions pay no dollars for it; on API billing a daily budget, checked before every ping, keeps it small. Off any time: `measure.py keepwarm-decide set off`.
+- **See how much longer your weekly limit lasts.** A new dashboard card turns everything Token Optimizer saved since install into extra hours of work in every weekly limit, with your week now next to the same week without it.
+- **Come back to a warm session.** In Claude Code, keep-warm now runs on its own after one notice. Subscriptions pay no dollars for it; on API billing a $3 daily budget, checked before every ping, keeps it small. Off any time: `measure.py keepwarm-decide set off`.
 - **One command shows what to change and what it saves.** `/token-optimizer:next` lists each safe change once, the status line shows when your prompt cache expires (#371), and the savings chip can be switched off (#370).
-- **A before-and-after you can stand behind.** A headline number appears only when messages and API calls are both covered and agree; otherwise it says it can't tell yet. Your counted savings stay in front.
-- **Counted savings keep the price of their own day.** A later price change doesn't move dated ones. Each tool counts only its own sessions.
+- **Savings that hold their value.** Counted savings keep the price of their own day, so a later price change doesn't move them, and each tool counts only its own sessions.
 - **More tools, safer paths.** Hermes Desktop bar (experimental, opt-in; #352, thanks @giacbiologicbomb), Hermes hook checks (#372, #374), Antigravity restore (#366, thanks @diogojandiroba1) and no console flash when the dashboard scans on Windows (#354, thanks @luysfernnando). Secret-looking paths stay hidden.
 
 ## [5.13.85] - 2026-11-29

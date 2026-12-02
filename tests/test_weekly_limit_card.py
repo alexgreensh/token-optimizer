@@ -91,3 +91,8 @@ def test_the_short_window_capacity_line_hides_when_the_card_shows():
     story = (ASSETS / 'savings_story.js').read_text(encoding='utf-8')
     template = (ASSETS / 'dashboard.html').read_text(encoding='utf-8')
     assert 'weeklyLimitShown(data)' in story and 'weeklyLimitShown(data)' in template
+
+
+def test_under_an_hour_falls_back_to_the_older_card():
+    # 5 / 10000 = 0.05% -> 0.08 hours a week, too small to headline.
+    assert 'Your weekly limit lasts longer' not in limits(payload(saved=5))

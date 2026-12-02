@@ -20,6 +20,8 @@ function weeklyLimitCardHtml(data, warm) {
   if (!(saved > 0 && spend > 0)) return '';
   var more = saved / spend;
   var hours = 168 * more;
+  // Under one hour a week reads as nothing gained; the older card shows instead.
+  if (hours < 1) return '';
   var big = hours >= 36 ? (Math.round(hours / 24 * 10) / 10) + ' days' : Math.round(hours) + ' hours';
   var pct = Math.round(more * 1000) / 10;
   var rw = (data && data.runway) || {};

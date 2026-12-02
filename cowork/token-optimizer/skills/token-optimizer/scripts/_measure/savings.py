@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo, install_spend
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -6309,7 +6309,7 @@ def _savings_since_install():
             all_in = None
         return {
             "install_date": d,
-            "days": days,
+            "days": days, **install_spend.fields(_measure_facade, d),
             "excluded_usd": dict(savings_story.excluded_since_install(full), routing=None) if stated else savings_story.excluded_since_install(full),
             "measured_usd": round(measured, 2),
             "estimated_usd": round(estimated, 2),

@@ -251,6 +251,15 @@ The headline reads the latest one. Rises apply on refresh. Lower readings are
 held during a recheck and can replace the stored balance through a named
 correction. Plan-window figures still use their own reset boundaries.
 
+**Weekly limit card.** The dashboard turns that same since-install total into how much longer a
+weekly limit lasts. Extra work that fits in the same limit = saved since install ÷ what the same
+period cost (`since_install.spend_usd`, priced on today's reference card). A 7-day week that ran
+out at hour 168 runs 168 × that share longer: for example $800 saved on $10,000 of spend is +8%
+more work, about +13 hours a week. When a weekly limit reading exists, two bars show the week now
+and the same week without Token Optimizer (used share × (1 + extra work)). Label: estimate.
+Providers meter limits in their own units, so dollars at one fixed price card stand in for that
+meter. Without both figures the card is left out and the older limits card shows.
+
 ---
 
 ## 5. Outside the headline

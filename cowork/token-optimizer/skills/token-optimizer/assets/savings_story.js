@@ -670,6 +670,8 @@ function savingsLimitsHtml(data) {
   var rw = (data && data.runway) || null;
   var warm = typeof keepwarmNetHtml === 'function' ? keepwarmNetHtml(data) : '';
   var warmCard = warm ? '<div class="card st-card"><h2 class="st-h">Keep-warm and your limits</h2>' + warm + '</div>' : '';
+  var weekly = typeof weeklyLimitCardHtml === 'function' ? weeklyLimitCardHtml(data, warm) : '';
+  if (weekly) return weekly;
   if (!rw || typeof rw !== 'object') return warmCard;
   if (savingsUnitsDisagree((data || {}).savings)) return warmCard;
   var sv = (data && data.savings) || {}, ba = sv.before_after || {};
@@ -681,7 +683,7 @@ function savingsLimitsHtml(data) {
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + Math.round(Number(gainFb.pct)) + '%</span></p>' +
       '<p class="st-lead">more work from the same budget, counted from what Token Optimizer itemized in the last ' + savingsN(Number(gainFb.window_days) || 30, 'day') + '</p></div>' +
       '<div class="st-limits__body">' + savingsLimitsLifetime(data) + warm +
-      '<p class="st-sub">No before and after gain is available this period, so this is the itemized figure.</p></div></div>';
+      '</div></div>';
   }
   if (!(ratio > 1)) return warmCard;
   var pctGain = Math.round((ratio - 1) * 100);

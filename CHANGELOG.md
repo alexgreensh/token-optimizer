@@ -4,8 +4,6 @@
 
 - **Pilot reports show your weekly limit gain from day one.** Newer installs now see how many extra hours of work fit in every weekly limit, the same figure as the dashboard card, instead of "not measured yet".
 - **Quality score after the first reply.** In a new Claude Code session the status line shows the quality score after your first message instead of the second (#377).
-- **A reset stays a reset.** Turning data collection off now holds across the CLI, hooks, Hermes and Antigravity, with one clear notice and no background scans after.
-- **Safer approvals and dashboard.** Undoing a pending approval reports each change that has not started yet, the dashboard stays on your own machine when a host setting is invalid, and the pilot report no longer guesses an older day's cost.
 
 ## [5.13.86] - 2026-12-02
 

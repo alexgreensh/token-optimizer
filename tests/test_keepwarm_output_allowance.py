@@ -6,7 +6,7 @@ import pytest
 
 from test_keepwarm_arm_dedup import m, REPO  # noqa: F401
 from test_keepwarm_auto import ready_install, MODEL, SID, TOKENS  # noqa: F401
-from test_keepwarm_default_on import fresh, told, api_key, ping, raise_limit  # noqa: F401
+from test_keepwarm_default_on import fresh, told, at_one_dollar, api_key, ping, raise_limit  # noqa: F401
 from _measure import keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_safety as safety
 
 # Cards (per MTok): Sonnet 4.5 $3 input, $15 output, $6 1h write. Opus 5.5 $4 input, $20 output, $8 1h write.
@@ -46,8 +46,9 @@ def test_the_allowance_is_one_named_constant():
     assert not hasattr(budget, 'WORST_OUTPUT_TOKENS')
 
 
-def test_a_paid_sonnet_ping_at_120k_is_sent_at_the_one_dollar_default(fresh, monkeypatch):
+def test_a_paid_sonnet_ping_at_120k_is_sent_at_a_one_dollar_limit(fresh, monkeypatch):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     api_key(fresh.f, monkeypatch)
     assert budget.daily_limit(fresh.f) == 1.0
     assert budget.worst_case(fresh.f, TOKENS, MODEL) == pytest.approx(SONNET_120K)
@@ -133,6 +134,7 @@ def test_two_racing_sessions_cannot_both_reserve_the_last_dollar(fresh, monkeypa
     """Session A reserves $0.82 of the $1 under the spend lock. While its reply is out,
     session B reads the same ledger and finds $0.18 left, less than its own $0.82."""
     told(fresh.f)
+    at_one_dollar(fresh.f)
     api_key(fresh.f, monkeypatch)
     seen = {}
 

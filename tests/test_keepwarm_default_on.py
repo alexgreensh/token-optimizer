@@ -40,6 +40,11 @@ def told(facade):
     facade._write_config_flag(NOTICE, budget.DEFAULT_DAILY_USD)
 
 
+def at_one_dollar(facade):
+    """The owner set a $1 limit, so the money boundaries below stay at $1 whatever the default is."""
+    facade._write_config_flag(LIMIT, 1.0)
+
+
 def paths(facade):
     return auto._enabled(facade), safety.headless_disabled(facade) is None
 
@@ -388,9 +393,9 @@ def test_a_notice_that_could_not_be_saved_pings_nothing(fresh, runner, monkeypat
 def test_a_higher_default_limit_needs_a_new_notice(fresh, monkeypatch):
     told(fresh.f)
     assert paths(fresh.f) == (True, True)
-    monkeypatch.setattr(budget, 'DEFAULT_DAILY_USD', 2.0)
+    monkeypatch.setattr(budget, 'DEFAULT_DAILY_USD', 4.0)
     assert paths(fresh.f) == (False, False)
-    assert '$2.00 rolling 24-hour budget, checked before each ping' in show(fresh.f)
+    assert '$4.00 rolling 24-hour budget, checked before each ping' in show(fresh.f)
 
 
 # 2: money.
@@ -402,6 +407,7 @@ def cost(facade, tokens=TOKENS):
 @BOTH
 def test_todays_spend_plus_the_next_ping_must_fit(fresh, path):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     price = cost(fresh.f)
     fits = [ping(1, fresh.now, 1.0 - price - 1e-9)]
     over = [ping(1, fresh.now, 1.0 - price + 1e-6)]
@@ -417,6 +423,7 @@ def test_todays_spend_plus_the_next_ping_must_fit(fresh, path):
 @pytest.mark.parametrize('yes', ['default', 'set on', 'old yes'])
 def test_the_limit_binds_every_yes(fresh, path, yes):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     if yes == 'set on':
         auto.main(fresh.f, ['set', 'on'])
     elif yes == 'old yes':
@@ -430,6 +437,7 @@ def test_the_limit_binds_every_yes(fresh, path, yes):
 @BOTH
 def test_both_paths_spend_from_one_budget(fresh, path):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     rows = [ping(1, fresh.now, .5), ping(2, fresh.now, .5, source='claude-code-mod')]
     for row in rows:
         assert path(fresh.f, fresh.now, [row])['action'] == 'ping'
@@ -439,6 +447,7 @@ def test_both_paths_spend_from_one_budget(fresh, path):
 @BOTH
 def test_the_person_can_raise_and_lower_the_limit_and_zero_is_off(fresh, path, capsys):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     rows = [ping(1, fresh.now, 1.0)]
     assert path(fresh.f, fresh.now, rows)['reason'] == 'cap-money'
     assert auto.main(fresh.f, ['set', 'budget', '3']) == 0
@@ -517,6 +526,7 @@ def test_an_unreadable_reservation_stops_pings(fresh, path, bad):
 
 def test_the_reservation_rechecks_the_money_under_the_spend_lock(fresh):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     row = ping(1, fresh.now, 1.0, ts=fresh.now - 100)
     fresh.f._keepwarm_ledger_path().write_text(json.dumps(row) + '\n', encoding='utf-8')
     result = safety.fire_headless(fresh.f, fresh.record, now=fresh.now, live=lambda: True, meters=(20, 20),
@@ -528,6 +538,7 @@ def test_the_in_session_reservation_checks_the_same_money(fresh, tmp_path):
     from _measure import mod_action_booking
     told(fresh.f)
     event, now = prepared(tmp_path)
+    at_one_dollar(fresh.f)
     ledger = fresh.f._keepwarm_ledger_path()
     ledger.write_text(json.dumps(ping(1, now, 1.0)) + '\n', encoding='utf-8')
     assert mod_action_booking.record(fresh.f, event) == {'ok': False, 'reason': 'cap-money'}
@@ -560,12 +571,13 @@ def test_the_count_caps_still_bind_under_a_huge_limit(fresh):
 
 def test_api_billing_without_meters_is_bound_by_the_limit(fresh, monkeypatch):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     monkeypatch.setattr(fresh.f, 'keepwarm_billing_mode', lambda **kw: 'api')
 
     def api(spend):
         return auto.decide(fresh.f, SID, TOKENS, 3310, MODEL, 3600, None, None, fresh.now, headless=True,
                            rows=[ping(1, fresh.now, spend)])
-    # Worst case $0.82044 (see WORST): at the $1 default $0.17956 spent fits, $0.1796 does not.
+    # Worst case $0.82044 (see WORST): at a $1 limit $0.17956 spent fits, $0.1796 does not.
     assert api(.17956)['action'] == 'ping' and api(.1796)['reason'] == 'cap-money'
     raise_limit(fresh.f)
     # At $3: $2.17956 spent fits, $2.1796 does not.
@@ -638,6 +650,7 @@ def test_dollars_or_unknown_billing_must_afford_the_whole_miss(fresh, monkeypatc
 @pytest.mark.parametrize('missing', [(None, 20), (20, None)])
 def test_a_missing_meter_is_not_a_proven_subscription(fresh, monkeypatch, path, missing):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     monkeypatch.setattr(fresh.f, 'keepwarm_billing_mode', lambda **kw: 'api')
     monkeypatch.setattr(budget, 'bills_dollars', lambda *a: False)
     result = auto.decide(fresh.f, SID, TOKENS, 3310, MODEL, 3600, *missing, fresh.now,
@@ -661,6 +674,7 @@ def test_a_parent_folder_of_the_project_can_bill_dollars(fresh, tmp_path):
 @pytest.mark.parametrize('model,tokens', [('claude-opus-5-5', 1_000_000), ('claude-opus-5-5', 200_000)])
 def test_a_rewrite_above_the_limit_is_never_risked_on_dollars(fresh, monkeypatch, path, model, tokens):
     told(fresh.f)
+    at_one_dollar(fresh.f)
 
     def run():
         return auto.decide(fresh.f, SID, tokens, 3310, model, 3600, 20, 20, fresh.now,
@@ -765,7 +779,7 @@ def test_the_forecast_obeys_the_daily_limit(fresh, monkeypatch):
 def test_status_says_the_state_and_the_money(fresh, capsys):
     assert auto.main(fresh.f, ['status']) == 0
     before = capsys.readouterr().out
-    assert 'Nothing pings before that' in before and 'Daily limit $1.00, $0.00 of pings' in before
+    assert 'Nothing pings before that' in before and 'Daily limit $3.00, $0.00 of pings' in before
     told(fresh.f)
     auto.main(fresh.f, ['status'])
     after = capsys.readouterr().out
@@ -777,7 +791,7 @@ def test_help_states_the_default_and_the_budget_command(fresh, capsys):
         auto.main(fresh.f, ['--help'])
     text = ' '.join(capsys.readouterr().out.split())
     assert 'With no choice saved, keep-warm is on inside the daily limit after its one-line notice' in text
-    assert 'set budget DOLLARS' in text and 'default 1.00, 0 is off' in text
+    assert 'set budget DOLLARS' in text and 'default 3.00, 0 is off' in text
 
 
 DOCS = ['docs/METHODOLOGY.md', 'README.md'] + ['docs-site/src/content/docs/' + p for p in (

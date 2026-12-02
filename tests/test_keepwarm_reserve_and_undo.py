@@ -7,7 +7,7 @@ import pytest
 
 from test_keepwarm_arm_dedup import m, REPO  # noqa: F401
 from test_keepwarm_auto import ready_install, MODEL, SID, TOKENS  # noqa: F401
-from test_keepwarm_default_on import fresh, told, api_key, ping, WORST, RAISED, raise_limit  # noqa: F401
+from test_keepwarm_default_on import fresh, told, at_one_dollar, api_key, ping, WORST, RAISED, raise_limit  # noqa: F401
 from _measure import keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_safety as safety
 
 # Sonnet 4.5 card: $3 input, $0.30 read, $6 1h write, $15 output per MTok.
@@ -24,13 +24,13 @@ def fire(fresh, runner):
                                 meters=(20, 20), runner=runner)
 
 
-# Finding 9: the hand-worked ordinary ping at the $1 default.
+# Finding 9: the hand-worked ordinary ping at the default limit.
 
-def test_an_ordinary_subscription_ping_is_still_sent_at_the_one_dollar_default(fresh):
-    """Subscription proven, Sonnet 4.5, 120,000-token prefix, nothing spent today, $1 limit.
+def test_an_ordinary_subscription_ping_is_still_sent_at_the_default_limit(fresh):
+    """Subscription proven, Sonnet 4.5, 120,000-token prefix, nothing spent today, $3 default limit.
 
-    Ping: 1,000 x $3/M + 126,000 x $0.30/M = $0.0408, below $1. Plan meters 20% and 20%.
-    Ledger reservation: the full rewrite, $0.723. Host budget: min($0.723, $1.00 left) = $0.723.
+    Ping: 1,000 x $3/M + 126,000 x $0.30/M = $0.0408, below $3. Plan meters 20% and 20%.
+    Ledger reservation: the full rewrite, $0.723. Host budget: min($0.723, $3.00 left) = $0.723.
     """
     told(fresh.f)
     assert budget.daily_limit(fresh.f) == budget.DEFAULT_DAILY_USD == 3.0
@@ -51,6 +51,7 @@ def test_an_ordinary_subscription_ping_is_still_sent_at_the_one_dollar_default(f
 
 def test_a_paid_ping_that_cannot_afford_its_reservation_is_skipped_at_one_dollar(fresh, monkeypatch):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     api_key(fresh.f, monkeypatch)
     # $0.20 spent leaves $0.80, below the $0.82044 reservation.
     fresh.f._keepwarm_ledger_path().write_text(json.dumps(ping(1, fresh.now, .2)) + '\n', encoding='utf-8')
@@ -77,6 +78,7 @@ def test_the_host_budget_is_the_reservation_never_a_fixed_floor(fresh, monkeypat
 
 def test_the_host_budget_never_exceeds_what_is_left(fresh):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     # Subscription: $0.40 spent leaves $0.60, below the $0.723 reservation.
     fresh.f._keepwarm_ledger_path().write_text(json.dumps(ping(1, fresh.now, .4)) + '\n', encoding='utf-8')
     seen = []
@@ -94,6 +96,7 @@ def test_the_host_budget_never_exceeds_what_is_left(fresh):
 @pytest.mark.parametrize('outcome', ['timeout', 'no price', 'zero price', 'not json'])
 def test_without_a_receipt_the_whole_reservation_holds_for_the_day(fresh, monkeypatch, outcome):
     told(fresh.f)
+    at_one_dollar(fresh.f)
     api_key(fresh.f, monkeypatch)
 
     def runner(argv, cwd, env, timeout):
@@ -112,7 +115,7 @@ def test_without_a_receipt_the_whole_reservation_holds_for_the_day(fresh, monkey
     for later in (60, 3600, auto.DAY - 1):
         assert budget.spent(fresh.f, rows, fresh.now + later) == pytest.approx(WORST)
     # Another eligible session finds no released headroom: $1 - $0.82044 cannot hold a second miss.
-    assert budget.left(fresh.f, rows, fresh.now + 60) == pytest.approx(budget.DEFAULT_DAILY_USD - WORST)
+    assert budget.left(fresh.f, rows, fresh.now + 60) == pytest.approx(1.0 - WORST)
     assert budget.left(fresh.f, rows, fresh.now + 60) < WORST
 
 

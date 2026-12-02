@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dashboard_history, session_store_spool
+from . import _compat, consent_inherited, dashboard_history, session_store_spool
 
 def _settings_lock(user_initiated=None):
     """Bounded portable lease for settings.json writes.
@@ -3775,7 +3775,7 @@ def _show_v5_welcome():
     print("Run 'measure.py consent --show' to check consent status.")
     print("Run 'measure.py purge --confirm' to delete all Token Optimizer data.")
     print()
-    if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False: _measure_facade._write_config_flag("enterprise_consent_shown", True)  # a reset holds
+    if _measure_facade._read_config_flag("enterprise_consent_shown", None) is not False and not consent_inherited.gate_says_off(): _measure_facade._write_config_flag("enterprise_consent_shown", True)  # a reset anywhere holds
 
 
 def _get_v5_feature_status():

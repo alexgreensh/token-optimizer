@@ -27635,7 +27635,8 @@
     "run_memo",
     "connector_cache",
     "keepwarm_budget",
-    "install_spend"
+    "install_spend",
+    "consent_inherited"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

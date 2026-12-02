@@ -289,6 +289,56 @@ def _sub_session_end_flush_stop(hook_input: dict) -> None:
     measure._dispatch_session_end_flush(args, budget_seconds=budget)
 
 
+def _quality_cache_needs_bootstrap(hook_input: dict) -> bool:
+    """True when this session has NO quality cache yet and its transcript exists.
+
+    Checks cache existence first (one stat in the common case when the cache
+    already exists -> returns False immediately with no transcript parse).
+    """
+    try:
+        transcript = hook_input.get("transcript_path")
+        if not transcript:
+            return False
+        path = measure._quality_cache_path_for(transcript)
+        if path is None or Path(path).exists():
+            return False
+        return Path(transcript).is_file()
+    except Exception:
+        return False
+
+
+def _sub_quality_cache_force(hook_input: dict) -> None:
+    """``quality-cache --force --quiet --once-per-session`` (Stop bootstrap).
+
+    Mirrors ``hooks/userpromptsubmit_runner.py::_sub_quality_cache_force``:
+    reuses ``measure.quality_cache`` and the ``quality-cache-force``
+    once-per-session marker (CHECK-ONLY before work, marked only after a
+    non-None score) so a fresh session whose transcript did not exist at
+    UserPromptSubmit gets its first quality score on Stop, at most once per
+    session, under the shared Stop hook budget.
+    """
+    budget = _runner_budget(8)
+    if budget < 0.1:
+        return
+    session_jsonl = hook_input.get("transcript_path")
+    session_id = hook_input.get("session_id")
+    marker = measure._once_per_session_marker("quality-cache-force", session_id)
+    if marker is not None and marker.exists():
+        return
+    score = measure.quality_cache(
+        throttle_seconds=120,
+        warn_threshold=70,
+        quiet=True,
+        session_jsonl=session_jsonl,
+        force=True,
+        pure_time_throttle=False,
+        session_id=session_id,
+        warn=False,
+    )
+    if score is not None:
+        measure._mark_ran_this_session("quality-cache-force", session_id)
+
+
 def _sub_session_end_flush_end(hook_input: dict) -> None:
     """``measure.py session-end-flush --trigger end --defer`` (SessionEnd entry).
 
@@ -349,10 +399,14 @@ def main() -> int:
             _capture("session-end-flush --trigger end", _sub_session_end_flush_end,
                      hook_input)
         else:
-            _runner_budget(8, subcommand_count_hint=2)
+            needs_quality = _quality_cache_needs_bootstrap(hook_input)
+            _runner_budget(8, subcommand_count_hint=3 if needs_quality else 2)
             _capture("compact-capture", _sub_compact_capture_stop, hook_input)
             _capture("session-end-flush --trigger stop", _sub_session_end_flush_stop,
                      hook_input)
+            if needs_quality:
+                _capture("quality-cache --force (bootstrap)",
+                         _sub_quality_cache_force, hook_input)
 
         # Emit all buffered stdout in order (preserves per-shape contract: each
         # subcommand's output is a self-contained unit, emitted in the order the

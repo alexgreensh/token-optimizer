@@ -13,6 +13,10 @@ V5 = 'quality_nudges'
 
 def consent(f, flag):
     with pytest.MonkeyPatch.context() as patch:
+        # On a non-UTF-8 Windows console main() re-runs itself in UTF-8 mode and os._exit()s,
+        # which would end pytest itself (as in test_run_memo).
+        patch.setattr(f, 'reexec_in_utf8_mode', lambda: None)
+        patch.setattr(f, 'enforce_utf8_io', lambda: None)
         patch.setattr(f.sys, 'argv', ['measure.py', 'consent', flag])
         cli.main()
 

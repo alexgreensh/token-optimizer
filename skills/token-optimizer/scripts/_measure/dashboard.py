@@ -437,7 +437,7 @@ def _serve_dashboard(filepath, port=None, host=None):
     print("\n  Serving dashboard at:")
     print(f"    http://{display_host}:{port}/")
     if host not in ("127.0.0.1", "localhost"):
-        print("    (the page opens only at localhost on this machine; for another device use setup-daemon)")
+        print("    (the page opens only at localhost, but a proxy on your network can still forward it.\n     Use --host 127.0.0.1 to keep it on this machine; for another device use setup-daemon)")
     print("\n  Press Ctrl+C to stop.\n")
 
     with socketserver.TCPServer((host, port), DashboardHandler) as httpd:

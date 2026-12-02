@@ -75,6 +75,9 @@ def test_an_absent_limit_is_the_default_and_a_valid_one_is_kept(fresh, path):
 @pytest.mark.parametrize('choice', [{}, {'keepwarm_auto': True}, {'keepwarm_auto': False}, {'v5_keepwarm': False}])
 def test_no_figure_moves_for_a_null_limit(fresh, monkeypatch, choice):
     """The forecast, the offer and the status figures are what they are with the limit absent, on and off alike."""
+    # Saved before the clock is frozen: the config lock waits on the clock, and on Windows a
+    # frozen one left the write undone.
+    save(fresh.f, 'null', **choice)
     monkeypatch.setattr(auto, '_probability', lambda *a: 1.0)
     monkeypatch.setattr(auto, '_priced_value', lambda *a: (.4, 10.0))
     monkeypatch.setattr(auto, '_mod_active', lambda *a: True)
@@ -91,7 +94,6 @@ def test_no_figure_moves_for_a_null_limit(fresh, monkeypatch, choice):
         health = auto.health_block(fresh.f)
         return forecast(), auto.plan_item(fresh.f), [health.get(key) for key in (
             'net_usd_7d', 'pings_7d', 'proof_failed_7d', 'spent_24h_usd', 'daily_limit_usd', 'caps')]
-    save(fresh.f, 'null', **choice)
     with_null = figures()
     data = json.loads(fresh.f.CONFIG_PATH.read_text(encoding='utf-8'))
     del data[LIMIT]

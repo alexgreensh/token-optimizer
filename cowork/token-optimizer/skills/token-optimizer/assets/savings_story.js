@@ -483,7 +483,7 @@ function savingsSinceInstallBody(data, SI) {
   var alt = SI.routing > 0 && basis.kind === 'stated' && has(ai.routing_measured_baseline_opus_share) && has(ai.routing_measured_baseline_realized_cost_usd)
     ? '<p>Using the measured starting mix (' + (num(ai.routing_measured_baseline_opus_share) * 100).toFixed(2) + '% Opus), the routing estimate is ' + usd(ai.routing_measured_baseline_realized_cost_usd) + '.</p>' : '';
   return split +
-    (s.routing_window_note ? '<p>Less routing since install than in the last ' + num(s.period_days || 30) + ' days: ' + esc_(s.routing_window_note) + '.</p>' : '') +
+    (s.routing_window_note ? '<p>Less routing since install than in the last ' + savingsN(s.period_days || 30, 'day') + ': ' + esc_(s.routing_window_note) + '.</p>' : '') +
     '<p>Providers do not publish how they weight models and cache reads inside a limit; API price is the closest public stand-in, so this is room inside your limits, not a refund.</p>' +
     alt +
     (SI.excluded ? '<p>Excluded since install: unverified lean-resume proxy ' + (has(SI.excluded.lean_resumes) ? usd(SI.excluded.lean_resumes) : 'not priced') + ', and verbosity ' + (has(SI.excluded.verbosity) ? usd(SI.excluded.verbosity) : 'not priced') + '.</p>' : '<p>Unverified lean-resume and verbosity estimates are excluded.</p>') +

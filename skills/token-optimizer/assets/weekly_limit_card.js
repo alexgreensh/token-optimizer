@@ -22,7 +22,9 @@ function weeklyLimitCardHtml(data, warm) {
   var hours = 168 * more;
   // Under one hour a week reads as nothing gained; the older card shows instead.
   if (hours < 1) return '';
-  var big = hours >= 36 ? (Math.round(hours / 24 * 10) / 10) + ' days' : Math.round(hours) + ' hours';
+  var plural = function(n, one) { return n + (n === 1 ? ' ' + one : ' ' + one + 's'); };
+  var wholeHours = Math.round(hours);
+  var big = hours >= 36 ? plural(Math.round(hours / 24 * 10) / 10, 'day') : plural(wholeHours, 'hour');
   var pct = Math.round(more * 1000) / 10;
   var rw = (data && data.runway) || {};
   function ok(w) {
@@ -47,7 +49,7 @@ function weeklyLimitCardHtml(data, warm) {
   var method = '<ul>' +
     '<li>Saved since ' + esc(since) + ': ' + savingsCents(saved) + ', the same total as the top of this page (measured, estimated and model routing).</li>' +
     '<li>What the same period cost, at today’s ' + esc(String(si.spend_basis || 'reference card')) + ' prices: ' + savingsCents(spend) + '.</li>' +
-    '<li>Extra work that fits in the same limit: ' + savingsCents(saved) + ' ÷ ' + savingsCents(spend) + ' = ' + pct + '%. Over a 7-day week that is ' + Math.round(hours) + ' more hours of work.</li>' +
+    '<li>Extra work that fits in the same limit: ' + savingsCents(saved) + ' ÷ ' + savingsCents(spend) + ' = ' + pct + '%. Over a 7-day week that is ' + plural(wholeHours, 'more hour') + ' of work.</li>' +
     '<li>Weekly limits are metered by the provider in its own units. Dollars at one fixed price card stand in for that meter, so this is an estimate.</li>' +
     '</ul>';
   return '<div class="card st-card st-limits-card">' +

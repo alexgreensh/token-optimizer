@@ -118,7 +118,7 @@ def test_the_cold_compile_gate_never_silences_a_tool_call(tmp_path):
     cache.mkdir(parents=True)
     lock = cache / ".token-optimizer-compile.lock"
     lock.write_text("1 0\n")
-    proc = run_hook(command, env, project, payload, tries=1)
+    proc = run_hook(command, env, project, payload)   # retries only on the runner's own budget line
     assert json.loads(proc.stdout)["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
     # Control: the gate really was closed, and opens when the lock goes.
     prompt = {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "fix the failing login test"}

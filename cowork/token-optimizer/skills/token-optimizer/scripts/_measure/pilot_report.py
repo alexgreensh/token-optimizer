@@ -10,6 +10,7 @@ The report uses the shipped baseline, routing, ledger and nudge readers.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from datetime import datetime
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
@@ -289,6 +290,47 @@ def _since_install(data):
     return _empty_split()
 
 
+def _finite_num(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _js_round(value):
+    return math.floor(value + 0.5)
+
+
+def _tidy_number(value):
+    return int(value) if value == int(value) else value
+
+
+def _weekly_limit(data):
+    """The dashboard weekly-limit figure from a savings payload, or None."""
+    savings = (data or {}).get("savings") if isinstance((data or {}).get("savings"), dict) else (data or {})
+    since = savings.get("since_install") or {}
+    headline = savings.get("overall_headline") or {}
+    saved = _finite_num(headline.get("usd"))
+    if saved <= 0:
+        saved = _finite_num(since.get("total_usd"))
+    spend = _finite_num(since.get("spend_usd"))
+    if not (saved > 0 and spend > 0):
+        return None
+    more = saved / spend
+    hours = 168 * more
+    if hours < 1:
+        return None
+    if hours >= 36:
+        amount = _tidy_number(_js_round(hours / 24 * 10) / 10)
+        unit = "day" if amount == 1 else "days"
+    else:
+        amount = _js_round(hours)
+        unit = "hour" if amount == 1 else "hours"
+    pct = _tidy_number(_js_round(more * 1000) / 10)
+    return {"hours": hours, "pct": pct, "label": "+%s %s" % (amount, unit)}
+
+
 _BASIS_WORDS = {"standardized_reference_card": "priced on one standard model price card"}
 
 
@@ -382,6 +424,7 @@ def collect(facade=None):
         "version": None, "install_date": None, "install_source": None,
         "days_installed": None,
         "capacity_pct": None, "capacity_basis": None, "capacity_alt": None,
+        "weekly_limit": None,
         "saved_since_install_usd": None,
         "saved_7d_usd": None,
         "split": {"measured_usd": None, "estimated_usd": None,
@@ -421,6 +464,7 @@ def collect(facade=None):
     # bounded at 30 days for stability (the dashboard card's own window).
     capacity_days = min(30, days_installed) if days_installed else 30
     data = _dashboard(f, capacity_days)
+    report["weekly_limit"] = _weekly_limit(data)
     pct, basis = _capacity(data.get("before_after"))
     report["capacity_pct"] = pct
     report["capacity_basis"] = basis
@@ -488,7 +532,12 @@ def render(report):
         alt = report.get("capacity_alt") or {}
         alt_pct = alt.get("capacity_pct")
         if alt_pct is None:
-            lines.append("Capacity since install: not measured yet")
+            weekly = report.get("weekly_limit")
+            if weekly:
+                lines.append("Weekly limit since install: %s of work in every weekly limit (about +%s%% more work, estimated)"
+                             % (weekly.get("label"), weekly.get("pct")))
+            else:
+                lines.append("Capacity since install: not measured yet")
         else:
             lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
                          % (alt.get("window_days") or 30, alt_pct,

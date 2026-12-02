@@ -612,7 +612,7 @@ command. The line counts as shown only after it was written out and that fact wa
 A print-mode, agent, delegated, cloud or desktop-only session, Windows, and every other
 runtime show no line, so they never open the default. A higher default limit needs a new line.
 
-**Daily limit.** $1.00 per rolling 24 hours (`DEFAULT_DAILY_USD`), across both paths and
+**Daily limit.** $3.00 per rolling 24 hours (`DEFAULT_DAILY_USD`), across both paths and
 every session, checked under the spend lock. On API billing, or when billing cannot be told,
 the ledger's automatic ping cost in that window plus the next ping's whole worst case must
 fit: a full one-hour rewrite of the prefix with 5% headroom, 1,000 fresh input tokens and a

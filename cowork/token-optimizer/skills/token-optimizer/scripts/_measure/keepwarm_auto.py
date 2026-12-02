@@ -29,11 +29,11 @@ PROOF_STOP = 'Automatic keep-warm stopped for this session: the warm-up did not 
 HEADLESS_STOP = 'Headless keep-warm stopped for this installation: a warm-up failed the cache proof.'
 
 
-def _enabled(facade, env=None):
-    return _chosen(facade, env) and keepwarm_budget.limit_known(facade)
+def _enabled(facade, env=None, heed_reset=True):
+    return _chosen(facade, env, heed_reset) and keepwarm_budget.limit_known(facade)
 
 
-def _chosen(facade, env=None):
+def _chosen(facade, env=None, heed_reset=True):
     env = facade.os.environ if env is None else env
     preference = facade._read_config_flag('keepwarm_auto', None)
     if (preference is False or facade.keepwarm_consent() == 'declined'
@@ -43,7 +43,7 @@ def _chosen(facade, env=None):
         return False
     # A headless-only yes saved by an older version stays headless only.
     return preference is True or (keepwarm_budget.unanswered(facade)
-                                  and keepwarm_budget.default_blocked(facade) is None)
+                                  and keepwarm_budget.default_blocked(facade, heed_reset) is None)
 
 
 def _history_path(facade):
@@ -416,8 +416,9 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
 def plan_item(facade):
     try:
         choice = _choice_state(facade)
-        # An unreadable limit stops pings, but it is not a reason to offer keep-warm again.
-        if _enabled(facade) or _chosen(facade) or not _mod_active(facade, facade.time.time()):
+        # An unreadable limit or a reset stops pings, but neither is a reason to offer keep-warm again.
+        if (_enabled(facade, heed_reset=False) or _chosen(facade, heed_reset=False)
+                or not _mod_active(facade, facade.time.time())):
             return None
         estimate = facade.keepwarm_forecast(days=30, automatic=True)
         if not estimate.get('positive') or estimate['net_usd'] <= 0:

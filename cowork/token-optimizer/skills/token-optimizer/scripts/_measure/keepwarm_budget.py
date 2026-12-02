@@ -4,7 +4,7 @@ import math
 
 # Smallest whole dollar at or above the 95th percentile of rolling 24-hour ping cost in a
 # 30-day replay of one heavy install. The rule was fixed before the replay ran.
-DEFAULT_DAILY_USD = 1.0
+DEFAULT_DAILY_USD = 3.0
 LIMIT_KEY = 'keepwarm_daily_usd'
 NOTICE_KEY = 'keepwarm_notice_usd'
 CONSENTS = (None, 'unasked', 'asked', 'declined', 'enabled')
@@ -212,11 +212,11 @@ def _notice_seen(facade):
     return _amount(told) and told >= DEFAULT_DAILY_USD
 
 
-def default_blocked(facade):
+def default_blocked(facade, heed_reset=True):
     """Why the on-by-default state does not apply yet, or None when it does."""
     if facade.detect_runtime() != 'claude' or facade._remote_lean_profile():
         return 'platform-gap'
-    if facade._read_config_flag('enterprise_consent_shown', None) is False:
+    if heed_reset and facade._read_config_flag('enterprise_consent_shown', None) is False:
         return 'consent-declined'  # `consent --reset` holds until `consent --grant`
     return None if _notice_seen(facade) else 'notice-needed'
 

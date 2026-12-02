@@ -178,7 +178,7 @@ from plugin_env import (
     interpret_flag_value,
     reclaim_orphaned_plugin_data_dirs,
     resolve_plugin_data_dir,
-    snapshot_dir_candidates,
+    runtime_opted_out, snapshot_dir_candidates,
 )
 from utf8_io import enforce_utf8_io, reexec_in_utf8_mode
 from runtime_env import (

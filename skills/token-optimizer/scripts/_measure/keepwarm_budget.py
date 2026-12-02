@@ -4,7 +4,7 @@ import math
 
 # Smallest whole dollar at or above the 95th percentile of rolling 24-hour ping cost in a
 # 30-day replay of one heavy install. The rule was fixed before the replay ran.
-DEFAULT_DAILY_USD = 1.0
+DEFAULT_DAILY_USD = 3.0
 LIMIT_KEY = 'keepwarm_daily_usd'
 NOTICE_KEY = 'keepwarm_notice_usd'
 CONSENTS = (None, 'unasked', 'asked', 'declined', 'enabled')

@@ -2443,26 +2443,12 @@ def _persist_dashboard_host(persist=None):
 
 
 def _is_localhost_host_header(host_header):
-    """True iff the Host header is a recognised localhost form (DNS rebinding guard).
+    """True iff the Host header is localhost, 127.0.0.1 or [::1], with or without a numeric port.
 
-    Accepts: 'localhost', 'localhost:<port>', '127.0.0.1', '127.0.0.1:<port>',
-    '[::1]', '[::1]:<port>'. Rejects anything else, closing the DNS-rebinding
-    leak path where an attacker-controlled hostname resolves to 127.0.0.1
-    and the browser sends same-origin requests whose Host is the attacker's
-    domain (H-1, 2026-04-16).
+    DNS rebinding guard (H-1, 2026-04-16): any other name is refused.
     """
-    _measure_facade = _compat.facade()
-    if not host_header:
-        return False
-    h = host_header.strip().lower()
-    # Strip port if present (bracketed IPv6 is handled below)
-    if h.startswith("["):
-        # [::1] or [::1]:port
-        return h.startswith("[::1]") and (h == "[::1]" or h.startswith("[::1]:"))
-    # bare or ipv4-with-port
-    base = h.split(":", 1)[0]
-    return base in ("localhost", "127.0.0.1")
-
+    import re
+    return bool(re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?", (host_header or "").strip().lower()))
 
 def _generate_daemon_script():
     """Generate a minimal Python HTTP server script for the dashboard daemon.
@@ -2875,32 +2861,47 @@ def _read_token():
 
 
 def _is_localhost_host(host_header):
-    """True iff Host header is a localhost form. Defeats DNS rebinding."""
-    if not host_header:
-        return False
-    h = host_header.strip().lower()
-    if h.startswith("["):
-        return h.startswith("[::1]") and (h == "[::1]" or h.startswith("[::1]:"))
-    base = h.split(":", 1)[0]
-    return base in ("localhost", "127.0.0.1")
+    """True iff Host header is a localhost form, port digits only. Defeats DNS rebinding."""
+    import re
+    return bool(re.fullmatch(r"(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?", (host_header or "").strip().lower()))
+
 
 
 def _is_localhost_origin(origin):
     """True iff Origin header is http(s)://localhost|127.0.0.1|[::1] or file://.
 
-    v5.4.19 S-2 tightening: require the host to terminate (end-of-string,
-    ':', or '/') so a malicious Origin like 'http://127.0.0.1.evil.com'
-    cannot masquerade as localhost.
+    v5.4.19 S-2 tightening: the host ends the value, or a numeric port or a '/' follows.
     """
-    if not origin:
+    import re
+    local = re.fullmatch(r"https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/.*)?", origin or "")
+    return bool(local) or (origin or "").startswith("file://")
+
+
+def _is_loopback_peer(address):
+    """True iff the peer is in 127.0.0.0/8, is ::1, or is an IPv4-mapped 127.0.0.0/8 address."""
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
         return False
-    for prefix in ("http://localhost", "http://127.0.0.1", "http://[::1]",
-                   "https://localhost", "https://127.0.0.1", "https://[::1]"):
-        if origin.startswith(prefix):
-            tail = origin[len(prefix):]
-            if tail == "" or tail.startswith(":") or tail.startswith("/"):
-                return True
-    return origin.startswith("file://")
+    return "%" not in address and (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+
+def _is_viewable_host(hosts):
+    """True iff the one Host header is localhost, an IP address, this machine's name or *.ts.net."""
+    import ipaddress, re, socket
+    m = re.fullmatch(r"(\\[[0-9A-Fa-f:.]+\\]|[0-9A-Za-z._-]+)(?::([0-9]{{1,5}}))?", hosts[0]) if len(hosts) == 1 else None
+    if not m or int(m.group(2) or 0) > 65535:
+        return False
+    name = m.group(1).lower()
+    try:
+        ipaddress.IPv6Address(name[1:-1]) if name[0] == "[" else ipaddress.IPv4Address(name)
+        return True
+    except ValueError:
+        label = socket.gethostname().lower().split(".")[0]
+    return (name == "localhost" or bool(label) and name in (label, label + ".local")
+            or bool(re.fullmatch(r"(?:[0-9a-z](?:[0-9a-z-]*[0-9a-z])?\\.)+ts\\.net", name)))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -2946,33 +2947,35 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_allowed_origin(self):
+        # One rule for both modes: only a local Origin is ever named.
+        origin = self.headers.get("Origin", "")
+        self.send_header("Access-Control-Allow-Origin", origin if _is_localhost_origin(origin) else "http://localhost:{_measure_facade.DAEMON_PORT}")
+        self.send_header("Access-Control-Allow-Credentials", "true")
+
     def _json_response(self, code, data):
         body = json.dumps(data).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        origin = self.headers.get("Origin", "")
-        if NETWORK_MODE:
-            allowed = origin or "*"
-        else:
-            allowed = origin if _is_localhost_origin(origin) else "http://localhost:{_measure_facade.DAEMON_PORT}"
-        self.send_header("Access-Control-Allow-Origin", allowed)
-        if allowed != "*":
-            self.send_header("Access-Control-Allow-Credentials", "true")
+        self._send_allowed_origin()
         self.end_headers()
         self.wfile.write(body)
 
     def _require_localhost(self):
-        """Reject non-localhost Host headers unless NETWORK_MODE is active.
-        H-1 DNS rebinding defense — fires before we look at Origin/token.
-        In network mode, any Host is accepted (remote clients send their own).
-        """
-        if NETWORK_MODE:
-            return True
-        if not _is_localhost_host(self.headers.get("Host", "")):
+        """H-1 Host rule for the page: localhost, or in network mode a viewable Host.
+        Fires before any refresh is started."""
+        ok = _is_viewable_host(self.headers.get_all("Host") or []) if NETWORK_MODE else _is_localhost_host(self.headers.get("Host", ""))
+        if not ok:
             self.send_error(421, "Misdirected Request")
-            return False
-        return True
+        return ok
+
+    def _require_loopback_peer(self):
+        """v5.11.1: on a network bind, the token and every change are for this machine only."""
+        ok = not NETWORK_MODE or _is_loopback_peer(self.client_address[0])
+        if not ok:
+            self._json_response(403, {{"ok": False, "msg": "loopback-only"}})
+        return ok
 
     def _serve_or_redirect(self, method):
         if self._is_identity_request():
@@ -2983,23 +2986,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json_response(200, {{"ok": True, "server": "token-optimizer-daemon", "version": TOKEN_OPTIMIZER_DAEMON_VERSION}})
             return
         if clean == "api/token":
-            # v5.11.1: the token endpoint is loopback-locked in BOTH modes.
-            # In network mode we serve the dashboard HTML to LAN visitors (view-
-            # only) but only hand out the CSRF token to clients connecting FROM
-            # the machine itself (client_address loopback), so a LAN visitor can
-            # never obtain the token and therefore can never toggle. Mutations
-            # are effectively localhost-only. In default mode we additionally
-            # require localhost Origin+Host (anti-exfiltration / DNS-rebind).
-            if NETWORK_MODE:
-                if self.client_address[0] not in ("127.0.0.1", "::1"):
-                    self._json_response(403, {{"ok": False, "msg": "token endpoint is loopback-only"}})
-                    return
-            else:
-                origin = self.headers.get("Origin", "")
-                origin_ok = (not origin) or _is_localhost_origin(origin)
-                if not origin_ok or not _is_localhost_host(self.headers.get("Host", "")):
-                    self.send_error(403, "Forbidden")
-                    return
+            # A localhost Host and no Origin or a localhost one, in both modes.
+            if not self._require_loopback_peer():
+                return
+            origin = self.headers.get("Origin", "")
+            if (origin and not _is_localhost_origin(origin)) or not _is_localhost_host(self.headers.get("Host", "")):
+                self.send_error(403, "Forbidden")
+                return
             self._json_response(200, {{"token": _read_token()}})
             return
         if not self._require_localhost():
@@ -3094,25 +3087,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(200)
-        origin = self.headers.get("Origin", "")
-        if NETWORK_MODE:
-            allowed = origin or "*"
-        else:
-            allowed = origin if _is_localhost_origin(origin) else "http://localhost:{_measure_facade.DAEMON_PORT}"
-        self.send_header("Access-Control-Allow-Origin", allowed)
+        self._send_allowed_origin()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-TO-Token")
-        if allowed != "*":
-            self.send_header("Access-Control-Allow-Credentials", "true")
         self.end_headers()
 
     def do_POST(self):
-        # Layered defense: Host allowlist (skipped in network mode), then Origin, then token.
-        if not NETWORK_MODE and not _is_localhost_host(self.headers.get("Host", "")):
+        # Layered defense: peer, then Host allowlist, then Origin, then token.
+        if not self._require_loopback_peer():
+            return
+        if not _is_localhost_host(self.headers.get("Host", "")):
             self.send_error(421, "Misdirected Request")
             return
         origin = self.headers.get("Origin", "")
-        if not NETWORK_MODE and (not origin or not _is_localhost_origin(origin)):
+        if not origin or not _is_localhost_origin(origin):
             self.send_error(403, "Forbidden: invalid origin")
             return
         expected_tok = _read_token()
@@ -3359,8 +3347,8 @@ if not _thrash_check_and_update():
     sys.exit(0)
 
 # Bind address. Default: localhost only. TOKEN_OPTIMIZER_DASHBOARD_HOST=0.0.0.0 enables
-# network access (Tailscale Funnel, LAN). When network-bound, Host header checks are
-# relaxed since remote clients send non-localhost Host headers. Token auth still applies.
+# network access (Tailscale Funnel, LAN). When network-bound, the page
+# is served to a _is_viewable_host Host. The token and every change still need a localhost Host and Origin.
 # Resolution: env var -> persisted host file (HOST_PATH, written by
 # setup-daemon) -> 127.0.0.1. The service manager starts us with an empty
 # environment, so the env var is usually absent here; the host file carries the
@@ -3388,7 +3376,7 @@ HOST = _host_raw if _host_raw in _LOCALHOST_ADDRS + ("0.0.0.0",) else "127.0.0.1
 NETWORK_MODE = HOST == "0.0.0.0"
 if NETWORK_MODE:
     print(f"[Token Optimizer] Network mode: binding {{HOST}}:{{PORT}}", file=sys.stderr)
-    print("  Dashboard and toggle API accessible from LAN. Token auth required for mutations.", file=sys.stderr)
+    print("  Dashboard viewable from LAN. Changes work only on this machine, at localhost.", file=sys.stderr)
 try:
     # ThreadingTCPServer so a synchronous api/regenerate (10-17s)
     # does NOT block liveness probes (/api/health, /__to_ping) or other

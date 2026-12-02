@@ -680,23 +680,43 @@ def _note_delivery(hook: str, tool_name: Any = "") -> None:
         logger.debug("[token-optimizer] delivery note failed: %s", exc)
 
 
+# These only drop what is held for a session, so they run after an opt-out too (uncounted).
+_DROP_ONLY_HOOKS = frozenset({"on_session_reset", "on_session_delete"})
+
+
+def _opted_out() -> bool:
+    """True when `consent --reset` was run for the profile this hook runs for."""
+    try:
+        from plugin_env import runtime_opted_out  # noqa: PLC0415
+
+        raw = active_hermes_home()
+        own = raw and raw != os.environ.get("HERMES_HOME", "").strip()
+        return runtime_opted_out("hermes", Path(raw) if own else None)
+    except Exception:
+        return False
+
+
 def counted_hook(name: str, callback: Any) -> Any:
-    """Wrap a hook callback so every host call is counted. Keeps its signature,
-    and stays a coroutine function when the callback is one."""
+    """Wrap a hook callback so every host call is counted, and skipped after an
+    opt-out. Keeps its signature, and stays a coroutine function when the callback is one."""
     import inspect  # noqa: PLC0415
 
     if inspect.iscoroutinefunction(callback):
         @functools.wraps(callback)
         async def _counted_async(*args: Any, **kwargs: Any) -> Any:
-            _note_delivery(name, kwargs.get("tool_name"))
-            return await callback(*args, **kwargs)
+            off = _opted_out()
+            if not off or kwargs.get("tool_name") == DELIVERY_PROBE_TOOL:
+                _note_delivery(name, kwargs.get("tool_name"))
+            return None if off and name not in _DROP_ONLY_HOOKS else await callback(*args, **kwargs)
 
         return _counted_async
 
     @functools.wraps(callback)
     def _counted(*args: Any, **kwargs: Any) -> Any:
-        _note_delivery(name, kwargs.get("tool_name"))
-        return callback(*args, **kwargs)
+        off = _opted_out()
+        if not off or kwargs.get("tool_name") == DELIVERY_PROBE_TOOL:
+            _note_delivery(name, kwargs.get("tool_name"))
+        return None if off and name not in _DROP_ONLY_HOOKS else callback(*args, **kwargs)
 
     return _counted
 

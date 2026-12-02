@@ -1721,11 +1721,11 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
 def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
     """Collect Hermes sessions from state.db into the trends DB.
 
-    Mirrors collect_sessions() but sources rows from hermes_state.recent_sessions()
-    + hermes_session.normalize_session() instead of JSONL files.
+    Mirrors collect_sessions() on hermes_state.recent_sessions() + hermes_session.normalize_session().
     Uses session slug as the dedup key (jsonl_path column) so idempotent.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("hermes"): return 0
     import hermes_state as _hs  # noqa: PLC0415
 
     conn = _measure_facade._init_trends_db()
@@ -2279,10 +2279,10 @@ def _collect_grok_sessions(days=None, quiet=None, rebuild=None):
     """Collect Grok Build sessions from $GROK_HOME/sessions into the trends DB.
 
     Mirrors _collect_copilot_sessions: dedup via the jsonl_path column
-    (``grok:<session-uuid>``), platform ``grok``, idempotent. Cost is
-    token-derived from the authoritative costUsdTicks field (not credits).
+    (``grok:<session-uuid>``), platform ``grok``, idempotent. Cost: the authoritative costUsdTicks field.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("grok"): return 0
     import grok_state as _gs  # noqa: PLC0415
     import grok_session  # noqa: PLC0415
 
@@ -2500,8 +2500,7 @@ def _copilot_summary():
 def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     """Collect Copilot sessions (CLI + VS Code planes) into the trends DB.
 
-    Mirrors _collect_hermes_sessions. The two planes are separate session
-    populations with distinct dedup keys — never merged, never summed.
+    Mirrors _collect_hermes_sessions. The two planes have distinct dedup keys: never merged or summed.
     Idempotent via the jsonl_path dedup column.
 
     TODO(dedup): the 28-column INSERT here and in _collect_hermes_sessions is
@@ -2509,6 +2508,7 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     either collector (date resolution + dedup-key stay platform-specific).
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("copilot"): return 0
     import copilot_state as _cps  # noqa: PLC0415
 
     try:
@@ -2856,10 +2856,10 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
     Mirrors _collect_copilot_sessions. The hook tally is authoritative for
     calls/turns/compactions/model/cwd/timestamps; tokens come from state.vscdb
     (best-effort) or a chars-over-four transcript estimate. Idempotent via the
-    jsonl_path dedup column (`cursor:<conversation_id>`), with in-place upgrade
-    via _insert_normalized_session.
+    jsonl_path dedup column (`cursor:<conversation_id>`), upgraded by _insert_normalized_session.
     """
     _measure_facade = _compat.facade()
+    if _measure_facade.runtime_opted_out("cursor"): return 0
     import cursor_state as _cst  # noqa: PLC0415
 
     try:
@@ -4082,10 +4082,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     """Parse new JSONL files and insert into SQLite. Zero token cost.
 
     Refreshes changed files in place. Safe to run repeatedly.
-    With rebuild=True, drops and re-collects all data (e.g., after a
-    measurement fix such as model attribution).
+    With rebuild=True, drops and re-collects all data (e.g., after a measurement fix).
     """
     _measure_facade = _compat.facade()
+    if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
     from . import install_baseline, own_price_card
     install_baseline.drop_leaked(_measure_facade)
     if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):

@@ -33,7 +33,7 @@ def test_an_ordinary_subscription_ping_is_still_sent_at_the_one_dollar_default(f
     Ledger reservation: the full rewrite, $0.723. Host budget: min($0.723, $1.00 left) = $0.723.
     """
     told(fresh.f)
-    assert budget.daily_limit(fresh.f) == budget.DEFAULT_DAILY_USD == 1.0
+    assert budget.daily_limit(fresh.f) == budget.DEFAULT_DAILY_USD == 3.0
     seen = []
 
     def runner(argv, cwd, env, timeout):

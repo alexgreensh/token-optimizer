@@ -47,6 +47,10 @@ def _consent(f, monkeypatch, arg):
     out, err = io.StringIO(), io.StringIO()
     monkeypatch.setattr(f, "args", ["consent", arg], raising=False)
     monkeypatch.setattr(sys, "argv", ["measure.py", "consent", arg])
+    # On a non-UTF-8 Windows console main() re-runs itself in UTF-8 mode and os._exit()s,
+    # which would end pytest itself (as in test_run_memo).
+    monkeypatch.setattr(f, "reexec_in_utf8_mode", lambda: None)
+    monkeypatch.setattr(f, "enforce_utf8_io", lambda: None)
     code = 0
     with redirect_stdout(out), redirect_stderr(err):
         try:

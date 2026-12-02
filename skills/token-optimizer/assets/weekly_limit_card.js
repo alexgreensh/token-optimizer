@@ -6,6 +6,11 @@
  * without Token Optimizer runs 168 x that share longer with it.
  * Returns '' when either figure is missing, so the older card shows instead.
  */
+// True when the weekly limit card renders. The short-window capacity line
+// (e.g. "+5%, last 7 days") is then hidden, so the page shows one capacity figure.
+function weeklyLimitShown(data) {
+  return !!weeklyLimitCardHtml(data, '');
+}
 function weeklyLimitCardHtml(data, warm) {
   var f = savingsStoryFmt(), num = f.num;
   var sv = (data || {}).savings || {}, si = sv.since_install || {};

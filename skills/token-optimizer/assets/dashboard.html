@@ -4554,7 +4554,7 @@ var DB = (function() {
     // Capacity gain (same number pilot-report leads with): how much more work
     // the same budget now covers. Computed server-side in capacity_gain.py.
     function capacityLine(cg) {
-      if (!cg || !(Number(cg.pct) > 0) || (typeof savingsUnitsDisagree === 'function' && savingsUnitsDisagree(s))) return '';
+      if (!cg || !(Number(cg.pct) > 0) || (typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) || (typeof savingsUnitsDisagree === 'function' && savingsUnitsDisagree(s))) return '';
       var neutral = cg.kind === 'before_after';
       var win = Number(cg.window_days) || 30;
       return '<div class="capacity-gain"><span class="capacity-gain__pct"' + (neutral ? ' style="color:var(--c-text-main)"' : '') + '>+' + Math.round(Number(cg.pct)) + '%</span>' +

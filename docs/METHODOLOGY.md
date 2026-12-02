@@ -259,6 +259,8 @@ more work, about +13 hours a week. When a weekly limit reading exists, two bars 
 and the same week without Token Optimizer (used share × (1 + extra work)). Label: estimate.
 Providers meter limits in their own units, so dollars at one fixed price card stand in for that
 meter. Without both figures the card is left out and the older limits card shows.
+While the card shows, the short-window capacity line ("+N% more work, last 7 days") is hidden,
+so the page carries one capacity figure, the since-install one.
 
 ---
 

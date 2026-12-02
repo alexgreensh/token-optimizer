@@ -333,7 +333,7 @@ function savingsStoryHtml(data, extras) {
     var rolling = '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
         tipCard('st-tip-total', 'What makes up ' + usd(bigTotal), tipTotalLines) +
         '<span class="st-mega__unit">' + (hasDailyClose ? 'Last ' + savingsN(days, 'day') + ' (moves as days roll off)' : 'saved in the last ' + savingsN(days, 'day')) + soFar(soFar30) + '</span></div>';
-    var capacity = s.capacity_gain && !savingsUnitsDisagree(s) ? savingsCapacityMega(s.capacity_gain) : '';
+    var capacity = s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
       '<h2 class="st-h">What Token Optimizer saved' + (capacity && s.capacity_gain.kind === 'before_after' ? ', and how your capacity changed' : '') + '</h2>' +
       '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +

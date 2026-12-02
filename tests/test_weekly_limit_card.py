@@ -73,3 +73,21 @@ def test_the_hero_total_wins_so_both_cards_agree():
     data = payload(saved=100)
     data['savings']['overall_headline'] = {'usd': 800}
     assert '+13 hours' in limits(data)
+
+
+def test_the_short_window_capacity_line_hides_when_the_card_shows():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node required')
+    script = (ESC +
+              (ASSETS / 'savings_story.js').read_text(encoding='utf-8') + '\n' +
+              (ASSETS / 'weekly_limit_card.js').read_text(encoding='utf-8') +
+              '\nconst data = JSON.parse(process.argv[2]);\nprocess.stdout.write(String(weeklyLimitShown(data)));')
+    def shown(d):
+        return subprocess.run([node, '-', json.dumps(d)], input=script, capture_output=True,
+                              text=True, encoding='utf-8', check=True).stdout
+    assert shown(payload()) == 'true'
+    assert shown(payload(spend=None)) == 'false'
+    story = (ASSETS / 'savings_story.js').read_text(encoding='utf-8')
+    template = (ASSETS / 'dashboard.html').read_text(encoding='utf-8')
+    assert 'weeklyLimitShown(data)' in story and 'weeklyLimitShown(data)' in template

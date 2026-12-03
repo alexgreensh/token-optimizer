@@ -1714,6 +1714,12 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
         ) + new + new,
     )
     if changed is None or changed.rowcount != 1: return False
+    # Totals moved, so the cost Hermes estimated for them moved too.
+    upgrade_drain_control.session_write(
+        conn,
+        "UPDATE session_log SET cost_usd=?, cost_source=? WHERE jsonl_path=?",
+        (parsed.get("cost_usd", 0.0), parsed.get("cost_source"), dedup_key),
+    )
     _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
     return True
 
@@ -1859,6 +1865,16 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             )
             if cur.rowcount != 1:
                 continue
+            # Hermes path writes a 29-column INSERT (older than the 33-column
+            # one in _insert_normalized_session), so cost_usd / cost_source /
+            # credits that normalize_session() computed never reached the row.
+            # Write them explicitly; dashboards and before/after savings read
+            # cost_usd, not the token columns.
+            upgrade_drain_control.session_write(
+                conn,
+                "UPDATE session_log SET cost_usd=?, cost_source=?, credits=? WHERE jsonl_path=?",
+                (parsed.get("cost_usd", 0.0), parsed.get("cost_source"), parsed.get("credits"), dedup_key),
+            )
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             new_count += 1
 

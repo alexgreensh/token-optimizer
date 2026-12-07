@@ -514,7 +514,7 @@ def _live_delivery(home: Path, plugin_dir: Path) -> tuple[dict[str, str], str | 
 
 
 def _delivery_checks() -> list[dict[str, str]]:
-    from hermes_hook_bridge import home_hash  # noqa: PLC0415
+    from hermes_hook_bridge import home_hash, home_hash_forms  # noqa: PLC0415
 
     name = "Hook dispatch (synthetic probe)"
     home = hermes_home()
@@ -534,7 +534,7 @@ def _delivery_checks() -> list[dict[str, str]]:
         live = _check(bad, live["name"], f"{live['detail']}; Hermes now resolves home hash {home_hash(key)} "
                       f"({key}). Hermes keeps one plugin manager per home key, so tool calls that resolve "
                       "another home reach a manager without this plugin (a likely, not proven, cause)")
-    elif key is None and recorded not in {home_hash(str(p)) for p in _home_forms(home)}:
+    elif key is None and recorded not in home_hash_forms(home):
         live = _check("WARN", live["name"], f"{live['detail']}; that hash is not the hash of {home}, so the "
                       "call came from another home or profile and proves nothing about this one")
     probe = next((c for c in checks if c["name"] == name), None)
@@ -543,16 +543,6 @@ def _delivery_checks() -> list[dict[str, str]]:
         live = _check("WARN", live["name"], f"{live['detail']}; not OK because the dispatch probe failed "
                       f"({why[:160]}), so this home's dispatch is unconfirmed")
     return checks + [live]
-
-
-def _home_forms(home: Path) -> list[Path]:
-    """The ways the bridge may have keyed this home (hermes_home_key falls back to the path)."""
-    forms = [home, home.expanduser()]
-    try:
-        forms.append(home.resolve())
-    except OSError:
-        pass
-    return forms
 
 
 def _probe_checks(name: str, home: Path, bad: str, nxt: str) -> list[dict[str, str]]:

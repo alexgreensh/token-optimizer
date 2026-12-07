@@ -184,3 +184,21 @@ def test_baseline_policy_mapping():
         # efforts are valid for the platform.
         for e in (ee, se, he):
             assert e in ra.ROUTING_TABLES[rt]["efforts"], (rt, e)
+
+
+# --- effort control naming (terminology regression) ---------------------------
+
+def test_no_platform_calls_effort_a_thinking_budget():
+    # Fixed thinking budgets (budget_tokens) are deprecated on current Claude
+    # models; effort is the native control. The CLAUDE.md routing block renders
+    # effort_knob verbatim, so a stale name lands in every user's instruction
+    # file.
+    for rt, row in ra.ROUTING_TABLES.items():
+        assert "thinking budget" not in row["effort_knob"], (rt, row["effort_knob"])
+
+
+def test_claude_platforms_name_the_effort_control():
+    for rt in ("claude", "cowork"):
+        row = ra.ROUTING_TABLES[rt]
+        assert row["effort_kind"] == "native"
+        assert row["effort_knob"] == "effort control (adaptive thinking)"

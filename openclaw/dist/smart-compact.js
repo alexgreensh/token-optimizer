@@ -50,6 +50,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const fs_utils_1 = require("./fs-utils");
 const redact_1 = require("./redact");
+const session_sources_1 = require("./session-sources");
 const checkpoint_policy_1 = require("./checkpoint-policy");
 const DEFAULT_RECENT_MESSAGES = 10;
 function sanitizeSessionId(id) {
@@ -162,7 +163,14 @@ function buildSemanticDigest(sessionId, messages, options) {
 }
 function loadMessagesFromSessionFile(sessionFile) {
     try {
-        const lines = fs.readFileSync(sessionFile, "utf-8").split("\n");
+        // sqlite:// refs address the SQLite transcript generation (OpenClaw
+        // 2026.12.x+); anything else is a legacy JSONL path.
+        const source = (0, session_sources_1.sessionSourceFromRef)(sessionFile);
+        if (!source)
+            return undefined;
+        const lines = (0, session_sources_1.readSessionLines)(source);
+        if (!lines)
+            return undefined;
         const messages = [];
         for (const line of lines) {
             if (!line.trim())

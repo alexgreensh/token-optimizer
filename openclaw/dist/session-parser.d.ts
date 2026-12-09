@@ -1,10 +1,10 @@
 /**
- * OpenClaw session JSONL parser.
+ * OpenClaw session parser.
  *
- * Reads ~/.openclaw/agents/{agentId}/sessions/{sessionId}.jsonl
- * and normalizes into AgentRun objects.
+ * Parses session transcript lines (from either storage generation; see
+ * session-sources.ts) into AgentRun objects.
  *
- * OpenClaw JSONL differences from Claude Code:
+ * OpenClaw record differences from Claude Code:
  * - Token fields: inputTokens, outputTokens, totalTokens (no cache breakdown)
  * - Agent-scoped: sessions live under agent directories
  * - No subagent nesting (agents are top-level)
@@ -51,6 +51,7 @@ export declare function topicUserText(record: Record<string, unknown>): string;
  * - normalizedType() reconciles both; token data lives under message.usage
  */
 export declare function parseSession(filePath: string, agentName: string, openclawDir?: string): AgentRun | null;
+export declare function parseSessionLines(lines: string[], sessionId: string, sourcePath: string, agentName: string, openclawDir?: string): AgentRun | null;
 /**
  * Scan all agents and sessions within the given day window.
  *

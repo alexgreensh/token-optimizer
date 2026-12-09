@@ -2716,8 +2716,9 @@ def quick_scan(as_json=None):
         )
     elif ctx_window >= 500_000:
         coaching = (
-            "At 1M, Sonnet 4.6 has held the lead on multi-hop reasoning vs earlier Opus\n"
-            "  (GraphWalks: 73.8 vs 38.7 on 4.6). Opus 4.7 narrows this — benchmark your own workload."
+            # No model names or scores here: they go stale with every release.
+            "At 1M, long-context recall still varies by model and by task. Benchmark your own\n"
+            "  workload before relying on the far end of the window."
         )
 
     # Auto-save snapshot for drift detection

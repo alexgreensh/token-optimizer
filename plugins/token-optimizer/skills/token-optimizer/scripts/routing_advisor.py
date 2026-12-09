@@ -73,8 +73,8 @@ ROUTING_TABLES = {
             "frontier": "opus",
         },
         "efforts": EFFORT_ORDER,
-        "effort_kind": "native",          # thinking budget
-        "effort_knob": "thinking budget",
+        "effort_kind": "native",          # adaptive thinking
+        "effort_knob": "effort control (adaptive thinking)",
     },
     "codex": {
         # GPT-5.6 three-tier family (Sol flagship > Terra workhorse > Luna cheap).
@@ -135,7 +135,7 @@ ROUTING_TABLES = {
     },
     "cowork": {
         # Cowork IS Claude Code (same engine, in a VM), so the ladder mirrors
-        # "claude" exactly and effort is native (thinking budget). detect_runtime()
+        # "claude" exactly and effort is native (adaptive thinking). detect_runtime()
         # returns "claude" inside Cowork; this row is here so a caller that has
         # already resolved is_cowork() can pass runtime="cowork" and get a
         # consistent table rather than falling through to the generic row.
@@ -146,8 +146,8 @@ ROUTING_TABLES = {
             "frontier": "opus",
         },
         "efforts": EFFORT_ORDER,
-        "effort_kind": "native",          # thinking budget
-        "effort_knob": "thinking budget",
+        "effort_kind": "native",          # adaptive thinking
+        "effort_knob": "effort control (adaptive thinking)",
     },
 }
 

@@ -70,6 +70,7 @@ const delta_diff_1 = require("./delta-diff");
 const token_estimate_1 = require("./token-estimate");
 const redact_1 = require("./redact");
 const event_pricing_1 = require("./event-pricing");
+const host_tools_1 = require("./host-tools");
 // ---------------------------------------------------------------------------
 // Savings event log (U-B + U-G, JSONL append, mirrors Python savings_events)
 // ---------------------------------------------------------------------------
@@ -612,7 +613,7 @@ function handleReadBefore(event) {
     if (isReadCacheDisabled())
         return null;
     const mode = resolveReadCacheMode();
-    const rawPath = event.toolInput.file_path ?? "";
+    const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
     if (!rawPath)
         return null;
     const filePath = path.resolve(rawPath);
@@ -832,9 +833,9 @@ function handleReadBefore(event) {
  * Handle agent:tool:after for Edit/Write events (cache invalidation).
  */
 function handleWriteAfter(event) {
-    if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(event.toolName))
+    if (!(0, host_tools_1.isWriteTool)(event.toolName))
         return;
-    const rawPath = event.toolInput.file_path ?? "";
+    const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
     if (!rawPath)
         return;
     const filePath = path.resolve(rawPath);

@@ -11,6 +11,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { appendFileNoFollow, writeFileNoFollow } from "./fs-utils";
 import { redact } from "./redact";
+import { sessionSourceFromRef, readSessionLines } from "./session-parser";
 import {
   checkpointManifestPath,
   checkpointSessionDir,
@@ -163,7 +164,12 @@ export function loadMessagesFromSessionFile(
   sessionFile: string
 ): Array<{ role: string; content: string; timestamp?: string }> | undefined {
   try {
-    const lines = fs.readFileSync(sessionFile, "utf-8").split("\n");
+    // sqlite:// refs address the SQLite transcript generation (OpenClaw
+    // 2026.12.x+); anything else is a legacy JSONL path.
+    const source = sessionSourceFromRef(sessionFile);
+    if (!source) return undefined;
+    const lines = readSessionLines(source);
+    if (!lines) return undefined;
     const messages: Array<{ role: string; content: string; timestamp?: string }> = [];
     for (const line of lines) {
       if (!line.trim()) continue;

@@ -11,7 +11,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { appendFileNoFollow, writeFileNoFollow } from "./fs-utils";
 import { redact } from "./redact";
-import { sessionSourceFromRef, readSessionLines } from "./session-parser";
+import { sessionSourceFromRef, readSessionLines } from "./session-sources";
 import {
   checkpointManifestPath,
   checkpointSessionDir,

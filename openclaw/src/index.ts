@@ -13,14 +13,15 @@ import {
   findOpenClawDir,
   scanAllSessions,
   classifyCronRuns,
-  parseSessionSource,
   parseSessionTurns,
   extractCostlyPrompts,
-  findAgentSqliteDatabases,
-  sqliteSessionExists,
+} from "./session-parser";
+import {
+  parseSessionSource,
+  resolveSessionSource,
   sessionRefFromSource,
   type SessionSource,
-} from "./session-parser";
+} from "./session-sources";
 import { computeRealizedSavings } from "./savings";
 import {
   captureCheckpoint,
@@ -899,34 +900,6 @@ interface RuntimeEventContext {
   toolName?: string;
   eventKind: RuntimeEventKind;
   model: string;
-}
-
-function resolveSessionSource(openclawDir: string, agentId: string | undefined, sessionId: string): SessionSource | null {
-  if (agentId) {
-    const direct = path.join(openclawDir, "agents", agentId, "sessions", `${sessionId}.jsonl`);
-    if (fs.existsSync(direct)) return { kind: "jsonl", filePath: direct, sessionId };
-  }
-
-  const agentsDir = path.join(openclawDir, "agents");
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(agentsDir, { withFileTypes: true });
-  } catch {
-    entries = [];
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const candidate = path.join(agentsDir, entry.name, "sessions", `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate)) return { kind: "jsonl", filePath: candidate, sessionId };
-  }
-
-  // SQLite storage generation (OpenClaw 2026.12.x+): the session lives in its
-  // agent's per-agent database, not in a JSONL file.
-  for (const { agentName, dbPath } of findAgentSqliteDatabases(openclawDir)) {
-    if (agentId && agentName !== agentId) continue;
-    if (sqliteSessionExists(dbPath, sessionId)) return { kind: "sqlite", dbPath, sessionId };
-  }
-  return null;
 }
 
 function buildRuntimeEventContext(

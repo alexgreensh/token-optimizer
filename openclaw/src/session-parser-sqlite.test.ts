@@ -17,18 +17,20 @@ import * as path from "path";
 import * as os from "os";
 
 import {
-  findAgentSqliteDatabases,
-  findSqliteSessions,
-  readSqliteSessionLines,
   scanAllSessions,
   parseSession,
   parseSessionTurns,
   extractCostlyPrompts,
+} from "./session-parser";
+import {
+  findAgentSqliteDatabases,
+  findSqliteSessions,
+  readSqliteSessionLines,
   sessionRefFromSource,
   sessionSourceFromRef,
-} from "./session-parser";
+} from "./session-sources";
 
-// node:sqlite is typed locally in session-parser (the vendored @types/node
+// node:sqlite is typed locally in session-sources (the vendored @types/node
 // predates it); here a minimal local surface does the same.
 interface SqliteDb {
   exec(sql: string): void;

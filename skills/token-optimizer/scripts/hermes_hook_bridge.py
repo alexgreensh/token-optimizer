@@ -537,6 +537,20 @@ def home_hash(key: Any) -> str:
     return found
 
 
+def home_hash_forms(home: Path) -> set[str]:
+    """Every home hash a delivery record for this home may carry. The host's
+    hermes_home_key is os.path.normcase(resolve(home)), lowercased on Windows, and
+    falls back to the raw path when hermes_constants is not importable; a doctor
+    process cannot import it either, so each spelling counts raw and normcased."""
+    forms = [home, home.expanduser()]
+    try:
+        forms.append(home.resolve())
+    except OSError:
+        pass
+    keys = {str(p) for p in forms} | {os.path.normcase(str(p)) for p in forms}
+    return {home_hash(k) for k in keys}
+
+
 def _is_link(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
 

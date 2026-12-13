@@ -1717,82 +1717,81 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
     return True
 
 
-def _merge_hermes_skills(*snapshots):
-    """Reconcile overlapping whole-session counters without adding them."""
-    merged = {}
-    for snapshot in snapshots:
-        if not isinstance(snapshot, dict):
-            continue
-        for name, count in snapshot.items():
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-                merged[name] = max(merged.get(name, 0), count)
-    return merged
-
-
-def _refresh_hermes_skills(conn, dedup_key, undated, dated):
-    if not undated and not dated:
-        return False
-    facade = _compat.facade()
-    row = conn.execute(
-        "SELECT skills_json,date,daily_usage_json,daily_metrics_json,first_activity_day,last_activity_day "
-        "FROM session_log WHERE jsonl_path = ?", (dedup_key,),
-    ).fetchone()
-    if row is None:
-        return False
-    stored, cohort_day, raw_usage, raw_metrics, first, last = row
-    metrics = facade._safe_json_dict(raw_metrics)
-    for entry in metrics.values():
-        if not isinstance(entry, dict):
-            continue
-        fallback = entry.pop("hermes_skill_fallback", None)
-        counts = entry.get("skills")
-        if isinstance(fallback, list) and isinstance(counts, dict):
-            for name in fallback:
-                if isinstance(name, str):
-                    counts.pop(name, None)
-    for day, counts in dated.items():
-        entry = metrics.setdefault(day, {})
-        if not isinstance(entry, dict):
-            entry = metrics[day] = {}
-        entry["skills"] = _merge_hermes_skills(entry.get("skills"), counts)
-    observed = {}
-    for entry in metrics.values():
-        if isinstance(entry, dict):
-            for name, count in _merge_hermes_skills(entry.get("skills", {})).items():
-                observed[name] = observed.get(name, 0) + count
-    merged = _merge_hermes_skills(facade._safe_json_dict(stored), undated, observed)
-    days = sorted({day for day in (first, last, cohort_day, *dated) if day})
-    if not days:
-        return False
-    cohort_day = cohort_day or days[-1]
-    # Keep one cohort fallback only for skills without timestamped evidence.
-    # Explicit empty maps stop the activity view from copying the whole-session
-    # count onto the cohort day when all the evidence is already dated.
-    cohort = metrics.setdefault(cohort_day, {})
-    if not isinstance(cohort, dict):
-        cohort = metrics[cohort_day] = {}
-    fallback = {name: count for name, count in merged.items() if name not in observed}
-    cohort["skills"] = _merge_hermes_skills(cohort.get("skills"), fallback)
-    if fallback:
-        cohort["hermes_skill_fallback"] = list(fallback)
-    values = (facade.json.dumps(merged), cohort_day, facade.json.dumps(metrics), days[0], days[-1])
-    if values == (stored, row[1], raw_metrics, first, last):
-        return False
-    changed = upgrade_drain_control.session_write(
-        conn, "UPDATE session_log SET skills_json=?,date=?,daily_metrics_json=?,first_activity_day=?,last_activity_day=? "
-        "WHERE jsonl_path=? AND skills_json IS ? AND date IS ? AND daily_usage_json IS ? "
-        "AND daily_metrics_json IS ? AND first_activity_day IS ? AND last_activity_day IS ?",
-        (*values, dedup_key, *row),
-    )
-    return changed is not None and changed.rowcount == 1
-
-
 def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
     """Collect Hermes sessions from state.db into the trends DB.
 
     Mirrors collect_sessions() on hermes_state.recent_sessions() + hermes_session.normalize_session().
     Uses session slug as the dedup key (jsonl_path column) so idempotent.
     """
+    def _merge_hermes_skills(*snapshots):
+        """Reconcile overlapping whole-session counters without adding them."""
+        merged = {}
+        for snapshot in snapshots:
+            if not isinstance(snapshot, dict):
+                continue
+            for name, count in snapshot.items():
+                if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                    merged[name] = max(merged.get(name, 0), count)
+        return merged
+
+
+    def _refresh_hermes_skills(conn, dedup_key, undated, dated):
+        if not undated and not dated:
+            return False
+        facade = _compat.facade()
+        row = conn.execute(
+            "SELECT skills_json,date,daily_usage_json,daily_metrics_json,first_activity_day,last_activity_day "
+            "FROM session_log WHERE jsonl_path = ?", (dedup_key,),
+        ).fetchone()
+        if row is None:
+            return False
+        stored, cohort_day, raw_usage, raw_metrics, first, last = row
+        metrics = facade._safe_json_dict(raw_metrics)
+        for entry in metrics.values():
+            if not isinstance(entry, dict):
+                continue
+            fallback = entry.pop("hermes_skill_fallback", None)
+            counts = entry.get("skills")
+            if isinstance(fallback, list) and isinstance(counts, dict):
+                for name in fallback:
+                    if isinstance(name, str):
+                        counts.pop(name, None)
+        for day, counts in dated.items():
+            entry = metrics.setdefault(day, {})
+            if not isinstance(entry, dict):
+                entry = metrics[day] = {}
+            entry["skills"] = _merge_hermes_skills(entry.get("skills"), counts)
+        observed = {}
+        for entry in metrics.values():
+            if isinstance(entry, dict):
+                for name, count in _merge_hermes_skills(entry.get("skills", {})).items():
+                    observed[name] = observed.get(name, 0) + count
+        merged = _merge_hermes_skills(facade._safe_json_dict(stored), undated, observed)
+        days = sorted({day for day in (first, last, cohort_day, *dated) if day})
+        if not days:
+            return False
+        cohort_day = cohort_day or days[-1]
+        # Keep one cohort fallback only for skills without timestamped evidence.
+        # Explicit empty maps stop the activity view from copying the whole-session
+        # count onto the cohort day when all the evidence is already dated.
+        cohort = metrics.setdefault(cohort_day, {})
+        if not isinstance(cohort, dict):
+            cohort = metrics[cohort_day] = {}
+        fallback = {name: count for name, count in merged.items() if name not in observed}
+        cohort["skills"] = _merge_hermes_skills(cohort.get("skills"), fallback)
+        if fallback:
+            cohort["hermes_skill_fallback"] = list(fallback)
+        values = (facade.json.dumps(merged), cohort_day, facade.json.dumps(metrics), days[0], days[-1])
+        if values == (stored, row[1], raw_metrics, first, last):
+            return False
+        changed = upgrade_drain_control.session_write(
+            conn, "UPDATE session_log SET skills_json=?,date=?,daily_metrics_json=?,first_activity_day=?,last_activity_day=? "
+            "WHERE jsonl_path=? AND skills_json IS ? AND date IS ? AND daily_usage_json IS ? "
+            "AND daily_metrics_json IS ? AND first_activity_day IS ? AND last_activity_day IS ?",
+            (*values, dedup_key, *row),
+        )
+        return changed is not None and changed.rowcount == 1
+
     _measure_facade = _compat.facade()
     if _measure_facade.runtime_opted_out("hermes"): return 0
     import hermes_state as _hs  # noqa: PLC0415
@@ -4839,4 +4838,4 @@ def _price_session_row(sr, pricing_tier):
         "model_usage": mu,
         "breakdown": mb,
         "daily_usage": du,
-    }
+}

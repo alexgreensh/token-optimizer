@@ -4319,3 +4319,4 @@ def _status_bar_finite(v):
     if isinstance(v, (list, tuple)):
         return [_measure_facade._status_bar_finite(x) for x in v]
     return v
+

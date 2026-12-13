@@ -1355,9 +1355,12 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     incomplete; missing transcripts can be filled when their files return.
     """
     _measure_facade = _compat.facade()
+    # Hermes skill days are real metadata evidence. Its undated token totals
+    # stay unknown; generic non-JSONL cleanup would wipe those skill days.
     rows = _measure_facade._retry_db_operation(conn, lambda: conn.execute(
         """SELECT jsonl_path, date FROM session_log
            WHERE daily_usage_json IS NULL
+             AND NOT (jsonl_path LIKE 'hermes:%' AND daily_metrics_json IS NOT NULL)
            ORDER BY collected_at DESC"""
     ).fetchall())
     if not rows:

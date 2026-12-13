@@ -2892,11 +2892,19 @@ def _query_trends_db(conn, days):
     total_billable_tokens = total_fresh_input + total_cache_create + total_output
 
     # Skill usage
-    skill_rows = conn.execute(
-        """SELECT skill, SUM(session_count) as sess, SUM(invocations) as inv
-           FROM """ + own_price_card.own_table(_measure_facade, conn, "skill_daily") + """ WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
-        (cutoff,),
-    ).fetchall()
+    if _measure_facade.detect_runtime() == "hermes":
+        skill_rows = conn.execute(
+            """SELECT skill.key AS skill, COUNT(DISTINCT a.id) AS sess
+               FROM session_activity a, json_each(CASE WHEN json_valid(a.skills_json)
+                    THEN a.skills_json ELSE '{}' END) skill
+               WHERE a.date >= ? """ + own + " GROUP BY skill.key ORDER BY sess DESC", (cutoff,),
+        ).fetchall()
+    else:
+        skill_rows = conn.execute(
+            """SELECT skill, SUM(session_count) as sess, SUM(invocations) as inv
+               FROM """ + own_price_card.own_table(_measure_facade, conn, "skill_daily") + """ WHERE date >= ? GROUP BY skill ORDER BY sess DESC""",
+            (cutoff,),
+        ).fetchall()
     skill_sessions = {r["skill"]: r["sess"] for r in skill_rows}
 
     # Model mix
@@ -4311,4 +4319,3 @@ def _status_bar_finite(v):
     if isinstance(v, (list, tuple)):
         return [_measure_facade._status_bar_finite(x) for x in v]
     return v
-

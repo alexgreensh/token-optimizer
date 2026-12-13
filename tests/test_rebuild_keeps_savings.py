@@ -1,11 +1,11 @@
 """`collect --rebuild` re-derives sessions. Savings recorded by hooks cannot be re-derived, so they stay."""
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"))
+import hermes_state  # noqa: E402
 import measure  # noqa: E402
 
 EVENTS = ("savings_events", "compression_events", "counted_reread")
@@ -56,8 +56,8 @@ def test_a_rebuild_without_transcripts_changes_nothing(ledger, runtime):
     assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 1}
 
 
-def test_a_hermes_rebuild_keeps_recorded_savings(ledger):
-    ledger.setitem(sys.modules, "hermes_state", SimpleNamespace(recent_sessions=lambda days=None: []))
+def test_a_hermes_rebuild_keeps_recorded_savings(ledger, tmp_path):
+    # Exercise the real reader against an isolated, absent Hermes store.
+    ledger.setattr(hermes_state, "state_db_path", lambda: tmp_path / "state.db")
     measure._collect_hermes_sessions(days=30, quiet=True, rebuild=True)
-    counts = _counts()
-    assert [counts[t] for t in EVENTS] == [1, 1, 1]
+    assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 0}

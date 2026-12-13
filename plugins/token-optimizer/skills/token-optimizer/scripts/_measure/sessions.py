@@ -4838,4 +4838,4 @@ def _price_session_row(sr, pricing_tier):
         "model_usage": mu,
         "breakdown": mb,
         "daily_usage": du,
-}
+    }

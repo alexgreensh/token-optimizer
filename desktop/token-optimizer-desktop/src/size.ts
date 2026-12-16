@@ -1,29 +1,22 @@
-// The band's two sizes, and what the slim line's right end earns. Pure.
-import type { IconName } from './icons.ts'
-import type { Action, Run, Sentence, Tone } from './ladder.ts'
+// What the band's headline says, by its width in text cells. Pure.
+import { dashboardStatus } from './actions.ts'
+import type { Snapshot } from './contracts.ts'
+import type { Run, Sentence } from './ladder.ts'
+import { savingsPill } from './marks.ts'
 
-export type BandSize = 'slim' | 'full'
+/** The full savings line fits beside the buttons. */
+export const WIDE_COLUMNS = 125
+/** Room for the big Clawd. */
+export const ROOMY_COLUMNS = 80
 
-/** The env default: 'slim' slims, anything else (or unset) is the full band. */
-export function envSize(value: string | undefined): BandSize {
-  return (value ?? '').trim().toLowerCase() === 'slim' ? 'slim' : 'full'
-}
+export type Headline = { kind: 'say' | 'savings'; runs: Run[] }
 
-/** A stored choice: only the two real sizes count; anything else is nothing stored. */
-export function storedSize(value: unknown): BandSize | null {
-  return value === 'slim' || value === 'full' ? value : null
-}
-
-/** The slim line's right end: the sentence's button, its text when it warns, or nothing. */
-export type SlimSide =
-  | { kind: 'action'; icon: IconName; tone: Tone; action: Action }
-  | { kind: 'warn'; icon: IconName; tone: Tone; runs: Run[] }
-  | { kind: 'none' }
-
-export function slimSide(say: Sentence): SlimSide {
-  // The sentence's own button first: it is the one thing worth a press.
-  if (say.action !== null) return { kind: 'action', icon: say.icon, tone: say.tone, action: say.action }
-  // No button but not calm: the sentence itself. Only a good tone is calm here.
-  if (say.tone !== 'good') return { kind: 'warn', icon: say.icon, tone: say.tone, runs: say.runs }
-  return { kind: 'none' }
+/** A calm band shows what was saved; anything that needs saying wins over it. */
+export function headline(say: Sentence, s: Snapshot, columns: number, showSavings: boolean): Headline {
+  const status = dashboardStatus(s.busy, s.note)
+  if (status !== null) return { kind: 'say', runs: [{ text: status }] }
+  const pill = showSavings && !s.busy && !s.note && !s.handoffPending ? savingsPill(s, say) : null
+  if (pill === null) return { kind: 'say', runs: say.runs }
+  const long = columns >= WIDE_COLUMNS ? s.savingsHeadline?.display?.long : ''
+  return { kind: 'savings', runs: [{ text: long || pill.text }] }
 }

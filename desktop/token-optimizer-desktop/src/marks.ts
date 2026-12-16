@@ -5,7 +5,6 @@ import type { IconName } from './icons.ts'
 import { ago, clock, duration, minutes, gradeOf, relative, renewal, tokens, type FormatOptions } from './format.ts'
 import { KEEP_WARM_MARGIN_MS } from './clock.ts'
 import { LIMIT_WARN, QUALITY_FLOOR, loseRun, type Action, type Run, type Sentence, type Tone } from './ladder.ts'
-import type { BandSize } from './size.ts'
 
 const KEEP_WARM_MARGIN_S = KEEP_WARM_MARGIN_MS / 1000
 
@@ -28,7 +27,7 @@ export type Mark = {
   alt: string
 }
 
-/** A hover card: title, then "What it means:" (`means`) and "What to do:" (`todo`), then action buttons. */
+/** A gauge's explanation: title, what it means, what to do (empty when there is nothing), then action buttons. */
 export type Card = { id: MarkId; title: string; means: Run[]; todo: Run[]; actions: Action[] }
 
 export type Fact = { icon: IconName; runs: Run[] }
@@ -166,7 +165,7 @@ function cacheCard(c: CacheView): Card {
     case 'cold':
       return {
         id: 'cache',
-        title: 'Cold',
+        title: 'Cache is cold',
         means: [
           ...(stake != null ? [plain('Next message re-reads '), loseRun(stake), plain(' at full price.')] : [plain('Next message re-reads the whole context at full price.')]),
         ],
@@ -174,11 +173,11 @@ function cacheCard(c: CacheView): Card {
         actions: [{ id: 'clean-first', label: 'Clean up first' }],
       }
     case 'refreshing':
-      return { id: 'cache', title: 'Refreshing', means: [plain('Every request in this turn keeps the cache warm.')], todo: [plain('Nothing to do.')], actions: [] }
+      return { id: 'cache', title: 'Refreshing', means: [plain('Every request in this turn keeps the cache warm.')], todo: [], actions: [] }
     case 'warming':
-      return { id: 'cache', title: 'Keeping warm', means: [plain('A one-line warm-up is running.')], todo: [plain('Nothing to do.')], actions: [] }
+      return { id: 'cache', title: 'Keeping warm', means: [plain('A one-line warm-up is running.')], todo: [], actions: [] }
     default:
-      return { id: 'cache', title: 'Not started', means: [plain('The clock starts after the first reply.')], todo: [plain('Nothing to do.')], actions: [] }
+      return { id: 'cache', title: 'Not started', means: [plain('The clock starts after the first reply.')], todo: [], actions: [] }
   }
 }
 
@@ -188,18 +187,18 @@ function limitCard(id: 'fiveHour' | 'week', limit: Limit, now: number, opts: For
   const when = renewal(limit.resetsAt, now, opts)
   const at = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
   if (!when || !Number.isFinite(at)) {
-    return { id, title: `${name} limit ${p}% used`, means: [plain('Renewal time not reported.')], todo: [plain('Nothing to do.')], actions: [] }
+    return { id, title: `${name} limit · ${p}% used`, means: [plain('Renewal time not reported.')], todo: [], actions: [] }
   }
   return {
     id,
-    title: `Renews ${when}`,
-    means: [plain(`${name} limit ${p}% used; resets ${when}, ${relative(at, now)}.`)],
-    todo: [plain(p >= LIMIT_WARN ? 'Clean up frees context sooner.' : 'Nothing to do.')],
+    title: `${name} limit · ${p}% used`,
+    means: [plain(`Resets ${when}, ${relative(at, now)}.`)],
+    todo: p >= LIMIT_WARN ? [plain('Clean up frees context sooner.')] : [],
     actions: [],
   }
 }
 
-/** Hover card bodies, one per mark, same order and omissions as `marks`. */
+/** Explanation bodies, one per mark, same order and omissions as `marks`. */
 export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
   const q = s.quality
   const qualityActions: Action[] = [
@@ -211,10 +210,10 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
         id: 'quality',
         title: `Quality ${gradeOf(q.score)} ${Math.round(q.score)}`,
         means: [plain(`How clean Claude's working context is, 0 to 100.${q.drag ? ` Biggest drag: ${q.drag}.` : ' Nothing is dragging it down.'}`)],
-        todo: [plain(q.score < QUALITY_FLOOR ? 'Clean up compacts and keeps your direction; Start fresh keeps a checkpoint first.' : 'Nothing to do.')],
+        todo: q.score < QUALITY_FLOOR ? [plain('Clean up compacts and keeps your direction; Start fresh keeps a checkpoint first.')] : [],
         actions: qualityActions,
       }
-    : { id: 'quality', title: 'Quality --', means: [plain('The score appears after the first tool call.')], todo: [plain('Nothing to do.')], actions: qualityActions }
+    : { id: 'quality', title: 'Quality --', means: [plain('The score appears after the first tool call.')], todo: [], actions: qualityActions }
 
   // With a smaller auto-compact ceiling the ring measures distance to compaction, while
   // quality follows the model window, so the card names both and makes no quality claim.
@@ -236,7 +235,7 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
             todo: [plain('Past 80%, Clean up compacts and keeps your direction.')],
             actions: [],
           }
-      : { id: 'context', title: 'Context --', means: [plain('The fill appears after the first reply.')], todo: [plain('Nothing to do.')], actions: [] }
+      : { id: 'context', title: 'Context --', means: [plain('The fill appears after the first reply.')], todo: [], actions: [] }
 
   const out = [quality, context, cacheCard(s.cache)]
   if (s.fiveHour) out.push(limitCard('fiveHour', s.fiveHour, s.now, opts))
@@ -246,25 +245,26 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
 
 export type SavingsPill = { text: string; url: string | null }
 
-/**
- * Sentence plus savings text that must fit beside "Token Optimizer" on the
- * title row; past this the pill drops to `display.short`.
- */
-const PILL_FIT_CELLS = 100
+/** The line's short savings words, from the headline's own figures. */
+function shortSavings(h: NonNullable<Snapshot['savingsHeadline']>): string {
+  const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`
+  const kind = h.display?.kind
+  if (kind === '30d' && h.usd30d != null) return `${money(h.usd30d)} saved in 30 days`
+  if (kind === 'week' && h.usdWeek != null) return `${money(h.usdWeek)} saved this week`
+  return h.display?.short || h.display?.long || ''
+}
 
 /**
- * The green savings chip on the title row. It only joins a calm line: a good
- * tone with no action button always wins, and without `savings_headline`
- * (older installs, nothing worth a number) there is no pill at all.
+ * The savings link on the line. It only joins a calm line: a good tone with no
+ * action button, and without `savings_headline` (older installs, nothing worth
+ * a number) there is none.
  */
-export function savingsPill(s: Snapshot, say: Sentence, size: BandSize): SavingsPill | null {
+export function savingsPill(s: Snapshot, say: Sentence): SavingsPill | null {
   if (say.tone !== 'good' || say.action !== null) return null
-  const display = s.savingsHeadline?.display
-  if (!display) return null
-  const sentenceCells = say.runs.reduce((n, r) => n + r.text.length, 0)
-  const long = display.long !== '' && sentenceCells + display.long.length <= PILL_FIT_CELLS ? display.long : ''
-  const text = size === 'full' ? long || display.short || display.long : display.short || display.long
-  return text === '' ? null : { text, url: display.url }
+  const h = s.savingsHeadline
+  if (!h?.display) return null
+  const text = shortSavings(h)
+  return text === '' ? null : { text, url: h.display.url }
 }
 
 function savingsBlock(s: Snapshot): SavingsBlock {

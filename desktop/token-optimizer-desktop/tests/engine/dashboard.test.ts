@@ -30,16 +30,19 @@ const calmStatus = (savings_headline?: unknown): Status => ({
   cache_lifetime: '1h',
 })
 
-async function mounted($: Engine, on: On, patch: Partial<World> = {}, size: 'full' | 'slim' = 'full') {
+/** The widths that carry the Dashboard link on the line (narrow keeps it in the row: size.test.ts). */
+const COLUMNS = { wide: 160, mid: 110 } as const
+type Size = keyof typeof COLUMNS
+
+async function mounted($: Engine, on: On, patch: Partial<World> = {}, size: Size = 'wide') {
   const w = stub(on, patch)
   await $.session.start(START)
   await w.clock.settle() // the status read runs just after the start
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  if (size === 'slim') await ui.press({ key: 'size' })
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: COLUMNS[size] }, surface: 'desktop' })
   return { w, ui }
 }
 
-for (const size of ['full', 'slim'] as const) {
+for (const size of ['wide', 'mid'] as const) {
   test(`${size}: the folded band already ends its gauges with a plain "Dashboard ↗" link`, async ($, on) => {
     const { ui } = await mounted($, on, {}, size)
     const link = await ui.find({ key: 'dashboard' })
@@ -56,10 +59,10 @@ for (const size of ['full', 'slim'] as const) {
     expect((await ui.findAll({ type: 'Button' })).filter(b => b.props.key === 'dashboard').length).toBe(1)
   })
 
-  test(`${size}: the link is the last button on the gauges row while folded`, async ($, on) => {
+  test(`${size}: Dashboard sits just before the arrow while folded`, async ($, on) => {
     const { ui } = await mounted($, on, {}, size)
     const keys = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.key))
-    expect(keys[keys.length - 1]).toBe('dashboard')
+    expect(keys[keys.indexOf('dashboard') + 1]).toBe('details')
   })
 
   test(`${size}: a click runs measure.py dashboard through the runner with its own bounded timeout, argv only`, async ($, on) => {
@@ -172,7 +175,6 @@ for (const size of ['full', 'slim'] as const) {
     await $.session.start(START)
     await w.clock.settle()
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-    if (size === 'slim') await ui.press({ key: 'size' })
     await ui.press({ key: 'dashboard' })
     await w.clock.settle()
     expect(dashboardRuns(w).length).toBe(0)
@@ -185,7 +187,6 @@ for (const size of ['full', 'slim'] as const) {
     await $.session.start(START)
     await w.clock.settle()
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-    if (size === 'slim') await ui.press({ key: 'size' })
 
     await ui.press({ key: 'dashboard' })
     await w.clock.advance(1_000)
@@ -199,15 +200,10 @@ for (const size of ['full', 'slim'] as const) {
   })
 }
 
-test('slim: the dashboard progress stands beside the link on the one line; full carries it on the sentence', async ($, on) => {
-  const { w, ui } = await mounted($, on, { dashboardDelayMs: 5_000 }, 'slim')
+test('medium: the dashboard progress takes the line, once', async ($, on) => {
+  const { w, ui } = await mounted($, on, { dashboardDelayMs: 5_000 }, 'mid')
   await ui.press({ key: 'dashboard' })
   await w.clock.advance(1_000)
-  expect((await ui.find({ key: 'dashboard-status' }))?.props).toBeDefined()
-  expect(await has(ui, OPENING)).toBe(true)
-  // Only once: the full band draws it on its sentence line, not beside the link too.
-  await ui.press({ key: 'size' })
-  expect(await ui.find({ key: 'dashboard-status' })).toBeUndefined()
   expect((await texts(ui)).filter(t => t.includes(OPENING)).length).toBe(1)
 })
 
@@ -222,25 +218,16 @@ test('the link is text like the rest of the row: nothing grey, nothing italic, n
   expect(svgs.some(a => /dashboard/i.test(a))).toBe(false)
 })
 
-test('the savings pill shows the headline on a calm line, long in full and short in slim, and opens the dashboard', async ($, on) => {
-  const { w, ui } = await mounted($, on, { status: calmStatus(HEADLINE) })
-  const pill = await ui.find({ key: 'savings-pill' })
-  expect(pill?.props.label).toBe(`${HEADLINE.display.long} ↗`)
-  // A link like Dashboard ↗: plain, no chrome of its own.
-  expect(pill?.props.plain).toBe(true)
-
-  await ui.press({ key: 'size' })
-  expect((await ui.find({ key: 'savings-pill' }))?.props.label).toBe(`${HEADLINE.display.short} ↗`)
-
-  await ui.press({ key: 'savings-pill' })
-  await w.clock.settle()
-  expect(dashboardRuns(w).length).toBe(1)
+test('a calm band says the 30-day figure, and Dashboard is the one link to it', async ($, on) => {
+  const { ui } = await mounted($, on, { status: calmStatus(HEADLINE) })
+  expect(await ui.find({ type: 'Text', text: HEADLINE.display.long })).toBeDefined()
+  expect(await ui.find({ key: 'savings-pill' })).toBeUndefined()
 })
 
-for (const size of ['full', 'slim'] as const) {
+for (const size of ['wide'] as const) {
   test(`${size}: TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0 hides the savings chip and nothing else (#370)`, async ($, on) => {
     const { ui } = await mounted($, on, { status: calmStatus(HEADLINE), env: { TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS: '0' } }, size)
-    expect(await ui.find({ key: 'savings-pill' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: HEADLINE.display.long })).toBeUndefined()
     // The marks and the Dashboard link are untouched.
     expect(await ui.find({ key: 'mark-cache' })).toBeDefined()
     expect(await ui.find({ key: 'dashboard' })).toBeDefined()
@@ -248,7 +235,7 @@ for (const size of ['full', 'slim'] as const) {
 
   test(`${size}: the savings chip stays on when the switch is unset (#370)`, async ($, on) => {
     const unset = await mounted($, on, { status: calmStatus(HEADLINE) }, size)
-    expect(await unset.ui.find({ key: 'savings-pill' })).toBeDefined()
+    expect(await unset.ui.find({ type: 'Text', text: HEADLINE.display.long })).toBeDefined()
   })
 }
 

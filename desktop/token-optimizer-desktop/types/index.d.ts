@@ -94,6 +94,8 @@ export type TokenOptimizerDesktopSession = {
   earlierCheckpoint?: { epoch: number; about: string | null } | null
   /** The detail row under Clawd is unfolded. */
   sheetOpen: boolean
+  /** The gauge whose explanation is showing. */
+  openMark?: 'quality' | 'context' | 'cache' | 'fiveHour' | 'week' | null
 }
 
 export type TokenOptimizerDesktopState = TokenOptimizerDesktopSession | null

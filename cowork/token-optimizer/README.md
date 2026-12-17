@@ -636,7 +636,7 @@ It needs Claude Code 2.1.287 or newer and Anthropic's mods feature. Anthropic ca
 
 - **One sentence, one button**: the most urgent thing about your session, with at most one button to act on it.
 - **Five marks**: quality grade, context fill, cache countdown, 5-hour limit and weekly limit, each with its label. Click a mark's words for its explanation.
-- **The arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when there are any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session).
+- **The ▾ button** at the end of the buttons unfolds one more line: branch, session time, tool calls, compactions (when there are any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session).
 - **The headline** shows what you have saved since install when all is calm, and the warning instead when something needs you. **Dashboard ↗**, with the buttons, opens the dashboard.
 - **Clawd acts out the session**: thinking, reading, typing, subagents, waiting for your permission, writing, compacting, done, stopped, API error, cold cache, napping.
 - **Clean up**: compacts with Token Optimizer's guidance.

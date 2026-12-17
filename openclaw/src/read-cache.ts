@@ -27,6 +27,7 @@ import { computeDelta } from "./delta-diff";
 import { estimateTokensFromBytes } from "./token-estimate";
 import { redact } from "./redact";
 import { loadSavingsSessions, priceSavingsEvent, savingsEventClass } from "./event-pricing";
+import { isWriteTool } from "./host-tools";
 
 // ---------------------------------------------------------------------------
 // Savings event log (U-B + U-G, JSONL append, mirrors Python savings_events)
@@ -557,6 +558,7 @@ function logDecision(decision: string, filePath: string, reason: string, session
 // ---------------------------------------------------------------------------
 
 export interface ReadToolInput {
+  path?: string;
   file_path?: string;
   offset?: number;
   limit?: number;
@@ -617,7 +619,7 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
   if (isReadCacheDisabled()) return null;
 
   const mode = resolveReadCacheMode();
-  const rawPath = event.toolInput.file_path ?? "";
+  const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
   if (!rawPath) return null;
 
   const filePath = path.resolve(rawPath);
@@ -854,9 +856,9 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
  * Handle agent:tool:after for Edit/Write events (cache invalidation).
  */
 export function handleWriteAfter(event: ToolEventData): void {
-  if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(event.toolName)) return;
+  if (!isWriteTool(event.toolName)) return;
 
-  const rawPath = event.toolInput.file_path ?? "";
+  const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
   if (!rawPath) return;
 
   const filePath = path.resolve(rawPath);

@@ -13,10 +13,15 @@ import {
   findOpenClawDir,
   scanAllSessions,
   classifyCronRuns,
-  parseSession,
   parseSessionTurns,
   extractCostlyPrompts,
 } from "./session-parser";
+import {
+  parseSessionSource,
+  resolveSessionSource,
+  sessionRefFromSource,
+  type SessionSource,
+} from "./session-sources";
 import { computeRealizedSavings } from "./savings";
 import {
   captureCheckpoint,
@@ -33,6 +38,7 @@ import {
   logSavingsEvent,
   recordHintServe,
 } from "./read-cache";
+import { isReadTool, isSpawnTool, isWriteTool, toolPathParam } from "./host-tools";
 import { estimateTokensFromBytes } from "./token-estimate";
 import { AuditReport, AgentRun, totalTokens, CostlyPrompt } from "./models";
 import { buildDashboardData, writeDashboard, buildAgentCostBreakdown } from "./dashboard";
@@ -523,14 +529,6 @@ export default definePluginEntry({
       }
     });
 
-    // Log on agent bootstrap
-    safeOn(api, "before_agent_start", (...args: unknown[]) => {
-      const context = args[1] as OpenClawHookContext | undefined;
-      api.logger.info(
-        `[token-optimizer] Agent bootstrapped: ${context?.agentId ?? "unknown"}`
-      );
-    });
-
     // Smart Compaction v2: capture before compaction (intelligent extraction)
     safeOn(api, "before_compaction", (...args: unknown[]) => {
       const event = args[0] as {
@@ -771,10 +769,10 @@ export default definePluginEntry({
 
       if (!event?.toolName) return;
 
-      if (event.toolName === "Read") {
+      if (isReadTool(event.toolName)) {
         const result = handleReadBefore({
           toolName: event.toolName,
-          toolInput: (event.params ?? {}) as { file_path?: string; offset?: number; limit?: number },
+          toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
           agentId: context?.agentId ?? "unknown",
           sessionId: sessionId ?? "unknown",
         });
@@ -787,7 +785,7 @@ export default definePluginEntry({
       if (
         openclawDir &&
         sessionId &&
-        (event.toolName === "Agent" || event.toolName === "Task")
+        isSpawnTool(event.toolName)
       ) {
         const decision = maybeDecidePreFanoutCheckpoint(sessionId);
         const snapshot = decision
@@ -817,17 +815,14 @@ export default definePluginEntry({
 
       handleWriteAfter({
         toolName: event.toolName,
-        toolInput: (event.params ?? {}) as { file_path?: string; offset?: number; limit?: number },
+        toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
         agentId: context?.agentId ?? "unknown",
         sessionId: sessionId ?? "unknown",
       });
 
       if (!openclawDir || !sessionId) return;
 
-      const filePath =
-        typeof event.params?.file_path === "string"
-          ? event.params.file_path
-          : undefined;
+      const filePath = toolPathParam(event.params);
       let milestoneSnapshot: RuntimeEventContext | null = null;
       if (isWriteTool(event.toolName)) {
         registerWriteEvent(sessionId, filePath);
@@ -907,31 +902,6 @@ interface RuntimeEventContext {
   model: string;
 }
 
-function resolveSessionFile(openclawDir: string, agentId: string | undefined, sessionId: string): string | null {
-  if (agentId) {
-    const direct = path.join(openclawDir, "agents", agentId, "sessions", `${sessionId}.jsonl`);
-    if (fs.existsSync(direct)) return direct;
-  }
-
-  const agentsDir = path.join(openclawDir, "agents");
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(agentsDir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const candidate = path.join(agentsDir, entry.name, "sessions", `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-function isWriteTool(toolName: string): boolean {
-  return toolName === "Edit" || toolName === "Write" || toolName === "MultiEdit" || toolName === "NotebookEdit";
-}
-
 function buildRuntimeEventContext(
   openclawDir: string,
   contextAudit: ReturnType<typeof auditContext> | null,
@@ -940,11 +910,15 @@ function buildRuntimeEventContext(
   eventKind: RuntimeEventKind,
   toolName?: string
 ): RuntimeEventContext | null {
-  const sessionFile = resolveSessionFile(openclawDir, agentId, sessionId);
-  if (!sessionFile) return null;
+  const sessionSource = resolveSessionSource(openclawDir, agentId, sessionId);
+  if (!sessionSource) return null;
 
-  const agentName = agentId ?? path.basename(path.dirname(path.dirname(sessionFile)));
-  const run = parseSession(sessionFile, agentName, openclawDir);
+  const agentName =
+    agentId ??
+    (sessionSource.kind === "jsonl"
+      ? path.basename(path.dirname(path.dirname(sessionSource.filePath)))
+      : "unknown");
+  const run = parseSessionSource(sessionSource, agentName, openclawDir);
   if (!run) return null;
 
   // Cache-drift visibility: when the session has no input tokens (missing or
@@ -960,7 +934,7 @@ function buildRuntimeEventContext(
   const snapshot = buildRuntimeSnapshot(run, contextAudit);
   return {
     sessionId,
-    sessionFile,
+    sessionFile: sessionRefFromSource(sessionSource),
     fillPct: snapshot.fillPct,
     qualityScore: snapshot.qualityScore,
     contextWindow: snapshot.contextWindow,

@@ -71,6 +71,7 @@ export declare function claimHintFollow(sessionId: string, filePath: string): bo
  */
 export declare function clearDeltaCacheForSession(sessionId: string): void;
 export interface ReadToolInput {
+    path?: string;
     file_path?: string;
     offset?: number;
     limit?: number;

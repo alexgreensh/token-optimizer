@@ -52,9 +52,11 @@ const path = __importStar(require("path"));
 const session_parser_1 = require("./session-parser");
 Object.defineProperty(exports, "parseSessionTurns", { enumerable: true, get: function () { return session_parser_1.parseSessionTurns; } });
 Object.defineProperty(exports, "extractCostlyPrompts", { enumerable: true, get: function () { return session_parser_1.extractCostlyPrompts; } });
+const session_sources_1 = require("./session-sources");
 const savings_1 = require("./savings");
 const smart_compact_1 = require("./smart-compact");
 const read_cache_1 = require("./read-cache");
+const host_tools_1 = require("./host-tools");
 const token_estimate_1 = require("./token-estimate");
 const models_1 = require("./models");
 const dashboard_1 = require("./dashboard");
@@ -383,11 +385,6 @@ exports.default = definePluginEntry({
                 // Never crash the gateway over telemetry cleanup.
             }
         });
-        // Log on agent bootstrap
-        safeOn(api, "before_agent_start", (...args) => {
-            const context = args[1];
-            api.logger.info(`[token-optimizer] Agent bootstrapped: ${context?.agentId ?? "unknown"}`);
-        });
         // Smart Compaction v2: capture before compaction (intelligent extraction)
         safeOn(api, "before_compaction", (...args) => {
             const event = args[0];
@@ -594,7 +591,7 @@ exports.default = definePluginEntry({
             const sessionId = context?.sessionId ?? context?.sessionKey;
             if (!event?.toolName)
                 return;
-            if (event.toolName === "Read") {
+            if ((0, host_tools_1.isReadTool)(event.toolName)) {
                 const result = (0, read_cache_1.handleReadBefore)({
                     toolName: event.toolName,
                     toolInput: (event.params ?? {}),
@@ -607,7 +604,7 @@ exports.default = definePluginEntry({
             }
             if (openclawDir &&
                 sessionId &&
-                (event.toolName === "Agent" || event.toolName === "Task")) {
+                (0, host_tools_1.isSpawnTool)(event.toolName)) {
                 const decision = (0, checkpoint_policy_1.maybeDecidePreFanoutCheckpoint)(sessionId);
                 const snapshot = decision
                     ? buildRuntimeEventContext(openclawDir, freshContextAudit(), context?.agentId, sessionId, "tool-before", event.toolName)
@@ -630,11 +627,9 @@ exports.default = definePluginEntry({
             });
             if (!openclawDir || !sessionId)
                 return;
-            const filePath = typeof event.params?.file_path === "string"
-                ? event.params.file_path
-                : undefined;
+            const filePath = (0, host_tools_1.toolPathParam)(event.params);
             let milestoneSnapshot = null;
-            if (isWriteTool(event.toolName)) {
+            if ((0, host_tools_1.isWriteTool)(event.toolName)) {
                 (0, checkpoint_policy_1.registerWriteEvent)(sessionId, filePath);
                 const decision = (0, checkpoint_policy_1.maybeDecideEditBatchCheckpoint)(sessionId);
                 if (decision) {
@@ -683,38 +678,15 @@ exports.default = definePluginEntry({
         });
     },
 });
-function resolveSessionFile(openclawDir, agentId, sessionId) {
-    if (agentId) {
-        const direct = path.join(openclawDir, "agents", agentId, "sessions", `${sessionId}.jsonl`);
-        if (fs.existsSync(direct))
-            return direct;
-    }
-    const agentsDir = path.join(openclawDir, "agents");
-    let entries;
-    try {
-        entries = fs.readdirSync(agentsDir, { withFileTypes: true });
-    }
-    catch {
-        return null;
-    }
-    for (const entry of entries) {
-        if (!entry.isDirectory())
-            continue;
-        const candidate = path.join(agentsDir, entry.name, "sessions", `${sessionId}.jsonl`);
-        if (fs.existsSync(candidate))
-            return candidate;
-    }
-    return null;
-}
-function isWriteTool(toolName) {
-    return toolName === "Edit" || toolName === "Write" || toolName === "MultiEdit" || toolName === "NotebookEdit";
-}
 function buildRuntimeEventContext(openclawDir, contextAudit, agentId, sessionId, eventKind, toolName) {
-    const sessionFile = resolveSessionFile(openclawDir, agentId, sessionId);
-    if (!sessionFile)
+    const sessionSource = (0, session_sources_1.resolveSessionSource)(openclawDir, agentId, sessionId);
+    if (!sessionSource)
         return null;
-    const agentName = agentId ?? path.basename(path.dirname(path.dirname(sessionFile)));
-    const run = (0, session_parser_1.parseSession)(sessionFile, agentName, openclawDir);
+    const agentName = agentId ??
+        (sessionSource.kind === "jsonl"
+            ? path.basename(path.dirname(path.dirname(sessionSource.filePath)))
+            : "unknown");
+    const run = (0, session_sources_1.parseSessionSource)(sessionSource, agentName, openclawDir);
     if (!run)
         return null;
     // Cache-drift visibility: when the session has no input tokens (missing or
@@ -727,7 +699,7 @@ function buildRuntimeEventContext(openclawDir, contextAudit, agentId, sessionId,
     const snapshot = (0, checkpoint_policy_1.buildRuntimeSnapshot)(run, contextAudit);
     return {
         sessionId,
-        sessionFile,
+        sessionFile: (0, session_sources_1.sessionRefFromSource)(sessionSource),
         fillPct: snapshot.fillPct,
         qualityScore: snapshot.qualityScore,
         contextWindow: snapshot.contextWindow,

@@ -34,6 +34,20 @@ SID = "sess-scan-bound-378"
 LINE_PAD = 64 * 1024
 
 
+@pytest.fixture(autouse=True)
+def _no_leftover_quality_cache():
+    """The quality cache lives in the shared test home, not tmp_path: clear it both ways."""
+    import measure  # noqa: PLC0415
+
+    def clear():
+        path = measure._quality_cache_path_for(f"/x/{SID}.jsonl")
+        if path is not None:
+            Path(path).unlink(missing_ok=True)
+    clear()
+    yield
+    clear()
+
+
 def _big_transcript(path: Path, min_bytes: int = 82 * 1024 * 1024) -> Path:
     """Alternating user / assistant turns, ~64 KB a line, no compactions."""
     pad = "lorem ipsum dolor sit amet " * (LINE_PAD // 27)
@@ -151,11 +165,22 @@ def test_slow_io_80mb_transcript_runner_returns_under_budget(monkeypatch, tmp_pa
     assert marker is None or not marker.exists()
 
 
-def test_byte_cap_refuses_huge_window_without_reading(monkeypatch, tmp_path, capsys):
-    """Default cap: an 80 MB+ unread window costs one fstat, not the IO."""
+def _stale_cache(runner, transcript):
+    """An existing, old quality cache: the next scan is a refresh, not a bootstrap."""
+    cache = Path(runner.measure._quality_cache_path_for(str(transcript)))
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"score": 50}))
+    old = time.time() - 3600
+    os.utime(cache, (old, old))
+    return cache
+
+
+def test_byte_cap_refuses_huge_refresh_window_without_reading(monkeypatch, tmp_path, capsys):
+    """Default cap: an 80 MB+ unread refresh window costs one fstat, not the IO."""
     transcript = _big_transcript(tmp_path / f"{SID}.jsonl")
     runner, counter, fired = _arm(monkeypatch, tmp_path, transcript, delay=0.05,
                                   scan_cap=runner_default_cap())
+    _stale_cache(runner, transcript)
     rc, elapsed, out = _run(runner, capsys)
     assert rc == 0 and not fired.is_set()
     assert counter["lines"] == 0
@@ -209,3 +234,93 @@ def test_lines_stop_at_byte_cap_mid_scan():
 def test_scan_budget_exceeded_is_not_an_oserror():
     """The parser maps OSError to a cached 'unreadable' score; a stop must not."""
     assert not issubclass(transcript_scan_bound.ScanBudgetExceeded, OSError)
+
+
+def test_bootstrap_is_not_byte_capped(monkeypatch, tmp_path, capsys):
+    """No cache yet: the byte cap must not refuse the first score (torture HIGH).
+
+    Nothing else creates the first score mid-session, so a refused bootstrap
+    left the status line on ContextQ:-- for every session over the cap.
+    """
+    transcript = _big_transcript(tmp_path / f"{SID}.jsonl")
+    runner, counter, fired = _arm(monkeypatch, tmp_path, transcript, delay=0.0,
+                                  scan_cap=runner_default_cap())
+    cache = Path(runner.measure._quality_cache_path_for(str(transcript)))
+    assert not cache.exists()
+    rc, elapsed, out = _run(runner, capsys)
+    assert rc == 0 and not fired.is_set()
+    assert counter["lines"] > 0, "the bootstrap scan was refused by the byte cap"
+    assert cache.exists(), "the bootstrap wrote no score"
+    _assert_valid_payload(out)
+
+
+class _Deadline:
+    def __init__(self, left):
+        self.left = left
+
+    def remaining(self):
+        return self.left
+
+
+def test_scan_bound_uses_time_left_not_the_fair_share(monkeypatch, tmp_path):
+    """A scan main finished in ~6 s must not be stopped at a ~3.5 s fair share."""
+    runner = _load_runner(monkeypatch, tmp_path)
+    seen = {}
+
+    def spy(**kwargs):
+        seen["limit"] = transcript_scan_bound._LOCAL.limit
+        return 1.0
+
+    monkeypatch.setattr(runner.measure, "quality_cache", spy)
+    monkeypatch.setattr(runner, "_RUNNER_DEADLINE", _Deadline(12.0))
+    monkeypatch.setattr(runner, "_SCAN_STOPPED", False)
+    assert runner._bounded_quality_cache("t", 3.0, session_jsonl=str(tmp_path / "x.jsonl")) == 1.0
+    end, _cap = seen["limit"]
+    left = end - time.monotonic()
+    assert 12.0 - runner._SCAN_RESERVE_S - 0.5 < left <= 12.0 - runner._SCAN_RESERVE_S
+
+
+def test_a_deadline_stop_skips_later_scans_this_prompt(monkeypatch, tmp_path):
+    runner = _load_runner(monkeypatch, tmp_path)
+    calls = []
+
+    def stop(**kwargs):
+        calls.append(1)
+        raise transcript_scan_bound.ScanBudgetExceeded("deadline", 10)
+
+    monkeypatch.setattr(runner.measure, "quality_cache", stop)
+    monkeypatch.setattr(runner, "_RUNNER_DEADLINE", _Deadline(12.0))
+    monkeypatch.setattr(runner, "_SCAN_STOPPED", False)
+    kw = {"session_jsonl": str(tmp_path / "x.jsonl")}
+    assert runner._bounded_quality_cache("warn", 3.0, **kw) is None
+    assert runner._bounded_quality_cache("bootstrap", 3.0, **kw) is None
+    assert calls == [1], "the second scan should not start after a deadline stop"
+
+
+def test_oversized_line_drain_honours_the_bound():
+    data = b"y" * 10_000 + b"\n" + b"z\n"
+    with transcript_scan_bound.bounded(max_bytes=100):
+        with pytest.raises(transcript_scan_bound.ScanBudgetExceeded) as exc:
+            list(quality_checkpoint.lines(io.BytesIO(data), 1024))
+    assert exc.value.bytes_read < 2048, "the drain loop read the whole oversized line first"
+
+
+def _telemetry_lines(path: Path, n: int):
+    with open(path, "w") as fh:
+        for i in range(n):
+            fh.write(json.dumps({"type": "assistant", "timestamp": "2026-12-17T10:00:00Z",
+                                 "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 2}}}) + "\n")
+
+
+def test_status_telemetry_stops_at_the_bound_and_resumes(tmp_path):
+    """The second full-file read in quality_cache honours the bound and keeps progress."""
+    path = tmp_path / "t.jsonl"
+    _telemetry_lines(path, 200)
+    full = quality_checkpoint.status_telemetry(path)
+    with transcript_scan_bound.bounded(max_bytes=1000):
+        part = quality_checkpoint.status_telemetry(path)
+    assert 0 < part["offset"] < full["offset"]
+    assert part["total_input"] < full["total_input"]
+    rest = quality_checkpoint.status_telemetry(path, part)
+    assert rest["offset"] == full["offset"]
+    assert (rest["total_input"], rest["cache_read"]) == (full["total_input"], full["cache_read"])

@@ -81,6 +81,8 @@ def lines(handle, max_line):
             break
         if len(line) > max_line:
             while line and not line.endswith(b'\n'):
+                if check is not None:
+                    check(handle.tell() - start)
                 line = handle.readline(65536)
             continue
         yield offset, line.decode('utf-8', errors='replace')
@@ -116,8 +118,20 @@ def status_telemetry(path, previous=None):
             state['read_from'] = offset
             handle.seek(offset)
             completed = set(state['_completed'])
+            # Honour a hook's scan bound (#378): this is the second full-file
+            # read inside quality_cache. A stop keeps what was read so far, at a
+            # line boundary, so the next call resumes here instead of from 0.
+            try:
+                from transcript_scan_bound import ScanBudgetExceeded, check
+            except ImportError:
+                ScanBudgetExceeded, check = None, None
             while True:
                 line_start = handle.tell()
+                if check is not None:
+                    try:
+                        check(line_start - offset)
+                    except ScanBudgetExceeded:
+                        break
                 line = handle.readline(16 * 1024 * 1024 + 1)
                 if not line:
                     break

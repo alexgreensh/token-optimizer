@@ -281,18 +281,25 @@ _RUNNER_TOTAL_BUDGET = 15.0
 # Time kept back from an in-scan bound for scoring, the cache write and the
 # envelope after the scan stops.
 _SCAN_RESERVE_S = 1.5
-# A UserPromptSubmit quality scan refuses more than this many unread bytes up
-# front (env override; 0 disables). Larger windows are scored by SessionStart
-# and the PostToolUse refresh, which do not block a prompt.
+# A REFRESH scan (a score already exists) refuses more than this many unread
+# bytes up front (env override; 0 disables): the session keeps its last score
+# instead of blocking a prompt on a doomed read. A BOOTSTRAP scan (no cache yet)
+# is never byte-capped, only time-bounded: nothing else creates the first score
+# mid-session (PostToolUse refuses to bootstrap), so refusing it would leave the
+# status line on `ContextQ:--` for good.
 _SCAN_MAX_BYTES_DEFAULT = 48 * 1024 * 1024
+# Set once a bounded scan stops on the deadline in this run. Every later scan in
+# the same run has less time than the one that just failed, so it is skipped.
+_SCAN_STOPPED = False
 _SUBCOMMANDS_PENDING = 0  # decremented by _runner_budget on each call
 
 
 def _install_runner_deadline(total_seconds=None):
     """Arm ONE shared HookDeadline watchdog for the entire runner."""
-    global _RUNNER_DEADLINE
+    global _RUNNER_DEADLINE, _SCAN_STOPPED
     if _RUNNER_DEADLINE is not None:
         return _RUNNER_DEADLINE
+    _SCAN_STOPPED = False
     if total_seconds is None:
         from hook_runtime import budget_after_start
         total_seconds = budget_after_start(_RUNNER_TOTAL_BUDGET)
@@ -337,20 +344,35 @@ def _bounded_quality_cache(name: str, budget: float, **kwargs):
     """``measure.quality_cache`` with its transcript scan bounded (#378).
 
     The shared deadline only ends the process; it cannot stop a scan that is
-    already running. Bound the scan itself to this subcommand's fair share,
-    never past the shared deadline minus a reserve, and to a byte cap. A
-    stopped scan leaves the cache as it was and returns None (no once-per-
-    session marker), so a later prompt or hook scores the session.
+    already running. Bound the scan itself to the time actually left (the
+    shared deadline minus a reserve for scoring, the cache write and the
+    envelope), so a scan that main would have finished still finishes, and one
+    that would have tripped the watchdog stops cleanly instead. A refresh is
+    also byte-capped; a bootstrap is not (see ``_SCAN_MAX_BYTES_DEFAULT``).
+
+    A stopped scan leaves the cache as it was and returns None (no once-per-
+    session marker), so a later prompt or hook scores the session. ``budget``
+    (the fair share) only applies when no shared deadline is armed.
     """
+    global _SCAN_STOPPED
     from transcript_scan_bound import ScanBudgetExceeded, bounded  # noqa: PLC0415
+    if _SCAN_STOPPED:
+        _write_diagnostics(
+            f"[Token Optimizer] {name}: skipped, a scan already stopped on the deadline this prompt\n"
+        )
+        return None
     seconds = budget
     if _RUNNER_DEADLINE is not None:
-        seconds = min(seconds, _RUNNER_DEADLINE.remaining() - _SCAN_RESERVE_S)
+        seconds = _RUNNER_DEADLINE.remaining() - _SCAN_RESERVE_S
     seconds = max(0.1, seconds)
+    max_bytes = None if _quality_cache_is_missing(
+        {"transcript_path": kwargs.get("session_jsonl")}) else _scan_max_bytes()
     try:
-        with bounded(seconds=seconds, max_bytes=_scan_max_bytes()):
+        with bounded(seconds=seconds, max_bytes=max_bytes):
             return measure.quality_cache(**kwargs)
     except ScanBudgetExceeded as exc:
+        if exc.reason == "deadline":
+            _SCAN_STOPPED = True
         _write_diagnostics(
             f"[Token Optimizer] {name}: transcript scan stopped ({exc.reason}, "
             f"{exc.bytes_read} bytes read, {seconds:.1f}s bound); score left unchanged\n"

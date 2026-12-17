@@ -1829,7 +1829,8 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             conn.execute("DELETE FROM skill_daily")
             conn.execute("DELETE FROM subagent_daily")
             # Hook-recorded savings stay: no state.db row can bring them back (R14).
-            conn.commit()
+            # No commit here: the wipe and the re-insert are one transaction, so
+            # a failure part-way (or no usable row) rolls back to the old history.
 
         rollup_skills = _measure_facade.__dict__.get("_HERMES_ROLLUP_SKILLS", {})
         new_count = 0
@@ -1954,6 +1955,11 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             _refresh_hermes_skills(conn, dedup_key, undated, dated)
             new_count += 1
 
+        if rebuild and new_count == 0:
+            conn.rollback()
+            if not quiet:
+                print("[Token Optimizer] No usable Hermes sessions; nothing rebuilt, stored history kept.")
+            return 0
         # Q2: only rebuild aggregates when rows were actually inserted or
         # refreshed (daily_stats carries avg_quality_score / worst_grade).
         if new_count > 0 or updated_count > 0:

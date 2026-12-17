@@ -77,3 +77,46 @@ def test_a_hermes_rebuild_keeps_recorded_savings(ledger, tmp_path):
     paths = [r[0] for r in conn.execute("SELECT jsonl_path FROM session_log")]
     conn.close()
     assert paths == ["hermes:h1"], "a rebuild with sessions re-derives session_log"
+
+
+def _hermes_row(sid):
+    return {"id": sid, "model": "gpt-4o", "started_at": 1.9e9, "ended_at": None, "message_count": 2,
+            "api_call_count": 1, "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+            "cache_write_tokens": 0, "cost_status": "unknown"}
+
+
+def _session_paths():
+    conn = measure._init_trends_db()
+    try:
+        return sorted(r[0] for r in conn.execute("SELECT jsonl_path FROM session_log"))
+    finally:
+        conn.close()
+
+
+def test_a_hermes_rebuild_that_fails_part_way_keeps_the_old_history(ledger, tmp_path):
+    """The wipe and the re-insert are one transaction: a crash on session 3 of 5
+    must not leave session_log empty."""
+    ledger.setattr(hermes_state, "state_db_path", lambda home=None: tmp_path / "state.db")
+    ledger.setattr(hermes_state, "recent_sessions",
+                   lambda days=30, max_rows=2000: [_hermes_row(f"h{i}") for i in range(5)])
+    real = measure._store_adapter_activity
+    calls = {"n": 0}
+
+    def flaky(conn, key, parsed):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("simulated failure part-way through the rebuild")
+        return real(conn, key, parsed)
+
+    ledger.setattr(measure, "_store_adapter_activity", flaky)
+    with pytest.raises(RuntimeError):
+        measure._collect_hermes_sessions(days=30, quiet=True, rebuild=True)
+    assert _session_paths() == ["/x/s.jsonl"], "a failed rebuild wiped the stored history"
+
+
+def test_a_hermes_rebuild_with_no_usable_rows_keeps_the_old_history(ledger, tmp_path):
+    ledger.setattr(hermes_state, "state_db_path", lambda home=None: tmp_path / "state.db")
+    ledger.setattr(hermes_state, "recent_sessions",
+                   lambda days=30, max_rows=2000: [_hermes_row(None)])
+    measure._collect_hermes_sessions(days=30, quiet=True, rebuild=True)
+    assert _session_paths() == ["/x/s.jsonl"]

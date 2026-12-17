@@ -38,6 +38,11 @@ export declare function sqliteSessionExists(dbPath: string, sessionId: string): 
  * strings, in seq order. event_json rows pass through verbatim (the SQLite
  * migration copied the JSONL lines unchanged); event_zstd rows decompress
  * through zlib when the runtime offers zstd, and are skipped otherwise.
+ *
+ * Same contract as the JSONL reader: a session over 50 MB, or one that cannot
+ * be read to the end, returns null (skipped), never a truncated prefix that
+ * would under-report its tokens. Rows stream one at a time, so the cap bounds
+ * memory as well as the result.
  */
 export declare function readSqliteSessionLines(dbPath: string, sessionId: string): string[] | null;
 /** Stable string form of a SessionSource, used as AgentRun.sourcePath. */

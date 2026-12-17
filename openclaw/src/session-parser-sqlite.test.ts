@@ -264,3 +264,56 @@ test("unreadable or missing databases degrade to empty, never throw", () => {
   fs.writeFileSync(path.join(openclawDir, "state", "openclaw.sqlite"), "not a database");
   expect(() => findAgentSqliteDatabases(openclawDir)).not.toThrow();
 });
+
+// Torture room (5.13.88): the size guard must match the JSONL reader, which
+// skips a session over 50 MB. The SQLite reader used to load every row with
+// .all() and then return a truncated prefix as if it were the whole session.
+function appendRows(dbPath: string, rows: Array<{ json?: string; zstd?: Uint8Array }>): void {
+  const db = new DatabaseSyncCtor!(dbPath);
+  const insert = db.prepare(
+    "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd) VALUES (?,?,?,?,?)"
+  );
+  rows.forEach((row, i) =>
+    insert.run("sess-1", 1000 + i, row.json ?? null, NOW, row.zstd ?? null)
+  );
+  db.close();
+}
+
+test("a session over the 50 MB guard is skipped, not truncated", () => {
+  if (skipWithoutSqlite()) return;
+  const { agentDbPath } = makeInstall({});
+  const pad = "x".repeat(1024 * 1024);
+  appendRows(
+    agentDbPath,
+    Array.from({ length: 52 }, () => ({ json: JSON.stringify({ type: "message", pad }) }))
+  );
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
+});
+
+test("a compressed row that would decode past the guard skips the session", () => {
+  if (skipWithoutSqlite()) return;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const zlib = require("node:zlib") as {
+    zstdCompressSync?: (b: Uint8Array) => Uint8Array;
+    zstdDecompressSync?: unknown;
+  };
+  if (!zlib.zstdCompressSync || typeof zlib.zstdDecompressSync !== "function") return;
+  const { agentDbPath } = makeInstall({});
+  const bomb = zlib.zstdCompressSync(Buffer.alloc(51 * 1024 * 1024, 0x61));
+  appendRows(agentDbPath, [{ zstd: bomb }]);
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
+});
+
+test("a locked database reads as unreadable (null), not as an empty session", () => {
+  if (skipWithoutSqlite()) return;
+  const { agentDbPath } = makeInstall({});
+  const writer = new DatabaseSyncCtor!(agentDbPath);
+  writer.exec("BEGIN EXCLUSIVE");
+  try {
+    expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")!.length).toBe(EVENTS.length);
+});

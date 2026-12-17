@@ -79,7 +79,10 @@ function openReadOnlyDb(dbPath) {
     if (!sqlite)
         return null;
     try {
-        return new sqlite.DatabaseSync(dbPath, { readOnly: true });
+        // A short busy timeout: OpenClaw may hold a write lock (rollback-journal
+        // databases block readers during a commit). Wait briefly rather than fail
+        // the read on the first SQLITE_BUSY; runtimes without the option ignore it.
+        return new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: SQLITE_BUSY_TIMEOUT_MS });
     }
     catch {
         return null;
@@ -116,16 +119,27 @@ function epochMs(v) {
         return 0;
     return n < 1e12 ? n * 1000 : n;
 }
-function zstdDecompressToString(buf) {
+const SQLITE_BUSY_TIMEOUT_MS = 250;
+/** Sentinel: a compressed row would decode past the remaining size budget. */
+const OVER_BUDGET = Symbol("over-budget");
+function zstdDecompressToString(buf, maxBytes) {
+    let fn;
     try {
         const zlib = require("node:zlib");
-        const fn = zlib.zstdDecompressSync;
-        if (typeof fn !== "function")
-            return null;
-        return Buffer.from(fn(buf)).toString("utf-8");
+        fn = zlib.zstdDecompressSync;
     }
     catch {
         return null;
+    }
+    if (typeof fn !== "function")
+        return null;
+    try {
+        // Bound the decoded size so one compressed row cannot balloon in memory.
+        return Buffer.from(fn(buf, { maxOutputLength: Math.max(1, maxBytes + 1) })).toString("utf-8");
+    }
+    catch (err) {
+        const code = err?.code;
+        return code === "ERR_BUFFER_TOO_LARGE" || err instanceof RangeError ? OVER_BUDGET : null;
     }
 }
 /**
@@ -276,6 +290,11 @@ const SQLITE_MAX_TOTAL_BYTES = 50 * 1024 * 1024; // same OOM guard as the JSONL 
  * strings, in seq order. event_json rows pass through verbatim (the SQLite
  * migration copied the JSONL lines unchanged); event_zstd rows decompress
  * through zlib when the runtime offers zstd, and are skipped otherwise.
+ *
+ * Same contract as the JSONL reader: a session over 50 MB, or one that cannot
+ * be read to the end, returns null (skipped), never a truncated prefix that
+ * would under-report its tokens. Rows stream one at a time, so the cap bounds
+ * memory as well as the result.
  */
 function readSqliteSessionLines(dbPath, sessionId) {
     const db = openReadOnlyDb(dbPath);
@@ -294,23 +313,29 @@ function readSqliteSessionLines(dbPath, sessionId) {
             return null;
         const select = `SELECT seq, ${hasJson ? "event_json" : "NULL AS event_json"}, ${hasZstd ? "event_zstd" : "NULL AS event_zstd"} FROM transcript_events WHERE session_id = ? ORDER BY seq`;
         let total = 0;
-        for (const row of db.prepare(select).all(sessionId)) {
+        const stmt = db.prepare(select);
+        const rows = typeof stmt.iterate === "function" ? stmt.iterate(sessionId) : stmt.all(sessionId);
+        for (const row of rows) {
             const r = row;
             let line = null;
             if (typeof r.event_json === "string")
                 line = r.event_json;
-            else if (r.event_zstd != null)
-                line = zstdDecompressToString(r.event_zstd);
+            else if (r.event_zstd != null) {
+                const decoded = zstdDecompressToString(r.event_zstd, SQLITE_MAX_TOTAL_BYTES - total);
+                if (decoded === OVER_BUDGET)
+                    return null;
+                line = decoded;
+            }
             if (line === null)
                 continue;
             total += line.length;
             if (total > SQLITE_MAX_TOTAL_BYTES)
-                break;
+                return null; // skipped, as the JSONL reader skips
             lines.push(line);
         }
     }
     catch {
-        /* partial read: parse what decoded */
+        return null; // a failed read (locked, corrupt) is not an empty session
     }
     finally {
         try {

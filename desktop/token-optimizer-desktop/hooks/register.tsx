@@ -49,11 +49,10 @@ import {
 import { canKeepWarm, initialClock, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
-import { drawBand, drawSlim, tonesFor, type Model, type Handlers, type ClawdLayer } from '../src/band.tsx'
+import { drawBand, tonesFor, type Model, type Handlers, type ClawdLayer } from '../src/band.tsx'
 import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHeadlessResult, proofOk, shouldAsk,
   HEADLESS_STOP, HEADLESS_TIMEOUT_MS, PROOF_STOP } from '../src/autowarm.ts'
 import { moodOf, type ActionId } from '../src/ladder.ts'
-import { envSize, storedSize, type BandSize } from '../src/size.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
 import {
@@ -72,6 +71,8 @@ import {
   type GatherOptions,
 } from './data.ts'
 
+/** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
+const LIMITS_KEY = 'rate-limits'
 const sessionAtom = atom({ plugin: 'token-optimizer', key: 'session' } as const, null)
 const handoffAtom = atom({ plugin: 'token-optimizer', key: 'handoff' } as const, null)
 const clockAtom = atom({ plugin: 'token-optimizer', key: 'clock' } as const, null)
@@ -139,15 +140,7 @@ let resyncFor = ''
 /** Compactions that landed in this process, so Clean up can tell one happened during its /compact. */
 let compactionsLanded = 0; let modCompactEvidence: { usage?: unknown; before?: number; after?: number } | null = null
 
-/** The store key for the user's band size: the user's choice, so it survives sessions and restarts. */
-const SIZE_KEY = 'status-bar-size'
-/** The env default (TOKEN_OPTIMIZER_STATUS_BAR_SIZE), read once in readSwitches. */
-let sizeEnvDefault: BandSize = 'full'
 let timeOpts = timeOptions(undefined)
-/** The stored size, once read or pressed: null while only the env default applies. */
-let sizeClicked: BandSize | null = null
-/** Whether $.store was consulted for the size successfully (a failed read retries next render). */
-let sizeRead = false
 
 const attempt = async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
   try {
@@ -172,6 +165,8 @@ function dataIo($: EngineInterface): DataIo {
     envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
     envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
     usage: () => $.session.usage(),
+    savedLimits: () => $.store.get(LIMITS_KEY),
+    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
     list: path => $.fs.list(path),
     stat: path => $.fs.stat(path),
     read: async path => {
@@ -381,10 +376,8 @@ async function start($: EngineInterface): Promise<void> {
   // A warm-up marked running with no fork in flight here was cut off by a reload.
   const clock = await attempt(() => read($, clockAtom), null)
   if (clock?.warming && !warmInFlight) await feedClock($, { type: 'warm-failed' })
-  const sizing = attempt(() => readSize($), undefined)
   const held = await heldHandoff($)
   if (held) await handoffThatFits($, held)
-  await sizing
   await feedPose($, { type: 'session-start' })
   // The quick reads now, so the band fills at once; the status command (seconds, at worst)
   // runs off the start event, so the session never waits on it.
@@ -1001,50 +994,21 @@ async function runClear($: EngineInterface, since: number, handoff: Handoff, sid
   await setUi($, u => (u.busy === 'fresh-clear' && u.busySince === since ? withBusy(u, null, now) : u))
 }
 
-/**
- * The user's band size: a stored click first, else the env default. The store
- * is read off the render path (a store read can be slow) and kept in module
- * state; a press made meanwhile always wins (it set sizeClicked itself).
- */
-function bandSize(): BandSize {
-  return sizeClicked ?? sizeEnvDefault
-}
-
-/** One store read for the size, fired off the render path; a found size redraws once when it differs. */
-async function readSize($: EngineInterface): Promise<void> {
-  if (sizeRead || sizeClicked !== null) return
-  try {
-    const stored = await $.store.get(SIZE_KEY)
-    sizeRead = true
-    const found = storedSize(stored)
-    if (sizeClicked === null) {
-      sizeClicked = found
-      // A stored size that differs from what was drawn earns one redraw.
-      if (found !== null && found !== sizeEnvDefault) await attempt(() => update($, frameAtom, n => (n ?? 0) + 1), undefined)
-    }
-  } catch {
-    // Store unreadable for now: the env default serves; a later readSize call retries.
-  }
-}
-
-/** The size button: flips the band and remembers the choice. A refused write just does not persist. */
-async function toggleSize($: EngineInterface): Promise<void> {
-  await disarm($)
-  const next: BandSize = bandSize() === 'slim' ? 'full' : 'slim'
-  sizeClicked = next
-  await attempt(() => $.store.set(SIZE_KEY, next), undefined)
-  await attempt(() => update($, frameAtom, n => (n ?? 0) + 1), undefined)
-}
-
 async function toggleDetails($: EngineInterface): Promise<void> {
   await disarm($)
   await flushTools($)
   const current = await attempt(() => read($, sessionAtom), null)
   if (!current) return
   const opening = !current.sheetOpen
-  await update($, sessionAtom, cur => (cur ? { ...cur, sheetOpen: !cur.sheetOpen } : cur))
+  await update($, sessionAtom, cur => (cur ? { ...cur, sheetOpen: !cur.sheetOpen, openMark: null } : cur))
   // Savings read when the row opens.
   if (opening) $.clock.after(0, () => void attempt(() => refresh($, { savings: true }), undefined))
+}
+
+/** Shows a gauge's explanation; pressing the same gauge again closes it. */
+async function toggleMark($: EngineInterface, id: NonNullable<Model['openMark']>): Promise<void> {
+  await disarm($)
+  await update($, sessionAtom, cur => (cur ? { ...cur, openMark: cur.openMark === id ? null : id } : cur))
 }
 
 async function act($: EngineInterface, id: ActionId | 'dashboard'): Promise<void> {
@@ -1121,7 +1085,6 @@ async function readSwitches($: EngineInterface): Promise<void> {
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE'), undefined))) animate = false
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_CARDS'), undefined))) hoverCards = false
   if (switchedOff(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS'), undefined))) savingsChip = false
-  sizeEnvDefault = envSize(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_SIZE'), undefined))
   timeOpts = timeOptions(await attempt(() => $.env.get('TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT'), undefined))
 }
 
@@ -1144,9 +1107,6 @@ async function applySwitches($: EngineInterface): Promise<void> {
 export const register: Register = on => {
   enabled = animate = true
   hoverCards = savingsChip = true
-  // The store is re-read (the durable choice survives); the env default stays as read.
-  sizeClicked = null
-  sizeRead = false
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -1355,8 +1315,6 @@ export const register: Register = on => {
       active = true
       $.clock.after(0, () => void attempt(() => start($), undefined))
     }
-    // The stored size is read off the render path; until it lands the env default draws.
-    if (!sizeRead && sizeClicked === null) $.clock.after(0, () => void attempt(() => readSize($), undefined))
 
     // Every read fails soft: a hiccup in one value draws the band without it, never no band.
     await attempt(() => read($, frameAtom), 0)
@@ -1423,6 +1381,7 @@ export const register: Register = on => {
       snap,
       tones: tonesFor(palette),
       sheetOpen: s?.sheetOpen ?? false,
+      openMark: s?.openMark ?? null,
       hoverCards, showSavingsChip: savingsChip,
       savingsReason: s?.savingsReason ?? null,
       keepwarmNote: s?.keepwarmNote ?? null,
@@ -1430,15 +1389,16 @@ export const register: Register = on => {
       savingsRefreshFailed: s?.savingsRefreshFailed ?? false,
       canWarm: canKeepWarm({ ...shownClock, working }, now),
       clawd,
+      columns: e.props.bodyColumns,
     }
     const handlers: Handlers = {
       act: id => void act($, id),
       dashboard: () => void act($, 'dashboard'),
       details: () => void toggleDetails($),
-      size: () => void toggleSize($),
+      explain: id => void toggleMark($, id),
     }
     const D = $.ui.resolve(e)
-    const band = bandSize() === 'slim' ? drawSlim(D, model, handlers, timeOpts) : drawBand(D, model, handlers, timeOpts)
+    const band = drawBand(D, model, handlers, timeOpts)
     // The band shares AbovePrompt (#263): the bands of mods later in the chain go beneath
     // ours. Nothing beneath (the engine's own empty band) draws ours alone, as before; a
     // mod beneath that throws costs its own band, never ours.

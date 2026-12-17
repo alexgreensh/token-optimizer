@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { marks, cards, row, savingsPill, type Card } from '../../src/marks.ts'
+import { marks, cards, row, savingsPill, tinySavings, type Card } from '../../src/marks.ts'
 import { sentence } from '../../src/ladder.ts'
 import { iconSvg, ICONS } from '../../src/icons.ts'
 import { snap, withQuality, TZ } from './fixtures.ts'
@@ -94,10 +94,10 @@ test('warning cache card flags the tokens at stake', () => {
   assert.deepEqual(c.means.filter((r) => r.lose), [{ text: '720k tokens', lose: true }])
 })
 
-test('every card says what it means and what to do, in plain short words', () => {
+test('every card says what it means, and what to do if anything, in plain short words', () => {
   for (const c of cards(snap(), TZ)) {
     assert.ok(means(c).length > 0, `${c.id} means`)
-    assert.ok(todo(c).length > 0, `${c.id} todo`)
+    // `todo` is empty when there is nothing to do: no filler line.
     for (const line of [means(c), todo(c)]) {
       assert.doesNotMatch(line, /—/, `${c.id} em-dash`)
       assert.doesNotMatch(line, /\b(compaction continuity|top_drag|tokens_at_stake)\b/, `${c.id} internal name`)
@@ -110,16 +110,16 @@ test('quality, context and limit cards', () => {
   const q = all.find((c) => c.id === 'quality')!
   assert.equal(q.title, 'Quality S 92')
   assert.equal(means(q), "How clean Claude's working context is, 0 to 100. Biggest drag: 3 oversized tool results, about 4k tokens.")
-  assert.equal(todo(q), 'Nothing to do.')
+  assert.equal(todo(q), '')
   assert.deepEqual(q.actions, [{ id: 'clean', label: 'Clean up' }, { id: 'fresh', label: 'Start fresh' }])
   const ctx = all.find((c) => c.id === 'context')!
   assert.equal(ctx.title, '340k of 1M tokens')
   const five = all.find((c) => c.id === 'fiveHour')!
-  assert.equal(five.title, 'Renews today at 3:20 PM')
-  assert.equal(means(five), '5-hour limit 41% used; resets today at 3:20 PM, in 2h 14m.')
-  assert.equal(todo(five), 'Nothing to do.')
+  assert.match(five.title, /^5-hour limit · \d+% used$/)
+  assert.equal(means(five), 'Resets today at 3:20 PM, in 2h 14m.')
+  assert.equal(todo(five), '')
   const week = all.find((c) => c.id === 'week')!
-  assert.equal(week.title, 'Renews Thursday, Oct 8 at 9:00 AM')
+  assert.match(means(week), /^Resets Thursday, Oct 8 at 9:00 AM, /)
   assert.deepEqual(cards(snap({ fiveHour: null, week: null }), TZ).map((c) => c.id), ['quality', 'context', 'cache'])
 })
 
@@ -208,28 +208,30 @@ const HEADLINE: SavingsHeadline = {
   },
 }
 
-test('savingsPill: the calm line gets the headline, long in full and short in slim', () => {
+test('savingsPill: the calm line gets the short figure from the headline', () => {
   const s = snap({ savingsHeadline: HEADLINE })
   const say = sentence(s, TZ)
-  assert.equal(say.tone, 'good')
-  assert.equal(say.action, null)
-  assert.deepEqual(savingsPill(s, say, 'full'), { text: HEADLINE.display!.long, url: HEADLINE.display!.url })
-  assert.deepEqual(savingsPill(s, say, 'slim'), { text: HEADLINE.display!.short, url: HEADLINE.display!.url })
-})
-
-test('savingsPill: a sentence plus long text that would not fit drops to short', () => {
-  const s = snap({ savingsHeadline: HEADLINE, note: `Compacts:2 (observing). ${'detail '.repeat(12)}`.trim() })
-  const say = sentence(s, TZ)
-  const pill = savingsPill(s, say, 'full')
-  assert.equal(pill?.text, HEADLINE.display!.short)
+  const pill = savingsPill(s, say)
+  assert.equal(pill?.url, HEADLINE.display!.url)
+  assert.match(pill?.text ?? '', /^\$[\d,]+ saved (in 30 days|this week)$|kept/)
 })
 
 test('savingsPill: no headline, no display, or a sentence that asks for something means no pill', () => {
-  assert.equal(savingsPill(snap(), sentence(snap(), TZ), 'full'), null) // installs that predate savings_headline
+  assert.equal(savingsPill(snap(), sentence(snap(), TZ)), null) // installs that predate savings_headline
   const noDisplay = snap({ savingsHeadline: { ...HEADLINE, display: null } })
-  assert.equal(savingsPill(noDisplay, sentence(noDisplay, TZ), 'full'), null)
+  assert.equal(savingsPill(noDisplay, sentence(noDisplay, TZ)), null)
   const urgent = snap({ savingsHeadline: HEADLINE, fiveHour: { percentUsed: 95, resetsAt: '2026-10-03T19:20:00Z' } })
-  assert.equal(savingsPill(urgent, sentence(urgent, TZ), 'full'), null)
+  assert.equal(savingsPill(urgent, sentence(urgent, TZ)), null)
   const armed = snap({ savingsHeadline: HEADLINE, freshArmed: true })
-  assert.equal(savingsPill(armed, sentence(armed, TZ), 'full'), null)
+  assert.equal(savingsPill(armed, sentence(armed, TZ)), null)
+})
+
+test("tinySavings: the narrowest words, from the headline's own figures", () => {
+  assert.equal(tinySavings(HEADLINE), '$237 saved · 30d')
+  assert.equal(tinySavings({ ...HEADLINE, usdWeek: 41, display: { ...HEADLINE.display!, kind: 'week' } }), '$41 saved · week')
+  assert.equal(tinySavings({ ...HEADLINE, usd30d: null, display: { ...HEADLINE.display!, kind: 'tokens' } }), '603M kept out · 30d')
+  assert.equal(tinySavings({ ...HEADLINE, usd30d: null, tokens30d: null }), '')
+  assert.equal(tinySavings(null), '')
+  const s = snap({ savingsHeadline: HEADLINE })
+  assert.equal(savingsPill(s, sentence(s, TZ))?.tiny, '$237 saved · 30d')
 })

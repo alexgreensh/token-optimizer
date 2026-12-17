@@ -15,7 +15,7 @@ To check booking without using your session, run `python3 <plugin>/skills/token-
 ## What you get
 
 - One sentence about the most urgent thing, with at most one button.
-- Five marks with hover cards: quality grade, context fill, cache countdown, 5-hour limit, weekly limit.
+- Five marks, each opening its explanation when you click its words: quality grade, context fill, cache countdown, 5-hour limit, weekly limit.
 - The **arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session). When the savings figures cannot be read or are still being counted, it says so there.
 - The **green savings chip** shows what you have saved since install, in both band sizes, only when there is a figure to show and nothing on the bar needs your attention. A press opens the dashboard.
 - Buttons: **Clean up** (compacts with Token Optimizer's guidance), **Start fresh** (second click saves a checkpoint, clears, and hands it to your first message), **Keep warm** (manual one-click cache refresh, only while the cache is warm, uses a small amount of usage; the button never presses itself, and automatic keep-warm is a separate feature).
@@ -25,9 +25,9 @@ The cache countdown is an estimate: 1 hour on Claude plans, 5 minutes on the API
 
 ## Settings
 
-`TOKEN_OPTIMIZER_STATUS_BAR=0` hides the bar and `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE=0` keeps Clawd still, set in the `env` block of `~/.claude/settings.json`. `TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0` turns off the hover cards on the marks (a mod cannot delay a hover, so it is all or nothing; the Clean up, Start fresh and Keep warm buttons live on the cards, so they are unreachable from the band while it is off). `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0` hides the green savings chip, in both sizes; the dashboard and the savings figures are unchanged. `TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT=24h` (or `12h`) forces the clock used for limit renewal times; unset, they follow your locale.
+`TOKEN_OPTIMIZER_STATUS_BAR=0` hides the bar and `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE=0` keeps Clawd still, set in the `env` block of `~/.claude/settings.json`. `TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0` turns those explanations off, along with the Clean up and Start fresh buttons inside them. `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0` hides the savings figures on the band; the dashboard and the savings figures are unchanged. `TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT=24h` (or `12h`) forces the clock used for limit renewal times; unset, they follow your locale.
 
-The `–` button beside the arrow shrinks the band to one line and `+` brings it back; the arrow still unfolds the details row under it, and the choice is remembered across sessions and restarts. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` sets the starting size before a choice is stored, and the terminal status line uses the same variable to print one line.
+Clawd sits on the left; beside him are a headline with the buttons at its right end and the five marks below, which wrap in equal columns when the window is narrow. The headline shows savings when all is calm (spelled out from 125 text cells) and the warning when something needs you. The arrow unfolds the session facts and the full savings line. The last limits seen are remembered, so they show after a restart until the engine reports new ones. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE` affects only the terminal status line.
 
 The context mark measures against your own compact window when you set one: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `/autocompact`, or the `autoCompactWindow` setting, within Claude Code's 100K-1M bounds and never above the model's window. A window given only with `--autocompact` for one launch is not visible to it.
 

@@ -103,7 +103,8 @@ export function canKeepWarm(state: ClockState, now: number): boolean {
 export function view(state: ClockState, now: number, planDefault: 3600 | 300): CacheView {
   const measured = state.lifetime !== null
   const lifetime = state.lifetime !== null ? seconds(state.lifetime) : planDefault
-  const base = { lifetime, measured, tokensAtStake: state.contextTokens }
+  // Zero is no reading yet, not nothing to re-read.
+  const base = { lifetime, measured, tokensAtStake: state.contextTokens || null }
 
   if (state.working) return { ...base, state: 'refreshing', secondsLeft: lifetime }
   if (state.anchor === null) return { ...base, state: 'unknown', secondsLeft: null, tokensAtStake: null }

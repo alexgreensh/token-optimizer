@@ -88,7 +88,7 @@ export function sentence(s: Snapshot, opts: FormatOptions = {}): Sentence {
     }
   }
 
-  const observing = q && q.compactions > 0 ? `Compacts:${q.compactions} (observing).` : 'All clear.'
+  const observing = q && q.compactions > 0 ? `Compacts: ${q.compactions} (observing)` : 'All clear.'
   return say('check', 'good', [plain(s.note ?? observing)])
 }
 

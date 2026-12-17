@@ -143,7 +143,7 @@ test('a warm-up that reads almost nothing finds the cache lapsed: cold, and the 
   w.status = { ...w.status, requestAgoS: 3400 }
   await $.session.start(START)
   await w.clock.settle() // the status read runs just after the start
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 160 }, surface: 'desktop' })
 
   await ui.press({ key: 'action' })
   await w.clock.settle()

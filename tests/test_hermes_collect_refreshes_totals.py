@@ -12,9 +12,11 @@ snapshot (behind on any counter) never overwrites a newer row.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -141,3 +143,88 @@ def test_concurrent_newer_hermes_snapshot_is_not_overwritten(env):
     assert not measure._hermes_refresh_session_totals(RacingConnection(), "hermes:sess-grow", parsed)
     assert conn.execute("SELECT input_tokens,output_tokens,message_count,api_calls FROM session_log").fetchone() == (55_000, 7_000, 20, 10)
     conn.close()
+
+
+def _tool_call(tool, args):
+    return {"function": {"name": tool, "arguments": args}}
+
+
+def _skill_rows(db):
+    with closing(sqlite3.connect(str(db))) as conn:
+        return conn.execute("SELECT skill, session_count, invocations FROM skill_daily ORDER BY skill").fetchall()
+
+
+def test_collect_reports_skill_loads_from_live_state_db(tmp_path, monkeypatch, capsys):
+    state_db = tmp_path / "state.db"
+    trends_db = tmp_path / "trends.db"
+    monkeypatch.setattr(hermes_state, "state_db_path", lambda: state_db)
+    monkeypatch.setattr(measure, "TRENDS_DB", trends_db)
+    monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "hermes")
+    call = _tool_call("skill_view", json.dumps({"name": "notes"}))
+    with closing(sqlite3.connect(str(state_db))) as writer:
+        writer.execute("CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, input_tokens INTEGER)")
+        writer.execute("INSERT INTO sessions VALUES ('sess-grow', 'gpt-4o', ?, 10000)", (time.time() - 60,))
+        writer.execute("CREATE TABLE messages (session_id TEXT, role TEXT, tool_calls TEXT)")
+        writer.commit()
+        writer.execute("PRAGMA journal_mode=WAL")
+        assert measure._collect_hermes_sessions(days=7, quiet=True) == 1
+        assert _skill_rows(trends_db) == []
+        messages = [
+            ("sess-grow", "assistant", json.dumps([call, _tool_call("skill_view", {"name": "notes"})])),
+            ("sess-grow", "assistant", json.dumps([
+                None, {"function": "invalid"}, _tool_call("skill_view", "invalid"),
+                _tool_call("skill_view", {"name": "notes", "file_path": "guide.md"}),
+                _tool_call("skill_manage", {"operations": [{"name": "unrelated", "action": "edit"}]}),
+            ])),
+            ("sess-grow", "assistant", "invalid skill_view JSON"),
+            ("sess-grow", "user", json.dumps([call])),
+            ("not-collected", "assistant", json.dumps([call])),
+        ]
+        writer.executemany("INSERT INTO messages VALUES (?, ?, ?)", messages)
+        # A second session is visible only in the WAL. Its load is counted once.
+        writer.execute("INSERT INTO sessions VALUES ('wal-session', 'gpt-4o', ?, 10000)", (time.time(),))
+        writer.execute("INSERT INTO messages VALUES ('wal-session', 'assistant', ?)", (json.dumps([call]),))
+        writer.commit()
+        assert measure._collect_hermes_sessions(days=7, quiet=True) == 1
+        assert _skill_rows(trends_db) == [("notes", 2, 3)]
+        assert measure._collect_hermes_sessions(days=7, quiet=True) == 0
+        measure.usage_trends(days=7)
+        report = capsys.readouterr().out
+        assert "No skill invocations" not in report
+        assert any("notes" in line and "2 sessions" in line for line in report.splitlines())
+        monkeypatch.setattr(measure, "_HERMES_ROLLUP_SKILLS", {"sess-grow": {"notes": 2, "hook-only": 1}}, raising=False)
+        measure._collect_hermes_sessions(days=7, quiet=True)
+        assert _skill_rows(trends_db) == [("hook-only", 1, 1), ("notes", 2, 3)]
+        # An older/missing message view must not erase retained counts.
+        writer.execute("DROP TABLE messages")
+        writer.commit()
+        monkeypatch.setattr(measure, "_HERMES_ROLLUP_SKILLS", {})
+        measure._collect_hermes_sessions(days=7, quiet=True)
+        assert _skill_rows(trends_db) == [("hook-only", 1, 1), ("notes", 2, 3)]
+
+
+def test_report_counts_in_window_skill_views_for_pre_window_session(tmp_path, monkeypatch):
+    state_db = tmp_path / "state.db"
+    trends_db = tmp_path / "trends.db"
+    monkeypatch.setattr(hermes_state, "state_db_path", lambda: state_db)
+    monkeypatch.setattr(measure, "TRENDS_DB", trends_db)
+    monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path)
+    monkeypatch.setattr(measure, "detect_runtime", lambda: "hermes")
+    now = time.time()
+    with closing(sqlite3.connect(str(state_db))) as writer:
+        writer.execute("CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, input_tokens INTEGER)")
+        writer.execute("INSERT INTO sessions VALUES ('old', 'gpt-4o', ?, 10000)", (now - 20 * 86400,))
+        writer.execute("CREATE TABLE messages (session_id TEXT, role TEXT, tool_calls TEXT, timestamp REAL)")
+        for ago, skill in ((19, "outside"), (2, "inside"), (1, "inside")):
+            payload = json.dumps([_tool_call("skill_view", {"name": skill})])
+            writer.execute("INSERT INTO messages VALUES ('old', 'assistant', ?, ?)", (payload, now - ago * 86400))
+        writer.commit()
+    measure._collect_hermes_sessions(days=7, quiet=True)
+    report = measure._collect_trends_from_db(7)
+    assert report is not None and report["skills"]["used"] == {"inside": 1}
+    assert report["total_input_tokens"] == 0  # Session totals have no dated token evidence.
+    assert _skill_rows(trends_db) == [("inside", 1, 1), ("inside", 1, 1)]
+    measure._collect_hermes_sessions(days=7, quiet=True)
+    assert measure._collect_trends_from_db(7)["skills"]["used"] == {"inside": 1}
+    assert _skill_rows(trends_db) == [("inside", 1, 1), ("inside", 1, 1)]

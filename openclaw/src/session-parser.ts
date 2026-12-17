@@ -149,6 +149,25 @@ function nonNeg(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** Assistant usage is shared by SQLite and JSONL, and by totals and turn views. */
+function readUsage(usage: Record<string, unknown>) {
+  const input = nonNeg(usage.inputTokens ?? usage.input_tokens ?? usage.input ?? 0);
+  const output = nonNeg(usage.outputTokens ?? usage.output_tokens ?? usage.output ?? 0);
+  const promptDetails = (usage.promptTokensDetails ?? usage.prompt_tokens_details ?? {}) as Record<string, unknown>;
+  const promptCached = promptDetails.cachedTokens ?? promptDetails.cached_tokens;
+  const legacyCacheRead = usage.cacheReadInputTokens ?? usage.cache_read_input_tokens;
+  const cacheRead = nonNeg(legacyCacheRead ?? usage.cacheRead ?? promptCached ?? 0);
+  // Legacy prompt-details input includes cached tokens; native OpenClaw input does not.
+  const inputForCost = legacyCacheRead === undefined && usage.cacheRead == null && promptCached !== undefined
+    ? Math.max(0, input - cacheRead) : input;
+  const cacheCreation = (usage.cacheCreation ?? usage.cache_creation ?? {}) as Record<string, unknown>;
+  const cacheWrite1h = nonNeg(cacheCreation.ephemeral_1h_input_tokens ?? usage.ephemeral_1h_input_tokens ?? 0);
+  const cacheWrite5m = nonNeg(cacheCreation.ephemeral_5m_input_tokens ?? usage.ephemeral_5m_input_tokens ?? 0);
+  const cacheWrite = nonNeg(usage.cacheCreationInputTokens ?? usage.cache_creation_input_tokens
+    ?? usage.cacheWrite ?? (cacheWrite1h + cacheWrite5m));
+  return { input, inputForCost, output, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m };
+}
+
 /** Common prefixes to strip before extracting a topic. */
 const TOPIC_STRIP_PREFIXES = [
   "implement the following plan:",
@@ -367,60 +386,7 @@ export function parseSessionLines(
         (record.usage as Record<string, unknown>);
 
       if (usage) {
-        // Prefer explicit cache fields when present, but tolerate older logs
-        // that only expose input/output totals.
-        const inp = nonNeg(
-          (usage.inputTokens as number) ??
-          (usage.input_tokens as number) ??
-          0
-        );
-        const out = nonNeg(
-          (usage.outputTokens as number) ??
-          (usage.output_tokens as number) ??
-          0
-        );
-        const promptDetails =
-          (usage.promptTokensDetails as Record<string, unknown>) ??
-          (usage.prompt_tokens_details as Record<string, unknown>) ??
-          {};
-        const promptCached =
-          (promptDetails.cachedTokens as number) ??
-          (promptDetails.cached_tokens as number);
-        const explicitCacheRead =
-          (usage.cacheReadInputTokens as number) ??
-          (usage.cache_read_input_tokens as number);
-        // Clamp the resolved cache-read. explicitCacheRead / promptCached stay
-        // possibly-undefined above on purpose: the inputForCost branch below
-        // relies on their `=== undefined` distinction to tell "field present"
-        // from "field absent".
-        const cacheRead = nonNeg(
-          explicitCacheRead ??
-          promptCached ??
-          0
-        );
-        const inputForCost =
-          explicitCacheRead === undefined && promptCached !== undefined
-            ? Math.max(0, inp - cacheRead)
-            : inp;
-        const cacheCreation =
-          (usage.cacheCreation as Record<string, unknown>) ??
-          (usage.cache_creation as Record<string, unknown>) ??
-          {};
-        const cacheWrite1h = nonNeg(
-          (cacheCreation.ephemeral_1h_input_tokens as number) ??
-          (usage.ephemeral_1h_input_tokens as number) ??
-          0
-        );
-        const cacheWrite5m = nonNeg(
-          (cacheCreation.ephemeral_5m_input_tokens as number) ??
-          (usage.ephemeral_5m_input_tokens as number) ??
-          0
-        );
-        const cacheWrite = nonNeg(
-          (usage.cacheCreationInputTokens as number) ??
-          (usage.cache_creation_input_tokens as number) ??
-          (cacheWrite1h + cacheWrite5m)
-        );
+        const { inputForCost, output: out, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m } = readUsage(usage);
 
         const modelId =
           (msg?.model as string) ?? (record.model as string) ?? "unknown";
@@ -666,8 +632,10 @@ export function parseSessionTurns(
 ): TurnData[] {
   const lines = readLinesFromRef(filePath);
   if (!lines) return [];
-  return parseSessionTurnsFromLines(lines, openclawDir);
+  return parseSessionTurnsFromLines(lines, openclawDir).map(({ freshInput: _, ...turn }) => turn);
 }
+
+type PricedTurn = TurnData & { freshInput: number };
 
 /**
  * Parse per-turn data from already-split JSONL lines.
@@ -684,7 +652,7 @@ export function parseSessionTurns(
 function parseSessionTurnsFromLines(
   lines: string[],
   openclawDir?: string
-): TurnData[] {
+): PricedTurn[] {
   // Collect all parsed records in order
   interface RawRecord {
     type: string;
@@ -718,7 +686,7 @@ function parseSessionTurnsFromLines(
     records.push({ type: recType, timestamp, record });
   }
 
-  const turns: TurnData[] = [];
+  const turns: PricedTurn[] = [];
   let turnIndex = 0;
 
   for (let i = 0; i < records.length; i++) {
@@ -738,6 +706,7 @@ function parseSessionTurnsFromLines(
         turnIndex: turnIndex++,
         role: "user",
         inputTokens: 0,
+        freshInput: 0,
         outputTokens: 0,
         cacheRead: 0,
         cacheCreation: 0,
@@ -759,66 +728,8 @@ function parseSessionTurnsFromLines(
       (assistantRecord.usage as Record<string, unknown>) ??
       {};
 
-    // --- Input tokens ---
-    const inputTokens = nonNeg(
-      (usageRaw.inputTokens as number) ??
-      (usageRaw.input_tokens as number) ??
-      0
-    );
-
-    // --- Output tokens ---
-    const outputTokens = nonNeg(
-      (usageRaw.outputTokens as number) ??
-      (usageRaw.output_tokens as number) ??
-      0
-    );
-
-    // --- Cache read ---
-    // Claude: cache_read_input_tokens
-    // OpenAI: usage.prompt_tokens_details.cached_tokens
-    const promptDetails =
-      (usageRaw.promptTokensDetails as Record<string, unknown>) ??
-      (usageRaw.prompt_tokens_details as Record<string, unknown>) ?? {};
-    const promptCached =
-      (promptDetails.cachedTokens as number) ??
-      (promptDetails.cached_tokens as number);
-    const explicitCacheRead =
-      (usageRaw.cacheReadInputTokens as number) ??
-      (usageRaw.cache_read_input_tokens as number);
-    // Clamp the resolved cache-read; explicitCacheRead / promptCached stay
-    // possibly-undefined above so the freshInputTokens branch can still tell
-    // "field present" from "field absent".
-    const cacheRead = nonNeg(
-      explicitCacheRead ??
-      promptCached ??
-      0
-    );
-    const freshInputTokens =
-      explicitCacheRead === undefined && promptCached !== undefined
-        ? Math.max(0, inputTokens - cacheRead)
-        : inputTokens;
-
-    // --- Cache creation (write) ---
-    // Claude: cache_creation_input_tokens or ephemeral buckets
-    const cacheCreationObj =
-      (usageRaw.cacheCreation as Record<string, unknown>) ??
-      (usageRaw.cache_creation as Record<string, unknown>) ??
-      {};
-    const cacheWrite1h = nonNeg(
-      (cacheCreationObj.ephemeral_1h_input_tokens as number) ??
-      (usageRaw.ephemeral_1h_input_tokens as number) ??
-      0
-    );
-    const cacheWrite5m = nonNeg(
-      (cacheCreationObj.ephemeral_5m_input_tokens as number) ??
-      (usageRaw.ephemeral_5m_input_tokens as number) ??
-      0
-    );
-    const cacheCreation = nonNeg(
-      (usageRaw.cacheCreationInputTokens as number) ??
-      (usageRaw.cache_creation_input_tokens as number) ??
-      (cacheWrite1h + cacheWrite5m)
-    );
+    const { input: inputTokens, inputForCost: freshInputTokens, output: outputTokens,
+      cacheRead, cacheWrite: cacheCreation, cacheWrite1h, cacheWrite5m } = readUsage(usageRaw);
 
     // --- Model ---
     const modelRaw =
@@ -859,6 +770,7 @@ function parseSessionTurnsFromLines(
       turnIndex: turnIndex++,
       role: "assistant",
       inputTokens,
+      freshInput: freshInputTokens,
       outputTokens,
       cacheRead,
       cacheCreation,
@@ -915,7 +827,7 @@ export function extractCostlyPrompts(
 
   // Build a turn iterator (turns are sorted ascending by timestamp/turnIndex)
   // We walk records in document order and pair user text with the next assistant turn.
-  const turnsByIndex = new Map<number, TurnData>();
+  const turnsByIndex = new Map<number, PricedTurn>();
   for (const t of turns) {
     turnsByIndex.set(t.turnIndex, t);
   }
@@ -991,14 +903,13 @@ export function extractCostlyPrompts(
       turnIndexCounter++;
 
       if (turn && turn.costUsd >= 0) {
-        const freshInput = Math.max(0, turn.inputTokens - turn.cacheRead);
         results.push({
           text: pendingPrompt.text,
-          tokensIn: turn.inputTokens,
+          tokensIn: turn.freshInput + turn.cacheRead + turn.cacheCreation,
           tokensOut: turn.outputTokens,
           cacheRead: turn.cacheRead,
           cacheWrite: turn.cacheCreation,
-          freshInput,
+          freshInput: turn.freshInput,
           costUsd: Math.round(turn.costUsd * 10000) / 10000,
           model: turn.model,
           timestamp: turn.timestamp ?? pendingPrompt.timestamp,

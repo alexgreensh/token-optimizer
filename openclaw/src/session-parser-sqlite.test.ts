@@ -304,6 +304,22 @@ test("a compressed row that would decode past the guard skips the session", () =
   expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
 });
 
+test("the guard counts bytes, like the JSONL reader, not UTF-16 characters", () => {
+  if (skipWithoutSqlite()) return;
+  const { agentDbPath } = makeInstall({});
+  // 18M CJK characters: well under 50M characters, ~54 MB of UTF-8.
+  const pad = "\u6f22".repeat(18 * 1024 * 1024);
+  appendRows(agentDbPath, [{ json: JSON.stringify({ type: "message", pad }) }]);
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
+});
+
+test("a compressed row that cannot be decoded makes the session unreadable, not shorter", () => {
+  if (skipWithoutSqlite()) return;
+  const { agentDbPath } = makeInstall({});
+  appendRows(agentDbPath, [{ zstd: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) }]);
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
+});
+
 test("a locked database reads as unreadable (null), not as an empty session", () => {
   if (skipWithoutSqlite()) return;
   const { agentDbPath } = makeInstall({});

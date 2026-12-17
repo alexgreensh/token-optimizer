@@ -37,12 +37,15 @@ export declare function sqliteSessionExists(dbPath: string, sessionId: string): 
  * Read one session's transcript rows from the agent database as JSONL-line
  * strings, in seq order. event_json rows pass through verbatim (the SQLite
  * migration copied the JSONL lines unchanged); event_zstd rows decompress
- * through zlib when the runtime offers zstd, and are skipped otherwise.
+ * through zlib.
  *
- * Same contract as the JSONL reader: a session over 50 MB, or one that cannot
- * be read to the end, returns null (skipped), never a truncated prefix that
- * would under-report its tokens. Rows stream one at a time, so the cap bounds
- * memory as well as the result.
+ * Same contract as the JSONL reader: a session over 50 MB (counted in bytes,
+ * as a JSONL file is), or one that cannot be read to the end, returns null
+ * (skipped), never a partial session that would under-report its tokens. A
+ * compressed row this runtime cannot decode (no zstd, or a corrupt blob)
+ * makes the whole session unreadable for the same reason. The stored size is
+ * summed in SQLite before any row is loaded, so one huge row cannot balloon
+ * memory either; rows then stream one at a time.
  */
 export declare function readSqliteSessionLines(dbPath: string, sessionId: string): string[] | null;
 /** Stable string form of a SessionSource, used as AgentRun.sourcePath. */

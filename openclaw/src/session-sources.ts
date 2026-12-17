@@ -273,12 +273,15 @@ const SESSION_MAX_BYTES = 50 * 1024 * 1024; // OOM guard for one session, JSONL 
  * Read one session's transcript rows from the agent database as JSONL-line
  * strings, in seq order. event_json rows pass through verbatim (the SQLite
  * migration copied the JSONL lines unchanged); event_zstd rows decompress
- * through zlib when the runtime offers zstd, and are skipped otherwise.
+ * through zlib.
  *
- * Same contract as the JSONL reader: a session over 50 MB, or one that cannot
- * be read to the end, returns null (skipped), never a truncated prefix that
- * would under-report its tokens. Rows stream one at a time, so the cap bounds
- * memory as well as the result.
+ * Same contract as the JSONL reader: a session over 50 MB (counted in bytes,
+ * as a JSONL file is), or one that cannot be read to the end, returns null
+ * (skipped), never a partial session that would under-report its tokens. A
+ * compressed row this runtime cannot decode (no zstd, or a corrupt blob)
+ * makes the whole session unreadable for the same reason. The stored size is
+ * summed in SQLite before any row is loaded, so one huge row cannot balloon
+ * memory either; rows then stream one at a time.
  */
 export function readSqliteSessionLines(dbPath: string, sessionId: string): string[] | null {
   const db = openReadOnlyDb(dbPath);
@@ -294,6 +297,14 @@ export function readSqliteSessionLines(dbPath: string, sessionId: string): strin
     const select = `SELECT seq, ${hasJson ? "event_json" : "NULL AS event_json"}, ${
       hasZstd ? "event_zstd" : "NULL AS event_zstd"
     } FROM transcript_events WHERE session_id = ? ORDER BY seq`;
+    const stored = db
+      .prepare(
+        `SELECT COALESCE(SUM(${hasJson ? "length(CAST(event_json AS BLOB))" : "0"}), 0)` +
+          ` + COALESCE(SUM(${hasZstd ? "length(event_zstd)" : "0"}), 0) AS n` +
+          " FROM transcript_events WHERE session_id = ?"
+      )
+      .all(sessionId)[0] as { n?: number | bigint } | undefined;
+    if (Number(stored?.n ?? 0) > SESSION_MAX_BYTES) return null;
     let total = 0;
     const stmt = db.prepare(select);
     const rows = typeof stmt.iterate === "function" ? stmt.iterate(sessionId) : stmt.all(sessionId);
@@ -306,11 +317,11 @@ export function readSqliteSessionLines(dbPath: string, sessionId: string): strin
           r.event_zstd as Uint8Array,
           SESSION_MAX_BYTES - total
         );
-        if (decoded === OVER_BUDGET) return null;
+        if (decoded === OVER_BUDGET || decoded === null) return null;
         line = decoded;
       }
       if (line === null) continue;
-      total += line.length;
+      total += Buffer.byteLength(line, "utf-8");
       if (total > SESSION_MAX_BYTES) return null; // skipped, as the JSONL reader skips
       lines.push(line);
     }

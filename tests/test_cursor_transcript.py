@@ -38,7 +38,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(SCRIPTS / "_measure"))
+sys.path.append(str(SCRIPTS / "_measure"))  # after SCRIPTS: _measure/session_activity.py must not shadow scripts/session_activity.py
 
 import cursor_transcript  # noqa: E402
 

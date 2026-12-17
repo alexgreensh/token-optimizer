@@ -1804,6 +1804,23 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
 
     conn = _measure_facade._init_trends_db()
     try:
+        # Read Hermes first: a rebuild that wiped the trends DB before finding
+        # state.db absent, locked or empty lost every session for good (the
+        # Claude path has the same `rebuild and files` guard).
+        rows = _hs.recent_sessions(days=days)
+        skill_views = _hs.session_skill_views(days=days)
+        known_ids = {str(row.get("id") or "") for row in rows}
+        for session_id, buckets in skill_views.items():
+            if session_id not in known_ids and any(buckets):
+                row = _hs.get_session(session_id, live=True)
+                if row is not None:
+                    rows.append(row)
+        if not rows:
+            if not quiet:
+                print(f"No Hermes sessions found in the last {days} days."
+                      + (" Nothing rebuilt; stored history kept." if rebuild else ""))
+            return 0
+
         if rebuild:
             if not quiet:
                 print("[Token Optimizer] Rebuilding Hermes trends DB...")
@@ -1816,19 +1833,6 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             conn.execute("DELETE FROM subagent_daily")
             # Hook-recorded savings stay: no state.db row can bring them back (R14).
             conn.commit()
-
-        rows = _hs.recent_sessions(days=days)
-        skill_views = _hs.session_skill_views(days=days)
-        known_ids = {str(row.get("id") or "") for row in rows}
-        for session_id, buckets in skill_views.items():
-            if session_id not in known_ids and any(buckets):
-                row = _hs.get_session(session_id, live=True)
-                if row is not None:
-                    rows.append(row)
-        if not rows:
-            if not quiet:
-                print(f"No Hermes sessions found in the last {days} days.")
-            return 0
 
         rollup_skills = _measure_facade.__dict__.get("_HERMES_ROLLUP_SKILLS", {})
         new_count = 0
@@ -1861,6 +1865,16 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                 # session_log, so a refresh cannot double count.
                 if _measure_facade._hermes_refresh_session_totals(conn, dedup_key, parsed):
                     updated_count += 1
+                elif parsed.get("cost_usd") is not None:
+                    # Rows written before #379 have no cost and a finished
+                    # session's totals never move again, so backfill it once.
+                    filled = upgrade_drain_control.session_write(
+                        conn,
+                        "UPDATE session_log SET cost_usd=?, cost_source=? WHERE jsonl_path=? AND cost_usd IS NULL",
+                        (parsed["cost_usd"], parsed.get("cost_source"), dedup_key),
+                    )
+                    if filled is not None and filled.rowcount == 1:
+                        updated_count += 1
                 # A rollup carries the session's live occupancy, which an
                 # earlier mid-session collect could not see. Refresh the stored
                 # grade in place so the first write does not freeze a

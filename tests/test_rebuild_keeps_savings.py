@@ -56,8 +56,24 @@ def test_a_rebuild_without_transcripts_changes_nothing(ledger, runtime):
     assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 1}
 
 
-def test_a_hermes_rebuild_keeps_recorded_savings(ledger, tmp_path):
-    # Exercise the real reader against an isolated, absent Hermes store.
-    ledger.setattr(hermes_state, "state_db_path", lambda: tmp_path / "state.db")
+def test_a_hermes_rebuild_without_a_store_changes_nothing(ledger, tmp_path):
+    # Exercise the real reader against an isolated, absent Hermes store. A
+    # rebuild with nothing to rebuild from must not wipe stored history.
+    ledger.setattr(hermes_state, "state_db_path", lambda home=None: tmp_path / "state.db")
     measure._collect_hermes_sessions(days=30, quiet=True, rebuild=True)
-    assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 0}
+    assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 1}
+
+
+def test_a_hermes_rebuild_keeps_recorded_savings(ledger, tmp_path):
+    ledger.setattr(hermes_state, "state_db_path", lambda home=None: tmp_path / "state.db")
+    row = {"id": "h1", "model": "gpt-4o", "started_at": 1.9e9, "ended_at": None, "message_count": 2,
+           "api_call_count": 1, "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+           "cache_write_tokens": 0, "cost_status": "unknown"}
+    ledger.setattr(hermes_state, "recent_sessions", lambda days=30, max_rows=2000: [dict(row)])
+    measure._collect_hermes_sessions(days=30, quiet=True, rebuild=True)
+    counts = _counts()
+    assert [counts[t] for t in EVENTS] == [1, 1, 1]
+    conn = measure._init_trends_db()
+    paths = [r[0] for r in conn.execute("SELECT jsonl_path FROM session_log")]
+    conn.close()
+    assert paths == ["hermes:h1"], "a rebuild with sessions re-derives session_log"

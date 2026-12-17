@@ -252,6 +252,26 @@ def _ro_connect(path: Path, *, immutable: bool = True) -> Iterator[sqlite3.Conne
         conn.close()
 
 
+def _live_or_snapshot(db: Path, read):
+    """Run ``read(conn)`` on a WAL-visible view, else on the immutable snapshot.
+
+    A WAL-visible read needs the -shm side file. In a read-only Hermes home
+    (another user, a container mount) SQLite cannot create it and the open
+    fails; before the live view existed these reads still worked, so fall back
+    to the checkpointed snapshot instead of reporting no sessions at all.
+    """
+    try:
+        with _ro_connect(db, immutable=False) as conn:
+            # Probe first: helpers like _table_columns swallow sqlite errors, so
+            # a live view that cannot open would otherwise read as "empty".
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return read(conn)
+    except sqlite3.Error as exc:
+        logger.debug("[hermes_state] live read failed (%s); using the snapshot", exc)
+    with _ro_connect(db) as conn:
+        return read(conn)
+
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     """Return column names of ``table``, or empty set when it does not exist.
 
@@ -351,7 +371,7 @@ def recent_sessions(days: int = 30, max_rows: int = _MAX_ROWS) -> list[dict[str,
         return []
     cutoff = time.time() - (max(1, days) * 86400)
     try:
-        with _ro_connect(db, immutable=False) as conn:
+        def _read(conn):
             available = _table_columns(conn, "sessions")
             if not available:
                 return []
@@ -370,6 +390,7 @@ def recent_sessions(days: int = 30, max_rows: int = _MAX_ROWS) -> list[dict[str,
                 sql = f"SELECT {', '.join(select_cols)} FROM sessions LIMIT ?"
                 rows = conn.execute(sql, (max_rows,)).fetchall()
             return [_row_to_dict(r, set(select_cols)) for r in rows]
+        return _live_or_snapshot(db, _read)
     except (sqlite3.Error, OSError) as exc:
         logger.debug("[hermes_state] recent_sessions() error: %s", exc)
         return []
@@ -409,9 +430,9 @@ def session_skill_views(days: int) -> dict[str, dict[str, dict[str, int]]]:
         return {}
     cutoff = (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
               - timedelta(days=max(1, days))).timestamp()
-    found: dict[str, dict[str, dict[str, int]]] = {}
     try:
-        with _ro_connect(db, immutable=False) as conn:
+        def _read(conn):
+            found: dict[str, dict[str, dict[str, int]]] = {}
             cols = _table_columns(conn, "messages")
             if not {"session_id", "role", "tool_calls"} <= cols:
                 return {}
@@ -434,10 +455,11 @@ def session_skill_views(days: int) -> dict[str, dict[str, dict[str, int]]]:
                     counts = found.setdefault(str(session_id), {}).setdefault(day, {})
                     if name in counts or len(counts) < 200:
                         counts[name] = counts.get(name, 0) + 1
+            return found
+        return _live_or_snapshot(db, _read)
     except (sqlite3.Error, OSError) as exc:
         logger.debug("[hermes_state] session_skill_views() error: %s", exc)
         return {}
-    return found
 
 
 def session_token_totals(session_id: str) -> dict[str, Any]:

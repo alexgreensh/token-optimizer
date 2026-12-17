@@ -259,3 +259,20 @@ def test_collect_prices_hermes_session_without_a_hermes_estimate(env):
     [(cost, source)] = _stored_cost(db)
     assert source == "to_pricing_fallback"
     assert cost is not None and cost > 0
+
+
+def test_rows_from_before_the_cost_fix_get_their_cost_backfilled(env):
+    """#379 follow-up: a finished session's totals never move again, so a row
+    written before the cost columns were persisted must still get its cost."""
+    db, state = env
+    state["row"] = _row(ended_at=NOW)
+    assert measure._collect_hermes_sessions(quiet=True) == 1
+    with closing(sqlite3.connect(str(db))) as conn:
+        conn.execute("UPDATE session_log SET cost_usd = NULL, cost_source = NULL "
+                     "WHERE jsonl_path = 'hermes:sess-grow'")
+        conn.commit()
+    assert measure._collect_hermes_sessions(quiet=True) == 0
+    with closing(sqlite3.connect(str(db))) as conn:
+        cost, source = conn.execute("SELECT cost_usd, cost_source FROM session_log "
+                                    "WHERE jsonl_path = 'hermes:sess-grow'").fetchone()
+    assert cost is not None and cost > 0 and source

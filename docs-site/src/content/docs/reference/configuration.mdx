@@ -184,7 +184,7 @@ Expired per-session file caches are removed when the read cache of all sessions 
 | `TOKEN_OPTIMIZER_STATUS_BAR` | enabled | Set to `0` to hide the desktop bar |
 | `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE` | enabled | Set to `0` to stop Clawd animation |
 | `TOKEN_OPTIMIZER_STATUS_BAR_CARDS` | enabled | Set to `0` to turn off the explanations on the desktop band's marks. The Clean up and Start fresh buttons live in them, so they are not reachable from the folded band while this is `0` |
-| `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS` | enabled | Set to `0` to hide the green savings chip on the desktop band and the terminal status line, in both sizes. The dashboard and the savings figures are unchanged |
+| `TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS` | enabled | Set to `0` to hide the savings figures on the desktop band and the terminal status line. The dashboard and the savings figures are unchanged |
 | `TOKEN_OPTIMIZER_STATUS_CACHE` | enabled | Set to `0` to hide the prompt-cache expiry on the terminal status line |
 | `TOKEN_OPTIMIZER_STATUS_BAR_SIZE` | full | `slim` selects a one-line terminal status line. The desktop band adapts to the window width instead |
 | `TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT` | locale | `24h` or `12h` forces the clock used for limit renewal times in the desktop band |
@@ -278,7 +278,7 @@ These controls change estimates, cohort gates, collection bounds, or cache behav
 | Variable | Default | Effect |
 |---|---|---|
 | `TOKEN_OPTIMIZER_OVERHEAD_CACHE_TTL` | 3600 seconds | TTL for cached structural-overhead calculations |
-| `TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES` | 50331648 (48 MiB) | Most unread transcript bytes the per-prompt quality refresh reads. A refresh over the cap leaves the score unchanged and the PostToolUse refresh catches up; the first score for a session is never byte-capped, only time-bounded inside the 15 s hook budget. `0` removes the cap. Invalid values use the default. A stopped scan writes "transcript scan stopped (...); score left unchanged" to the hook diagnostics |
+| `TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES` | 50331648 (48 MiB) | Most unread transcript bytes the per-prompt quality refresh reads. A refresh over the cap leaves the score unchanged and the PostToolUse refresh catches up; the first score for a session is never byte-capped, only time-bounded inside the 15 s hook budget. `0` removes the cap. Negative or invalid values use the default. A stopped scan writes "transcript scan stopped (...); score left unchanged" to the hook diagnostics |
 | `TOKEN_OPTIMIZER_DASHBOARD_HOOK_BUDGET` | 20 seconds | Wall-clock budget for a dashboard rebuild that runs inside a hook (Stop / SessionEnd). A rebuild the budget stops is finished by a detached background process, so raising this only changes how much of the work happens inside the hook itself. Clamped to 1..600 |
 | `TOKEN_OPTIMIZER_COMPONENTS_CACHE_TTL` | 60 seconds | In-process TTL for repeated component scans |
 | `TOKEN_OPTIMIZER_LOOP_CONTINUATION_FACTOR` | 1.0 | Multiplier applied to measured looped volume for the separately labelled avoided-continuation estimate |

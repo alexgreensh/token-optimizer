@@ -202,6 +202,8 @@ def test_runner_budget_leaves_margin_for_one_overrunning_phase(monkeypatch, tmp_
     assert runner._scan_max_bytes() == runner_default_cap()
     monkeypatch.setenv("TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES", "0")
     assert runner._scan_max_bytes() == 0
+    monkeypatch.setenv("TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES", "-1")
+    assert runner._scan_max_bytes() == runner_default_cap(), "a negative cap is a typo, not \"no cap\""
 
 
 def _lines_of(data: bytes):

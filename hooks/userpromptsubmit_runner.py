@@ -335,9 +335,10 @@ def _runner_budget(default_seconds, subcommand_count_hint=None):
 def _scan_max_bytes():
     raw = os.environ.get("TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES", "").strip()
     try:
-        return max(0, int(raw)) if raw else _SCAN_MAX_BYTES_DEFAULT
+        value = int(raw) if raw else _SCAN_MAX_BYTES_DEFAULT
     except ValueError:
         return _SCAN_MAX_BYTES_DEFAULT
+    return value if value >= 0 else _SCAN_MAX_BYTES_DEFAULT  # 0 = no cap; negative is a typo
 
 
 def _bounded_quality_cache(name: str, budget: float, **kwargs):

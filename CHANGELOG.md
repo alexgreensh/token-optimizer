@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.88] - 2026-12-17
+
+- **A desktop band that fits any window.** The Claude Desktop band was redesigned: gauges and buttons rearrange to the window width, the 5-hour and weekly limits show again and survive a restart, Keep warm is a visible button, and explanations open on click, one at a time (#391, thanks @freyandere). Nothing is clipped at normal widths any more, and the savings line shortens itself instead of cutting off "Dashboard". The size button is gone, so `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` no longer changes the desktop band.
+- **Hermes shows real costs and live skill use.** Hermes sessions now store their cost, so the dashboard and before/after savings stop reading $0 (#379, thanks @sxtykml), and Usage Trends counts skills loaded in sessions that are still open (#386).
+- **OpenClaw compression works again.** In-session compression matches OpenClaw's own tool names, and the session scan reads OpenClaw's new SQLite storage (#384).
+- **Clearer advice and checks.** The routing block now names Claude Code's effort control, not a "thinking budget" (#381), and the Hermes doctor on Windows recognises a correctly recorded home folder (#372).
+
 ## [5.13.87] - 2026-12-02
 
 - **Pilot reports show your weekly limit gain from day one.** Newer installs now see how many extra hours of work fit in every weekly limit, the same figure as the dashboard card, instead of "not measured yet".

@@ -297,13 +297,20 @@ export function readSqliteSessionLines(dbPath: string, sessionId: string): strin
     const select = `SELECT seq, ${hasJson ? "event_json" : "NULL AS event_json"}, ${
       hasZstd ? "event_zstd" : "NULL AS event_zstd"
     } FROM transcript_events WHERE session_id = ? ORDER BY seq`;
-    const stored = db
-      .prepare(
-        `SELECT COALESCE(SUM(${hasJson ? "length(CAST(event_json AS BLOB))" : "0"}), 0)` +
-          ` + COALESCE(SUM(${hasZstd ? "length(event_zstd)" : "0"}), 0) AS n` +
-          " FROM transcript_events WHERE session_id = ?"
-      )
-      .all(sessionId)[0] as { n?: number | bigint } | undefined;
+    // octet_length reads the stored size without loading the value (SQLite
+    // 3.43+); on an older SQLite the streaming check below still applies.
+    let stored: { n?: number | bigint } | undefined;
+    try {
+      stored = db
+        .prepare(
+          `SELECT COALESCE(SUM(${hasJson ? "octet_length(event_json)" : "0"}), 0)` +
+            ` + COALESCE(SUM(${hasZstd ? "octet_length(event_zstd)" : "0"}), 0) AS n` +
+            " FROM transcript_events WHERE session_id = ?"
+        )
+        .all(sessionId)[0] as { n?: number | bigint } | undefined;
+    } catch {
+      stored = undefined;
+    }
     if (Number(stored?.n ?? 0) > SESSION_MAX_BYTES) return null;
     let total = 0;
     const stmt = db.prepare(select);
@@ -312,7 +319,7 @@ export function readSqliteSessionLines(dbPath: string, sessionId: string): strin
       const r = row as Record<string, unknown>;
       let line: string | null = null;
       if (typeof r.event_json === "string") line = r.event_json;
-      else if (r.event_zstd != null) {
+      else if (r.event_zstd != null && (r.event_zstd as Uint8Array).length > 0) {
         const decoded = zstdDecompressToString(
           r.event_zstd as Uint8Array,
           SESSION_MAX_BYTES - total

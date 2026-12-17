@@ -320,6 +320,14 @@ test("a compressed row that cannot be decoded makes the session unreadable, not 
   expect(readSqliteSessionLines(agentDbPath, "sess-1")).toBeNull();
 });
 
+test("an empty compressed blob is an empty row, not an unreadable session", () => {
+  if (skipWithoutSqlite()) return;
+  const { agentDbPath } = makeInstall({});
+  const before = readSqliteSessionLines(agentDbPath, "sess-1");
+  appendRows(agentDbPath, [{ zstd: new Uint8Array(0) }]);
+  expect(readSqliteSessionLines(agentDbPath, "sess-1")).toStrictEqual(before);
+});
+
 test("a locked database reads as unreadable (null), not as an empty session", () => {
   if (skipWithoutSqlite()) return;
   const { agentDbPath } = makeInstall({});

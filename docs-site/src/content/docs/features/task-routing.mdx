@@ -14,7 +14,7 @@ You describe the task. Token Optimizer classifies it locally and answers with a 
 ```bash
 python3 measure.py route --task "fix a typo in the README"
 #   model:  haiku
-#   effort: low  (thinking budget)
+#   effort: low  (effort control (adaptive thinking))
 #   why:    easy task (high confidence, simple) -> budget model at low effort
 ```
 
@@ -28,11 +28,11 @@ A recommendation you have to translate is a recommendation you will not use. `ro
 
 | Platform | Models it names | Effort maps to |
 |---|---|---|
-| Claude Code | haiku, sonnet, opus | thinking budget (native) |
+| Claude Code | haiku, sonnet, opus | effort control (native, adaptive thinking) |
 | Codex | gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol | `model_reasoning_effort` (native) |
 | OpenCode | your configured models | prompt directive (advisory) |
 | Hermes | haiku, sonnet, opus (or active-model hint) | prompt directive (advisory) |
-| Cowork | haiku, sonnet, opus | thinking budget (native) |
+| Cowork | haiku, sonnet, opus | effort control (native, adaptive thinking) |
 | Cursor, Antigravity, Grok | generic small, standard, large fallback; no native ladder configured | prompt directive (advisory) |
 | GitHub Copilot | gpt-5.4-mini, gpt-5.4, gpt-5.5, gpt-5.6-sol | prompt directive (advisory) |
 

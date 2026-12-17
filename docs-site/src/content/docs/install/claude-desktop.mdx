@@ -26,12 +26,12 @@ If you installed the separate `token-optimizer-desktop` plugin from an earlier r
 - One sentence about the most urgent thing, with at most one button.
 - Five marks: quality grade, context fill, cache countdown, 5-hour limit, weekly limit. Click a mark's words for its explanation; click again to close it.
 - The **arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session). When the savings figures cannot be read or are still being counted, it says so there.
-- The **green savings chip** shows what you have saved since install, in both band sizes, when there is a figure to show and nothing on the bar needs your attention. A press opens the dashboard.
+- The **headline** shows what you have saved since install when all is calm, and the warning instead when something needs you. The savings line shortens to fit the window; the arrow's row always has the full line. To open the dashboard, use **Dashboard ↗**.
 - Clawd acts out what the session is doing: thinking, reading, typing, subagents, waiting for your permission, writing, compacting, done, stopped, API error, cold cache, napping.
 
 ## Dashboard link
 
-After the five marks there is a plain text link, **Dashboard ↗**, on the line, or in the unfolded row when the window is narrow. A click regenerates the Token Optimizer dashboard and opens it in your default browser, the same as the `token-dashboard` skill. While it runs the band says "Opening the dashboard."; if it cannot, it says "Could not open the dashboard." for a few seconds and nothing else happens. Clicking again while it is still opening is ignored.
+With the buttons at the right end of the headline (under the marks when the window is narrow) there is a plain text link, **Dashboard ↗**. A click regenerates the Token Optimizer dashboard and opens it in your default browser, the same as the `token-dashboard` skill. While it runs the band says "Opening the dashboard."; if it cannot, it says "Could not open the dashboard." for a few seconds and nothing else happens. Clicking again while it is still opening is ignored.
 
 ## Buttons
 
@@ -45,14 +45,15 @@ The countdown prefers the native Claude Code `prompt_cache` object when bridged 
 
 ## Settings
 
-Six switches, set in the `env` block of `~/.claude/settings.json` like the other Token Optimizer switches:
+Five switches, set in the `env` block of `~/.claude/settings.json` like the other Token Optimizer switches:
 
 - `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` hides the bar.
 - `"TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE": "0"` keeps Clawd still.
 - `"TOKEN_OPTIMIZER_STATUS_BAR_CARDS": "0"` turns off the explanations on the marks. The Clean up and Start fresh buttons live in them, so they are not reachable from the folded band while this is off.
-- `"TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS": "0"` hides the green savings chip, in both sizes. The dashboard and the savings figures are unchanged.
-- The band is one line at every width; the arrow unfolds the details row under it, which also holds whatever a narrow window has no room for.
+- `"TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS": "0"` hides the savings figures on the band. The dashboard and the savings figures are unchanged.
 - `"TOKEN_OPTIMIZER_STATUS_BAR_TIME_FORMAT": "24h"` (or `"12h"`) forces the clock used for limit renewal times. Unset, they follow your locale.
+
+The five marks wrap in equal columns when the window is narrow, and the buttons move under them. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE` affects only the terminal status line.
 
 ## The "hook was skipped" notice on managed machines
 

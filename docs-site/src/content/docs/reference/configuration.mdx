@@ -278,6 +278,7 @@ These controls change estimates, cohort gates, collection bounds, or cache behav
 | Variable | Default | Effect |
 |---|---|---|
 | `TOKEN_OPTIMIZER_OVERHEAD_CACHE_TTL` | 3600 seconds | TTL for cached structural-overhead calculations |
+| `TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES` | 50331648 (48 MiB) | Most unread transcript bytes the per-prompt quality refresh reads. A refresh over the cap leaves the score unchanged and the PostToolUse refresh catches up; the first score for a session is never byte-capped, only time-bounded inside the 15 s hook budget. `0` removes the cap. Invalid values use the default. A stopped scan writes "transcript scan stopped (...); score left unchanged" to the hook diagnostics |
 | `TOKEN_OPTIMIZER_DASHBOARD_HOOK_BUDGET` | 20 seconds | Wall-clock budget for a dashboard rebuild that runs inside a hook (Stop / SessionEnd). A rebuild the budget stops is finished by a detached background process, so raising this only changes how much of the work happens inside the hook itself. Clamped to 1..600 |
 | `TOKEN_OPTIMIZER_COMPONENTS_CACHE_TTL` | 60 seconds | In-process TTL for repeated component scans |
 | `TOKEN_OPTIMIZER_LOOP_CONTINUATION_FACTOR` | 1.0 | Multiplier applied to measured looped volume for the separately labelled avoided-continuation estimate |

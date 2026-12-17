@@ -632,17 +632,17 @@ python3 measure.py setup-quality-bar --uninstall
 
 Using the Claude desktop app? The status bar comes with the Token Optimizer plugin: once it is installed, the bar appears above your prompt. Nothing extra to install.
 
-It needs Claude Code 2.1.287 or newer and Anthropic's mods feature. Anthropic can switch mods off remotely; if that happens nothing breaks, the bar just doesn't appear. The terminal keeps its existing status line. VS Code is not supported. To hide it, add `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` to the `env` block of `~/.claude/settings.json`; `"TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE": "0"` keeps Clawd still, and `"TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS": "0"` hides the green savings chip in both sizes of the bar and in the terminal status line (the dashboard and the savings figures are unchanged).
+It needs Claude Code 2.1.287 or newer and Anthropic's mods feature. Anthropic can switch mods off remotely; if that happens nothing breaks, the bar just doesn't appear. The terminal keeps its existing status line. VS Code is not supported. To hide it, add `"TOKEN_OPTIMIZER_STATUS_BAR": "0"` to the `env` block of `~/.claude/settings.json`; `"TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE": "0"` keeps Clawd still, and `"TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS": "0"` hides the savings figures on the bar and in the terminal status line (the dashboard and the savings figures are unchanged).
 
 - **One sentence, one button**: the most urgent thing about your session, with at most one button to act on it.
 - **Five marks**: quality grade, context fill, cache countdown, 5-hour limit and weekly limit, each with its label. Hover any mark for a card with the detail.
 - **The arrow beside Clawd** unfolds one more line: branch, session time, tool calls, compactions (when there are any), and when the last checkpoint was saved (any kind, or a relevant one from an earlier session).
-- **The green savings chip** shows what you have saved since install, when there is a figure to show and nothing on the bar needs your attention. Press it, or **Dashboard ↗** after the marks, to open the dashboard.
+- **The headline** shows what you have saved since install when all is calm, and the warning instead when something needs you. **Dashboard ↗**, with the buttons, opens the dashboard.
 - **Clawd acts out the session**: thinking, reading, typing, subagents, waiting for your permission, writing, compacting, done, stopped, API error, cold cache, napping.
 - **Clean up**: compacts with Token Optimizer's guidance.
 - **Start fresh**: asks for a second click, then saves a checkpoint, clears, and hands the checkpoint to your first message.
 - **Keep warm**: a manual, one-click cache refresh. It is offered only while the cache is still warm, the button never presses itself, and it uses a small amount of your usage. [Automatic keep-warm](#keep-warm) is a separate feature. Afterwards it tells you how many tokens it re-read from the cache.
-- **One line that fits the window**: the band stays a single line. As the window narrows, savings moves into the row the arrow unfolds, then the two limits and Dashboard follow. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` makes the terminal status line print one line.
+- **Fits the window**: the headline sits over the five marks, which wrap in equal columns when the window is narrow, and the buttons move under them. The savings line shortens to fit; the arrow's row has it in full. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE=slim` affects only the terminal status line, making it print one line.
 - **Cache expiry in the terminal**: the status line shows when the prompt cache expires (`cache until 3:42p`, or minutes left when your `statusLine` sets a `refreshInterval` of 60 or less). `TOKEN_OPTIMIZER_STATUS_CACHE=0` hides it.
 
 Point at the bar and Clawd looks over. The cache countdown is an estimate, because Claude does not publish the exact expiry: 1 hour on Claude plans, 5 minutes on the API, measured from the session itself when possible.

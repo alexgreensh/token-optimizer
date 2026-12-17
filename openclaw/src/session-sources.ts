@@ -267,7 +267,7 @@ export function sqliteSessionExists(dbPath: string, sessionId: string): boolean 
   }
 }
 
-const SQLITE_MAX_TOTAL_BYTES = 50 * 1024 * 1024; // same OOM guard as the JSONL 50MB cap
+const SESSION_MAX_BYTES = 50 * 1024 * 1024; // OOM guard for one session, JSONL or SQLite
 
 /**
  * Read one session's transcript rows from the agent database as JSONL-line
@@ -304,14 +304,14 @@ export function readSqliteSessionLines(dbPath: string, sessionId: string): strin
       else if (r.event_zstd != null) {
         const decoded = zstdDecompressToString(
           r.event_zstd as Uint8Array,
-          SQLITE_MAX_TOTAL_BYTES - total
+          SESSION_MAX_BYTES - total
         );
         if (decoded === OVER_BUDGET) return null;
         line = decoded;
       }
       if (line === null) continue;
       total += line.length;
-      if (total > SQLITE_MAX_TOTAL_BYTES) return null; // skipped, as the JSONL reader skips
+      if (total > SESSION_MAX_BYTES) return null; // skipped, as the JSONL reader skips
       lines.push(line);
     }
   } catch {
@@ -353,7 +353,7 @@ export function readSessionLines(source: SessionSource): string[] | null {
   if (source.kind === "sqlite") return readSqliteSessionLines(source.dbPath, source.sessionId);
   try {
     const stat = fs.statSync(source.filePath);
-    if (stat.size > 50 * 1024 * 1024) return null; // Skip files >50MB to prevent OOM
+    if (stat.size > SESSION_MAX_BYTES) return null; // Skip files >50MB to prevent OOM
     return fs.readFileSync(source.filePath, "utf-8").split("\n");
   } catch {
     return null;

@@ -1685,7 +1685,7 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
                p95_call_gap_seconds = ?, subagents_json = ?, tool_calls_json = ?,
                model_usage_json = ?, all_model_usage_json = ?,
                model_usage_breakdown_json = ?, version = ?, topic = ?,
-               collected_at = ?
+               collected_at = ?, cost_usd = ?, cost_source = ?
            WHERE jsonl_path = ? AND COALESCE(message_count,0)<=? AND COALESCE(input_tokens,0)<=?
              AND COALESCE(output_tokens,0)<=? AND COALESCE(api_calls,0)<=?
              AND (COALESCE(message_count,0)<? OR COALESCE(input_tokens,0)<? OR COALESCE(output_tokens,0)<? OR COALESCE(api_calls,0)<?)""",
@@ -1709,16 +1709,13 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
             parsed.get("version"),
             parsed.get("topic"),
             _measure_facade.datetime.now().isoformat(),
+            # Totals moved, so the cost Hermes estimated for them moved too.
+            parsed.get("cost_usd", 0.0),
+            parsed.get("cost_source"),
             dedup_key,
         ) + new + new,
     )
     if changed is None or changed.rowcount != 1: return False
-    # Totals moved, so the cost Hermes estimated for them moved too.
-    upgrade_drain_control.session_write(
-        conn,
-        "UPDATE session_log SET cost_usd=?, cost_source=? WHERE jsonl_path=?",
-        (parsed.get("cost_usd", 0.0), parsed.get("cost_source"), dedup_key),
-    )
     _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
     return True
 
@@ -1915,8 +1912,9 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                     avg_call_gap_seconds, max_call_gap_seconds, p95_call_gap_seconds,
                     skills_json, subagents_json, tool_calls_json, model_usage_json,
                     all_model_usage_json, model_usage_breakdown_json, version, slug, topic, collected_at,
-                    quality_score, quality_grade, stale_waste_tokens, platform)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    quality_score, quality_grade, stale_waste_tokens, platform,
+                    cost_usd, cost_source, credits)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     dedup_key, date, project_name,
                     parsed["duration_minutes"],
@@ -1945,20 +1943,13 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                     parsed.get("quality_grade", "F"),
                     0,
                     "hermes",
+                    parsed.get("cost_usd", 0.0),
+                    parsed.get("cost_source"),
+                    parsed.get("credits"),
                 ),
             )
             if cur.rowcount != 1:
                 continue
-            # Hermes path writes a 29-column INSERT (older than the 33-column
-            # one in _insert_normalized_session), so cost_usd / cost_source /
-            # credits that normalize_session() computed never reached the row.
-            # Write them explicitly; dashboards and before/after savings read
-            # cost_usd, not the token columns.
-            upgrade_drain_control.session_write(
-                conn,
-                "UPDATE session_log SET cost_usd=?, cost_source=?, credits=? WHERE jsonl_path=?",
-                (parsed.get("cost_usd", 0.0), parsed.get("cost_source"), parsed.get("credits"), dedup_key),
-            )
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             _refresh_hermes_skills(conn, dedup_key, undated, dated)
             new_count += 1

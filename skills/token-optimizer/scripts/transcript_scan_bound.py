@@ -25,7 +25,13 @@ import threading
 import time
 from contextlib import contextmanager
 
-_LOCAL = threading.local()
+class _Bound(threading.local):
+    # A class default keeps the unarmed per-line check a plain attribute read
+    # (a getattr miss on a bare threading.local costs about twice as much).
+    limit = None
+
+
+_LOCAL = _Bound()
 
 
 class ScanBudgetExceeded(Exception):
@@ -40,7 +46,7 @@ class ScanBudgetExceeded(Exception):
 @contextmanager
 def bounded(seconds: float | None = None, max_bytes: int | None = None):
     """Arm a bound for scans started on this thread inside the block."""
-    previous = getattr(_LOCAL, "limit", None)
+    previous = _LOCAL.limit
     end = time.monotonic() + max(0.0, float(seconds)) if seconds is not None else None
     cap = int(max_bytes) if max_bytes else None
     _LOCAL.limit = (end, cap)
@@ -51,12 +57,12 @@ def bounded(seconds: float | None = None, max_bytes: int | None = None):
 
 
 def armed() -> bool:
-    return getattr(_LOCAL, "limit", None) is not None
+    return _LOCAL.limit is not None
 
 
 def check_start(handle) -> None:
     """Refuse a scan whose unread remainder already exceeds the byte cap."""
-    limit = getattr(_LOCAL, "limit", None)
+    limit = _LOCAL.limit
     if limit is None or limit[1] is None:
         return
     try:
@@ -69,7 +75,7 @@ def check_start(handle) -> None:
 
 def check(bytes_read: int) -> None:
     """Raise once the armed bound is spent. Cheap enough for every line."""
-    limit = getattr(_LOCAL, "limit", None)
+    limit = _LOCAL.limit
     if limit is None:
         return
     end, cap = limit

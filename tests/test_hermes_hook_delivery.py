@@ -299,6 +299,47 @@ def test_doctor_reports_no_home_warning_when_both_agree(host, monkeypatch):
     assert "Hermes home" not in {c["name"] for c in hermes_doctor._delivery_checks()}
 
 
+def _windows_home(tmp_path, monkeypatch):
+    """A home spelled with uppercase, inspected while os.path.normcase lowercases (Windows).
+    The probe cannot run (no hermes_cli in the doctor's interpreter), so the home
+    comparison falls back to the recorded-hash forms."""
+    # HERMES_HOME is honored only under $HOME (runtime_env safety guard).
+    upper = Path(os.environ["HOME"]) / "UserHome" / "Hermes"
+    plugin_dir = upper / "plugins" / "token-optimizer"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+    day_ago = time.time() - 86400
+    os.utime(plugin_dir / "__init__.py", (day_ago, day_ago))
+    monkeypatch.setenv("HERMES_HOME", str(upper))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_HERMES_PYTHON", sys.executable)
+    monkeypatch.setattr(os.path, "normcase", lambda p: str(p).lower())  # Windows spelling
+    return upper
+
+
+def test_live_check_does_not_blame_the_home_for_a_normcase_difference(host, monkeypatch, tmp_path):
+    # #372 retest: on Windows the bridge records home_hash(normcase(resolve(home))), but
+    # the fallback comparison hashed only the raw spellings, so a correctly recorded
+    # home was reported as "not the hash of" it. The record must match its own home.
+    upper = _windows_home(tmp_path, monkeypatch)
+    _recent_beat(upper, key=str(upper).lower())
+    live = _delivery(hermes_doctor._delivery_checks())[LIVE]
+    assert "is not the hash of" not in live["detail"]
+    # Dispatch is still honestly unconfirmed while the probe cannot run.
+    assert live["status"] == "WARN"
+    assert "dispatch probe failed" in live["detail"]
+
+
+def test_live_check_still_warns_for_a_genuinely_other_home(host, monkeypatch, tmp_path):
+    # The normcased fallback must not become a blanket match: a call recorded under a
+    # different home still warns, so a real mismatch is not hidden by the casing fix.
+    upper = _windows_home(tmp_path, monkeypatch)
+    _recent_beat(upper, key=str(upper).lower() + "-elsewhere")
+    live = _delivery(hermes_doctor._delivery_checks())[LIVE]
+    assert live["status"] == "WARN"
+    assert "is not the hash of" in live["detail"]
+    assert "another home or profile" in live["detail"]
+
+
 @pytest.mark.parametrize("content", [
     "not json", "[]", json.dumps({"hooks": []}), json.dumps({"hooks": {"pre_tool_call": "x"}}),
     json.dumps({"home_key": 5, "hooks": {"pre_tool_call": {"calls": "many", "last": "never"}}}),

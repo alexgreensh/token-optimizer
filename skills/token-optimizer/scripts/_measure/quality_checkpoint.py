@@ -64,8 +64,18 @@ def restore(handle, checkpoint):
 
 
 def lines(handle, max_line):
+    # A hook can arm a time/byte bound around this scan (#378); unarmed, a no-op.
+    try:
+        from transcript_scan_bound import check, check_start
+    except ImportError:
+        check = check_start = None
+    if check_start is not None:
+        check_start(handle)
+    start = handle.tell()
     while True:
         offset = handle.tell()
+        if check is not None:
+            check(offset - start)
         line = handle.readline(max_line + 1)
         if not line:
             break

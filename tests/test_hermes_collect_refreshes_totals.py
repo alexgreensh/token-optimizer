@@ -228,3 +228,34 @@ def test_report_counts_in_window_skill_views_for_pre_window_session(tmp_path, mo
     measure._collect_hermes_sessions(days=7, quiet=True)
     assert measure._collect_trends_from_db(7)["skills"]["used"] == {"inside": 1}
     assert _skill_rows(trends_db) == [("inside", 1, 1), ("inside", 1, 1)]
+
+
+def _stored_cost(db):
+    with closing(sqlite3.connect(str(db))) as conn:
+        return conn.execute(
+            "SELECT cost_usd, cost_source FROM session_log WHERE jsonl_path = 'hermes:sess-grow'"
+        ).fetchall()
+
+
+def test_collect_persists_hermes_cost_and_refreshes_it(env):
+    # PR #379: the Hermes INSERT predates the cost columns, so every Hermes
+    # session showed $0 on the dashboard and in before/after savings.
+    db, state = env
+    state["row"] = _row(estimated_cost_usd=0.42, cost_status="estimated")
+    assert measure._collect_hermes_sessions(quiet=True) == 1
+    assert _stored_cost(db) == [(0.42, "hermes_estimated")]
+
+    # The session grows; the refreshed row carries the newer cost too.
+    state["row"] = _row(message_count=20, api_call_count=10,
+                        input_tokens=55_000, output_tokens=7_000, ended_at=NOW,
+                        estimated_cost_usd=0.9, cost_status="estimated")
+    measure._collect_hermes_sessions(quiet=True)
+    assert _stored_cost(db) == [(0.9, "hermes_estimated")]
+
+
+def test_collect_prices_hermes_session_without_a_hermes_estimate(env):
+    db, _state = env
+    assert measure._collect_hermes_sessions(quiet=True) == 1
+    [(cost, source)] = _stored_cost(db)
+    assert source == "to_pricing_fallback"
+    assert cost is not None and cost > 0

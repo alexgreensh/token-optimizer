@@ -137,8 +137,17 @@ def status_telemetry(path, previous=None):
                 if not line:
                     break
                 if len(line) > 16 * 1024 * 1024:
+                    stopped = False
                     while line and not line.endswith(b'\n'):
+                        try:
+                            check(handle.tell() - offset)
+                        except ScanBudgetExceeded:
+                            stopped = True
+                            break
                         line = handle.readline(65536)
+                    if stopped:
+                        handle.seek(line_start)  # resume at this line next time
+                        break
                     if line.endswith(b'\n'):
                         continue
                 if not line.endswith(b'\n'):

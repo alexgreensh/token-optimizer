@@ -326,3 +326,20 @@ def test_status_telemetry_stops_at_the_bound_and_resumes(tmp_path):
     rest = quality_checkpoint.status_telemetry(path, part)
     assert rest["offset"] == full["offset"]
     assert (rest["total_input"], rest["cache_read"]) == (full["total_input"], full["cache_read"])
+
+
+def test_status_telemetry_oversized_line_drain_honours_the_bound(tmp_path):
+    """A >16 MB line is drained in 64 KB reads; a stop mid-drain resumes at
+    that line, not past it, and does not read the whole line first."""
+    path = tmp_path / "big.jsonl"
+    with open(path, "wb") as fh:
+        fh.write(b'{"pad":"' + b"x" * (20 * 1024 * 1024) + b'"}\n')
+    _telemetry_lines(tmp_path / "tail.jsonl", 5)
+    with open(path, "ab") as fh:
+        fh.write((tmp_path / "tail.jsonl").read_bytes())
+    full = quality_checkpoint.status_telemetry(path)
+    with transcript_scan_bound.bounded(max_bytes=17 * 1024 * 1024):
+        part = quality_checkpoint.status_telemetry(path)
+    assert part["offset"] == 0, "the drain read past the bound"
+    rest = quality_checkpoint.status_telemetry(path, part)
+    assert (rest["offset"], rest["total_input"]) == (full["offset"], full["total_input"])

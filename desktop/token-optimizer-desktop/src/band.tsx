@@ -215,18 +215,20 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
           </Box>
         ))}
       </Box>
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} rowGap={1}>
-        <Box flexDirection={roomy ? 'row' : 'column'} alignItems={roomy ? 'center' : 'flex-start'} justifyContent="space-between" columnGap={3} rowGap={1}>
-          <Box flexDirection="column" flexShrink={1} rowGap={1}>
-            <Box flexDirection="row" alignItems="center" columnGap={1}>
+      {/* minWidth 0 down the words: otherwise their widest line sets the band's width and the right edge is cut off (beta report, 2026-12-17). */}
+      <Box key="words" flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} rowGap={1}>
+        <Box flexDirection={roomy ? 'row' : 'column'} alignItems={roomy ? 'center' : 'flex-start'} justifyContent="space-between" columnGap={3} rowGap={1} minWidth={0}>
+          <Box flexDirection="column" flexShrink={1} minWidth={0} rowGap={1}>
+            <Box flexDirection="row" alignItems="center" columnGap={1} minWidth={0}>
               {head.kind === 'savings' ? icon(D, 'saved', t.ink) : icon(D, say.icon, toneColor(say.tone, t))}
-              <Box flexShrink={1}>
-                <Text wrap="wrap">{runsOf(D, head.runs, t)}</Text>
+              <Box flexShrink={1} minWidth={0}>
+                {/* Savings stay one line; a warning wraps so its reason is never lost. */}
+                <Text wrap={head.kind === 'savings' ? 'truncate-end' : 'wrap'}>{runsOf(D, head.runs, t)}</Text>
               </Box>
             </Box>
             {markRow(D, m, marks(snap, timeOpts), on)}
           </Box>
-          <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
+          <Box key="buttons" flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} rowGap={1} flexShrink={0}>
             {say.action ? <Button key="action" variant="primary" label={say.action.label} onPress={() => on.act(say.action!.id)} /> : ''}
             {warm ? <Button key="row-warm" label="Keep warm" onPress={() => on.act('warm')} /> : ''}
             <Button key="dashboard" plain label="Dashboard ↗" onPress={() => on.dashboard()} />
@@ -235,7 +237,8 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
           </Box>
         </Box>
         {cardList.map(c => panel(D, c, c.id === m.openMark, t, on))}
-        {m.sheetOpen && !m.openMark ? detailRow(D, m, head, on, timeOpts) : ''}
+        {/* A mark that has since gone (a limit renewed) holds no panel, so it must not hide the row either. */}
+        {m.sheetOpen && !cardList.some(c => c.id === m.openMark) ? detailRow(D, m, head, on, timeOpts) : ''}
       </Box>
     </Box>
   )

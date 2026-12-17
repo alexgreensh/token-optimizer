@@ -243,7 +243,19 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
   return out
 }
 
-export type SavingsPill = { text: string; url: string | null }
+/** `text` is the line's short words; `tiny` the narrowest ("$764 saved · 30d"), empty when the headline carries no figure. */
+export type SavingsPill = { text: string; tiny: string; url: string | null }
+
+/** The narrowest savings words, from the headline's own figures: "$764 saved · 30d". Empty when it carries none. */
+export function tinySavings(h: Snapshot['savingsHeadline']): string {
+  const d = h?.display
+  if (!h || !d) return ''
+  const usd = (v: number) => `$${Math.round(v).toLocaleString('en-US')} saved`
+  if (d.kind === 'week' && h.usdWeek != null) return `${usd(h.usdWeek)} · week`
+  if (d.kind !== 'tokens' && h.usd30d != null) return `${usd(h.usd30d)} · 30d`
+  if (h.tokens30d != null) return `${tokens(h.tokens30d)} kept out · 30d`
+  return ''
+}
 
 /** The line's short savings words, from the headline's own figures. */
 function shortSavings(h: NonNullable<Snapshot['savingsHeadline']>): string {
@@ -264,7 +276,7 @@ export function savingsPill(s: Snapshot, say: Sentence): SavingsPill | null {
   const h = s.savingsHeadline
   if (!h?.display) return null
   const text = shortSavings(h)
-  return text === '' ? null : { text, url: h.display.url }
+  return text === '' ? null : { text, tiny: tinySavings(h), url: h.display.url }
 }
 
 function savingsBlock(s: Snapshot): SavingsBlock {

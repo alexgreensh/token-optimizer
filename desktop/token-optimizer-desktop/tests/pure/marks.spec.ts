@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { marks, cards, row, savingsPill, type Card } from '../../src/marks.ts'
+import { marks, cards, row, savingsPill, tinySavings, type Card } from '../../src/marks.ts'
 import { sentence } from '../../src/ladder.ts'
 import { iconSvg, ICONS } from '../../src/icons.ts'
 import { snap, withQuality, TZ } from './fixtures.ts'
@@ -224,4 +224,14 @@ test('savingsPill: no headline, no display, or a sentence that asks for somethin
   assert.equal(savingsPill(urgent, sentence(urgent, TZ)), null)
   const armed = snap({ savingsHeadline: HEADLINE, freshArmed: true })
   assert.equal(savingsPill(armed, sentence(armed, TZ)), null)
+})
+
+test("tinySavings: the narrowest words, from the headline's own figures", () => {
+  assert.equal(tinySavings(HEADLINE), '$237 saved · 30d')
+  assert.equal(tinySavings({ ...HEADLINE, usdWeek: 41, display: { ...HEADLINE.display!, kind: 'week' } }), '$41 saved · week')
+  assert.equal(tinySavings({ ...HEADLINE, usd30d: null, display: { ...HEADLINE.display!, kind: 'tokens' } }), '603M kept out · 30d')
+  assert.equal(tinySavings({ ...HEADLINE, usd30d: null, tokens30d: null }), '')
+  assert.equal(tinySavings(null), '')
+  const s = snap({ savingsHeadline: HEADLINE })
+  assert.equal(savingsPill(s, sentence(s, TZ))?.tiny, '$237 saved · 30d')
 })

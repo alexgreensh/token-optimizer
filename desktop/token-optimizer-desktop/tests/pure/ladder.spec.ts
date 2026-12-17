@@ -47,13 +47,13 @@ test('a limit at 100%: limit reached with its renewal, ahead of a 5-hour at 95%'
 
 test('compacted 3 times with clean recovery: All clear — count carries no weight', () => {
   const s = sentence(withQuality(snap(), { compactions: 3, recoveryStatus: 'no_concerning_signal_observed' }), TZ)
-  assert.equal(text(s), 'Compacts:3 (observing).')
+  assert.equal(text(s), 'Compacts: 3 (observing)')
   assert.equal(s.action, null)
 })
 
 test('shadow recovery flags stay neutral', () => {
   const s = sentence(withQuality(snap(), { compactions: 3, recoveryStatus: 'needs_attention' }), TZ)
-  assert.equal(text(s), 'Compacts:3 (observing).')
+  assert.equal(text(s), 'Compacts: 3 (observing)')
   assert.equal(s.tone, 'good')
   assert.equal(s.action, null)
 })
@@ -61,7 +61,7 @@ test('shadow recovery flags stay neutral', () => {
 test('unmeasurable or absent recovery status stays neutral', () => {
   for (const rs of ['unmeasurable', 'observing', 'needs_attention', null] as const) {
     const s = sentence(withQuality(snap(), { compactions: 5, recoveryStatus: rs }), TZ)
-    assert.equal(text(s), 'Compacts:5 (observing).', `recoveryStatus=${rs}`)
+    assert.equal(text(s), 'Compacts: 5 (observing)', `recoveryStatus=${rs}`)
   }
 })
 
@@ -119,7 +119,7 @@ test('quality missing: the quality rule is skipped', () => {
 
 test('API user with no rate limits: no limit rules, the next rule fires', () => {
   const s = sentence(withQuality(snap({ fiveHour: null, week: null }), { compactions: 4, recoveryStatus: 'needs_attention' }), TZ)
-  assert.equal(text(s), 'Compacts:4 (observing).')
+  assert.equal(text(s), 'Compacts: 4 (observing)')
 })
 
 test('quality beats a cold cache and shadow recovery flags', () => {

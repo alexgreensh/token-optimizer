@@ -17,6 +17,19 @@ export function headline(say: Sentence, s: Snapshot, columns: number, showSaving
   if (status !== null) return { kind: 'say', runs: [{ text: status }] }
   const pill = showSavings && !s.busy && !s.note && !s.handoffPending ? savingsPill(s, say) : null
   if (pill === null) return { kind: 'say', runs: say.runs }
-  const long = columns >= WIDE_COLUMNS ? s.savingsHeadline?.display?.long : ''
-  return { kind: 'savings', runs: [{ text: long || pill.text }] }
+  const room = headlineRoom(columns)
+  const long = columns >= WIDE_COLUMNS ? s.savingsHeadline?.display?.long ?? '' : ''
+  const forms = [long, pill.text, pill.tiny].filter(f => f !== '')
+  const text = forms.find(f => f.length <= room) ?? forms[forms.length - 1] ?? pill.text
+  return { kind: 'savings', runs: [{ text }] }
+}
+
+// Generous: the headline also ends in an ellipsis, so a low guess costs words, never a cut edge.
+export const ROOMY_FIXED_CELLS = 48
+export const STACKED_FIXED_CELLS = 14
+
+export function headlineRoom(columns: number | undefined): number {
+  if (columns === undefined || !Number.isFinite(columns) || columns <= 0) return Infinity
+  const besideHeadline = columns >= ROOMY_COLUMNS ? ROOMY_FIXED_CELLS : STACKED_FIXED_CELLS
+  return columns - besideHeadline
 }

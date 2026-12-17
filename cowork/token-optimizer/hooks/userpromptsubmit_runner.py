@@ -17,7 +17,7 @@ Key properties:
     ``compact-restore --new-session-only --once-per-session``) run only when the
     harness guard passes, and each is latched by the SAME per-session marker
     ``measure._ran_once_this_session``.
-  - ONE shared ``HookDeadline`` (18s, 2s margin under hooks.json timeout=20)
+  - ONE shared ``HookDeadline`` (15s, 5s margin under hooks.json timeout=20, #378)
     replaces the six independent 8s per-subcommand deadlines.  Remaining time is
     budgeted fairly across subcommands; the shared deadline's ``os._exit(0)`` is
     the ONLY kill switch in the process, so an early subcommand hang can never
@@ -268,12 +268,23 @@ def _run_safely(name: str, fn, *args, **kwargs):
 # replaces the six independent 8s per-subcommand deadlines.  The shared
 # deadline fires os._exit(0) only when the TOTAL time runs out, and the
 # remaining time is budgeted across subcommands so an early subcommand cannot
-# consume a later one's entire allotment.  Total budget = 18s (2s margin under
-# the hooks.json 20s HOT_PATH_CEILING).
+# consume a later one's entire allotment.  Total budget = 15s (5s margin under
+# the hooks.json 20s HOT_PATH_CEILING, #378).
 # --------------------------------------------------------------------------- #
 
 _RUNNER_DEADLINE = None  # type: measure.HookDeadline | None
-_RUNNER_TOTAL_BUDGET = 18.0  # seconds, with 2s margin under hooks.json timeout=20
+# 15s, not 18s (#378): the watchdog's own exit path (timeout callbacks up to 1s,
+# the late answer, interpreter teardown) and the launcher time before run.py
+# stamps its start all land AFTER this number. 18s left that to a 2s margin, and
+# one phase overrunning under disk pressure ate it. 5s under the 20s host kill.
+_RUNNER_TOTAL_BUDGET = 15.0
+# Time kept back from an in-scan bound for scoring, the cache write and the
+# envelope after the scan stops.
+_SCAN_RESERVE_S = 1.5
+# A UserPromptSubmit quality scan refuses more than this many unread bytes up
+# front (env override; 0 disables). Larger windows are scored by SessionStart
+# and the PostToolUse refresh, which do not block a prompt.
+_SCAN_MAX_BYTES_DEFAULT = 48 * 1024 * 1024
 _SUBCOMMANDS_PENDING = 0  # decremented by _runner_budget on each call
 
 
@@ -312,6 +323,39 @@ def _runner_budget(default_seconds, subcommand_count_hint=None):
     divisor = max(1, _SUBCOMMANDS_PENDING + 1)
     fair = remaining / divisor
     return min(default_seconds, max(0.1, fair))
+
+
+def _scan_max_bytes():
+    raw = os.environ.get("TOKEN_OPTIMIZER_UPS_SCAN_MAX_BYTES", "").strip()
+    try:
+        return max(0, int(raw)) if raw else _SCAN_MAX_BYTES_DEFAULT
+    except ValueError:
+        return _SCAN_MAX_BYTES_DEFAULT
+
+
+def _bounded_quality_cache(name: str, budget: float, **kwargs):
+    """``measure.quality_cache`` with its transcript scan bounded (#378).
+
+    The shared deadline only ends the process; it cannot stop a scan that is
+    already running. Bound the scan itself to this subcommand's fair share,
+    never past the shared deadline minus a reserve, and to a byte cap. A
+    stopped scan leaves the cache as it was and returns None (no once-per-
+    session marker), so a later prompt or hook scores the session.
+    """
+    from transcript_scan_bound import ScanBudgetExceeded, bounded  # noqa: PLC0415
+    seconds = budget
+    if _RUNNER_DEADLINE is not None:
+        seconds = min(seconds, _RUNNER_DEADLINE.remaining() - _SCAN_RESERVE_S)
+    seconds = max(0.1, seconds)
+    try:
+        with bounded(seconds=seconds, max_bytes=_scan_max_bytes()):
+            return measure.quality_cache(**kwargs)
+    except ScanBudgetExceeded as exc:
+        _write_diagnostics(
+            f"[Token Optimizer] {name}: transcript scan stopped ({exc.reason}, "
+            f"{exc.bytes_read} bytes read, {seconds:.1f}s bound); score left unchanged\n"
+        )
+        return None
 
 
 def _clear_runner_deadline():
@@ -362,7 +406,9 @@ def _sub_quality_cache_warn(hook_input: dict) -> None:
     except Exception:
         pass
     _quality_cache_self_heal()
-    measure.quality_cache(
+    _bounded_quality_cache(
+        "quality-cache --warn",
+        budget,
         throttle_seconds=throttle,
         warn_threshold=warn_threshold,
         quiet=quiet,
@@ -529,7 +575,9 @@ def _sub_quality_cache_force(hook_input: dict) -> None:
     marker = measure._once_per_session_marker("quality-cache-force", session_id)
     if marker is not None and marker.exists():
         return
-    score = measure.quality_cache(
+    score = _bounded_quality_cache(
+        "quality-cache --force",
+        budget,
         throttle_seconds=throttle,
         warn_threshold=warn_threshold,
         quiet=quiet,
@@ -684,7 +732,7 @@ def main() -> int:
         return 0
 
     # Install ONE shared HookDeadline for the entire
-    # runner (18s, 2s margin under hooks.json timeout=20).  The per-subcommand
+    # runner (15s, 5s margin under hooks.json timeout=20).  The per-subcommand
     # _runner_budget calls divide the remaining time fairly.  The shared
     # deadline is the ONLY os._exit(0) in the process -- no individual
     # subcommand deadline can kill later subcommands.

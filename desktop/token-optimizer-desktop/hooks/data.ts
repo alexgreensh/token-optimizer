@@ -478,7 +478,7 @@ export async function gather(
   }
   // After a restart the engine reports no limit until the next reply: the last run's stands in until it renews.
   const missing = !(reported.fiveHour || base?.fiveHour) || !(reported.week || base?.week)
-  const saved = missing && io.savedLimits ? ((await attempt(() => io.savedLimits!(), null)) as { fiveHour?: Limit | null; week?: Limit | null } | null) : null
+  const saved = missing && io.savedLimits ? savedLimitsShape(await attempt(() => io.savedLimits!(), null)) : null
   const usage = { ...reported, fiveHour: keep(reported.fiveHour, base?.fiveHour ?? saved?.fiveHour), week: keep(reported.week, base?.week ?? saved?.week) }
   // Written only when a figure moved, and not waited for: a slow store must not hold the band.
   const moved = (fresh: Limit | null, last: Limit | null | undefined) => fresh !== null && (fresh.percentUsed !== last?.percentUsed || fresh.resetsAt !== last?.resetsAt)
@@ -655,4 +655,18 @@ async function diagnostic(io: DataIo, root: TokenOptimizerRoot, reason: string):
 export async function logForkFailure(io: DataIo, reason: string): Promise<void> {
   const root = await attempt(async () => findTokenOptimizerRoot(io, await readHome(io)), null)
   if (root) await diagnostic(io, root, reason)
+}
+
+/** The stored limits come back from disk: keep only figures shaped like a Limit, so a damaged entry draws nothing rather than "undefined%". */
+export function savedLimitsShape(raw: unknown): { fiveHour: Limit | null; week: Limit | null } | null {
+  if (!raw || typeof raw !== 'object') return null
+  const limit = (v: unknown): Limit | null => {
+    if (!v || typeof v !== 'object') return null
+    const { percentUsed, resetsAt } = v as Record<string, unknown>
+    if (typeof percentUsed !== 'number' || !Number.isFinite(percentUsed)) return null
+    if (resetsAt !== null && typeof resetsAt !== 'string') return null
+    return v as Limit
+  }
+  const r = raw as Record<string, unknown>
+  return { fiveHour: limit(r.fiveHour), week: limit(r.week) }
 }

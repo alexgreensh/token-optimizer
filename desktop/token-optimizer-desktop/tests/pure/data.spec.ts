@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import {
   NOT_FOUND,
+  savedLimitsShape,
   NO_PYTHON,
   OUTDATED,
   findTokenOptimizerRoot,
@@ -729,4 +730,13 @@ test('py is never treated as an alias: its exit 49 is a real answer', async () =
   assert.equal((await runMeasure(io, WINDOWS_ROOT, ['status-bar'], { timeoutMs: 1000 })).exitCode, 49)
   assert.deepEqual(tried(w), ['py probe', 'py'])
   resetLauncher()
+})
+
+test('savedLimitsShape: a damaged stored limit draws nothing, a sound one is kept', () => {
+  const sound = { percentUsed: 42, resetsAt: '2099-01-01T00:00:00Z' }
+  assert.deepEqual(savedLimitsShape({ fiveHour: sound, week: null }), { fiveHour: sound, week: null })
+  assert.deepEqual(savedLimitsShape({ fiveHour: { percentUsed: 'x', resetsAt: '2099-01-01T00:00:00Z' }, week: { percentUsed: NaN, resetsAt: null } }), { fiveHour: null, week: null })
+  assert.deepEqual(savedLimitsShape({ week: { percentUsed: 5, resetsAt: 7 } }), { fiveHour: null, week: null })
+  assert.equal(savedLimitsShape('junk'), null)
+  assert.equal(savedLimitsShape(null), null)
 })

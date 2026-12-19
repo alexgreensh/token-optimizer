@@ -782,6 +782,20 @@ GEMINI_LONG_CONTEXT_PRICING = {
 }
 GEMINI_LONG_CONTEXT_INPUT_THRESHOLD = 200_000
 
+# EVA's HappyWan request route uses per-video pricing rather than token rates.
+# Values are the CNY ranges shown for `happywan-request` in the user's supplied
+# EVA pricing screenshot.
+VIDEO_MODEL_PRICING = {
+    "happywan-request": {
+        "currency": "CNY",
+        "resolutions": {
+            "480p": {"per_video": 2.80, "reference_video_per_second": 0.14},
+            "720p": {"per_video": 4.50, "reference_video_per_second": 0.25},
+            "1080p": {"per_video": 8.00, "reference_video_per_second": 0.44},
+        },
+    },
+}
+
 
 # --- Bundled price table (auto-refreshed) --------------------------------------
 # pricing/prices.json is regenerated daily in CI by scripts/refresh_prices.py from
@@ -929,7 +943,7 @@ _resolve_cache_profile = _measure_compat.bind(_measure_providers['pricing']._res
 
 
 _KNOWN_PROVIDER_PREFIXES = {
-    "anthropic", "openai", "google", "gemini", "vertex", "bedrock",
+    "anthropic", "openai", "google", "gemini", "vertex", "bedrock", "eva",
     "openrouter", "gateway", "litellm", "azure", "aws",
 }
 
@@ -965,6 +979,9 @@ _save_pricing_tier = _measure_compat.bind(_measure_providers['pricing']._save_pr
 
 
 _get_model_cost = _measure_compat.bind(_measure_providers['pricing']._get_model_cost, __name__, defaults=(0, 0, None, None, None, False, None,))
+
+
+_get_video_model_cost_range = _measure_compat.bind(_measure_providers['pricing']._get_video_model_cost_range, __name__, defaults=(1, 0, None))
 
 
 _is_priced_model = _measure_compat.bind(_measure_providers['pricing']._is_priced_model, __name__, defaults=(None,))

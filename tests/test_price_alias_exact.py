@@ -186,6 +186,45 @@ def test_fleet_resolver_keeps_same_model_ids(model, card):
     assert shared.normalize_model_name(model) == card
 
 
+@pytest.mark.parametrize("model,card", [
+    ("veo-3.1-generate-preview", "veo-3.1-generate-preview"),
+    ("google/veo-3.1-fast-generate-preview", "veo-3.1-fast-generate-preview"),
+])
+def test_fleet_resolver_preserves_video_model_variant(model, card):
+    sys.path.insert(0, str(SCRIPTS.parent.parent / "fleet-auditor" / "scripts"))
+    import shared
+    assert shared.normalize_model_name(model) == card
+
+
+def test_eva_veo_model_name_resolution(m):
+    assert m._normalize_model_name("eva/veo3.1-fast") == "veo3.1-fast"
+
+
+def test_happywan_request_per_video_pricing(m):
+    assert m._normalize_model_name("eva/happywan-request") == "happywan-request"
+    cost = m._get_video_model_cost_range("eva/happywan-request", video_count=2,
+                                         reference_video_seconds=10)
+    assert cost == {
+        "model": "happywan-request", "currency": "CNY", "resolution": None, "video_count": 2.0,
+        "reference_video_seconds": 10.0, "generation_cost_min": 5.6,
+        "generation_cost_max": 16.0, "reference_video_cost_min": 1.4,
+        "reference_video_cost_max": 4.4, "total_cost_min": 7.0,
+        "total_cost_max": 20.4,
+    }
+
+
+def test_happywan_resolution_specific_price(m):
+    cost = m._get_video_model_cost_range("happywan-request", video_count=2,
+                                         reference_video_seconds=10, resolution="720P")
+    assert cost["generation_cost_min"] == cost["generation_cost_max"] == 9.0
+    assert cost["reference_video_cost_min"] == cost["reference_video_cost_max"] == 2.5
+    assert cost["total_cost_min"] == cost["total_cost_max"] == 11.5
+
+
+def test_happywan_generation_has_no_token_rate(m):
+    assert m._get_model_cost("happywan-request", 1_000_000, 1_000_000) == 0
+
+
 @pytest.mark.parametrize("model", ["gpt-5.4-future", "gpt-5.6-unlisted-variant", "gemini-2.5-flash-image"])
 def test_fleet_resolver_does_not_borrow_a_card_for_other_variants(model):
     sys.path.insert(0, str(SCRIPTS.parent.parent / "fleet-auditor" / "scripts"))

@@ -50,7 +50,7 @@ def _resolve_claude_dir() -> Path:
 CLAUDE_DIR = _resolve_claude_dir()
 CHARS_PER_TOKEN = 4.0
 _KNOWN_PROVIDER_PREFIXES = {
-    "anthropic", "openai", "google", "gemini", "vertex", "bedrock",
+    "anthropic", "openai", "google", "gemini", "vertex", "bedrock", "eva",
     "openrouter", "gateway", "litellm", "azure", "aws",
 }
 
@@ -88,6 +88,8 @@ def normalize_model_name(model_id: str) -> str | None:
     if not model_id or model_id.startswith("<"):
         return None
     m = re.sub(r"[\s_]+", "-", _strip_provider_prefixes(model_id))
+    if m == "happywan-request":
+        return m
     # Match OpenClaw behavior: provider-qualified IDs like openai/gpt-4o,
     # openrouter/openai/gpt-4o, or anthropic:claude-sonnet-4-6 should price as
     # their underlying model.
@@ -99,6 +101,10 @@ def normalize_model_name(model_id: str) -> str | None:
         return "sonnet"
     if "haiku" in m:
         return "haiku"
+    # Veo models are video-generation products with distinct variant pricing.
+    # Preserve the complete identifier instead of borrowing a Gemini token card.
+    if re.match(r"^veo-?\d", m):
+        return m
     # OpenAI GPT-5 family (most-specific first to prevent prefix shadowing)
     for alias in (
         "gpt-6-astra",

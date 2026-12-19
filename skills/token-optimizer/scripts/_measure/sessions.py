@@ -1,5 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
+import re
 from . import _compat, transcript_stream, quality_continuity, upgrade_drain_control
 
 
@@ -1179,6 +1180,9 @@ def _normalize_model_name(model_id):
     if not isinstance(model_id, str) or not model_id or model_id.startswith("<"):
         return None
     m = model_id.lower()
+    route_id = re.sub(r"^(?:(?:eva|eveapis\.com)/)+", "", m)
+    if route_id == "happywan-request":
+        return route_id
     if "fable" in m:
         return "fable"
     if "opus" in m:
@@ -1195,6 +1199,11 @@ def _normalize_model_name(model_id):
         return "sonnet"
     if "haiku" in m:
         return "haiku"
+    # Veo is Google's video-generation family. Keep version and speed details
+    # in the normalized identifier because those variants have distinct rates.
+    veo_id = re.sub(r"^(?:(?:eva|eveapis\.com|google|vertex_ai|vertex|models)/)+", "", m)
+    if re.match(r"^veo-?\d", veo_id):
+        return re.sub(r"[^a-z0-9.-]+", "-", veo_id)
     return model_id
 
 

@@ -262,6 +262,7 @@ def test_generation_rate_cards(tmp_path, monkeypatch):
     # The rest of the Opus family is unchanged, and labels stay on the family bucket.
     assert measure._get_model_cost("claude-opus-5", m, m, 0, 0) == pytest.approx(30.0)
     assert measure._normalize_model_name("claude-opus-5-5") == "opus"
+    assert measure._normalize_model_name("veo-3.1-fast-generate-preview") == "veo-3.1-fast-generate-preview"
 
 
 def test_browser_opener_is_detached_from_the_terminal(tmp_path, monkeypatch):

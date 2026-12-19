@@ -104,6 +104,55 @@ def _get_model_cost(model, input_tokens, output_tokens, cache_read=None, cache_c
     return cost
 
 
+def _get_video_model_cost_range(model_id, video_count=1, reference_video_seconds=0, resolution=None):
+    """Return a CNY cost estimate or range for video-model route usage quantities.
+
+    Video generation is billed by clip or reference-video second, so it stays
+    separate from the token-based `_get_model_cost` path.
+    """
+    _measure_facade = _compat.facade()
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    key = _measure_facade._strip_provider_prefixes(model_id).lower()
+    rates = _measure_facade.VIDEO_MODEL_PRICING.get(key)
+    if not rates:
+        return None
+    if (isinstance(video_count, bool) or not isinstance(video_count, (int, float))
+            or not _measure_facade.math.isfinite(video_count) or video_count < 0):
+        raise ValueError("video_count must be a non-negative number")
+    if (isinstance(reference_video_seconds, bool) or not isinstance(reference_video_seconds, (int, float))
+            or not _measure_facade.math.isfinite(reference_video_seconds) or reference_video_seconds < 0):
+        raise ValueError("reference_video_seconds must be a non-negative number")
+    videos = float(video_count)
+    seconds = float(reference_video_seconds)
+    selected_resolution = str(resolution).strip().lower() if resolution is not None else None
+    if selected_resolution and selected_resolution.isdigit():
+        selected_resolution += "p"
+    cards = rates["resolutions"]
+    if selected_resolution and selected_resolution not in cards:
+        raise ValueError(f"resolution must be one of {', '.join(cards)}")
+    selected_cards = [cards[selected_resolution]] if selected_resolution else list(cards.values())
+    generation_rates = [card["per_video"] for card in selected_cards]
+    reference_rates = [card["reference_video_per_second"] for card in selected_cards]
+    generation_min = videos * min(generation_rates)
+    generation_max = videos * max(generation_rates)
+    reference_min = seconds * min(reference_rates)
+    reference_max = seconds * max(reference_rates)
+    return {
+        "model": key,
+        "currency": rates["currency"],
+        "resolution": selected_resolution,
+        "video_count": videos,
+        "reference_video_seconds": seconds,
+        "generation_cost_min": round(generation_min, 6),
+        "generation_cost_max": round(generation_max, 6),
+        "reference_video_cost_min": round(reference_min, 6),
+        "reference_video_cost_max": round(reference_max, 6),
+        "total_cost_min": round(generation_min + reference_min, 6),
+        "total_cost_max": round(generation_max + reference_max, 6),
+    }
+
+
 def _bundled_prices_path():
     _measure_facade = _compat.facade()
     override = _measure_facade.os.environ.get("TOKEN_OPTIMIZER_PRICES_FILE", "").strip()

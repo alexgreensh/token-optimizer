@@ -237,7 +237,11 @@ def _pending(root, tool, limit=1):
         return []
 
 
-def learned(root, tool):
+def _response_digest(response):
+    return hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
+
+
+def learned(root, tool, *, legacy_pair=None):
     db = root / "mcp-live.sqlite3"
     try:
         if _pending(root, tool):
@@ -245,7 +249,15 @@ def learned(root, tool):
         if not db.exists():
             return False
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
-            return bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
+            if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
+                return True
+            if legacy_pair is None:
+                return False
+            # The first observation after upgrade seeds seen, even when a
+            # short result superseded both archives without writing a third.
+            args, response = legacy_pair
+            row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?", (tool, args)).fetchone()
+            return row is not None and row[0] != _response_digest(response)
     except (sqlite3.Error, OSError, ValueError):
         return True  # Uncertain state must never cause a denial.
 
@@ -267,7 +279,7 @@ def observe(root, tool, fingerprint, response):
     digest = None
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        digest = hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
+        digest = _response_digest(response)
         pending = _pending(root, tool, 9)
         with closing(sqlite3.connect(root / "mcp-live.sqlite3", timeout=0)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")

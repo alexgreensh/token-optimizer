@@ -59,7 +59,7 @@ def record(trends_db, session_id, tool_use_id, tool_name, original_chars, pointe
             conn.close()
 
 
-def _tail_results(path, wanted, inline=False):
+def _tail_results(path, wanted, inline=False, budget=None):
     """{tool_use_id: result text length, has pointer marker} from the transcript tail."""
     found = {}
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -68,12 +68,15 @@ def _tail_results(path, wanted, inline=False):
         if not stat.S_ISREG(info.st_mode):
             return found
         size = info.st_size
-        if inline and size > INLINE_BYTES:
+        limit = INLINE_BYTES if inline else TAIL_BYTES
+        if budget is not None:
+            limit = min(limit, budget)
+        if inline and size > limit:
             return None
-        if size > TAIL_BYTES:
-            stream.seek(size - TAIL_BYTES)
+        if size > limit:
+            stream.seek(size - limit)
             stream.readline()
-        for line in stream.read(INLINE_BYTES).splitlines() if inline else stream:
+        for line in stream.read(limit).splitlines() if inline else stream:
             if b'"tool_result"' not in line or not any(t.encode() in line for t in wanted):
                 continue
             try:
@@ -100,28 +103,50 @@ def verdict_for(length, has_marker, original_chars, pointer_chars):
     return None
 
 
-def _judge(conn, session_id, limit, inline=False):
+def _judge(conn, session_id, limit, inline=False, host_id=None):
+    # A pending row may belong to an abandoned transcript. Share one byte
+    # budget across paths, newest first, or target the exact re-fetch.
+    target = " AND tool_use_id=?" if host_id is not None else ""
+    args = (session_id, host_id, limit) if target else (session_id, limit)
     rows = conn.execute("SELECT tool_use_id, original_chars, pointer_chars, transcript_path FROM " + TABLE +
-                        " WHERE session_id=? AND verdict IS NULL ORDER BY logged_at LIMIT ?", (session_id, limit)).fetchall()
-    if not rows:
-        return 0
-    path = rows[0][3]
-    if inline and os.stat(path).st_size > INLINE_BYTES:
-        return None
-    found = _tail_results(path, {r[0] for r in rows if r[3] == path}, inline=inline)
-    if found is None:
-        return None
+                        " WHERE session_id=? AND verdict IS NULL" + target +
+                        " ORDER BY logged_at DESC, rowid DESC LIMIT ?", args).fetchall()
+    by_path = {}
+    for host, _, _, path in rows:
+        by_path.setdefault(path, set()).add(host)
+    remaining = INLINE_BYTES if inline else TAIL_BYTES
+    found = {}
+    deferred = False
+    for path, wanted in by_path.items():
+        try:
+            size = os.stat(path).st_size
+            if not size:
+                continue
+            if inline and size > remaining:
+                deferred = True
+                continue
+            if not remaining:
+                break
+            budget = min(size, remaining)
+            remaining -= budget
+            results = _tail_results(path, wanted, inline=inline, budget=budget)
+            if results is None:
+                deferred = True
+            else:
+                found.update(results)
+        except (OSError, TypeError, ValueError):
+            continue
     now = datetime.now().isoformat()
     judged = 0
-    for tool_use_id, original, pointer, source in rows:
-        if source != path or tool_use_id not in found:
+    for tool_use_id, original, pointer, _ in rows:
+        if tool_use_id not in found:
             continue
         verdict = verdict_for(*found[tool_use_id], original, pointer)
         if verdict:
             judged += conn.execute("UPDATE " + TABLE + " SET verdict=?, checked_at=? "
                                    "WHERE session_id=? AND tool_use_id=? AND verdict IS NULL",
                                    (verdict, now, session_id, tool_use_id)).rowcount
-    return judged
+    return None if deferred else judged
 
 
 def track_mcp(conn, event_id, session_id, archive_id, host_id, tool, original, pointer, transcript):

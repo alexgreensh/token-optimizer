@@ -420,7 +420,7 @@ class LeaseLock:
         owner = self._read_owner()
         if owner is not None and owner[0].get("nonce") == self.nonce:
             try:
-                self._retry_sharing_violation(self.path.unlink)
+                self._lease_operation(self.path.unlink)
             except OSError:
                 pass
         self.acquired = False
@@ -480,7 +480,7 @@ class LeaseLock:
             victim = self.path.with_name(
                 f".{self.path.name}.stale-{secrets.token_hex(8)}"
             )
-            self._retry_sharing_violation(
+            self._lease_operation(
                 lambda: os.rename(str(self.path), str(victim))
             )
             try:
@@ -489,14 +489,14 @@ class LeaseLock:
                 ours = False
             try:
                 if not ours:
-                    self._retry_sharing_violation(
+                    self._lease_operation(
                         lambda: os.link(str(victim), str(self.path))
                     )
             except OSError:
                 pass
             finally:
                 try:
-                    self._retry_sharing_violation(victim.unlink)
+                    self._lease_operation(victim.unlink)
                 except OSError:
                     pass
             return ours
@@ -504,9 +504,15 @@ class LeaseLock:
             return False
         finally:
             try:
-                self._retry_sharing_violation(claim.unlink)
+                self._lease_operation(claim.unlink)
             except OSError:
                 pass
+
+    def _lease_operation(self, operation):
+        # A nonblocking lease gets one attempt, including cleanup on release.
+        if self.acquire_timeout == 0:
+            return operation()
+        return self._retry_sharing_violation(operation)
 
     @staticmethod
     def _retry_sharing_violation(operation, *, attempts=50, interval=0.005):

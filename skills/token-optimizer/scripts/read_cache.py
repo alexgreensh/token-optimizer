@@ -1441,8 +1441,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         if hook_input.get("agent_id"):
             store.clear_file_entries()
         else:
-            store.reset_context_state()
             mark_context_reset(session_id, wait=False)
+            store.reset_context_state()
         if not quiet:
             print(f"[Read Cache] Compaction detected for {session_id}", file=sys.stderr)
 
@@ -1753,12 +1753,9 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
     a block even though the model no longer holds it, and the same goes for
     delta baselines, cross-turn command outputs and repeat-command streaks.
 
-    Calls ``store.reset_context_state()`` (and stamps the re-fetch guard's reset
-    marker) for the named session ONLY: other sessions and subagent stores are not
-    touched. It never takes ``handle_clear``'s session-scoped branch, which also
-    unlinks the decisions telemetry log (``_decisions_log_path``) and the legacy
-    cache json; that would delete per-session decision/shadow telemetry on every
-    reset.
+    Invalidate MCP evidence before touching SQLite. A busy or unavailable
+    store cannot restore the lost context. Reset only the named store and
+    preserve its decisions log and legacy cache.
 
     Defer contended clears until the next store opens. Callers specifying
     the old synchronous timeout still receive an explicit failure on lock.
@@ -1774,9 +1771,10 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
             file=sys.stderr,
         )
         return
+    if not hook_input.get("agent_id"):
+        mark_context_reset(session_id, wait=False)
     store = _make_store(session_id)
     if store is None:
-        # FAILED branches stay loud even under --quiet.
         print(
             "[read_cache] --clear-compacted FAILED: SessionStore unavailable; "
             f"file_reads for {session_id} left intact (not cleared)",
@@ -1799,8 +1797,6 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
             print(f"[Read Cache] Reset session context state for {session_id}", file=sys.stderr)
     finally:
         store.close()
-        if not hook_input.get("agent_id"):
-            mark_context_reset(session_id, wait=False)
 
 
 def handle_clear(session_id: str, quiet: bool) -> None:

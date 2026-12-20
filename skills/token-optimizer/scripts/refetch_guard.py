@@ -161,9 +161,9 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
         if (not manifest.is_file() or manifest.is_symlink() or archive_dir.is_symlink()
                 or archive_dir.parent.is_symlink()):
             return None, 0
-        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, demoted
+        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, demoted, replacement_for, single_text
         if (is_archive_exempt(tool_name) or is_live_state_tool(tool_name, include_learned=False, refresh=True)
-                or learned(root, tool_name) or demoted(root / "trends.db", tool_name)):
+                or demoted(root / "trends.db", tool_name)):
             return None, 0
         now = time.time()
         reset_at = context_reset_at(session_id)
@@ -187,9 +187,19 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
                 if newest is None:
                     newest = (tool_use_id, int(entry.get("tokens_est") or 0), response)
                 elif tool_use_id != newest[0]:
-                    if response == newest[2] and unique_location(archive_dir, newest[0]):
-                        return newest[:2]
-                    return None, 0
+                    key = newest[0]
+                    if response != newest[2] or not unique_location(archive_dir, key):
+                        return None, 0
+                    legacy = None if pinned_key(key) else (fingerprint, response)
+                    if learned(root, tool_name, legacy_pair=legacy):
+                        return None, 0
+                    if legacy:
+                        # Older writers did not price the preview and recovery.
+                        from archive_result import _breaks_cluster
+                        if (single_text({"tool_response": response}) is None
+                                or not replacement_for(response, key, sid, runtime, False, _breaks_cluster)):
+                            return None, 0
+                    return newest[:2]
         return None, 0
     except Exception as exc:
         _debug(f"manifest lookup failed ({type(exc).__name__}: {exc}); allowing call")
@@ -210,19 +220,15 @@ def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_
     if saved_tokens <= 0:
         return
     try:
-        from archive_result import TRENDS_DB, CODE_CHARS_PER_TOKEN, _log_savings_event
-        from _measure.refetch_credit import credit
+        from archive_result import _log_savings_event
         session_id = archive_session(session_id, detect_runtime())
         entry = resolve_snapshot_dir() / "tool-archive" / session_id / f"{archived_id}.json"
-        saved_tokens = credit(TRENDS_DB, session_id, archived_id, entry, saved_tokens, CODE_CHARS_PER_TOKEN,
-                              len(denial))
-        if saved_tokens <= 0:
-            return
         _log_savings_event(
             "tool_archive_refetch_block",
             saved_tokens,
             session_id=session_id or None,
             detail=f"blocked re-fetch of {tool_name} (archived {archived_id})",
+            refetch=(archived_id, entry, len(denial)),
         )
     except Exception as exc:
         _debug(f"deny logging failed ({type(exc).__name__}: {exc})")

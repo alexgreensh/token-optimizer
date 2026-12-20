@@ -657,19 +657,9 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
         lock.release()
 
 
-# ---------------------------------------------------------------------------
-# Savings event logging (mirrors read_cache.py pattern — self-contained so
-# this hook stays fast without importing measure.py at startup)
-# ---------------------------------------------------------------------------
-
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
-                       verification=None) -> None:
-    """Write a savings event row to the trends DB.
-
-    This is intentionally self-contained and fail-fast: archive_result.py runs
-    in the PostToolUse hot path, so it must never import measure.py or wait on
-    a locked dashboard DB. Never raises.
-    """
+                       verification=None, refetch=None) -> None:
+    """Log savings without importing measure.py or waiting on a locked dashboard DB."""
     if tokens_saved <= 0:
         return
     conn: sqlite3.Connection | None = None
@@ -685,6 +675,13 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SAVINGS_SCHEMA)
+        if refetch:
+            from _measure.refetch_credit import credit
+            key, entry, denial_chars = refetch
+            tokens_saved = credit(TRENDS_DB, session_id, key, entry, tokens_saved, CODE_CHARS_PER_TOKEN,
+                                  denial_chars, conn=conn)
+            if tokens_saved <= 0:
+                return
         cost_per_mtok = _estimate_savings_cost_per_mtok()
         cost_saved = tokens_saved * cost_per_mtok / 1_000_000
         # origin (local / cloud / cowork): added in place on an older table;

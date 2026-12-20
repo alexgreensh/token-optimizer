@@ -150,22 +150,50 @@ def _priced_calls(conn):
     return any(r[1] == 'output_tokens' for r in conn.execute('PRAGMA table_info(mcp_archive_expand_calls)'))
 
 
-def _recovery_cost(conn, session, archive_id, created, now, priced):
-    # Use the indexed call history for current readers. Only pre-upgrade
-    # calls need the old, range-deduplicated savings ledger.
+def _ledger_debits(conn, rows, now):
+    """Read the sample's debits once, even if every call write was lost."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='savings_events'").fetchone():
+        return {}
+    starts = {(s, key): datetime.fromtimestamp(created).isoformat() for s, key, created, _ in rows}
+    sessions = list({s for s, _ in starts})
+    end = datetime.fromtimestamp(now).isoformat()
+    slots = ','.join('?' for _ in sessions)
+    debits = {}
+    # Older databases may lack the session/type/time index. Defer a slow
+    # decision instead of holding up the tool or judging a partial sample.
+    deadline = time.monotonic() + 0.008
+    conn.set_progress_handler(lambda: time.monotonic() >= deadline, 2000)
+    try:
+        matches = conn.execute(
+            "SELECT session_id, detail, timestamp, tokens_saved FROM savings_events "
+            f"WHERE session_id IN ({slots}) AND event_type='tool_archive_reexpand' "
+            "AND timestamp BETWEEN ? AND ?", (*sessions, min(starts.values()), end))
+        for session, detail, stamp, cost in matches:
+            key = session, (detail or '').partition(' ')[0]
+            if key in starts and stamp >= starts[key]:
+                debits.setdefault(key, []).append((stamp, cost or 0))
+    except sqlite3.OperationalError as exc:
+        if str(exc) == "interrupted":
+            return None
+        raise
+    finally:
+        conn.set_progress_handler(None, 0)
+    return debits
+
+
+def _recovery_cost(conn, session, archive_id, created, now, priced, debits):
     totals = ('sum(output_tokens), count(output_tokens), min(CASE WHEN output_tokens IS NOT NULL THEN created END)'
               if priced else '0, 0, NULL')
     calls, tokens, measured, first = conn.execute(
         'SELECT count(*), ' + totals + ' FROM mcp_archive_expand_calls '
         'WHERE session=? AND archive_id=? AND created>=? AND created<=?',
         (session, archive_id, created, now)).fetchone()
-    tokens = tokens or 0
-    if calls > measured:
-        start = datetime.fromtimestamp(created).isoformat()
-        end = datetime.fromtimestamp(now if first is None else first).isoformat()
-        matches = conn.execute("SELECT detail,tokens_saved FROM savings_events WHERE event_type='tool_archive_reexpand' "
-                               "AND session_id=? AND timestamp>=? AND timestamp<=?", (session, start, end))
-        tokens += sum(t or 0 for detail, t in matches if (detail or '').split(' ', 1)[0] == archive_id)
+    # Before the first measured call only ledger debits exist. After it,
+    # the two sources overlap, so the ledger supplies a floor, never a bonus.
+    cutoff = datetime.fromtimestamp(first).isoformat() if first is not None else None
+    prior = [cost for stamp, cost in debits if cutoff is None or stamp < cutoff]
+    tokens = max(sum(prior) + (tokens or 0), sum(cost for _, cost in debits))
+    calls = max(calls, measured + len(prior), len(debits))
     return tokens, calls * expand_call_overhead(archive_id, session) if calls else 0
 
 
@@ -185,8 +213,12 @@ def decide(db, tool, active=True, now=None):
                     return False
                 expanded = overhead = 0
                 priced = _priced_calls(conn)
+                debits = _ledger_debits(conn, rows, now)
+                if debits is None:
+                    return bool(active)
                 for session, archive_id, created, _ in rows:
-                    output, command = _recovery_cost(conn, session, archive_id, created, now, priced)
+                    output, command = _recovery_cost(conn, session, archive_id, created, now, priced,
+                                                     debits.get((session, archive_id), ()))
                     expanded += output
                     overhead += command
                 archived = sum(row[3] for row in rows)

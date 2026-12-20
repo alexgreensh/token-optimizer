@@ -101,6 +101,82 @@ def test_reset_invalidates_pair_for_punctuated_session(hooks, tmp_path, monkeypa
     assert "permissionDecision" not in hooks(sid=sid, pre=True)
 
 
+@pytest.mark.parametrize("failure", ["unavailable", "locked", "transcript"])
+def test_clear_invalidates_refetch_even_if_store_fails(hooks, tmp_path, monkeypatch, failure):
+    import read_cache
+    import session_store
+
+    sid = "thread:123"
+    monkeypatch.setattr(guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
+    for tid in ("first", "second"):
+        command(hooks(sid=sid, tid=tid))
+    assert hooks(sid=sid, pre=True)["permissionDecision"] == "deny"
+
+    store = session_store.SessionStore(sid, tmp_path, busy_timeout_ms=0)
+    store._connect()
+    monkeypatch.setattr(read_cache, "SNAPSHOT_DIR", tmp_path)
+    monkeypatch.setattr(read_cache, "_make_store", lambda s: None if failure == "unavailable" else store)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_CLEAR_COMPACTED_BUSY_TIMEOUT", "0")
+    during_failure = []
+    defer = store.defer_context_reset
+
+    def queue(strict):
+        during_failure.append(hooks(sid=sid, pre=True))
+        defer(strict)
+
+    monkeypatch.setattr(store, "defer_context_reset", queue)
+    with sqlite3.connect(store.db_path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        if failure == "transcript":
+            transcript = tmp_path / "session.jsonl"
+            transcript.write_text(json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+            source = tmp_path / "file.txt"
+            source.write_text("read me")
+            read_cache.handle_read(dict(session_id=sid, transcript_path=str(transcript),
+                                        tool_input={"file_path": str(source)}), "warn", quiet=True)
+        else:
+            read_cache.handle_clear_compacted({"session_id": sid}, quiet=True)
+        if failure == "locked":
+            assert during_failure == [{"hookEventName": "PreToolUse"}]
+        assert "permissionDecision" not in hooks(sid=sid, pre=True)
+    store.close()
+
+
+def _legacy_pair(root, response):
+    from datetime import datetime, timedelta, timezone
+    directory = root / "tool-archive" / SESSION
+    directory.mkdir(parents=True)
+    with (directory / "manifest.jsonl").open("w") as manifest:
+        for tid in ("old_prior", "old"):
+            (directory / (tid + ".json")).write_text(json.dumps({"response": response}))
+            manifest.write(json.dumps(dict(
+                tool_name=TOOL, tool_use_id=tid, tokens_est=2400,
+                args_hash=fingerprint.tool_fingerprint(TOOL, {}),
+                timestamp=(datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat(),
+            )) + "\n")
+
+
+def test_changed_first_observation_invalidates_legacy_refetch(hooks, tmp_path):
+    _legacy_pair(tmp_path, "a" * 8192)
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert not hooks("changed")
+    assert "permissionDecision" not in hooks(pre=True)
+
+
+def test_legacy_refetch_checks_only_matching_observations(hooks, tmp_path):
+    body = "a" * 8192
+    _legacy_pair(tmp_path, body)
+    assert not hooks("different query", tool_input={"q": 2})
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert not fingerprint.observe(tmp_path, TOOL, fingerprint.tool_fingerprint(TOOL, {}), body)
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+
+
+def test_legacy_refetch_requires_current_savings(hooks, tmp_path):
+    _legacy_pair(tmp_path, "漢" * 8192)
+    assert "permissionDecision" not in hooks(pre=True)
+
+
 def test_changed_result_under_lock_invalidates_pair(hooks, tmp_path):
     for tid in ("first", "second"):
         command(hooks(tid=tid))
@@ -173,6 +249,138 @@ def test_writer_lock_cannot_reenable_demoted_tool(hooks, tmp_path):
         assert not tripwire.decide(db, TOOL, active=False)
         assert not hooks()
     assert tripwire.decide(db, TOOL)
+
+
+def test_tripwire_counts_ledger_debits_after_locked_expands(tmp_path):
+    from datetime import datetime
+    from _measure import mcp_archive_tripwire as tripwire
+
+    db = tmp_path / "trends.db"
+    keys = [f"item{i}" for i in range(tripwire.SAMPLE_SIZE)]
+    for key in keys:
+        tripwire.record(db, TOOL, SESSION, key, 1200, now=1000)
+    with sqlite3.connect(db) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        for key in keys:
+            tripwire.record_expand(db, SESSION, key, now=1100, rendered="a" * 8192)
+        assert writer.execute("SELECT count(*) FROM mcp_archive_expand_calls").fetchone() == (0,)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE savings_events(timestamp TEXT, event_type TEXT, session_id TEXT, "
+                     "detail TEXT, tokens_saved INTEGER)")
+        for sid, stamp, key in ([(SESSION, 1101, k) for k in keys] +
+                                [("other", 1101, keys[0]), (SESSION, 999, keys[0]), (SESSION, 1101, "item100")]):
+            conn.execute("INSERT INTO savings_events VALUES (?, 'tool_archive_reexpand', ?, ?, 2483)",
+                         (datetime.fromtimestamp(stamp).isoformat(), sid, f"{key} ({TOOL})"))
+    assert tripwire.decide(db, TOOL, now=1400)
+    with sqlite3.connect(db) as conn:
+        overhead = sum(tripwire.expand_call_overhead(k, SESSION) for k in keys)
+        assert conn.execute("SELECT archived, reexpanded, overhead FROM mcp_archive_net_demotions "
+                            "WHERE tool=?", (TOOL,)).fetchone() == (24000, 49660, overhead)
+
+
+def test_tripwire_slow_ledger_never_commits_partial_decision(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from _measure import mcp_archive_tripwire as tripwire
+
+    db = tmp_path / "trends.db"
+    for i in range(tripwire.SAMPLE_SIZE):
+        tripwire.record(db, TOOL, SESSION, str(i), 1000, now=1000)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE savings_events(timestamp TEXT, event_type TEXT, session_id TEXT, "
+                     "detail TEXT, tokens_saved INTEGER)")
+        conn.executemany("INSERT INTO savings_events(session_id) VALUES (?)", [("other",)] * 1000)
+    with monkeypatch.context() as patch:
+        import itertools
+        patch.setattr(tripwire, "time", SimpleNamespace(monotonic=itertools.count().__next__))
+        assert tripwire.decide(db, TOOL, now=1400)
+        assert not tripwire.decide(db, TOOL, active=False, now=1400)
+    assert not tripwire.decide(db, TOOL, now=1400)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM mcp_archive_net_demotions").fetchone() == (0,)
+
+
+def test_zero_timeout_archive_lease_skips_sharing_retry(tmp_path, monkeypatch):
+    import hook_runtime
+    path = tmp_path / "session.qlease"
+    owner = hook_runtime.LeaseLock(path, acquire_timeout=0, durable=False)
+    assert owner.acquire()
+    owner.release()
+    attempts, sleeps = [], []
+
+    def sharing_violation(source, target):
+        attempts.append(source)
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(hook_runtime.os, "rename", sharing_violation)
+    monkeypatch.setattr(hook_runtime.time, "sleep", sleeps.append)
+    contender = hook_runtime.LeaseLock(path, acquire_timeout=0, durable=False)
+    assert not contender.acquire()
+    assert not sleeps
+    assert attempts == [str(path)]
+
+
+def _full_delivery(tid):
+    return json.dumps({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": BODY}]}}) + "\n"
+
+
+def test_immediate_refetch_prices_newest_full_delivery(hooks, tmp_path):
+    from _measure.mcp_archive_tripwire import RECOVERY_TOKENS
+
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("")
+    for tid in ("first", "host:second"):
+        command(hooks(tid=tid, transcript_path=str(transcript)))
+        with transcript.open("a") as stream:
+            stream.write(_full_delivery(tid))
+    reason = hooks(pre=True)["permissionDecisionReason"]
+    expected = int(len(BODY) / 3.3) - int(len(reason) / 3.3) - RECOVERY_TOKENS
+    with sqlite3.connect(tmp_path / "trends.db") as conn:
+        assert conn.execute("SELECT tokens_saved FROM savings_events WHERE event_type='tool_archive_refetch_block'"
+                            ).fetchone() == (expected,)
+        assert conn.execute("SELECT verdict FROM archive_verifications WHERE tool_use_id='host:second'"
+                            ).fetchone() == ("full",)
+
+
+@pytest.mark.parametrize("worker", [True, False])
+@pytest.mark.parametrize("stale_first", [True, False])
+def test_stale_transcript_cannot_starve_new_verification(hooks, tmp_path, worker, stale_first):
+    import archive_verify
+
+    current = tmp_path / "current.jsonl"
+    stale = tmp_path / "stale.jsonl"
+    for path in ((stale, current) if stale_first else (current, stale)):
+        path.write_text("")
+        command(hooks(tid="first" if path == current else "stale", transcript_path=str(path)))
+    current.write_text(_full_delivery("first"))
+    db = tmp_path / "trends.db"
+    if worker:
+        assert archive_verify.verify(db, SESSION) == 1
+    else:
+        command(hooks(tid="next", transcript_path=str(current)))
+    with sqlite3.connect(db) as conn:
+        verdicts = dict(conn.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
+        assert verdicts["first"] == "full"
+        assert verdicts["stale"] is None
+
+
+def test_mcp_verification_shares_inline_limit_across_transcripts(hooks, tmp_path, monkeypatch):
+    import archive_verify
+    paths = [tmp_path / f"{i}.jsonl" for i in range(3)]
+    for path in paths:
+        path.write_text("")
+        command(hooks(tid=path.stem, transcript_path=str(path)))
+    for path in paths:
+        path.write_text(_full_delivery(path.stem))
+    assert all(path.stat().st_size < archive_verify.INLINE_BYTES for path in paths)
+    assert sum(path.stat().st_size for path in paths) > archive_verify.INLINE_BYTES
+    jobs = []
+    monkeypatch.setattr(archive_verify, "defer", lambda db, sid: jobs.append(sid))
+    command(hooks(tid="next", transcript_path=str(paths[-1])))
+    assert jobs == [SESSION]
+    with sqlite3.connect(tmp_path / "trends.db") as conn:
+        rows = dict(conn.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
+        assert rows == {"0": None, "1": "full", "2": "full", "next": None}
 
 
 def test_confirmed_full_credit_for_qualified_key(hooks, tmp_path):

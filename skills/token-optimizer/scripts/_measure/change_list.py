@@ -48,8 +48,9 @@ def _plan_lines(report):
     if any(not item.get('label') or not isinstance(item['label'], str)
            or not isinstance(item.get('kind'), str) or item['kind'] not in KIND_POOL for item in items):
         return None
+    # A preview without an approval target stays one uncounted forecast.
     total = next((next_actions._number(row[2]) for row in report['candidates']
-                  if row[0] == 'apply_safe'), None)
+                  if row[0] == 'apply_safe' and row[3] == 'firm'), None)
     priced = [next_actions._number(item.get('net_usd_month')) for item in items]
     if not items or total is None or abs(sum(v for v in priced if v) - total) > 0.01:
         return None

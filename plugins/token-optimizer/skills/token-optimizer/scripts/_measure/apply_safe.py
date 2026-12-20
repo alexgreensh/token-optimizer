@@ -78,7 +78,11 @@ def build_plan(facade):
     """Build an advisory plan using only locally recorded evidence."""
     now = datetime.now()
     items = []
-    scope, data = targets.snapshot(facade)
+    scope, data = targets.snapshot(facade, preview=True)
+    if scope is None:
+        # Config-only forecasts still work before the host creates settings.json.
+        return _finish_plan(facade, now, items, scope,
+                            'Preview only. Run again after settings.json exists to approve changes.')
     components = facade.measure_components()
     management = facade._collect_management_data(components=components)
     conn = facade._open_trends_db_readonly(timeout=1.0)
@@ -190,6 +194,10 @@ def build_plan(facade):
     compact = autocompact_advice.plan_item(facade, advice) if advice and not advice.get('blocked') else None
     if compact:
         items.append(compact)
+    return _finish_plan(facade, now, items, scope, advice['text'] if advice and advice.get('blocked') else None)
+
+
+def _finish_plan(facade, now, items, scope, advice):
     for module in ('cold_guard', 'keepwarm_auto'):
         try:
             from importlib import import_module
@@ -200,10 +208,18 @@ def build_plan(facade):
         except Exception:
             pass
     for item in items:
-        item.setdefault('target_scope', scope)
-    return {'schema': 2, 'generated_at': now.isoformat(), 'window_days': 30, 'items': items, **({'advice': advice['text']} if advice and advice.get('blocked') else {}),
+        if scope is None:
+            item['default_selected'] = False
+        else:
+            item.setdefault('target_scope', scope)
+    plan = {'schema': 2, 'generated_at': now.isoformat(), 'window_days': 30, 'items': items,
             'total_net_usd_month': sum(float(i['net_usd_month']) for i in items if i.get('net_usd_month') is not None),
-            'token': plan_token(items)}
+            'token': plan_token(items) if scope is not None else None}
+    if advice:
+        plan['advice'] = advice
+    if scope is None:
+        plan['preview_only'] = True
+    return plan
 
 
 def plan_token(items):
@@ -227,7 +243,10 @@ def plan_token(items):
 def _fresh(facade, ids):
     if len(ids) == 1 and ids[0].startswith('broken_link:'):
         return link_plan(facade, ids[0].split(':', 1)[1])
-    return build_plan(facade)
+    plan = build_plan(facade)
+    if plan.get('preview_only'):
+        raise ValueError('No settings snapshot to approve')
+    return plan
 
 
 def validate_token(facade, selected_ids, token):
@@ -700,8 +719,6 @@ def main(facade, args, duplicates_only=False):
         plan = link_plan(facade, options.link) if options.link else build_plan(facade)
         if duplicates_only:
             plan['items'] = [i for i in plan['items'] if i['kind'] == 'duplicate_skill']
-            plan['token'] = plan_token(plan['items'])
-            plan['total_net_usd_month'] = sum(i.get('net_usd_month') or 0 for i in plan['items'])
     except Exception:
         print('Could not build a safe plan from the available history.')
         return 1
@@ -712,8 +729,13 @@ def main(facade, args, duplicates_only=False):
             print('One or more requested items are not in the current plan.')
             return 1
         plan['items'] = [item for item in plan['items'] if item['id'] in requested]
+    if options.only or duplicates_only:
         plan['total_net_usd_month'] = sum(float(item['net_usd_month']) for item in plan['items'] if item.get('net_usd_month') is not None)
-        plan['token'] = plan_token(plan['items'])
+        if not plan.get('preview_only'):
+            plan['token'] = plan_token(plan['items'])
+    if options.yes and plan.get('preview_only'):
+        print(plan['advice'])
+        return 1
     if options.yes and not plan['items']:
         print('No current matches. Nothing changed.')
         return 1
@@ -730,7 +752,8 @@ def main(facade, args, duplicates_only=False):
                 print('  ' + str(item['basis']))
         if plan.get('advice'):
             print(plan['advice'])
-        print('Plan token: ' + plan['token'])
+        if plan['token'] is not None:
+            print('Plan token: ' + plan['token'])
     selected = [item['id'] for item in plan['items'] if item.get('default_selected', True)]
     if not selected or (options.json and not options.yes):
         return 0

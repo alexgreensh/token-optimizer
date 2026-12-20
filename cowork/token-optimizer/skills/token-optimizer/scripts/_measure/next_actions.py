@@ -165,8 +165,14 @@ def _report(summary, as_of, plan, pool):
         return value if isinstance(value, dict) else {}
     count = len(items)
     apply_label = 'Apply safe savings ({} {}, one approval)'.format(count, 'change' if count == 1 else 'changes')
+    # Only actionable estimates may trigger a "ready" status notice.
+    preview = plan.get('preview_only')
+    if preview:
+        apply_label = 'Preview potential savings'
     candidates = [
-        ('apply_safe', apply_label, plan.get('total_net_usd_month'), 'firm', 'Based on your last 30 days, after each change’s own costs.', 'Run /token-optimizer:apply-safe.'),
+        ('apply_safe', apply_label, plan.get('total_net_usd_month'), 'upper' if preview else 'firm',
+         'Based on your last 30 days, after each change’s own costs.',
+         plan.get('advice') if preview else 'Run /token-optimizer:apply-safe.'),
         ('skill_list', 'Trim the skill list', listing.get('cost_usd') if listing.get('available') else None, 'firm', 'Based on skill list growth and your calls in the last 30 days.', 'Review the skill list in the dashboard and choose what to archive.'),
         ('cold_fresh', 'Start fresh on cold big sessions', pool.get('cost_saved_usd', pool.get('cost_usd')), 'upper', 'Based on cold sessions in your last 30 days.', 'Start fresh when you return after an hour: /clear, then your message'),
         ('writes', 'Use targeted edits', part('output_waste').get('cost_saved_usd'), 'upper', 'Based on full-file writes in your last 30 days.', 'Use targeted edits instead of rewriting whole files.'),

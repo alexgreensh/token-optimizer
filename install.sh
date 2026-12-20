@@ -1,17 +1,8 @@
 #!/bin/bash
-# Token Optimizer - One-command installer
-#
-# Usage:
+# Token Optimizer installer. Requires Python 3.9+ and Git.
 #   git clone https://github.com/alexgreensh/token-optimizer.git ~/.claude/token-optimizer
 #   bash ~/.claude/token-optimizer/install.sh
-#
-# What it does:
-#   1. Checks prerequisites (Python 3.9+, git, ~/.claude/)
-#   2. Clones (or updates) the repo into ~/.claude/token-optimizer
-#   3. Symlinks the skill into ~/.claude/skills/token-optimizer
-#   4. Prints success + usage instructions
-#
-# Idempotent: safe to run multiple times.
+# By default, update the checkout and link the skill into ~/.claude/skills.
 #
 # Copyright (C) 2026 Alex Greenshpun
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
@@ -55,7 +46,19 @@ _materialize_from_pin() {
     local script_dir="$1" check_file="$2"; shift 2
     local pin_sha
     pin_sha="$(git -C "$script_dir" rev-parse HEAD 2>/dev/null || true)"
-    [ "${preview:-0}" = 0 ] || fail "Preview requires a checkout containing $check_file."
+    if [ "${preview:-0}" = 1 ]; then
+        # A skills-only checkout omits the template. Restore just that excluded
+        # file from HEAD, preserving the sparse cone and local installer edits.
+        if [ "$check_file" = "$script_dir/devin/SKILL.md" ] && [ -n "$pin_sha" ] &&
+            [ -f "$script_dir/skills/token-optimizer/scripts/devin_install.py" ] &&
+            [ ! -L "$script_dir/devin" ] && [ ! -e "$check_file" ] && [ ! -L "$check_file" ] &&
+            [ "$(git -C "$script_dir" ls-files -t -- devin/SKILL.md)" = "S devin/SKILL.md" ] &&
+            git -C "$script_dir" diff --cached --quiet "$pin_sha" -- devin/SKILL.md; then
+            GIT_NO_LAZY_FETCH=1 git -C "$script_dir" restore --source="$pin_sha" --worktree --ignore-skip-worktree-bits -- devin/SKILL.md
+            return
+        fi
+        fail "Preview requires a checkout containing $check_file."
+    fi
     git -C "$script_dir" sparse-checkout add "$@" 2>/dev/null || true
     [ -n "$pin_sha" ] || return 0
     git -C "$script_dir" checkout "$pin_sha" -- "$@" 2>/dev/null || true
@@ -1010,10 +1013,6 @@ uninstall_grok() {
     echo ""
     exit 0
 }
-
-# Route --opencode / --hermes / --copilot / --cursor / --antigravity / --grok / --cowork before the
-# Claude Code prerequisite checks (OpenCode needs bun; Hermes, Copilot, Cursor,
-# Antigravity, Grok, and the Cowork packager need python3, not the Claude Code plugin env).
 
 install_devin() {
     command -v python3 >/dev/null || fail "Python 3 is required for Devin"

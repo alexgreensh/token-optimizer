@@ -22,6 +22,9 @@ sys.path.insert(0, str(SCRIPTS))
 def isolated(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / ".claude"
+    config.mkdir(exist_ok=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("TOKEN_OPTIMIZER_BASH_COMPRESS", "1")
     return tmp_path

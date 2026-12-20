@@ -27,6 +27,14 @@ Search-hit distinction:
 from __future__ import annotations
 
 import re
+from functools import lru_cache
+
+
+@lru_cache(maxsize=4)
+def _line_pattern(expression):
+    # Short Bash output uses protected() alone. Compile the large diagnostic
+    # patterns only when scanning lines, once per expression.
+    return re.compile(expression)
 
 # Structured grep/rg/ag/ack/git-grep match line: file:line:content
 _SEARCH_MATCH_RE = re.compile(r"^((?:[A-Za-z]:)?[^:\n]+):(\d+):(.*)$")
@@ -57,7 +65,7 @@ _EXCEPTION_NAME_RE = re.compile(
 )
 
 # Non-zero exit status indicators (never match HTTP status=200).
-_NONZERO_EXIT_RE = re.compile(
+_NONZERO_EXIT = (
     r"(?i)(?:"
     r"\bexit(?:ed)?(?:\s+with)?(?:\s+(?:code|status))?\s*[:=]?\s*[1-9]\d*\b|"
     r"\breturn(?:ed)?\s+(?:exit\s+)?(?:code|status)\s*[:=]?\s*[1-9]\d*\b|"
@@ -68,7 +76,7 @@ _NONZERO_EXIT_RE = re.compile(
 
 # Strict error/exception/traceback/panic/non-zero-exit pattern (safe even on
 # lockfiles where package names like "http-errors" appear).
-_STRICT_ERROR_RE = re.compile(
+_STRICT_ERROR = (
     r"(?:"
     r"Traceback \(most recent call last\):|"
     r"^\s*File \"[^\"]+\", line \d+|"
@@ -87,7 +95,7 @@ _STRICT_ERROR_RE = re.compile(
 )
 
 # General error/failure/exception/traceback/panic/failing-test pattern.
-_GENERAL_ERROR_RE = re.compile(
+_GENERAL_ERROR = (
     r"(?:"
     r"##\[(?:error|warning)\]|"
     r"(?i:\b(?:error|errors|err!|fatal|panic|panicked|fail|failed|failing|"
@@ -153,7 +161,7 @@ _BENIGN_ZERO_ERR_RE = re.compile(
 )
 
 # Failure lines that carry no literal "error" word (shared with emit_safety_gate).
-_NON_ERROR_FAILURE_RE = re.compile(
+_NON_ERROR_FAILURE = (
     r"(?:"
     r"(?i:\b(?:errors?|error_count|failures?|failed)\s*[:=]\s*0*[1-9]\d*\b)|"
     r"(?i:\bcommand\s+not\s+found\b)|"
@@ -185,10 +193,10 @@ def is_strict_critical_line(line: str) -> bool:
     if not line or not line.strip():
         return False
     return bool(
-        _STRICT_ERROR_RE.search(line)
-        or _NONZERO_EXIT_RE.search(line)
+        _line_pattern(_STRICT_ERROR).search(line)
+        or _line_pattern(_NONZERO_EXIT).search(line)
         or _STRICT_PANIC_RE.search(line)
-        or _NON_ERROR_FAILURE_RE.search(line)
+        or _line_pattern(_NON_ERROR_FAILURE).search(line)
     )
 
 
@@ -207,19 +215,19 @@ def is_error_or_failure_line(
         return False
     if _EXCEPTION_NAME_RE.search(line):
         return True
-    if _NONZERO_EXIT_RE.search(line):
+    if _line_pattern(_NONZERO_EXIT).search(line):
         return True
-    if _STRICT_ERROR_RE.search(line):
+    if _line_pattern(_STRICT_ERROR).search(line):
         return True
-    if _NON_ERROR_FAILURE_RE.search(line):
+    if _line_pattern(_NON_ERROR_FAILURE).search(line):
         return True
     if strict_exception_only:
         return False
     # A zero counter only excuses itself. Other counters and errors on
     # this same line still need to survive the final render.
-    if not _GENERAL_ERROR_RE.search(line):
+    if not _line_pattern(_GENERAL_ERROR).search(line):
         return False
-    return not _BENIGN_ZERO_ERR_RE.search(line) or bool(_GENERAL_ERROR_RE.search(_BENIGN_ZERO_ERR_RE.sub(" ", line)))
+    return not _BENIGN_ZERO_ERR_RE.search(line) or bool(_line_pattern(_GENERAL_ERROR).search(_BENIGN_ZERO_ERR_RE.sub(" ", line)))
 
 
 def format_line_range(line_numbers: list[int]) -> str:

@@ -5,8 +5,17 @@ from pathlib import Path
 
 WINDOW_BYTES = 8 * 1024 * 1024
 BLOCK_BYTES = 64 * 1024
+_QUESTION = re.compile(r"\?|TODO|FIXME|HACK|XXX", re.IGNORECASE)
 _RULE = re.compile(r"(?:\b(?:never|always|must|don['’]t|do not|only|cap)\b|^no\s+(?!no\b)\w+)", re.I)
 _PING = re.compile(r"^(?:ok(?:ay)?|yes|yep|no|nope|thanks|thank you|continue|proceed|go on|remove|status(?:\s+(?:plz|please))?|/\S+)[.!?\s]*$", re.I)
+
+
+def has_question(text):
+    """Use native substring search for ASCII. Preserve Unicode case matching."""
+    if not text.isascii():
+        return bool(_QUESTION.search(text))
+    upper = text.upper()
+    return "?" in text or "TODO" in upper or "FIXME" in upper or "HACK" in upper or "XXX" in upper
 
 
 def _reverse_lines(path, rollout_limit=None):
@@ -89,9 +98,13 @@ def reuse_redaction(redact):
 
 def scan(path, user_text, redact, checkpoint_state, max_line):
     recent, constraints, seen = [], [], set()
-    previous = None
+    previous = previous_line = None
     try:
         for line in _reverse_lines(path):
+            # Once direction is full, an identical record cannot contribute
+            # a new constraint. Keep looking for earlier distinct sources.
+            if len(recent) == 3 and line == previous_line:
+                continue
             if len(line) > max_line or b'"user"' not in line:
                 continue
             try:
@@ -104,6 +117,7 @@ def scan(path, user_text, redact, checkpoint_state, max_line):
             if not raw.strip():
                 continue
             text = redact(raw).strip()
+            previous_line = line if len(line) <= BLOCK_BYTES else None
             ident = record.get('uuid')
             if len(recent) < 3 and not _PING.fullmatch(text) and len(text.split(None, 1)) >= 2:
                 recent.append({'text': text[:400], 'source': {'kind': 'user_message', 'id': ident}})

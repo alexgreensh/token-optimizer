@@ -806,7 +806,6 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     width cuts (200/300/500...): a secret straddling a cut would otherwise
     survive as a prefix no pattern recognises. No redactor means no state.
     """
-    question_re = re.compile(r"\?|TODO|FIXME|HACK|XXX", re.IGNORECASE)
     try:
         import checkpoint_state
         from _measure import checkpoint_direction
@@ -867,7 +866,7 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                 if recent_errors and _looks_like_fix(text):
                     error_context.append((recent_errors[-1][:200], text[:200]))
                     recent_errors = []
-            if question_re.search(text):
+            if checkpoint_direction.has_question(text):
                 _append_question(text, open_questions)
 
         elif payload_type in {"function_call", "custom_tool_call"}:

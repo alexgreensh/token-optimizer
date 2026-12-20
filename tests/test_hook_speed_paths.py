@@ -237,3 +237,41 @@ assert read_cache._redact_for_storage('sample') is None
 """
     subprocess.run([sys.executable, "-S", "-c", code, str(SCRIPTS)],
                    cwd=tmp_path, check=True, timeout=10)
+
+
+def test_checkpoint_question_matching_preserves_unicode():
+    import re
+    from _measure.checkpoint_direction import has_question
+
+    for text in ("", "done", "?", "toDo", "FIXME", "hack", "xxx", "FİXME", "ℍack", "ﬁxme", "🍋?"):
+        assert has_question(text) == bool(re.search(r"\?|TODO|FIXME|HACK|XXX", text, re.I))
+
+
+def test_quality_records_retain_offsets_and_multiplicity():
+    from io import BytesIO
+    from _measure.quality_checkpoint import records
+
+    row = '{"value":"é"}\r\n'.encode()
+    skipped = b"x" * 100 + b"\n{broken}\nnull\n"
+    data = row + row + skipped + row.rstrip()
+    expected = [(0, {"value": "é"}), (len(row), {"value": "é"}),
+                (2 * len(row) + len(skipped), {"value": "é"})]
+    assert [(pos, record) for pos, _, record in records(BytesIO(data), 32)] == expected
+
+
+def test_adapter_recovery_python_matches_posix_lookup(tmp_path, monkeypatch):
+    import shutil
+    import adapter_bash_compress as adapter
+
+    directory = tmp_path / "first"
+    (directory / "python3").mkdir(parents=True)
+    program = tmp_path / "python3"
+    program.write_text("")
+    for mode in (0o600, 0o700):
+        program.chmod(mode)
+        for path in ("", str(directory), os.pathsep.join((str(directory), str(tmp_path)))):
+            monkeypatch.setenv("PATH", path)
+            if os.name == "nt":
+                assert adapter.build_command("cursor", "git status") is None
+            else:
+                assert adapter._python_available() == bool(shutil.which("python3"))

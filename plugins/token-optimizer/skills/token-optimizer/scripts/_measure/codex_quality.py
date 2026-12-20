@@ -51,13 +51,7 @@ def parse_jsonl_for_quality(filepath: str | Path, checkpoint=None) -> dict[str, 
             last_turn_context = restored['last_turn_context']
             parsed_offset = checkpoint['offset']
             window_offset = parsed_offset
-        for line_offset, line in quality_checkpoint.lines(handle, 16 * 1024 * 1024):
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
+        for line_offset, _, record in quality_checkpoint.records(handle, 16 * 1024 * 1024, ValueError):
             payload = _payload(record)
             payload_type = payload.get("type")
             ts = str(record.get("timestamp") or "")

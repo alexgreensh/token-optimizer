@@ -31,6 +31,10 @@ def install_hook_lookups(namespace, providers):
         'bisect', 'heapq', 'hmac', 'secrets', 'tempfile', 'shutil',
     )}
     modules.update(_structural_report='_measure.structural_report',
+                   _counted_pricing_v5='_measure.counted_pricing_v5',
+                   _counted_subagents='_measure.counted_subagents',
+                   _headline='_measure.headline',
+                   _output_reread='_measure.output_reread',
                    _transcript_product='_measure.transcript_product',
                    _transcript_backfill='_measure.transcript_backfill',
                    tomllib='tomllib' if sys.version_info >= (3, 11) else '_measure._vendor.tomli')

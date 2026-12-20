@@ -133,10 +133,7 @@ def _redirect_bytecode_out_of_repo():
         pass
 
 
-# Only for a direct CLI run: an importing process (a hook runner, the test
-# suite) already chose its bytecode location, and must not have its
-# environment rewritten by an import. (Spelled as a tuple test: the plain
-# main-guard line must appear only once in this file, see below.)
+# Direct CLI runs only. Keep the unique main guard at the entry point.
 if __name__ in ("__main__",):
     _redirect_bytecode_out_of_repo()
     # A leading `--runtime NAME` must reach the environment BEFORE plugin_env
@@ -147,9 +144,9 @@ if __name__ in ("__main__",):
     from runtime_env import consume_runtime_flag as _consume_runtime_flag_early
     sys.argv[:] = _consume_runtime_flag_early(sys.argv, os.environ)
 
-from _measure import report_work as _report_work, install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat, counted_pricing_v5 as _counted_pricing_v5, counted_subagents as _counted_subagents, headline as _headline
+from _measure import report_work as _report_work, install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat
 _measure_providers = _measure_compat.prepare(sys.modules[__name__]); _measure_providers.update(routing_credit=_routing_credit, install_baseline=_install_baseline)
-from _measure import counted_cap as _counted_cap, output_reread as _output_reread  # noqa: E402
+from _measure import counted_cap as _counted_cap  # noqa: E402
 from hook_io import read_stdin_hook_input as _read_stdin_hook_input_shared
 from hook_runtime import (
     HookDeadline,
@@ -203,6 +200,8 @@ _detached_python_exe = _measure_compat.bind(_measure_providers['runtime']._detac
 
 
 if not _measure_providers.deferred:  # hooks resolve these through _compat on first use
+    from _measure import counted_pricing_v5 as _counted_pricing_v5, counted_subagents as _counted_subagents
+    from _measure import headline as _headline, output_reread as _output_reread
     import antigravity_session, copilot_session, cursor_session, hermes_session
     import codex_state, deterministic_candidates, platform, textwrap, unicodedata
     import bisect, glob, heapq, hmac, secrets, tempfile, shutil

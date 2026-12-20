@@ -537,14 +537,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                     _rec_cwd = checkpoint["cwd"]
                     parsed_offset = checkpoint["offset"]
                     window_offset = parsed_offset
-            for line_offset, line in quality_checkpoint.lines(f, transcript_stream.LINE_BYTES):
-                try:
-                    record = _measure_facade.json.loads(line)
-                except _measure_facade.json.JSONDecodeError:
-                    continue
-
-                if not isinstance(record, dict):
-                    continue
+            for line_offset, line, record in quality_checkpoint.records(f, transcript_stream.LINE_BYTES):
                 rec_type = record.get("type")
                 ts = record.get("timestamp", "")
                 if rec_type == "tool_result" and not record.get("isSidechain"):
@@ -698,7 +691,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                             if block.get("type") == "text":
                                 txt = block.get("text", "")
                                 text_length += len(txt)
-                                if len(txt.split()) > 20:
+                                if len(txt.split(None, 20)) > 20:
                                     is_substantive = True
                                 # Check for decisions
                                 if _measure_facade._DECISION_RE.search(txt):

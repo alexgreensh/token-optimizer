@@ -187,7 +187,13 @@ def build_task_state(
         (text, _src("user_message", sid)) for text, sid in user_texts]
     if objective and objective.get("text"):
         constraint_inputs.insert(0, (str(objective["text"]), objective_obj["source"]))
+    # The first occurrence already contributed every distinct constraint
+    # and its source. Other task-state observations still keep their IDs.
+    prior_text = None
     for text, source in constraint_inputs:
+        if text == prior_text:
+            continue
+        prior_text = text
         for sent in _sentences(text):
             sent = " ".join(sent.split())
             cue = _CONSTRAINT_RE.search(sent)

@@ -4,7 +4,6 @@ import os
 import sqlite3
 import sys
 import time
-import uuid
 from itertools import islice
 from .lease_candidate_cleanup import owner_is_gone
 
@@ -54,7 +53,7 @@ def _enqueue(store, data):
                   and store._busy_timeout_ms == 0)
     directory = store._store_dir / (store.session_id + ".spool")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    event_id = uuid.uuid4().hex
+    event_id = os.urandom(16).hex()
     temporary = directory / (event_id + "." + str(os.getpid()) + ".writing")
     uncertain = data.get("kind") == "hint_serves" and data.get("reset_epoch") is None
     pending = directory / (event_id + (".deferred" if uncertain else ".pending"))

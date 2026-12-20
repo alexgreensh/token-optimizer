@@ -178,7 +178,7 @@ def _backfill_reported_token_usage(conn, batch_limit=None):
     for row_id, jpath in rows:
         parsed = _measure_facade._parse_session_jsonl(jpath)
         last_id = row_id
-        if not parsed:
+        if not parsed or parsed.get("incomplete"):
             continue
         updates.append((
             int(parsed.get("reported_input_tokens", 0) or 0),
@@ -358,7 +358,7 @@ def _recompute_session_tokens(conn, rel_tol=None, limit=None):
             missing += 1
             continue
         parsed = _measure_facade._parse_session_jsonl(jpath)
-        if not parsed:
+        if not parsed or parsed.get("incomplete"):
             missing += 1
             continue
         checked += 1
@@ -641,15 +641,11 @@ def _counted_sql(table, template):
 
 def _connect_trends_db():
     """Open the trends DB with the standard pragmas (no migrations run)."""
+    from . import history_migration
     _measure_facade = _compat.facade()
-    conn = _measure_facade.sqlite3.connect(str(_measure_facade.TRENDS_DB), factory=upgrade_drain_control.SessionLogConnection)
+    conn = history_migration.connect(_measure_facade)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    # Auto-checkpoint every 100 pages (~400 KiB) instead of 1000 (~4 MiB).
-    # A single large transaction (e.g. _rebuild_aggregate_tables) cannot
-    # checkpoint mid-flight, so a smaller threshold bounds the WAL growth
-    # between transactions to ~400 KiB instead of ~4 MiB, keeping the
-    # post-checkpoint WAL closer to the 64 MiB journal_size_limit.
+    # Checkpoint every ~400 KiB to limit WAL growth between transactions.
     conn.execute("PRAGMA wal_autocheckpoint=100")
     conn.execute("PRAGMA journal_size_limit=67108864")
     return conn
@@ -1243,6 +1239,8 @@ def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None)
     Non-lock OperationalErrors are re-raised so real bugs aren't silently swallowed.
     """
     _measure_facade = _compat.facade()
+    if isinstance(conn, upgrade_drain_control.CollectionConnection):
+        max_retries = 1
     for attempt in range(max_retries):
         try:
             return operation()
@@ -1302,7 +1300,7 @@ def _backfill_session_metrics(conn, days=None, limit=None):
         q_score = None
         q_grade = None
         parsed = _measure_facade._parse_session_jsonl(jsonl_path) if jsonl_path and _measure_facade.os.path.exists(jsonl_path) else None
-        if not parsed:
+        if not parsed or parsed.get("incomplete"):
             continue
         if parsed:
             ttl_1h = int(parsed.get("total_cache_create_1h", 0) or 0)
@@ -1387,8 +1385,7 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
         except Exception:
             evidence = None
         if evidence is None:
-            updates.append(("{}", _measure_facade._canonical_session_uuid(jsonl_path) if jsonl_path else None,
-                            None, None, "", None, None, None, jsonl_path))
+            # Keep the previous activity dates and leave the row retryable.
             continue
         bounds = evidence["bounds"]
         updates.append((_measure_facade.json.dumps(evidence["daily_usage"]),

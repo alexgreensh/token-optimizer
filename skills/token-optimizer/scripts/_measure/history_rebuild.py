@@ -15,6 +15,29 @@ def begin(conn, version):
     return True
 
 
+def protect_measurements(platform, parsed, stored):
+    """Missing counters cannot invalidate measurements. Explicit zero charges can."""
+    inp, out, cost, source, credits = stored
+    if (inp or out) and ((platform in ("cursor", "copilot") and parsed.get("estimated"))
+                         or parsed.get("token_source") in ("cursor_tally_only", "cursor_transcript_estimate",
+                                                          "grok_signals_only")
+                         or not (parsed["total_input_tokens"] or parsed["total_output_tokens"])):
+        return None
+    if (platform == "copilot" and parsed.get("cost_source") in (None, "copilot_no_cost_data")
+            and (cost or credits is not None or source in ("copilot_premium_requests", "copilot_nano_aiu"))):
+        return dict(parsed, cost_usd=cost, cost_source=source, credits=credits)
+    return parsed
+
+
+def adapter_update(conn, key, platform, parsed):
+    """Protect the same measurements when an ordinary scan finalizes a session."""
+    row = conn.execute("SELECT incomplete,input_tokens,output_tokens,cost_usd,cost_source,credits "
+                       "FROM session_log WHERE jsonl_path=?", (key,)).fetchone()
+    if row is None:
+        return None, parsed
+    return row[0] or 0, protect_measurements(platform, parsed, row[1:])
+
+
 def apply_adapter(m, conn, platform, staged, version, cutoff=None, refresh_skills=None):
     """Refresh exact keys in place. The caller commits with the aggregates."""
     candidates = {}
@@ -34,17 +57,18 @@ def apply_adapter(m, conn, platform, staged, version, cutoff=None, refresh_skill
     for key, (parsed, skills) in candidates.items():
         existing = conn.execute(
             "SELECT platform, incomplete, input_tokens, output_tokens, message_count, api_calls, "
-            "skills_json, daily_usage_json FROM session_log WHERE jsonl_path=?", (key,)).fetchone()
+            "skills_json, daily_usage_json, cost_usd, cost_source, credits "
+            "FROM session_log WHERE jsonl_path=?", (key,)).fetchone()
         if existing:
-            stored_platform, partial, inp, out, messages, calls, stored_skills, daily = existing
+            stored_platform, partial, inp, out, messages, calls, stored_skills, daily, *billing = existing
             if stored_platform and stored_platform != platform:
                 continue
             if parsed.get("incomplete") and not partial:
                 continue
             # A failed secondary read can still yield a valid-looking summary.
             # Never exchange real counters for a tally or context-only estimate.
-            if (inp or out) and (not (parsed["total_input_tokens"] or parsed["total_output_tokens"])
-                                 or parsed.get("token_source") in ("cursor_tally_only", "grok_signals_only")):
+            parsed = protect_measurements(platform, parsed, (inp, out, *billing))
+            if parsed is None:
                 continue
             if daily and parsed.get("daily_usage") is None:
                 first = m._request_local_day(parsed.get("first_ts"))
@@ -66,22 +90,144 @@ def apply_adapter(m, conn, platform, staged, version, cutoff=None, refresh_skill
     return count
 
 
-def owns_transcript(conn, platform, runtime, path, uuid):
-    """An adapter mismatch or cross-runtime UUID collision is ambiguous coverage."""
+def owns_transcript(conn, platform, runtime, path):
+    """Different runtimes may use the same UUID, but cannot share a path."""
     if platform != runtime or runtime not in ("claude", "codex"):
         return False
     return not conn.execute(
-        "SELECT 1 FROM session_log WHERE (jsonl_path=? OR session_uuid=?) "
+        "SELECT 1 FROM session_log WHERE jsonl_path=? "
         "AND platform IS NOT NULL AND platform<>? LIMIT 1",
-        (str(path), uuid, runtime)).fetchone()
+        (str(path), runtime)).fetchone()
+
+
+def current_owners(m, conn, version, owners):
+    """Read owners and claims in the same SQLite snapshot as the session write.
+
+    A deferred transaction takes no writer lock during parsing. If a writer
+    commits after the first read, SQLite refuses a stale snapshot's write.
+    Reuse the owner set across batches only when no other connection committed.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    current = conn.execute("PRAGMA data_version").fetchone()
+    if owners is None or current != version:
+        owners = m._live_usage_owners(conn, strict=True)
+    return current, owners
+
+
+def _extra_usage(m, merged, own):
+    """Return just the growth in this owner's shares, including streamed replies."""
+    extra = {}
+    for key, usage in merged.items():
+        base = m._request_base_key(key)
+        if base is None:  # rotated shares and positional records lack a new claim
+            continue
+        prior = own.get(base, {})
+        entry = dict(usage)
+        for field in m._SHARE_FIELDS:
+            entry[field] = max(0, int(usage.get(field) or 0) - int(prior.get(field) or 0))
+        entry["n"] = int(not usage.get("advisor") and usage.get("n", 1) and not prior.get("n"))
+        if not m._net_request_is_empty(entry):
+            extra[key] = entry
+    return extra
+
+
+def merge_copy(m, conn, winner, owner, merged, own, parent):
+    """Credit new shares to the winner, preserving its metadata and older days.
+
+    A shorter copy may be the last readable file. Replacing the winner would
+    discard its messages, while invalidating its daily map assumes we can
+    reconstruct that map later. Add only the delta proved by request IDs.
+    """
+    delta = _extra_usage(m, merged, own)
+    if not delta:
+        return False
+    row = conn.execute(
+        "SELECT daily_usage_json,parent_daily_usage_json,daily_calls_json,model_usage_json,"
+        "all_model_usage_json,model_usage_breakdown_json,first_activity_day,last_activity_day,"
+        "date,cache_hit_rate FROM session_log WHERE id=?", (winner[0],)).fetchone()
+    daily, parent_daily, calls, models, all_models, breakdown = (m._safe_json_dict(v) for v in row[:6])
+    totals = m._parsed_with_requests({}, delta)
+    direct = m._parsed_with_requests({}, {k: v for k, v in delta.items() if k in parent})
+    m._merge_daily_usage(daily, totals["daily_usage"])
+    m._merge_daily_usage(parent_daily, direct["daily_usage"])
+    m._merge_daily_usage({"all": breakdown}, {"all": direct["model_usage_breakdown"]})
+    for dest, usage in ((models, direct), (all_models, totals)):
+        for model, tokens in usage["model_usage"].items():
+            dest[model] = dest.get(model, 0) + tokens
+    for usage in delta.values():
+        if usage["n"] and usage.get("day"):
+            day = usage["day"]
+            calls[day] = calls.get(day, 0) + 1
+    days = m._activity_bounds(daily, parent_daily, {day: {} for day in row[6:9] if day})
+    old_input = winner[2] or 0
+    reads = old_input * (row[9] or 0) + totals["total_cache_read"]
+    updated = conn.execute(
+        """UPDATE session_log SET input_tokens=COALESCE(input_tokens,0)+?,
+             output_tokens=COALESCE(output_tokens,0)+?, api_calls=COALESCE(api_calls,0)+?,
+             cache_create_1h_tokens=COALESCE(cache_create_1h_tokens,0)+?,
+             cache_create_5m_tokens=COALESCE(cache_create_5m_tokens,0)+?, cache_hit_rate=?,
+             daily_usage_json=?,parent_daily_usage_json=?,daily_calls_json=?,model_usage_json=?,
+             all_model_usage_json=?,model_usage_breakdown_json=?,first_activity_day=?,
+             last_activity_day=?,date=? WHERE id=?""",
+        (totals["total_input_tokens"], totals["total_output_tokens"], direct["api_calls"],
+         totals["total_cache_create_1h"], totals["total_cache_create_5m"],
+         reads / max(1, old_input + totals["total_input_tokens"]),
+         *(json.dumps(v) for v in (daily, parent_daily, calls, models, all_models, breakdown)),
+         days[0] if days else None, days[-1] if days else None, days[-1] if days else "", winner[0]))
+    if updated.rowcount != 1:
+        raise sqlite3.IntegrityError("copy usage did not reach its session")
+    m._claim_requests(conn, owner, {k: merged[k] for k in delta}, strict=True)
+    return True
+
+
+def merge_requests(m, per_file):
+    """Merge per-request maxima across copies or delegated transcripts."""
+    if not all(p is None or "request_usage" in p for _, p in per_file):
+        return None
+    merged = {}
+    for path, p in per_file:
+        for key, u in ((p or {}).get("request_usage") or {}).items():
+            if str(key).startswith("__noreq__"):
+                # No requestId: keyed by file name and position, so the same
+                # record in two copies of one file still counts once.
+                key = f"{m.Path(path).name}:{key}"
+            prev = merged.get(key)
+            if prev is None:
+                merged[key] = dict(u)
+                continue
+            for field in ("inp", "out", "cr", "cc", "cc_1h", "cc_5m"):
+                prev[field] = max(int(prev.get(field) or 0), int(u.get(field) or 0))
+            # Same request seen twice: attributes must not depend on file order.
+            # A real model beats "unknown"; the earliest dated day wins.
+            days = [d for d in (prev.get("day"), u.get("day")) if d]
+            prev["day"] = min(days) if days else None
+            models = sorted(name for name in (prev.get("model"), u.get("model")) if name and name != "unknown")
+            prev["model"] = models[0] if models else (prev.get("model") or u.get("model"))
+    return merged
 
 
 def scan(m, filepath, rebuild):
     """Gather transcript evidence without a write transaction or parser-cache mutations."""
     started = m.datetime.now().isoformat()
     parsed = m.copy.deepcopy(m._parse_session_jsonl(filepath))
-    if not parsed or (rebuild and (parsed.get("incomplete") or transcript_stream.needs_resume(filepath))):
+    if not parsed or parsed.get("incomplete") or transcript_stream.needs_resume(filepath):
         return None
+
+    copies = m._session_copy_files(filepath)
+    parents = [(str(filepath), parsed)]
+    for copy in copies:
+        related = m._parse_session_jsonl(copy)
+        if not related or related.get("incomplete"):
+            return None
+        parents.append((str(copy), related))
+    if copies:
+        parent_requests = merge_requests(m, parents)
+        if parent_requests is not None:
+            # Copies contribute calls and pricing, but the message count is
+            # the winning file's. Only remove replays from that file's replies.
+            parsed["_message_keys"] = list(parsed["request_usage"])
+            parsed = m._parsed_with_requests(parsed, parent_requests)
 
     subagent_files = m._session_subagent_files(filepath)
     # Keep parsed["daily_metrics"] parent-only: _session_daily_metrics merges
@@ -97,12 +243,12 @@ def scan(m, filepath, rebuild):
 
     # Keep parent-only usage for pricing. Model attribution includes subagents.
     all_model_usage = dict(parsed["model_usage"])
+    children = []
     for sub_jf in subagent_files:
         sub_parsed = m._parse_session_jsonl(sub_jf)
-        if not sub_parsed:
-            if rebuild:
-                return None
-            continue
+        if not sub_parsed or sub_parsed.get("incomplete"):
+            return None
+        children.append((str(sub_jf), sub_parsed))
         # Aggregate model_usage (for model_daily)
         if sub_parsed.get("model_usage"):
             for model_id, tokens in sub_parsed["model_usage"].items():
@@ -117,9 +263,8 @@ def scan(m, filepath, rebuild):
         parsed["total_cache_create_1h"] = (parsed.get("total_cache_create_1h") or 0) + (sub_parsed.get("total_cache_create_1h") or 0)
         parsed["total_cache_create_5m"] = (parsed.get("total_cache_create_5m") or 0) + (sub_parsed.get("total_cache_create_5m") or 0)
 
-    merged = m._session_merged_requests(filepath, parsed, subagent_files)
-    copies = m._session_copy_files(filepath) if rebuild else ()
-    if rebuild and any(transcript_stream.needs_resume(p) for p in [*copies, *subagent_files]):
+    merged = merge_requests(m, parents + children)
+    if any(transcript_stream.needs_resume(p) for p in [*copies, *subagent_files]):
         return None
     daily = None
     if merged is None:

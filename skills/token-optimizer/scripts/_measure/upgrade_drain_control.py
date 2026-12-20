@@ -191,12 +191,19 @@ class SessionLogConnection(sqlite3.Connection):
         return super().executemany(sql, parameters)
 
 
+class CollectionConnection(SessionLogConnection):
+    """Defer busy history writes to the next collection pass."""
+
+
 def session_write(conn, sql, parameters, budget_seconds=0.3, many=False):
     """Retry a session-row mutation briefly; None leaves it for the next pass."""
     raw = _RawConnection(conn) if isinstance(conn, SessionLogConnection) else conn
-    previous = raw.execute("PRAGMA busy_timeout").fetchone()[0]
-    deadline = time.monotonic() + budget_seconds
-    raw.execute("PRAGMA busy_timeout=50")
+    # Respect a collector's zero timeout through schema work and row writes.
+    nonblocking = isinstance(conn, CollectionConnection)
+    if not nonblocking:
+        previous = raw.execute("PRAGMA busy_timeout").fetchone()[0]
+        deadline = time.monotonic() + budget_seconds
+        raw.execute("PRAGMA busy_timeout=50")
     source = iter(parameters) if many else None
     try:
         for attempt in range(6):
@@ -218,13 +225,16 @@ def session_write(conn, sql, parameters, budget_seconds=0.3, many=False):
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
                     raise
+                if nonblocking:
+                    return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
                 time.sleep(min(remaining, 0.01 * (2 ** attempt)))
         return None
     finally:
-        raw.execute("PRAGMA busy_timeout=" + str(int(previous)))
+        if not nonblocking:
+            raw.execute("PRAGMA busy_timeout=" + str(int(previous)))
 
 
 STAMP_ROWS_PER_PASS = 500

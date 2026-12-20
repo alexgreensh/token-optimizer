@@ -128,36 +128,37 @@ def _safe_int(value: Any) -> int:
         return 0
 
 
-def _iter_json_records(filepath: str | Path, *, skip_large_file: bool = True):
-    """Stream small logs; large logs advance a resumable telemetry index."""
+def _iter_json_records(filepath: str | Path, *, skip_large_file: bool = True, coverage=None):
+    """Stream records and disclose skipped evidence to history collectors."""
     path = Path(filepath)
+    status = coverage if coverage is not None else {}
     try:
         with path.open("rb") as handle:
-            size = path.stat().st_size
-            if skip_large_file and size > MAX_PARSE_FILE_BYTES:
+            if skip_large_file and path.stat().st_size > MAX_PARSE_FILE_BYTES:
                 import codex_log_index
-                values, _ = codex_log_index.records(path)
+                values, info = codex_log_index.records(path)
+                status.update(info)
                 try:
                     yield from values
                 finally:
                     values.close()
                 return
-            while True:
-                line = handle.readline(MAX_JSONL_LINE_CHARS + 1)
-                if not line:
-                    break
+            while line := handle.readline(MAX_JSONL_LINE_CHARS + 1):
                 if len(line) > MAX_JSONL_LINE_CHARS:
+                    status["incomplete"] = True
                     while line and not line.endswith(b'\n'):
                         line = handle.readline(65536)
                     continue
                 try:
                     record = json.loads(line)
-                except (ValueError, UnicodeError):
-                    continue
+                except (ValueError, RecursionError):
+                    record = None
                 if isinstance(record, dict):
                     yield record
-    except (PermissionError, OSError):
-        return
+                elif line.strip():
+                    status["incomplete"] = True
+    except OSError:
+        status["incomplete"] = True
 
 
 def _token_usage(payload: dict[str, Any], *, cumulative: bool = True) -> dict[str, int] | None:
@@ -423,7 +424,11 @@ def parse_session_jsonl(filepath: str | Path) -> dict[str, Any] | None:
             # Contention must not stall a hook. A tail fallback remains labelled.
             from _measure.transcript_stream import sampled_records
             return _parse_session_records(sampled_records(filepath), incomplete=True, sampled=True)
-    return _parse_session_records(_iter_json_records(filepath))
+    coverage = {}
+    result = _parse_session_records(_iter_json_records(filepath, coverage=coverage))
+    if result and coverage.get("incomplete"):
+        result.update(incomplete=True, scan_mode="partial")
+    return result
 
 
 def _parse_session_records(records, incomplete=False, sampled=False):
@@ -490,18 +495,10 @@ def _parse_session_records(records, incomplete=False, sampled=False):
             if usage and info.get('total_token_usage'):
                 has_last = isinstance(info.get('last_token_usage'), dict)
                 if previous_usage and usage['input_tokens'] < previous_usage['input_tokens']:
-                    # Cumulative decreased (compaction reset, session resume
-                    # boundary, or a Codex quirk). The cumulative total is NOT
-                    # this call's work — it includes tokens from before the
-                    # reset. If last_token_usage is available, use it (per-
-                    # call, correct). If not, skip this record entirely rather
-                    # than attributing the full cumulative to one call (which
-                    # would over-count by the entire pre-reset total).
-                    # Keep previous_usage at the pre-decrease baseline so the
-                    # next delta is computed against the correct reference.
+                    # After a reset only last_token_usage identifies this call.
+                    # Keep the previous baseline for the next cumulative delta.
                     if not has_last:
                         turn_usage = None
-                    # Do NOT update previous_usage on decrease.
                 else:
                     if previous_usage and usage['input_tokens'] >= previous_usage['input_tokens']:
                         turn_usage = {k: max(0, usage[k] - previous_usage[k])

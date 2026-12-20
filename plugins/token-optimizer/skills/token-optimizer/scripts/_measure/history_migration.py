@@ -1,6 +1,27 @@
 """Open shared history for collection and upgrade legacy parser metadata in place."""
 import sqlite3
 from contextlib import closing
+from contextvars import ContextVar
+
+
+# The initializer can reopen the database during a migration. Keep every
+# connection it opens nonblocking without changing other threads' timeouts.
+_collecting = ContextVar("collecting_history", default=False)
+
+
+def connect(facade):
+    from .upgrade_drain_control import CollectionConnection, SessionLogConnection
+    fast = _collecting.get()
+    return facade.sqlite3.connect(str(facade.TRENDS_DB), timeout=0 if fast else 5,
+                                  factory=CollectionConnection if fast else SessionLogConnection)
+
+
+def nonblocking(operation, *args):
+    token = _collecting.set(True)
+    try:
+        return operation(*args)
+    finally:
+        _collecting.reset(token)
 
 
 def _busy(exc):
@@ -50,13 +71,13 @@ def open_history(facade, quiet, rebuild):
                 probe.execute("BEGIN IMMEDIATE")
                 probe.rollback()
         try:
-            db = facade._init_trends_db()
+            db = nonblocking(facade._init_trends_db)
         except sqlite3.DatabaseError as exc:
             # A full integrity check belongs only on an explicit rebuild.
             if not (rebuild and getattr(exc, "sqlite_errorcode", 0) & 255 == 11
                     and path.exists() and _repair_indexes(path.absolute().as_uri() + "?mode=rw")):
                 raise
-            db = facade._init_trends_db()
+            db = nonblocking(facade._init_trends_db)
         db.execute("PRAGMA busy_timeout=0")
         return db
     except sqlite3.DatabaseError as exc:

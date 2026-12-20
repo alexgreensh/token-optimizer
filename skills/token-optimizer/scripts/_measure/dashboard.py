@@ -1515,7 +1515,7 @@ def _safe_codex_config_path() -> Path:
     _measure_facade = _compat.facade()
     home = _measure_facade.runtime_home().resolve(strict=False)
     path = _measure_facade._codex_config_path()
-    if path.exists() and path.is_symlink():
+    if path.is_symlink():
         raise ValueError(f"{path} must not be a symlink")
     parent = path.parent
     if parent.exists():
@@ -1531,7 +1531,7 @@ def _codex_config_lock():
     """Bounded portable lease for config.toml writes.
 
     Serializes concurrent read-modify-write cycles on config.toml (skill
-    enable/disable, MCP toggles). Contenders skip the mutation after 75ms
+    enable/disable, MCP toggles). Contenders skip the mutation after 50ms
     rather than blocking a hook.
     """
     _measure_facade = _compat.facade()
@@ -1539,7 +1539,7 @@ def _codex_config_lock():
     with _measure_facade.lease_lock(
         lease_path,
         deadline=_measure_facade.current_deadline(),
-        acquire_timeout=0.075,
+        acquire_timeout=0.05, cohort_throttle=False, reclaim_released=True,
     ) as acquired:
         yield acquired
 
@@ -1563,12 +1563,8 @@ def _skill_mgmt_lock():
 
 
 def _write_codex_config(text: str) -> None:
-    _measure_facade = _compat.facade()
-    path = _measure_facade._safe_codex_config_path()
-    with _measure_facade._codex_config_lock() as acquired:
-        if not acquired:
-            return
-        _measure_facade.codex_io.atomic_write(path, text)
+    """Retired facade entry. A complete string cannot prove which edit was requested."""
+    raise ValueError("unbound config.toml replacement refused, use config_mutation.mutate_config")
 
 
 def _toml_string(value: str) -> str:
@@ -1608,8 +1604,8 @@ def _decode_toml_string(raw: str) -> str:
 def _codex_skill_target(raw_path: str | None = None, name: str | None = None) -> Path | None:
     _measure_facade = _compat.facade()
     project = _measure_facade.Path.cwd().resolve(strict=False)
-    cfg = _measure_facade._read_codex_config()
-    inventory = _measure_facade._collect_codex_skill_inventory(cfg, project=project)
+    # We need both groups. Their enabled state does not affect identity.
+    inventory = _measure_facade._collect_codex_skill_inventory({}, project=project)
     all_items = inventory["active"] + inventory["disabled"]
     if raw_path:
         target = _measure_facade.Path(raw_path).expanduser().resolve(strict=False)
@@ -1627,41 +1623,19 @@ def _codex_skill_target(raw_path: str | None = None, name: str | None = None) ->
 
 
 def _manage_codex_skill(action: str, *, raw_path: str | None = None, name: str | None = None) -> bool:
-    _measure_facade = _compat.facade()
-    target = _measure_facade._codex_skill_target(raw_path=raw_path, name=name)
-    if not target:
+    from config_mutation import mutate_config
+    if action not in ("enable", "disable"):
         return False
-    try:
-        text = _measure_facade._safe_codex_config_path().read_text(encoding="utf-8")
-    except OSError:
-        text = ""
+    _measure_facade = _compat.facade()
 
-    enabled = action == "enable"
-    target_str = str(target)
-    replacement = None
-    for start, end in _measure_facade._iter_toml_array_table_spans(text, "skills.config"):
-        block = text[start:end]
-        path_match = _measure_facade.re.search(r"(?m)^[ \t]*path[ \t]*=[ \t]*(.+?)[ \t]*(?:#.*)?$", block)
-        if not path_match:
-            continue
-        configured = _measure_facade.Path(_measure_facade._decode_toml_string(path_match.group(1))).expanduser().resolve(strict=False)
-        if configured.name != "SKILL.md":
-            configured = configured / "SKILL.md"
-        if configured == target:
-            replacement = text[:start] + _measure_facade._set_toml_key(block, "enabled", "true" if enabled else "false") + text[end:]
-            break
+    def edit(data, text):
+        target = _measure_facade._codex_skill_target(raw_path=raw_path, name=name)
+        if not target:
+            return False
+        return _measure_facade.codex_io.toggle_skill(
+            data, text, _measure_facade.tomllib.loads, target, action == "enable")
 
-    if replacement is None:
-        suffix = "" if not text or text.endswith("\n") else "\n"
-        replacement = (
-            text
-            + suffix
-            + "\n[[skills.config]]\n"
-            + f"path = {_measure_facade._toml_string(target_str)}\n"
-            + f"enabled = {'true' if enabled else 'false'}\n"
-        )
-    _measure_facade._write_codex_config(replacement)
-    return True
+    return mutate_config(_measure_facade, "codex", edit, allow_missing=True)
 
 
 def _toml_table_header_variants(prefix: str, name: str) -> list[str]:
@@ -1672,30 +1646,20 @@ def _toml_table_header_variants(prefix: str, name: str) -> list[str]:
 
 
 def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool) -> bool:
+    from config_mutation import mutate_config
     _measure_facade = _compat.facade()
-    path = _measure_facade._safe_codex_config_path()
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    next_header = _measure_facade.re.compile(r"(?m)^[ \t]*\[[^\]\n]+\][ \t]*(?:#.*)?$")
-    for header in _measure_facade._toml_table_header_variants(prefix, name):
-        pattern = _measure_facade.re.compile(rf"(?m)^[ \t]*{_measure_facade.re.escape(header)}[ \t]*(?:#.*)?$")
-        match = pattern.search(text)
-        if not match:
-            continue
-        next_match = next_header.search(text, match.end())
-        end = next_match.start() if next_match else len(text)
-        block = text[match.start():end]
-        updated = _measure_facade._set_toml_key(block, "enabled", "true" if enabled else "false")
-        _measure_facade._write_codex_config(text[:match.start()] + updated + text[end:])
-        return True
-    return False
+
+    def edit(data, text):
+        return _measure_facade.codex_io.toggle_named_table(
+            data, text, _measure_facade.tomllib.loads, prefix, name, enabled)
+
+    return mutate_config(_measure_facade, "codex", edit)
 
 
 def _manage_codex_mcp(action: str, name: str) -> bool:
-    _measure_facade = _compat.facade()
-    return _measure_facade._set_codex_named_table_enabled("mcp_servers", name, action == "enable")
+    if action not in ("enable", "disable"):
+        return False
+    return _compat.facade()._set_codex_named_table_enabled("mcp_servers", name, action == "enable")
 
 
 def _collect_management_data(components=None, trends=None):
@@ -2199,50 +2163,12 @@ def _manage_mcp(action, name):
         print(f"  [!] Refusing to modify ~/.claude settings under the {_measure_facade.runtime_name_for_humans()} runtime.")
         return False
 
-    # Writes `settings` back.
-    settings, _ok = _measure_facade._read_settings_for_write()
-    if not _ok or not settings:
-        print("  settings.json not found, empty, or unreadable")
+    from config_mutation import move_mcp
+    if not move_mcp(_measure_facade, action, name):
+        print(f"  Could not {action} MCP server '{name}'. Check the source and destination in settings.json.")
         return False
-
-    active = settings.get("mcpServers", {})
-    disabled = settings.get("_disabledMcpServers", {})
-
-    if action == "disable":
-        if name not in active:
-            print(f"  MCP server '{name}' not found in active servers.")
-            return False
-        config = active.pop(name)
-        disabled[name] = config
-        settings["_disabledMcpServers"] = disabled
-        settings["mcpServers"] = active
-        if _measure_facade._write_settings_atomic(settings):
-            print(f"  Disabled MCP server: {name}")
-            return True
-        print(f"  Could not disable MCP server '{name}'; settings.json was not changed.", file=_measure_facade.sys.stderr)
-        return False
-
-    elif action == "enable":
-        if name not in disabled:
-            print(f"  MCP server '{name}' not found in disabled servers.")
-            return False
-        config = disabled.pop(name)
-        active[name] = config
-        settings["mcpServers"] = active
-        if disabled:
-            settings["_disabledMcpServers"] = disabled
-        else:
-            settings.pop("_disabledMcpServers", None)
-        # Deliberate top-level removal (the last disabled server was re-enabled),
-        # declared so the choke-point guard permits exactly this key.
-        if _measure_facade._write_settings_atomic(settings, allow_removing_keys={"_disabledMcpServers"}):
-            print(f"  Enabled MCP server: {name}")
-            return True
-        print(f"  Could not enable MCP server '{name}'; settings.json was not changed.", file=_measure_facade.sys.stderr)
-        return False
-    else:
-        print(f"  Unknown action: {action}")
-        return False
+    print(f"  {action.capitalize()}d MCP server: {name}")
+    return True
 
 
 def _codex_memory_review_data(mem):

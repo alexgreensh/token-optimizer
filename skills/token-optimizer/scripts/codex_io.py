@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 
 def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = False,
-                 replace_symlink: bool = False) -> None:
+                 replace_symlink: bool = False, before_replace=None) -> None:
     """Write content to path atomically via tempfile+rename.
 
     When ``crlf`` is True, ``\\n`` in *content* is converted to ``\\r\\n``
@@ -29,6 +30,8 @@ def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = Fa
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
         os.chmod(tmp_name, mode)
+        if before_replace is not None and not before_replace():
+            raise OSError("configuration changed during write")
         os.replace(tmp_name, write_path)
     except BaseException:
         try:
@@ -53,6 +56,88 @@ def read_config_text(path: Path) -> tuple[str, bool]:
     if crlf:
         text = text.replace("\r\n", "\n")
     return text, crlf
+
+
+def _table_spans(text, loads, header):
+    """Locate candidate header lines, including array tables and quoted keys.
+
+    Never trust offsets alone. The caller compares the full parsed result to
+    the expected edit, so header-like text in strings cannot redirect a write.
+    """
+    headers = list(re.finditer(r"(?m)^[ \t]*\[.*?\][ \t]*(?:#.*)?\r?$", text))
+    for index, match in enumerate(headers):
+        try:
+            if loads(match.group().rstrip("\r")) != header:
+                continue
+        except ValueError:
+            continue
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        yield match.start(), end
+
+
+def _toggle(text, entry, span, enabled):
+    if "enabled" in entry and type(entry["enabled"]) is not bool:
+        return False
+    if entry.get("enabled") is enabled:
+        return text
+    start, end = span
+    block = text[start:end]
+    literal = "true" if enabled else "false"
+    if "enabled" in entry:
+        pattern = r"""(?m)^([ \t]*(?:enabled|"enabled"|'enabled')[ \t]*=[ \t]*)(?:true|false)(?=[ \t]*(?:#.*)?\r?$)"""
+        block, matches = re.subn(pattern, lambda m: m[1] + literal, block)
+        if matches != 1:
+            return False
+    else:
+        eol = "\r\n" if "\r\n" in text else "\n"
+        if not block.endswith("\n"):
+            block += eol
+        block += "enabled = " + literal + eol
+    entry["enabled"] = enabled
+    return text[:start] + block + text[end:]
+
+
+def toggle_named_table(data, text, loads, prefix, name, enabled):
+    group = data.get(prefix)
+    entry = group.get(name) if isinstance(group, dict) else None
+    if not isinstance(entry, dict) or type(enabled) is not bool:
+        return False
+    spans = list(_table_spans(text, loads, {prefix: {name: {}}}))
+    if len(spans) != 1:
+        return False
+    return _toggle(text, entry, spans[0], enabled)
+
+
+def toggle_skill(data, text, loads, target, enabled):
+    skills = data.setdefault("skills", {})
+    if not isinstance(skills, dict):
+        return False
+    entries = skills.setdefault("config", [])
+    if not isinstance(entries, list):
+        return False
+    spans = list(_table_spans(text, loads, {"skills": {"config": [{}]}}))
+    if len(spans) != len(entries):
+        return False
+    matches = []
+    for entry, span in zip(entries, spans):
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            return False
+        path = Path(entry["path"]).expanduser().resolve(strict=False)
+        if path.name != "SKILL.md":
+            path = path / "SKILL.md"
+        if path == target:
+            matches.append((entry, span))
+    if len(matches) > 1:
+        return False
+    if matches:
+        return _toggle(text, *matches[0], enabled)
+    entries.append({"path": str(target), "enabled": enabled})
+    eol = "\r\n" if "\r\n" in text else "\n"
+    suffix = "" if not text or text.endswith("\n") else eol
+    return text + suffix + eol.join((
+        "", "[[skills.config]]", "path = " + json.dumps(str(target), ensure_ascii=False),
+        "enabled = " + ("true" if enabled else "false"), "",
+    ))
 
 
 def atomic_write_json(path: Path, data: Any, mode: int = 0o600,

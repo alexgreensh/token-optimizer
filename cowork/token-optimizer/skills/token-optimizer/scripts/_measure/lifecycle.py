@@ -6,7 +6,8 @@ def _settings_lock(user_initiated=None):
     """Bounded portable lease for settings.json writes.
 
     Prevents concurrent writes from silently overwriting each other.
-    Contenders skip the mutation after 75ms rather than blocking a hook.
+    Automated hooks skip a busy lease immediately. Background callers
+    outside a hook can wait up to 75ms.
 
     `user_initiated=True` is an explicit user command: it must not
     lose to the cohort throttle -- it opts out of the herd reservation,
@@ -15,10 +16,11 @@ def _settings_lock(user_initiated=None):
     """
     _measure_facade = _compat.facade()
     lease_path = _measure_facade.SETTINGS_PATH.parent / ".settings.lease"
+    deadline = _measure_facade.current_deadline()
     with _measure_facade.lease_lock(
         lease_path,
-        deadline=_measure_facade.current_deadline(),
-        acquire_timeout=2.0 if user_initiated else 0.075,
+        deadline=deadline,
+        acquire_timeout=2.0 if user_initiated else (0 if deadline else 0.075),
         cohort_throttle=not user_initiated,
         reclaim_released=user_initiated,
     ) as acquired:
@@ -1210,7 +1212,9 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
                 _measure_facade.os.chmod(tmp_path, dest_mode)
             except OSError:
                 pass
-        if expect_identity is not None and _measure_facade._settings_file_identity(dest) != expect_identity:
+        if expect_identity is not None and (
+                _measure_facade._settings_file_identity(dest) != expect_identity
+                or _measure_facade.SETTINGS_PATH.resolve(strict=False) != dest):
             _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = True
             return False
         _measure_facade.os.replace(tmp_path, str(dest))
@@ -1241,7 +1245,8 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     by another editor between our read and our write is kept, as long as it
     landed before ``_write_settings_atomic`` fingerprinted the file (an edit
     after that is caught by the identity check before the replace and merged on
-    a second try). ``env`` is merged per variable for the same reason. Returns the merged dict, or None
+    a second try). Merge environment variables and MCP servers individually.
+    Returns the merged dict, or None
     when there is nothing to merge (no recorded read, the file is unchanged, or
     the payload drops keys it was not licensed to drop, which the write guard
     then refuses as before). Caller must hold the settings lease.
@@ -1255,12 +1260,16 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     except (OSError, ValueError):
         current_path = str(_measure_facade.SETTINGS_PATH)
     if snapshot_path != current_path or not isinstance(base, dict):
-        return None
+        raise ValueError("settings.json target changed since the checked read")
     allowed = set(allow_removing_keys or ())
     if set(base) - set(mine) - allowed:
         return None
     fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked()
-    if not fresh_ok or not isinstance(fresh, dict) or not _measure_facade.SETTINGS_PATH.exists():
+    if not fresh_ok or not isinstance(fresh, dict):
+        raise ValueError("settings.json is no longer readable as an object")
+    if not _measure_facade.SETTINGS_PATH.exists():
+        if base:
+            raise ValueError("settings.json disappeared since the checked read")
         return None
     if fresh == base:
         return None
@@ -1284,6 +1293,9 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     for key in allowed:
         if key not in mine:
             merged.pop(key, None)
+    if any(base.get(key) != mine.get(key) for key in ("mcpServers", "_disabledMcpServers")):
+        from config_mutation import merge_server_edits
+        merge_server_edits(base, mine, fresh, merged)
     return merged
 
 
@@ -1345,72 +1357,32 @@ def _write_settings_atomic(settings_data, allow_removing_keys=None,
         # editor that ignores our lease can still win inside that gap.
         for _attempt in range(_measure_facade._SETTINGS_WRITE_TRIES):
             identity = _measure_facade._settings_file_identity() if snapshot else None
-            payload = _measure_facade._merge_concurrent_settings(snapshot, settings_data, allow_removing_keys)
+            try:
+                payload = _measure_facade._merge_concurrent_settings(snapshot, settings_data, allow_removing_keys)
+            except ValueError as exc:
+                _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = str(exc)
+                _measure_facade._report_settings_write_refusal(str(exc))
+                return False
             if payload is None:
                 payload = settings_data
             if _measure_facade._write_settings_atomic_locked(payload, allow_removing_keys,
                                              _report_refusal=False,
                                              expect_identity=identity):
                 return True
-            if not getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "identity_changed", False):
-                break
-        else:
-            _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
-            _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
+            state = _measure_facade._SETTINGS_WRITE_READ_STATE
+            if getattr(state, "os_error", False):
+                return False
+            # A concurrent addition can trip the guard before the identity
+            # check. Retry through the same per-entry merge, never by copying
+            # entire stale maps over the new file.
+            if snapshot and (getattr(state, "identity_changed", False)
+                             or identity != _measure_facade._settings_file_identity()):
+                continue
+            if state.last_refusal:
+                _measure_facade._report_settings_write_refusal(state.last_refusal)
             return False
-
-        if getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "os_error", False):
-            # The OS refused the temp write or the replace; a re-merge cannot
-            # help and the guard did not refuse, so say nothing more. The
-            # reason is in last_refusal for the caller to report.
-            return False
-
-        refusal = getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "last_refusal", None)
-
-        def refuse():
-            _measure_facade = _compat.facade()
-            if refusal:
-                _measure_facade._report_settings_write_refusal(refusal)
-            return False
-
-        # Callers commonly read settings before acquiring the lease. If another
-        # writer added a top-level key in that interval, the guard correctly
-        # refuses the stale payload. Only a payload derived from a recorded
-        # read may be retried; a direct destructive payload must remain refused.
-        if not isinstance(settings_data, dict) or not snapshot:
-            return refuse()
-        snapshot_path, base = snapshot
-        try:
-            current_path = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-        except (OSError, ValueError):
-            current_path = str(_measure_facade.SETTINGS_PATH)
-        if snapshot_path != current_path or not isinstance(base, dict):
-            return refuse()
-
-        removed = set(base) - set(settings_data)
-        allowed = set(allow_removing_keys or ())
-        if removed - allowed:
-            return refuse()
-
-        identity = _measure_facade._settings_file_identity()
-        fresh, fresh_ok = _measure_facade._read_settings_for_write()
-        if not fresh_ok or not isinstance(fresh, dict):
-            return refuse()
-        changed = {
-            key: value
-            for key, value in settings_data.items()
-            if key not in base or base[key] != value
-        }
-        merged = dict(fresh)
-        merged.update(changed)
-        for key in allowed:
-            if key not in settings_data:
-                merged.pop(key, None)
-        if _measure_facade._write_settings_atomic_locked(merged, allow_removing_keys, expect_identity=identity):
-            return True
-        if getattr(_measure_facade._SETTINGS_WRITE_READ_STATE, "identity_changed", False):
-            _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
-            _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
+        _measure_facade._SETTINGS_WRITE_READ_STATE.last_refusal = _measure_facade._SETTINGS_CHANGED_REFUSAL
+        _measure_facade._report_settings_write_refusal(_measure_facade._SETTINGS_CHANGED_REFUSAL)
         return False
 
 
@@ -4403,23 +4375,10 @@ def _settings_read_restored_keys() -> set:
 
 
 def _settings_write_atomic_silent(settings_data, allow_removing_keys=None) -> bool:
-    """Silent variant of _write_settings_atomic: suppresses the guard's stderr
-    refusal message so the heal stays silent to the user. The heal's own log
-    captures the outcome."""
-    # Save and restore stderr to suppress the guard's refusal message.
-    # The guard prints to sys.stderr when it refuses a write; for the heal
-    # path, that message would leak to the user's SessionStart output.
-    _measure_facade = _compat.facade()
-    _old_stderr = _measure_facade.sys.stderr
-    try:
-        _measure_facade.sys.stderr = open(_measure_facade.os.devnull, "w")
-        return _measure_facade._write_settings_atomic(settings_data, allow_removing_keys)
-    finally:
-        try:
-            _measure_facade.sys.stderr.close()
-        except Exception:
-            pass
-        _measure_facade.sys.stderr = _old_stderr
+    """Run a heal callback with the guard silenced only for this write."""
+    from config_mutation import mutate_config
+    return mutate_config(_compat.facade(), "claude", settings_data, user_initiated=False,
+                         allow_removing_keys=allow_removing_keys)
 
 
 def _settings_reconstruct_extra_known_marketplaces() -> dict | None:
@@ -4670,11 +4629,10 @@ def _maybe_self_heal_settings() -> None:
          a. Read the high-water mark. If none, fail open (nothing to restore).
          b. Compute absent keys = high-water keys - live keys - tombstoned.
          c. If no absent keys, fail open.
-         d. Back up the live file minus secrets (settings_backup). If it fails,
-            ABORT (no restore without a backup).
-         e. Re-read settings.json under the settings lock to avoid value race.
-         f. Additive merge: add only absent keys from the high-water mark.
-         g. Write via _settings_write_atomic_silent (suppresses guard stderr).
+         d. Prepare schema-validated values outside the lease.
+         e. Check the live wipe fingerprint and tombstones under the lease.
+         f. Back up the current file minus secrets, aborting on failure.
+         g. Restore only absent keys and verify the write.
          h. Log the restoration.
 
     The snapshot and the pre-restore backup never hold secrets
@@ -4734,63 +4692,40 @@ def _maybe_self_heal_settings() -> None:
         if not absent_keys:
             return  # nothing to restore (all missing keys are tombstoned)
 
-        # Pre-restore backup of the live file, secret-free (settings_backup.backup_scrubbed).
-        # If the backup fails, ABORT: no restore without a reversible backup.
-        backup_dir = heal_dir / "backups"
-        backup_path = settings_backup.backup_scrubbed(_measure_facade, backup_dir)
-        if backup_path is None:
-            _measure_facade._settings_heal_log(
-                "restore_aborted",
-                reason="backup_failed",
-                attempted_keys=absent_keys,
-            )
-            return  # fail open: no restore without a backup
-
-        # Re-read settings.json to get the freshest state before merging.
-        # This minimizes the value-race window: the initial read at the top
-        # may be stale by the time we write. The _settings_write_guard inside
-        # _write_settings_atomic will also re-read and refuse if keys were
-        # added concurrently, but re-reading here ensures our merge uses the
-        # latest values for present keys.
-        fresh_data, _fresh_path, fresh_ok = _measure_facade._read_settings_json_checked()
-        if fresh_ok and isinstance(fresh_data, dict):
-            data = fresh_data
-            # Recompute absent keys against the fresh read (a concurrent writer
-            # may have added some of the keys we were about to restore).
-            absent_keys = sorted(
-                set(highwater.keys()) - set(data.keys()) - tombstones
-            )
-            if not absent_keys:
-                return  # nothing to restore after fresh read
-
-        # Additive merge: add ONLY absent keys.
-        # Never overwrite a key that is present in the live file.
-        # For each key, resolve the value:
-        #   - Authoritative source (extraKnownMarketplaces, enabledPlugins):
-        #     rebuild from the live on-disk record, NOT the snapshot.
-        #   - All other keys: fall back to the high-water mark snapshot.
-        # Every value is schema-validated before it is used. A malformed
-        # value is worse than a missing key.
-        merged = dict(data)
-        restored = []
-        sources = {}
+        # Authoritative plugin reconstruction can scan transcripts. Never hold
+        # the settings lease during that work or use a stale copy as a payload.
+        candidates = {}
         for key in absent_keys:
             value, source = _measure_facade._settings_resolve_restore_value(key, highwater)
             if value is not None:
-                merged[key] = value
-                restored.append(key)
-                sources[key] = source
-            # If value is None, skip this key: either the authoritative
-            # source failed (and we do NOT fall back to a stale snapshot
-            # for authoritative keys), or the snapshot value failed
-            # schema validation.
+                candidates[key] = (value, source)
+        if not candidates:
+            return
 
-        if not restored:
-            return  # no keys could be restored after validation
+        sources = {}
+        backup_path = None
+        live_count = 0
 
-        # Write via the silent atomic writer (suppresses guard stderr).
-        # The guard will verify we're not dropping any keys.
-        if _measure_facade._settings_write_atomic_silent(merged):
+        def restore(live, text):
+            nonlocal backup_path, live_count
+            if not _measure_facade._settings_is_wipe_residue(live):
+                return False
+            live_count = len(live)
+            excluded = set(live) | _measure_facade._settings_read_tombstones()
+            pending = [key for key in candidates if key not in excluded]
+            if not pending:
+                return False
+            backup_path = settings_backup.backup_scrubbed(_measure_facade, heal_dir / "backups")
+            if backup_path is None:
+                _measure_facade._settings_heal_log(
+                    "restore_aborted", reason="backup_failed", attempted_keys=pending)
+                return False
+            for key in pending:
+                live[key], sources[key] = candidates[key]
+            return True
+
+        if _measure_facade._settings_write_atomic_silent(restore):
+            restored = list(sources)
             _notice = settings_backup.restore_notice(restored, settings_backup.read_meta(_measure_facade))
             _measure_facade._settings_heal_log(
                 "restore",
@@ -4798,8 +4733,8 @@ def _maybe_self_heal_settings() -> None:
                 sources=sources,
                 from_snapshot=str(heal_dir / "highwater.json"),
                 backup_path=str(backup_path),
-                live_key_count=len(data),
-                healed_key_count=len(merged),
+                live_key_count=live_count,
+                healed_key_count=live_count + len(restored),
                 notice=_notice,
             )
             settings_backup.announce_restore(_notice)

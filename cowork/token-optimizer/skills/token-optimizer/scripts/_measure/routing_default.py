@@ -107,7 +107,7 @@ def _write_marker_once(f, name, value):
 
 
 def _utc_today():
-    """ISO date (UTC) used for markers and the pinned block timestamp."""
+    """ISO date (UTC) used for installation markers."""
     return datetime.now(timezone.utc).date().isoformat()
 
 
@@ -237,14 +237,15 @@ def _inject_once(f, notices):
     if target is None:
         return
     injected = routing_injected_at(f)
-    # Pin the block's "updated" stamp to the first-injection date so the bytes
-    # are identical on every later day (cache stability, no daily rewrite).
-    stamp = f"{injected or _utc_today()}T00:00"
+    # Preserve the first-install date convention. A changed block gets its
+    # own write time. The writer ignores timestamps when comparing content.
+    stamp = None if injected else f"{_utc_today()}T00:00"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         import injection
         result = injection.inject_managed_block(
-            str(target), SECTION, block, timestamp=stamp)
+            str(target), SECTION, block, timestamp=stamp,
+            writer_version=getattr(f, "TOKEN_OPTIMIZER_VERSION", None))
     except Exception as exc:
         _write_marker(f, FAILURE_MARKER, type(exc).__name__)
         return

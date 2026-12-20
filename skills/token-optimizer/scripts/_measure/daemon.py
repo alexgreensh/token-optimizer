@@ -1851,16 +1851,9 @@ def _revalidate_terminal_cli(session, identity=None):
 
 
 def _parse_kill_stale_args(args):
-    """(hours, dry_run, include_orphans) from the `kill-stale` argv tail."""
-    _measure_facade = _compat.facade()
-    hours = 12
-    for i, a in enumerate(args):
-        if a == "--hours" and i + 1 < len(args):
-            try:
-                hours = int(args[i + 1])
-            except ValueError:
-                pass
-    return hours, "--dry-run" in args, "--include-orphans" in args
+    from . import session_cleanup
+    options = session_cleanup.parse(args)
+    return options.hours, options.dry_run, options.include_orphans
 
 
 def _kill_stale_owns(session):
@@ -1872,7 +1865,7 @@ def _kill_stale_owns(session):
     return session.get("uid") == _measure_facade.os.geteuid()
 
 
-def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None):
+def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None, *, confirmation=None):
     """Kill Claude Code sessions that have been idle longer than threshold_hours.
 
     Selection uses the session record's idle time when Claude Code provides
@@ -1895,10 +1888,7 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         print("\n  Session health check is not supported on this platform.")
         return
 
-    # Only ever act on this user's own processes. `ps -e` lists everyone's; as root on
-    # a shared box that would otherwise reach another user's conversation. A POSIX
-    # session whose owner is unknown is treated as not ours. The Windows collectors
-    # carry no owner (see the closing message below).
+    # POSIX ps includes other users. Require the current effective UID.
     running = [s for s in health["running_sessions"] if _measure_facade._kill_stale_owns(s)]
     threshold_seconds = threshold_hours * 3600
 
@@ -1986,6 +1976,9 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         print(f"    {_measure_facade._measure_cli('kill-stale', '--include-orphans', '--hours', str(threshold_hours))}   (add --dry-run to preview)")
 
     if not stale:
+        if confirmation is not None:
+            print('No approved targets remain. Nothing terminated.')
+            return False
         if protected or held_orphans:
             print(f"\n  No terminable stale sessions found (threshold: {threshold_hours}h).")
             return
@@ -2000,15 +1993,18 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         idle_col = f"  idle {idle}" if idle else ""
         print(f"    PID {s['pid']:<7d}  {s['elapsed_human']:>10s}{idle_col}  v{s.get('version') or '?':<10s}  {flags}")
 
-    if dry_run:
-        print(f"\n  Dry run. Would kill {len(stale)} process{'es' if len(stale) != 1 else ''}.")
-        print("  Run without --dry-run to terminate them.\n")
-        return
+    if dry_run or confirmation is not None:
+        from . import session_cleanup
+        if dry_run:
+            print(f"\n  Dry run. Would kill {len(stale)} process{'es' if len(stale) != 1 else ''}.")
+        if not session_cleanup.approved(_measure_facade, stale, threshold_hours, include_orphans, dry_run, confirmation):
+            return False
+        if dry_run:
+            return True
 
     if ancestry_unknown:
-        print("\n  Could not read this process's ancestry, so a candidate cannot be ruled out as the")
-        print("  conversation this command is running inside of. Nothing was terminated.\n")
-        return
+        print("\n  Could not read this process's ancestry. Nothing was terminated.\n")
+        return False
 
     killed = 0
     for s in stale:
@@ -2045,6 +2041,7 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
             print("  other accounts' sessions.\n")
         else:
             print("  Your active terminal sessions are unaffected.\n")
+    return killed == len(stale)
 
 
 def _read_plugin_version(default=None):

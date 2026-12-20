@@ -1,4 +1,4 @@
-"""Lane B: apply safe savings."""
+"""Preview, approve and reverse scope-bound cleanup actions."""
 import hashlib
 import hmac
 import json
@@ -9,6 +9,7 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta
 
+from . import cleanup_targets as targets
 from . import autocompact_advice, limit_units, own_price_card, prefix_cost, structural_ledger, transcript_product
 
 
@@ -56,10 +57,23 @@ def _live_usage(facade, cutoff):
     return used, tools
 
 
+def link_plan(facade, name):
+    """Broken links have no savings credit and require individual selection."""
+    scope, data = targets.snapshot(facade)
+    target = targets.skill_target(facade, name, scope, data, targets.dependencies(facade, data), broken=True)
+    if not target:
+        raise ValueError('Unverified or reconnected link')
+    items = [dict(id='broken_link:' + name, kind='broken_link', target_scope=target,
+                  label='Archive only this link: ' + target['path'], net_usd_month=None,
+                  basis='Target unavailable. Check for a disconnected volume before approving.')]
+    return {'items': items, 'token': plan_token(items), 'total_net_usd_month': 0}
+
+
 def build_plan(facade):
     """Build an advisory plan using only locally recorded evidence."""
     now = datetime.now()
     items = []
+    scope, data = targets.snapshot(facade)
     components = facade.measure_components()
     management = facade._collect_management_data(components=components)
     conn = facade._open_trends_db_readonly(timeout=1.0)
@@ -106,20 +120,33 @@ def build_plan(facade):
     plugin_names = {name.split(':', 1)[-1] for name in (components.get('plugin_skills') or {}).get('names', [])}
     details = components.get('skills_detail') or {}
     inventory = []
-    for name in (skill_info.get('names') or []) if listing_eligible else ():
-        if not isinstance(name, str) or not name or '/' in name or '\\' in name or name in ('.', '..'):
+    docs = targets.dependencies(facade, data)
+    names = skill_info.get('names') or []
+    listed = observations.get('listed_skills')
+    for name in names if listing_eligible else ():
+        if not targets._safe_name(name) or names.count(name) != 1 or name in used_dirs:
+            continue
+        alias = (skill_info.get('dir_to_name') or {}).get(name, name)
+        if listed is not None and alias not in listed:
             continue
         path = facade.CLAUDE_DIR / 'skills' / name
-        if not path.is_dir() or not _old_enough(path) or name in used_dirs:
+        if not path.is_dir() or not _old_enough(path):
             continue
         tokens = int((details.get(name) or {}).get('frontmatter_tokens') or 0)
         if tokens <= 0:
             continue
-        duplicate = name in plugin_names and (path.is_symlink() or not [p for p in path.iterdir() if p.name != 'SKILL.md' and not p.name.startswith('.')])
-        inventory.append({'name': name, 'kind': 'skill', 'tokens': tokens, 'uses': 0, 'duplicate': duplicate})
+        duplicate = name in plugin_names
+        try:
+            target = targets.skill_target(facade, name, scope, data, docs, duplicate=duplicate)
+        except (OSError, ValueError):
+            continue
+        if target:
+            inventory.append(dict(name=name, kind='skill', tokens=tokens, uses=0, duplicate=duplicate,
+                                  target_scope=target))
     settings_old = _old_enough(facade.SETTINGS_PATH)
     if tools_known and settings_old:
-        connector_rows = {transcript_product._normalize(item['server']): item for item in observations.get('unused_connectors', []) if item.get('server')}
+        connector_rows = {item['server']: item for item in observations.get('project_connectors', [])
+                          if item.get('server')}
         for server in (management.get('mcp_servers') or {}).get('active', []):
             name = server.get('name')
             normalized = lambda text: ''.join(ch.lower() for ch in text if ch.isalnum())
@@ -127,7 +154,10 @@ def build_plan(facade):
             observed = connector_rows.get(transcript_product._normalize(name)) if isinstance(name, str) else None
             tokens = int((observed or {}).get('estimated_tokens_per_call') or 0)
             if name and tokens > 0 and not called and not observations.get('incomplete'):
-                inventory.append({'name': name, 'kind': 'mcp_server', 'tokens': tokens, 'uses': 0})
+                target = targets.server_target(facade, name, scope, data, docs, components.get('mcp_tools', {}))
+                if target and server.get('source') == 'local':
+                    inventory.append(dict(name=name, kind='mcp_server', tokens=tokens, uses=0,
+                                          target_scope=target))
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
         report = prefix_cost.prefix_cost_report(facade, conn, days=30, inventory=inventory)
@@ -141,12 +171,14 @@ def build_plan(facade):
             continue
         tokens = evidence['tokens']
         kind = ('duplicate_skill' if row.get('duplicate') else 'unused_skill') if row['kind'] == 'skill' else 'unused_mcp'
-        net = _price_prefix(facade, activity, tokens)
+        # Project observations cannot price every request across the profile.
+        net = None if kind == 'unused_mcp' else _price_prefix(facade, activity, tokens)
         if net is not None and net <= 0:
             continue
         items.append({'id': kind + ':' + name, 'kind': kind, 'label': ('Archive skill ' if kind != 'unused_mcp' else 'Disable unused server ') + name,
                       'tokens_per_request': tokens, 'net_usd_month': net, 'own_cost_usd_month': 0.0,
-                      'basis': '0 uses in 30 days; {} tokens on {} requests'.format(tokens, activity['total_requests']),
+                      'target_scope': row['target_scope'],
+                      'basis': '0 uses in 30 days, ~{} tokens when present'.format(tokens),
                       'undo': 'measure.py apply-safe --undo <receipt_id>', 'default_selected': True})
     items.sort(key=lambda item: (('duplicate_skill', 'unused_skill', 'unused_mcp').index(item['kind']), item['id']))
     advice = autocompact_advice.recommend(facade)
@@ -162,14 +194,16 @@ def build_plan(facade):
                 items.append(item)
         except Exception:
             pass
-    return {'schema': 1, 'generated_at': now.isoformat(), 'window_days': 30, 'items': items, **({'advice': advice['text']} if advice and advice.get('blocked') else {}),
+    for item in items:
+        item.setdefault('target_scope', scope)
+    return {'schema': 2, 'generated_at': now.isoformat(), 'window_days': 30, 'items': items, **({'advice': advice['text']} if advice and advice.get('blocked') else {}),
             'total_net_usd_month': sum(float(i['net_usd_month']) for i in items if i.get('net_usd_month') is not None),
             'token': plan_token(items)}
 
 
 def plan_token(items):
     """Bind approval to the actions, settings and displayed dollar precision."""
-    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target', 'choice')
+    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target', 'choice', 'target_scope', 'default_selected')
     selected = []
     for item in items:
         entry = {key: item.get(key) for key in fields}
@@ -181,15 +215,21 @@ def plan_token(items):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _fresh(facade, ids):
+    if len(ids) == 1 and ids[0].startswith('broken_link:'):
+        return link_plan(facade, ids[0].split(':', 1)[1])
+    return build_plan(facade)
+
+
 def validate_token(facade, selected_ids, token):
     """Rebuild the plan and reject absent, changed, or duplicated selections."""
     if not isinstance(token, str) or not isinstance(selected_ids, (list, tuple)) or not selected_ids or len(set(selected_ids)) != len(selected_ids):
         return False
     try:
-        items = build_plan(facade)['items']
+        items = _fresh(facade, selected_ids)['items']
         selected = [item for item in items if item['id'] in selected_ids]
         return len(selected) == len(selected_ids) and hmac.compare_digest(token, plan_token(selected))
-    except (ValueError, TypeError, KeyError, NameError, AttributeError):
+    except (ValueError, TypeError, KeyError, NameError, AttributeError, OSError):
         return False
 
 
@@ -218,12 +258,18 @@ def _archive_paths(facade, name):
         return set()
 
 
-def _intent(facade, item):
+def _intent(facade, item, receipt_id):
     ident, kind = item['id'], item['kind']
     name = ident.split(':', 1)[1] if ':' in ident else ''
     row = {'id': ident, 'kind': kind, 'ok': True}
-    if kind in ('duplicate_skill', 'unused_skill'):
-        row.update(undo_action='restore', archives_before=sorted(_archive_paths(facade, name)))
+    if item.get('target_scope'):
+        row['target_scope'] = item['target_scope']
+    if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
+        row['undo_action'] = 'restore'
+        if 'target_scope' in row:
+            row['archive'] = str(targets.archive_path(facade, name, receipt_id))
+        else:
+            row['archives_before'] = sorted(_archive_paths(facade, name))
     elif kind == 'unused_mcp':
         row['undo_action'] = 'enable'
     elif kind == 'cold_guard':
@@ -238,7 +284,17 @@ def apply(facade, plan, selected_ids, token):
         return {'ok': False, 'error': 'This runtime cannot modify these settings.'}
     if not validate_token(facade, selected_ids, token):
         return {'ok': False, 'error': 'Your setup changed since the plan was shown. Run it again.'}
-    fresh = build_plan(facade)
+    try:
+        with targets.receipt_lock(facade) as held:
+            if not held:
+                return {'ok': False, 'error': 'Another cleanup or undo is active.'}
+            return _apply_locked(facade, selected_ids, token)
+    except (OSError, ValueError, RuntimeError):
+        return {'ok': False, 'error': 'Could not verify cleanup targets or backup.'}
+
+
+def _apply_locked(facade, selected_ids, token):
+    fresh = _fresh(facade, selected_ids)
     by_id = {item['id']: item for item in fresh['items']}
     try:
         selected = [by_id[ident] for ident in selected_ids]
@@ -247,49 +303,63 @@ def apply(facade, plan, selected_ids, token):
     except (KeyError, ValueError, TypeError):
         return {'ok': False, 'error': 'Your setup changed since the plan was shown. Run it again.'}
     receipt_id = uuid.uuid4().hex
-    backup = facade._backup_settings_file(facade.SNAPSHOT_DIR / 'apply-safe-backups')
-    if not backup:
+    directory = facade.SNAPSHOT_DIR / 'apply-safe-backups'
+    if directory.is_symlink():
+        raise ValueError('linked backup directory')
+    directory = directory / receipt_id
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    backup = facade._backup_settings_file(directory)
+    if not backup or backup.is_symlink() or backup.parent != directory:
         return {'ok': False, 'error': 'Settings backup failed. Nothing was changed.'}
-    receipt = {'receipt_id': receipt_id, 'ts': datetime.now().isoformat(), 'items': [], 'backup_path': str(backup)}
+    raw = backup.read_bytes()
+    original = targets._json(raw)
+    if raw != facade.SETTINGS_PATH.read_bytes():
+        raise ValueError('backup mismatch')
+    receipt = dict(receipt_id=receipt_id, ts=datetime.now().isoformat(), items=[],
+                   backup_path=str(backup), backup_sha256=targets.digest(raw), selected_ids=selected_ids)
+    if any('target_scope' in i for i in selected):
+        scope = targets.context(facade)
+        if not all(all(i['target_scope'].get(k) == v for k, v in scope.items())
+                   and i['target_scope']['settings_sha256'] == receipt['backup_sha256'] for i in selected):
+            raise ValueError('scope changed')
+        receipt['context'] = scope
     try:
         _append_receipt(facade, dict(receipt, status='pending', selected_ids=selected_ids))
     except OSError:
         return {'ok': False, 'error': 'Receipt could not be written. Nothing was changed.'}
-    duplicates = [item for item in selected if item['kind'] == 'duplicate_skill']
-    duplicate_results = set()
     prior_trims = {trim['id'] for trim in structural_ledger.load_trims(facade.SNAPSHOT_DIR)}
-    before_archives = {item['id']: _archive_paths(facade, item['id'].split(':', 1)[1]) for item in duplicates}
-    if duplicates:
-        try:
-            for item in duplicates:
-                _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': _intent(facade, item)})
-            result = facade.plugin_cleanup(dry_run=False, quiet=True,
-                selected_items={item['id'].split(':', 1)[1] for item in duplicates}, plan_token=token, selected_ids=selected_ids)
-            duplicate_results = {line.removeprefix('archived duplicate local skill: ') for line in result if line.startswith('archived duplicate local skill: ')}
-        except Exception:
-            pass
-    for item in selected:
+    expected_settings = receipt['backup_sha256']
+    # Archive before settings edits so the approved settings digest still matches.
+    for item in sorted(selected, key=lambda i: i['kind'] not in ('duplicate_skill', 'unused_skill', 'broken_link')):
         ident, kind = item['id'], item['kind']
         name = ident.split(':', 1)[1] if ':' in ident else ''
-        row = {'id': ident, 'kind': kind, 'undo_action': None, 'before': None, 'after': None, 'ok': False}
-        previous_archives = before_archives.get(ident, _archive_paths(facade, name)) if kind in ('duplicate_skill', 'unused_skill') else set()
+        row = {'id': ident, 'kind': kind, 'ok': False}
         try:
-            if kind not in ('duplicate_skill', 'autocompact_window', 'keepwarm_auto'):
-                _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': _intent(facade, item)})
-            if kind == 'duplicate_skill':
-                row.update(ok=name in duplicate_results, undo_action='restore', before=name, after=name)
-            elif kind == 'unused_skill':
-                row.update(undo_action='restore', before=name, after=name)
-                row['ok'] = bool(facade._manage_skill('archive', name))
+            if kind not in ('autocompact_window', 'keepwarm_auto'):
+                row = _intent(facade, item, receipt_id)
+                if kind == 'unused_mcp':
+                    if not row.get('target_scope'):
+                        scope, data = targets.snapshot(facade)
+                        row['target_scope'] = targets.server_target(facade, name, scope, data,
+                            targets.dependencies(facade, data), facade.count_mcp_tools_and_servers())
+                    project = structural_ledger.encode_project(str(facade.Path.cwd()))
+                    trim = structural_ledger.make_trim('mcp_tools', name, 'project:' + project,
+                        item['tokens_per_request'], 0, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
+                    row['trim_id'] = trim['id']
+                _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': row})
+                row = dict(row, ok=False)
+            if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
+                if row.get('target_scope'):
+                    row['ok'] = targets.move_skill(facade, row, receipt_id)
+                elif kind == 'unused_skill':
+                    row['ok'] = bool(facade._manage_skill('archive', name))
             elif kind == 'unused_mcp':
-                row.update(ok=bool(facade._manage_mcp('disable', name)), undo_action='enable', before=name, after=name)
+                row['ok'] = targets.move_server(facade, name, original, row['target_scope'], 'disable', expected_settings)
                 if row['ok']:
                     row['applied'] = True
-                    trim = structural_ledger.make_trim('mcp_tools', name, 'global', item['tokens_per_request'], 0,
-                        structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
+                    expected_settings = targets.digest(facade.SETTINGS_PATH.read_bytes())
                     if not structural_ledger.record_trim(facade.SNAPSHOT_DIR, trim):
                         raise RuntimeError('trim not recorded')
-                    row['trim_id'] = trim['id']
             elif kind == 'autocompact_window':
                 def record_window(setting):
                     intent = {'id': ident, 'kind': kind, 'ok': True,
@@ -312,9 +382,11 @@ def apply(facade, plan, selected_ids, token):
             row['ok'] = False
             row['error'] = type(exc).__name__
         if kind in ('duplicate_skill', 'unused_skill'):
-            added = _archive_paths(facade, name) - previous_archives
+            added = _archive_paths(facade, name) - set(row.get('archives_before', ()))
             source = facade.CLAUDE_DIR / 'skills' / name
-            if len(added) == 1 and not source.exists() and not source.is_symlink():
+            if row.get('archive'):
+                added &= {row['archive']}
+            if len(added) == 1 and not os.path.lexists(source):
                 row.update(applied=True, archive=added.pop())
                 new_trims = [trim for trim in structural_ledger.load_trims(facade.SNAPSHOT_DIR)
                              if trim['id'] not in prior_trims and trim.get('component') == 'skills' and trim.get('item') == name]
@@ -329,6 +401,8 @@ def apply(facade, plan, selected_ids, token):
             row['receipt_error'] = True
             break
     try:
+        if len(receipt['items']) != len(selected) or any(i.get('receipt_error') for i in receipt['items']):
+            raise OSError('incomplete receipt')
         receipt['settings_after_sha256'] = hashlib.sha256(facade.SETTINGS_PATH.read_bytes()).hexdigest()
         _append_receipt(facade, dict(receipt, status='complete'))
     except OSError:
@@ -361,7 +435,7 @@ def _restore_settings_format(facade, backup):
             return False
         path = facade.SETTINGS_PATH.resolve(strict=True)
         current = path.read_bytes()
-        if json.loads(current) != original_data:
+        if not targets._same(targets._json(current), original_data):
             return True
         mode = path.stat().st_mode & 0o777
         fd, temp = tempfile.mkstemp(prefix='.apply-safe-', dir=path.parent)
@@ -375,7 +449,7 @@ def _restore_settings_format(facade, backup):
             if facade.SETTINGS_PATH.resolve(strict=True) != path or path.read_bytes() != current:
                 return False
             os.replace(temp, path)
-            return True
+            return path.read_bytes() == original
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)
@@ -391,6 +465,16 @@ def _may_undo(facade, item):
 def undo(facade, receipt_id):
     if facade._is_foreign_runtime():
         return {'ok': False, 'error': 'This runtime cannot modify these settings.'}
+    try:
+        with targets.receipt_lock(facade) as held:
+            if held:
+                return _undo_locked(facade, receipt_id)
+            return {'ok': False, 'error': 'Another cleanup or undo is active.'}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return {'ok': False, 'error': 'Could not verify the receipt or target.'}
+
+
+def _undo_locked(facade, receipt_id):
     rows = _receipts(facade)
     previous_undo = [row for row in rows if row.get('undo_of') == receipt_id]
     if any(row.get('ok') for row in previous_undo):
@@ -416,13 +500,22 @@ def undo(facade, receipt_id):
                 else:
                     item['ok'] = False
         receipt = dict(pending, items=list(by_id.values()))
+    selected = set(receipt.get('selected_ids', []))
+    recorded = {item['id'] for item in receipt['items']}
+    if receipt.get('status') == 'pending' and (not recorded or not recorded <= selected):
+        return {'ok': False, 'error': 'Incomplete receipt. No confirmed changes to undo yet.'}
+    if receipt.get('context') and targets.context(facade) != receipt['context']:
+        return {'ok': False, 'error': 'Return to the original profile and project to undo.'}
     backup = facade.Path(receipt['backup_path'])
     try:
         backup.resolve().relative_to((facade.SNAPSHOT_DIR / 'apply-safe-backups').resolve())
-        original = json.loads(backup.read_text(encoding='utf-8'))
+        raw = backup.read_bytes()
+        if backup.is_symlink() or targets.digest(raw) != receipt.get('backup_sha256', targets.digest(raw)):
+            raise ValueError('changed backup')
+        original = targets._json(raw)
     except (OSError, ValueError, TypeError):
         return {'ok': False, 'error': 'Settings backup is unavailable.'}
-    results = []
+    results = [dict(id=key, ok=False) for key in sorted(selected - recorded)]
     for item in reversed(receipt['items']):
         if not _may_undo(facade, item) or item['id'] in already_restored:
             continue
@@ -430,17 +523,25 @@ def undo(facade, receipt_id):
         name = ident.split(':', 1)[1] if ':' in ident else ''
         ok = False
         try:
-            if action == 'restore':
+            if action == 'restore' and item.get('target_scope'):
+                ok = targets.move_skill(facade, item, receipt_id, restore=True)
+            elif action == 'restore':
                 parent = facade.CLAUDE_DIR / '_backups'
                 candidates = sorted((p / name for p in parent.iterdir() if p.is_dir() and p.name.startswith(facade.SKILL_ARCHIVE_DIR_PREFIXES) and (p / name).exists()), reverse=True)
                 if candidates and str(candidates[0]) == item.get('archive'):
                     ok = bool(facade._manage_skill('restore', name))
             elif action == 'enable':
-                current, valid = facade._read_settings_for_write()
-                old_config = (original.get('mcpServers') or {}).get(name)
-                disabled = (current.get('_disabledMcpServers') or {}).get(name)
-                if valid and old_config is not None and disabled == old_config and name not in (current.get('mcpServers') or {}):
-                    ok = bool(facade._manage_mcp('enable', name))
+                scope, current = targets.snapshot(facade)
+                old = (original.get('mcpServers') or {}).get(name)
+                active = current.get('mcpServers', {})
+                disabled = current.get('_disabledMcpServers', {})
+                if isinstance(old, dict) and name not in (original.get('_disabledMcpServers') or {}):
+                    if name in active:
+                        ok = targets._same(active[name], old) and name not in disabled
+                    elif disabled.get(name) == old:
+                        target = item.get('target_scope') or dict(path=scope['settings'],
+                            identity=targets.digest(json.dumps(old, sort_keys=True).encode()))
+                        ok = targets.move_server(facade, name, current, target, 'enable', scope['settings_sha256'])
             elif action == 'restore_window':
                 ok = autocompact_advice.undo_item(facade, item.get('setting') or {})
             elif action == 'lane':
@@ -452,12 +553,11 @@ def undo(facade, receipt_id):
         except Exception:
             ok = False
         results.append({'id': ident, 'ok': ok})
-    if receipt.get('status') == 'pending' and 'keepwarm_auto:on' in receipt['selected_ids']:
-        # The approval may still be running: what it has not written cannot be reported as undone.
-        if not any(item['id'] == 'keepwarm_auto:on' for item in receipt['items']):
-            results.append({'id': 'keepwarm_auto:on', 'ok': False})
     try:
-        format_ok = _restore_settings_format(facade, backup) if all(row['ok'] for row in results) else False
+        complete = bool(already_restored or results) and all(row['ok'] for row in results)
+        format_ok = complete
+        if complete and any(row.get('undo_action') == 'enable' for row in receipt['items']):
+            format_ok = _restore_settings_format(facade, backup)
         result = {'receipt_id': uuid.uuid4().hex, 'undo_of': receipt_id, 'ts': datetime.now().isoformat(),
                   'items': results, 'ok': all(row['ok'] for row in results) and format_ok}
         _append_receipt(facade, result)
@@ -466,8 +566,35 @@ def undo(facade, receipt_id):
         return {'ok': False, 'error': 'Undo could not be fully recorded.', 'items': results}
 
 
-def main(facade, args):
-    parser = argparse.ArgumentParser(prog='measure.py apply-safe')
+def duplicate_cleanup(facade, args):
+    """Keep the public command on the same guarded path as apply-safe."""
+    parser = argparse.ArgumentParser(prog='measure.py plugin-cleanup', allow_abbrev=False)
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--token')
+    opts = parser.parse_args(args)
+    if opts.dry_run and opts.token:
+        parser.error('Choose a preview or an approved token.')
+    return main(facade, ['--json'] + (['--yes', '--token', opts.token] if opts.token else []),
+                duplicates_only=True)
+
+
+def _display(plan):
+    """Show identities a person can review. The token covers the full internal record."""
+    items = []
+    out = dict(plan, items=items)
+    for row in plan['items']:
+        item = dict(row)
+        scope = item.pop('target_scope', {})
+        if scope:
+            out.setdefault('context', {k: scope[k] for k in ('runtime', 'profile', 'project', 'settings')})
+            item.update({k: scope[k] for k in ('path', 'link', 'peer') if k in scope})
+        items.append(item)
+    return out
+
+
+def main(facade, args, duplicates_only=False):
+    parser = argparse.ArgumentParser(prog='measure.py apply-safe', allow_abbrev=False)
+    parser.add_argument('--link')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--yes', action='store_true')
     parser.add_argument('--token')
@@ -475,6 +602,10 @@ def main(facade, args):
     parser.add_argument('--undo')
     parser.add_argument('--list', action='store_true')
     options = parser.parse_args(args)
+    if (sum(bool(opt) for opt in (options.link, options.only, options.list, options.undo)) > 1
+            or ((options.list or options.undo) and (options.yes or options.token))
+            or options.only == '' or options.link == ''):
+        parser.error('Choose exactly one target.')
     if options.list:
         print(json.dumps(_receipts(facade), indent=2))
         return 0
@@ -483,7 +614,11 @@ def main(facade, args):
         print(json.dumps(result, indent=2))
         return 0 if result.get('ok') else 1
     try:
-        plan = build_plan(facade)
+        plan = link_plan(facade, options.link) if options.link else build_plan(facade)
+        if duplicates_only:
+            plan['items'] = [i for i in plan['items'] if i['kind'] == 'duplicate_skill']
+            plan['token'] = plan_token(plan['items'])
+            plan['total_net_usd_month'] = sum(i.get('net_usd_month') or 0 for i in plan['items'])
     except Exception:
         print('Could not build a safe plan from the available history.')
         return 1
@@ -496,12 +631,18 @@ def main(facade, args):
         plan['items'] = [item for item in plan['items'] if item['id'] in requested]
         plan['total_net_usd_month'] = sum(float(item['net_usd_month']) for item in plan['items'] if item.get('net_usd_month') is not None)
         plan['token'] = plan_token(plan['items'])
-    if options.json:
-        print(json.dumps(plan, indent=2))
-    else:
+    if options.yes and not plan['items']:
+        print('No current matches. Nothing changed.')
+        return 1
+    if options.json and not options.yes:
+        print(json.dumps(_display(plan), separators=(',', ':')))
+    elif not options.yes:
         for item in plan['items']:
             value = item.get('net_usd_month')
             print('{}: {} ({})'.format(item['id'], item['label'], 'unpriced' if value is None else '${:.2f}/month'.format(value)))
+            scope = item.get('target_scope')
+            if scope:
+                print('  {} in {}'.format(scope.get('path', scope['settings']), scope['project']))
             if item.get('basis'):
                 print('  ' + str(item['basis']))
         if plan.get('advice'):
@@ -522,5 +663,10 @@ def main(facade, args):
             return 0
         token = plan_token([item for item in plan['items'] if item['id'] in selected])
     result = apply(facade, plan, selected, token)
-    print(json.dumps(result, indent=2))
+    receipt = result.get('receipt')
+    if receipt:
+        summary = [{k: row[k] for k in ('id', 'ok', 'error', 'receipt_error') if k in row}
+                   for row in receipt['items']]
+        result['receipt'] = dict(receipt_id=receipt['receipt_id'], items=summary)
+    print(json.dumps(result, separators=(',', ':')))
     return 0 if result.get('ok') else 1

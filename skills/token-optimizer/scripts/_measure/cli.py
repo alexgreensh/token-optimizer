@@ -868,11 +868,8 @@ def main():
         print(_measure_facade.status)
         _measure_facade.sys.exit(0 if _measure_facade.status == "DAEMON_RUNNING" else 1)
     elif _measure_facade.args[0] == "kill-stale":
-        _measure_facade.hours, _measure_facade.dry, _measure_facade.include_orphans = _measure_facade._parse_kill_stale_args(_measure_facade.args)
-        if _measure_facade.hours < 1:
-            print("[Error] --hours must be >= 1")
-            _measure_facade.sys.exit(1)
-        _measure_facade.kill_stale_sessions(threshold_hours=_measure_facade.hours, dry_run=_measure_facade.dry, include_orphans=_measure_facade.include_orphans)
+        from . import session_cleanup
+        _measure_facade.sys.exit(session_cleanup.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "check-hook":
         _measure_facade.check_hook()
     elif _measure_facade.args[0] == "setup-hook":
@@ -2182,8 +2179,8 @@ def main():
     elif _measure_facade.args[0] in poc_commands.COMMANDS:
         _measure_facade.sys.exit(poc_commands.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "plugin-cleanup":
-        _measure_facade.dry = "--dry-run" in _measure_facade.args
-        _measure_facade.plugin_cleanup(dry_run=_measure_facade.dry)
+        from . import apply_safe
+        _measure_facade.sys.exit(apply_safe.duplicate_cleanup(_measure_facade, _measure_facade.args[1:]))
     elif _measure_facade.args[0] == "subagent-cache":
         _measure_facade._subagent_cache_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "recommendations":
@@ -2389,6 +2386,8 @@ def main():
     elif _measure_facade.args[0] == "skill" and len(_measure_facade.args) >= 3:
         _measure_facade.action = _measure_facade.args[1]  # archive or restore
         _measure_facade.name = _measure_facade.args[2]
+        if _measure_facade.action == "archive" and _measure_facade._is_own_tool_skill(_measure_facade.name):
+            _measure_facade.sys.exit("Optimizer skills are required for cleanup and recovery.")
         if _measure_facade.action in ("archive", "restore"):
             _measure_facade.ok = _measure_facade._manage_skill(_measure_facade.action, _measure_facade.name)
             _measure_facade.sys.exit(0 if _measure_facade.ok else 1)
@@ -2454,14 +2453,12 @@ def main():
         _measure_facade.msg = ""
         _measure_facade.manage = None
         _measure_facade.known = True
-        # The _manage_* helpers and _collect_management_data print human-readable
-        # progress to stdout; capture it so this command emits ONLY the JSON the
-        # daemon parses (a stray banner line was making json.loads(stdout) fail).
+        # Keep progress text out of the JSON response.
         _measure_facade._buf = _measure_facade._io.StringIO()
         try:
             with _measure_facade._ctx.redirect_stdout(_measure_facade._buf):
                 if _measure_facade.endpoint == "skill/archive":
-                    _measure_facade.ok = _measure_facade._manage_codex_skill("disable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("archive", _measure_facade.op_name)
+                    _measure_facade.ok = False if _measure_facade._is_own_tool_skill(_measure_facade.op_name) else _measure_facade._manage_codex_skill("disable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("archive", _measure_facade.op_name)
                     _measure_facade.msg = ((f"Disabled Codex skill: {_measure_facade.op_name}" if _measure_facade.is_codex else f"Archived skill: {_measure_facade.op_name}")
                            if _measure_facade.ok else f"Failed to archive: {_measure_facade.op_name}")
                 elif _measure_facade.endpoint == "skill/restore":

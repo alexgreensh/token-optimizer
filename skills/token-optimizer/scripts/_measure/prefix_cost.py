@@ -12,8 +12,7 @@ from typing import Any
 
 from . import limit_units as lu
 
-DEFERRED_TOOL_TOKENS_PER_TOOL = 25
-FULL_TOOL_TOKENS_PER_TOOL = 400
+
 STATUS_BAR_HINT_THRESHOLD_PCT = 2.0
 
 
@@ -99,12 +98,12 @@ def _ledger_activity(facade, conn, days: int) -> dict[str, Any]:
 
 def _component_tokens(comp: dict[str, Any], deferred_tools: bool) -> int:
     """Compute effective prefix tokens for a component, honoring deferred-tools setups."""
-    if deferred_tools and comp.get("kind") == "mcp_server" and comp.get("deferred", True):
-        if "deferred_tokens" in comp:
-            return max(0, int(comp["deferred_tokens"]))
-        tool_count = int(comp.get("tool_count") or 0)
-        if tool_count > 0:
-            return min(int(comp.get("tokens") or 0), tool_count * DEFERRED_TOOL_TOKENS_PER_TOOL)
+    if comp.get("kind") == "mcp_server":
+        observed = comp.get("schema_cost")
+        if observed:
+            return max(0, int(observed["prefix_tokens"]))
+        if deferred_tools and comp.get("deferred", True):
+            return max(0, int(comp.get("deferred_tokens") or 0))
     return max(0, int(comp.get("tokens") or 0))
 
 
@@ -175,6 +174,13 @@ def prefix_cost_report(
             "summary_line": f"costs you {share_pct:.1f}% of a weekly window, used {uses} times",
             "proposed_fix": _proposed_fix({"name": name, "kind": kind, "uses": uses}),
         }
+        if kind == "mcp_server":
+            observed = item.get("schema_cost")
+            if observed:
+                row["schema_cost"] = observed
+                row["proposed_fix"] = None
+            elif deferred_tools and item.get("deferred", True) and "deferred_tokens" not in item:
+                row.update(cost_unknown=True, proposed_fix=None, summary_line="Deferred schema cost unknown")
         rows.append(row)
 
     # Rank descending by limit_units, then name for determinism

@@ -41,7 +41,8 @@ def _time(value):
 # small records the check needs (sizes, stamps, hashed call ids), never transcript text.
 _EVENTS = {}
 _EVENTS_MAX = 20000
-_TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"')
+_TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"',
+         '"input_schema"', '"inputSchema"', '"tool_result"')
 
 
 def _call(call_id):
@@ -72,12 +73,13 @@ def _delta(kind, a):
         return type(exc), False, []
 
 
-def _tagged(stream):
+def _tagged(stream, collector):
     """The text lines that hold a tag. Filtering happens on bytes (every tag is
     ASCII), so the transcript text nobody reads is never decoded."""
-    tool, listing, deferred, mcp = (tag.encode('ascii') for tag in _TAGS)
+    tags = tuple(tag.encode('ascii') for tag in _TAGS[:-1])
     for raw in stream:
-        if not (tool in raw or listing in raw or deferred in raw or mcp in raw):
+        # Ordinary tool results can be very large. Decode only while waiting for a lookup.
+        if not any(tag in raw for tag in tags) and not (collector.pending and b'"tool_result"' in raw):
             continue
         line = raw.decode('utf-8', errors='replace')
         if '\r' not in line:
@@ -91,10 +93,12 @@ def _tagged(stream):
 
 def _read_events(source):
     """One pass over a transcript: the records scan() weighs against `now`."""
+    from .schema_cost import Collector
+    collector = Collector()
     ev = {'bad': False, 'error': False, 'listings': [], 'ops': [], 'calls': []}
     try:
         with source.open('rb') as stream:
-            for line in _tagged(stream):
+            for line in _tagged(stream, collector):
                 try:
                     record = json.loads(line)
                 except (ValueError, TypeError):
@@ -107,6 +111,7 @@ def _read_events(source):
                     continue
                 kind = a.get('type')
                 stamp = _time(record.get('timestamp'))
+                collector.read(record, stamp)
                 if kind == 'skill_listing' and a.get('isInitial') and isinstance(a.get('content'), str):
                     ev['listings'].append((stamp, len(a['content']), a.get('skillCount')))
                 if kind in ('deferred_tools_delta', 'mcp_instructions_delta'):
@@ -125,6 +130,7 @@ def _read_events(source):
                         ev['calls'].append((stamp, _call(item.get('id')), _normalize(server)))
     except OSError:
         ev['error'] = True
+    ev['surface'] = collector.finish()
     return ev
 
 
@@ -150,7 +156,10 @@ def _events(source, cache=None):
     return ev
 
 
-def scan(paths, budget=None, now=None, days=30, cache=None):
+def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped=False):
+    from . import schema_cost
+    history, listed, scoped_samples = {}, set(), {}
+    unmatched = dict(calls=0, bytes=0, tokens=0)
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     week = now - timedelta(days=7)
@@ -159,11 +168,20 @@ def scan(paths, budget=None, now=None, days=30, cache=None):
     for path in paths:
         path = Path(path)
         tools, instructions = {}, {}
+        local = project is not None and not path.is_symlink() and path.parent.resolve() == project
         files = [path] + sorted((path.parent / path.stem / 'subagents').glob('*.jsonl'))
         for source in files:
             ev = _events(source, cache)
             incomplete = incomplete or ev['bad'] or ev['error']
             if source == path:
+                local = local and schema_cost.same_directory(ev.get('surface', ()))
+                if local:
+                    costs, names, missed = schema_cost.summarize(ev.get('surface', ()), week, now)
+                    for server, row in costs.items():
+                        history.setdefault(server, []).append(row)
+                    listed.update(names)
+                    for field in unmatched:
+                        unmatched[field] += missed[field]
                 for stamp, size, count in ev['listings']:
                     if stamp is not None and week <= stamp <= now:
                         listing.append((size, count))
@@ -195,6 +213,8 @@ def scan(paths, budget=None, now=None, days=30, cache=None):
             session.setdefault(_normalize(name), [0, 0])[1] += size
         for server, sizes in session.items():
             samples.setdefault(server, []).append(sizes)
+            if local:
+                scoped_samples.setdefault(server, []).append(sizes)
     median = int(statistics.median(size for size, _ in listing)) if listing else None
     try:
         budget = int(budget)
@@ -217,7 +237,21 @@ def scan(paths, budget=None, now=None, days=30, cache=None):
             instruction = int(statistics.median(r[1] for r in rows))
             unused.append({'server': server, 'tool_chars': tool, 'instruction_chars': instruction,
                            'estimated_tokens_per_call': (tool + instruction) // 4, 'sessions': len(rows)})
-    return {'listing': {'median_chars': median, 'samples': len(listing), 'budget_chars': budget, 'at_cap': at_cap, 'basis': basis},
+    extra = {}
+    if scoped or project is not None:
+        surface = schema_cost.compare(history, unmatched)
+        connectors = []
+        for name, row in sorted(surface.items()):
+            if (name in used or row['used'] or row['incomplete'] or row['lookup_calls']
+                    or unmatched['calls'] or incomplete):
+                row['net_context_tokens'] = None if row['loading'] != 'deferred' else 0
+                continue
+            instructions = scoped_samples.get(name)
+            extra_tokens = int(statistics.median(r[1] for r in instructions)) // 4 if instructions else 0
+            connectors.append(dict(server=name, estimated_tokens_per_call=row['prefix_tokens'] + extra_tokens))
+        extra = dict(schema_costs=surface, unmatched_lookups=unmatched,
+                     listed_skills=sorted(listed), project_connectors=connectors)
+    return {**extra, 'listing': {'median_chars': median, 'samples': len(listing), 'budget_chars': budget, 'at_cap': at_cap, 'basis': basis},
             'unused_connectors': unused, 'incomplete': incomplete}
 
 
@@ -231,12 +265,13 @@ def from_facade(facade, days=30):
             budget = (settings.get('env') or {}).get('SLASH_COMMAND_TOOL_CHAR_BUDGET')
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    from . import connector_cache
+    from . import connector_cache, schema_cost
     cache, complete = connector_cache.Cache(facade.SNAPSHOT_DIR, __file__), False
     for path in cache.skipped:
         print(f'Token Optimizer: left alone, not its connector cache: {path}', file=sys.stderr)
     try:
-        result = scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget, days=days, cache=cache)
+        result = scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget,
+                      days=days, cache=cache, project=schema_cost.project_folder(facade), scoped=True)
         complete = bool(cache.used) and not result.get('incomplete')
         return result
     except (OSError, ValueError, TypeError):

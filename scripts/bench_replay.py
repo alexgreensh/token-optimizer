@@ -101,6 +101,9 @@ def codex_input(block):
     return name, args
 
 
+ORPHANS = {"results": 0, "calls": 0}
+
+
 def read_run(path):
     """Join by host id while keeping the original order of overlapping events."""
     pending = {}
@@ -134,12 +137,20 @@ def read_run(path):
                     call = Call(number, key, name, args)
                     pending[key] = call
                 else:
-                    call = pending.pop(key)
+                    # Real logs hold results whose call was compacted away or
+                    # came from a resumed parent; skip them and count them.
+                    call = pending.pop(key, None)
+                    if call is None:
+                        ORPHANS["results"] += 1
+                        continue
                     call.result = block["content" if host == "claude" else "output"]
                     call.error = bool(block.get("is_error") or block.get("isError"))
                 events.append((start, call))
     if pending:
-        raise ValueError("missing result")
+        # Interrupted calls never got a result: drop them, keep the rest.
+        ORPHANS["calls"] += len(pending)
+        dropped = set(id(call) for call in pending.values())
+        events = [event for event in events if id(event[1]) not in dropped]
     return runtime, events
 
 
@@ -431,7 +442,7 @@ def compare(folder, old, new):
     if not runs:
         raise ValueError("no calls")
     total = comparison(totals, sum(row["changed_outputs"] for row in runs))
-    return dict(runs=runs, total=total, empty_files=empty)
+    return dict(runs=runs, total=total, empty_files=empty, skipped_unpaired=dict(ORPHANS))
 
 
 def arguments(argv):
@@ -448,7 +459,11 @@ def main(argv=None):
         report = compare(args.folder, args.old, args.new)
     except (OSError, ValueError, AttributeError, TypeError, KeyError, subprocess.SubprocessError):
         # Exception messages, hook stderr, paths and call ids can all contain user text.
-        print(json.dumps({"error": "Check exports, paired calls and hook entry points"}))
+        # Name only the failure class and stage, never the message text.
+        import traceback
+        frame = traceback.extract_tb(sys.exc_info()[2])[-1]
+        print(json.dumps({"error": "Check exports, paired calls and hook entry points",
+                          "kind": type(sys.exc_info()[1]).__name__, "at": f"{frame.name}:{frame.lineno}"}))
         return 2
     print(json.dumps(report, ensure_ascii=True))
     print("tree  calls  model_tokens  checked  failed  identical  other  net_saved", file=sys.stderr)

@@ -17,7 +17,6 @@ SOURCE OF TRUTH for read_stdin_hook_input: hook_io.py.
 
 from __future__ import annotations
 
-import fnmatch
 import heapq
 import io
 import itertools
@@ -46,7 +45,10 @@ from bash_compress import _TOKEN_PATTERNS
 from hook_io import read_stdin_hook_input
 from hook_runtime import LeaseLock
 from plugin_env import resolve_snapshot_dir, snapshot_dir_candidates
-from refetch_fingerprint import ARGS_HASH_KEY, expand_command, is_live_state_tool, tool_fingerprint
+from refetch_fingerprint import (
+    ARGS_HASH_KEY, archive_key, archive_session, expand_command,
+    is_archive_exempt as _is_archive_exempt, is_live_state_tool, pinned_key, tool_fingerprint, unique_location,
+)
 from recovery_output import is_recovery_output
 from runtime_env import detect_runtime, settings_env_value
 from session_store import SessionStore, _sanitize_session_id as sanitize_sid
@@ -212,7 +214,8 @@ def _safe_archive_key(tool_use_id: str) -> str:
     [a-zA-Z0-9_-]+ key validation accepts the digest, and no raw id ever
     reaches a path, so traversal is impossible by construction.
     """
-    if len(tool_use_id) <= _ARCHIVE_KEY_MAX_LEN and _ARCHIVE_KEY_RE.match(tool_use_id):
+    if (len(tool_use_id) <= _ARCHIVE_KEY_MAX_LEN and _ARCHIVE_KEY_RE.match(tool_use_id)
+            and not tool_use_id.startswith("-") and not pinned_key(tool_use_id)):
         return tool_use_id
     digest = hashlib.sha256(
         tool_use_id.encode("utf-8", errors="replace")).hexdigest()[:24]
@@ -344,6 +347,8 @@ def _mark_session_active(session_dir: Path) -> None:
     """Refresh the bounded activity heartbeat used by aggregate cleanup."""
     marker = session_dir / ".active"
     try:
+        if marker.is_symlink():
+            return
         marker.touch(mode=0o600, exist_ok=True)
         os.chmod(marker, 0o600)
     except OSError:
@@ -381,7 +386,8 @@ def _prune_session_entries(
         return
     for path in candidates:
         try:
-            if path.is_symlink() or not path.is_file():
+            # The active session may still need every published MCP pointer.
+            if pinned_key(path.stem) or path.is_symlink() or not path.is_file():
                 continue
             stat = os.lstat(path)
             entries.append((stat.st_mtime, path, stat.st_size))
@@ -390,7 +396,7 @@ def _prune_session_entries(
     entries.sort(key=lambda item: item[0])
     removed_files = 0
     removed_bytes = 0
-    removed_any = False
+    evicted = []
     for mtime, path, size in entries:
         expired = cutoff is not None and mtime < cutoff
         needed = (
@@ -401,13 +407,14 @@ def _prune_session_entries(
             continue
         try:
             path.unlink()
+            evicted.append((path.stem,))
             removed_files += 1
             removed_bytes += size
-            removed_any = True
         except OSError:
             continue
-    if not removed_any:
+    if not evicted:
         return
+    _drop_index(session_dir, evicted)
 
     # Keep the manifest bounded with the result set. The caller holds the
     # session lease, so replacement cannot race another archive writer.
@@ -445,9 +452,27 @@ def _prune_session_entries(
         pass
 
 
+def _drop_index(session_dir, evicted=None):
+    """Remove stale search results in the same session lease as the eviction."""
+    db = session_dir.parent.parent / "session-store" / (session_dir.name + ".db")
+    if db.parent.is_symlink() or db.is_symlink() or not db.is_file():
+        return
+    from contextlib import closing
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)) as conn, conn:
+            if evicted is None:
+                # First-read skeletons share this table but have their own lifetime.
+                conn.execute("DELETE FROM tool_outputs WHERE archived_from IN ('PostToolUse','codex-session-backfill')")
+            else:
+                conn.executemany("DELETE FROM tool_outputs WHERE tool_use_id=?", evicted)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+
+
 def cleanup_old_archives(
     max_age_hours: int | None = None,
     skip_session_id: str | None = None,
+    *, usage=None,
 ) -> int:
     """Delete expired archives and enforce aggregate file/byte caps.
 
@@ -514,6 +539,7 @@ def cleanup_old_archives(
                             if not _session_is_active(session_dir):
                                 shutil.rmtree(session_dir, ignore_errors=True)
                                 if not session_dir.exists():
+                                    _drop_index(session_dir)
                                     removed += 1
                                     continue
                         finally:
@@ -571,6 +597,7 @@ def cleanup_old_archives(
                 continue
             shutil.rmtree(session_dir, ignore_errors=True)
             if not session_dir.exists():
+                _drop_index(session_dir)
                 removed += 1
                 total_files -= file_count
                 total_bytes -= byte_count
@@ -578,11 +605,13 @@ def cleanup_old_archives(
             pass
         finally:
             lock.release()
+    if usage is not None:
+        usage[:] = [total_files, total_bytes]
     return removed
 
 
-def _cleanup_archives_if_due(session_id: str) -> None:
-    """Rate-limit the recursive retention scan on synchronous hook paths."""
+def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
+    """Rebase reservations during the existing scan. Never rescan for each pointer."""
     interval = _int_env(
         "TOKEN_OPTIMIZER_ARCHIVE_CLEANUP_INTERVAL_SECONDS",
         _ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT,
@@ -593,19 +622,37 @@ def _cleanup_archives_if_due(session_id: str) -> None:
         acquire_timeout=0,
     )
     if not lock.acquire():
-        return
+        return False
     try:
+        usage = []
         try:
-            if interval > 0 and time.time() - marker.stat().st_mtime < interval:
-                return
-        except OSError:
+            if not marker.is_symlink() and marker.is_file() and marker.stat().st_size < 256:
+                stamp, files, size = json.loads(marker.read_bytes())
+                if (0 <= time.time() - stamp < interval and type(files) is int and files >= 0
+                        and type(size) is int and size >= 0):
+                    usage = [files, size]
+        except (OSError, ValueError, TypeError):
             pass
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            marker.touch(mode=0o600, exist_ok=True)
-        except OSError:
-            return
-        cleanup_old_archives(skip_session_id=session_id)
+        if not usage:
+            stamp = time.time()
+            cleanup_old_archives(skip_session_id=session_id, usage=usage)
+            if not usage:
+                return False
+        elif not reserve:
+            return True
+        accepted = True
+        if reserve:
+            files, size = (a + b for a, b in zip(usage, reserve))
+            cap = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES", _ARCHIVE_RETENTION_MAX_FILES_DEFAULT)
+            limit = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", _ARCHIVE_RETENTION_MAX_BYTES_DEFAULT)
+            accepted = (not cap or files <= cap) and (not limit or size <= limit)
+            if accepted:
+                usage = [files, size]
+        # A failed write only over-reserves until the next scheduled sweep.
+        _atomic_write_json(marker, [stamp, *usage])
+        return accepted
+    except (OSError, ValueError, TypeError):
+        return False
     finally:
         lock.release()
 
@@ -786,76 +833,8 @@ def _resolve_mcp_cap_tokens() -> int | None:
     return None
 
 
-# Built-in exemptions for MCP servers whose whole purpose is returning large
-# verbatim code/docs the agent must read inline — compressing those to a preview
-# defeats the reason they were called. Kept deliberately narrow (only tools whose
-# PRIMARY output is verbatim source/docs) so the optimizer still compresses chatty
-# general MCPs. The user's TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS is ADDITIVE to
-# this list, so opting more tools out stays a one-line change. To drop a default,
-# set TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS=off.
-_DEFAULT_EXEMPT_PATTERNS: tuple[str, ...] = (
-    # Scoped to the specific verbatim content-fetch tools only — NOT whole
-    # servers. octocode/github/deepwiki also expose search/tree/list tools whose
-    # compression is desirable, so exempting the whole server would bloat context
-    # and defeat the optimizer. Only tools whose PRIMARY output is verbatim
-    # code/docs the agent must read inline are listed.
-    "mcp__context7__query-docs",            # context7: verbatim library docs
-    "mcp__octocode__githubGetFileContent",  # octocode: full remote file content
-    "mcp__octocode__localGetFileContent",   # octocode: full local file content
-    "mcp__github__get_file_contents",       # official github MCP file fetcher
-    "mcp__deepwiki__read_wiki_contents",    # deepwiki: verbatim repo docs
-)
-
-_EXEMPT_PATTERNS_UNSET: tuple[str, ...] | None = ("\0__unset__",)
-_EXEMPT_PATTERNS_CACHE: tuple[str, ...] | None = _EXEMPT_PATTERNS_UNSET
-
-
-def _resolve_exempt_tool_patterns() -> tuple[str, ...]:
-    """Resolve the per-tool archive allowlist (built-in defaults + user opt-ins).
-
-    Some tools are *documented* to return large verbatim payloads (source
-    fetchers, doc retrievers). Compressing those to a metadata preview defeats
-    the reason they were called, so they are exempt from MCP output replacement
-    (follow-up to the exempt-tools expansion).
-
-    The list is the union of ``_DEFAULT_EXEMPT_PATTERNS`` (well-known code/doc
-    MCPs, on by default) and the user's ``TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS``
-    — a comma-separated list of fnmatch globs matched against the full tool name,
-    e.g. ``mcp__mytool__*,*my_repo_file``. The user value is ADDITIVE, so opting
-    another tool out is a one-line change. Set
-    ``TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS=off`` to drop the built-ins.
-    Resolution mirrors _resolve_mcp_cap_tokens: process env first, then the
-    settings.json "env" block. Never raises.
-    """
-    global _EXEMPT_PATTERNS_CACHE
-    if _EXEMPT_PATTERNS_CACHE is not _EXEMPT_PATTERNS_UNSET:
-        return _EXEMPT_PATTERNS_CACHE
-
-    raw = os.environ.get("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS", "").strip()
-    defaults_flag = os.environ.get("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS", "").strip()
-    if not raw or not defaults_flag:
-        # settings.json "env" block — for out-of-process callers.
-        if not raw:
-            raw = settings_env_value("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS")
-        if not defaults_flag:
-            defaults_flag = settings_env_value("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS")
-
-    user_patterns = tuple(p.strip() for p in raw.split(",") if p.strip())
-    base = () if defaults_flag.lower() in ("off", "false", "0", "none") else _DEFAULT_EXEMPT_PATTERNS
-    # Union, preserving order, defaults first.
-    seen: dict[str, None] = {}
-    for p in (*base, *user_patterns):
-        seen.setdefault(p, None)
-    patterns = tuple(seen)
-    _EXEMPT_PATTERNS_CACHE = patterns
-    return patterns
-
-
-def _is_archive_exempt(tool_name: str) -> bool:
-    """True when tool_name matches any configured allowlist glob."""
-    if not tool_name:
-        return False
-    return any(fnmatch.fnmatch(tool_name, pat) for pat in _resolve_exempt_tool_patterns())
+# Older integrations reset this sentinel. Policy itself is now read per event.
+_EXEMPT_PATTERNS_UNSET = _EXEMPT_PATTERNS_CACHE = None
 
 
 def _maybe_log_mcp_cap_savings(tool_name: str, original_char_count: int, session_id: str | None) -> None:
@@ -961,6 +940,8 @@ def _tool_response_to_text(value) -> str:
 
 def _ensure_private_archive_dir(archive_dir: Path) -> bool:
     try:
+        if archive_dir.parent.is_symlink():
+            return False
         if archive_dir.exists():
             st = archive_dir.lstat()
             if archive_dir.is_symlink() or not archive_dir.is_dir():
@@ -974,13 +955,13 @@ def _ensure_private_archive_dir(archive_dir: Path) -> bool:
         return False
 
 
-def _atomic_write_json(path: Path, payload: dict) -> None:
+def _atomic_write_json(path: Path, payload) -> None:
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive entry path")
     fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f)
+            f.write(payload if isinstance(payload, str) else json.dumps(payload))
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
         os.chmod(path, 0o600)
@@ -1029,13 +1010,7 @@ def derive_archive_key(session_id: str | None, file_path: str, mtime_ns: int) ->
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _expand_instruction(key: str, tool_name: str | None = None) -> str:
-    """Distinguish retrieving the saved snapshot from a fresh call."""
-    if tool_name:
-        hint = ("For fresh data, call the tool again for current state." if is_live_state_tool(tool_name)
-                else "Calling the tool again returns fresh data.")
-        return (f"{hint} "
-                f"To read the saved result, run in Bash:\n    {expand_command(key)}")
+def _expand_instruction(key: str) -> str:
     return ("Do NOT re-run the original tool to get this data — read the saved copy by running this in Bash:\n"
             f"    {expand_command(key)}")
 
@@ -1084,7 +1059,7 @@ def archive_original(content: str, session_id: str | None, key: str,
     and always present (null when unknown) so the record schema stays uniform.
     """
     try:
-        if not key or not re.match(r"^[a-zA-Z0-9_-]+$", key):
+        if not key or not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or pinned_key(key):
             return None
         archive_dir = _archive_dir_for_session(session_id or "unknown")
         if not _ensure_private_archive_dir(archive_dir):
@@ -1429,32 +1404,40 @@ def archive_result(quiet: bool = False) -> None:
 
     tool_name = hook_input.get("tool_name", "")
     # Recovery must finish in one call: never archive or replace the original again.
-    if is_recovery_output(tool_name, hook_input.get("tool_input", {})):
+    if not isinstance(tool_name, str) or is_recovery_output(tool_name, hook_input.get("tool_input", {})):
         return
     tool_use_id = hook_input.get("tool_use_id", "")
     raw_response = hook_input.get("tool_response", "")
-    # Screenshots and other media pass through untouched: no archive, no
-    # replacement, no fingerprint (so the re-fetch guard can never block a
-    # fresh screenshot either).
-    if _contains_media_block(raw_response):
-        return
-    tool_response = _tool_response_to_text(raw_response)
-    session_id = hook_input.get("session_id", "")
-
+    mcp = "__" in tool_name
+    exempt = mcp and _is_archive_exempt(tool_name)
     args_hash = None
-    if "__" in tool_name and not _is_archive_exempt(tool_name):
-        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, decide
+    session_id = hook_input.get("session_id", "")
+    if mcp:
+        try:
+            from _measure import mcp_archive_tripwire as tripwire
+        except ImportError:
+            return  # a minimal bridge has no replacement pipeline
         from refetch_fingerprint import learned, observe
-        if learned(SNAPSHOT_DIR, tool_name):
-            return
-        # Omitted arguments cannot prove two calls were identical. An explicit {} can.
+        live = is_live_state_tool(tool_name, include_learned=False, refresh=True)
         tool_input = hook_input.get("tool_input")
-        if isinstance(tool_input, dict) and not is_live_state_tool(tool_name, include_learned=False):
-            args_hash = tool_fingerprint(tool_name, tool_input)
-            if observe(SNAPSHOT_DIR, tool_name, args_hash, raw_response):
+        # Observe even short and non-text results. A changed result invalidates
+        # earlier loop evidence before we decide whether it can be archived.
+        if not exempt and not live:
+            if isinstance(tool_input, dict):
+                args_hash = tool_fingerprint(tool_name, tool_input)
+                if observe(SNAPSHOT_DIR, tool_name, args_hash, raw_response):
+                    return
+            elif learned(SNAPSHOT_DIR, tool_name):
                 return
-        if len(tool_response) < MCP_MIN_CHARS:
+        tool_response = tripwire.single_text(hook_input)
+        if tool_response is None or (not exempt and len(tool_response) < tripwire.MCP_MIN_CHARS):
             return
+        runtime = detect_runtime()
+        session_id = archive_session(session_id, runtime)
+    else:
+        if _contains_media_block(raw_response):
+            return
+        tool_response = _tool_response_to_text(raw_response)
 
     original_char_count = len(tool_response)
     _maybe_log_mcp_cap_savings(tool_name, original_char_count, session_id)
@@ -1462,19 +1445,17 @@ def archive_result(quiet: bool = False) -> None:
     if original_char_count < _ARCHIVE_THRESHOLD:
         return
 
-    if not tool_use_id or not session_id:
+    if not isinstance(tool_use_id, str) or not tool_use_id or not session_id:
         if not quiet:
             print("[Tool Archive] Missing tool_use_id or session_id, skipping.", file=sys.stderr)
         return
 
-    if '__' in tool_name and not _is_archive_exempt(tool_name):
+    if mcp and not exempt:
         mode = os.environ.get("TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE", "active")
-        if decide(TRENDS_DB, tool_name, active=mode.lower() == "active"):
+        if tripwire.decide(TRENDS_DB, tool_name, active=mode.lower() == "active"):
             return
     raw_tool_use_id = tool_use_id
-    tool_use_id = _safe_archive_key(tool_use_id)
-    if tool_use_id != raw_tool_use_id and not quiet:
-        print(f"[Tool Archive] tool_use_id has unsafe characters; archived under key {tool_use_id}", file=sys.stderr)
+    host_key = tool_use_id = _safe_archive_key(tool_use_id)
 
     now = datetime.now(timezone.utc)
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
@@ -1499,14 +1480,6 @@ def archive_result(quiet: bool = False) -> None:
         "timestamp": now.isoformat(),
         "archived_from": "PostToolUse",
     }
-    if raw_tool_use_id != tool_use_id:
-        # Traceability: the key is the safe digest; keep the host's id readable
-        # (redacted — it is caller text) for debugging joins.
-        try:
-            meta["tool_use_id_raw"] = _redact_credentials(raw_tool_use_id)
-        except Exception:
-            meta["tool_use_id_raw"] = "<untrusted>"
-
     # Redact credential patterns before writing to disk.
     # Performed on the WHOLE response (stdin bounds it), so no secret can straddle
     # the 5MB cut made after it. Nothing useful in the part kept: the host result
@@ -1516,14 +1489,14 @@ def archive_result(quiet: bool = False) -> None:
         safe_response = _redact_credentials(tool_response)
         if not path_privacy.keeps_content(safe_response): return
         if truncated:
-            safe_response = tool_response = (
+            safe_response = (
                 safe_response[:_ARCHIVE_MAX_SIZE] + f"\n\n[TRUNCATED at 5MB. Original size: {original_char_count} chars]")
     except Exception as exc:
         # A configured-but-broken custom pattern file means redaction cannot
         # be trusted to cover the user's own secret shapes — fail CLOSED: skip
         # the archive write entirely and let the output pass through in memory.
         if RedactionConfigError is None or not isinstance(exc, RedactionConfigError):
-            if not truncated:
+            if not truncated and not mcp:
                 raise
             return
         if not quiet:
@@ -1536,9 +1509,29 @@ def archive_result(quiet: bool = False) -> None:
                 print(json.dumps({"systemMessage": msg}))
         return
 
+    pointer = None
+    digest = hashlib.sha256(safe_response.encode("utf-8", errors="replace")).hexdigest()
+    if mcp and not exempt and not truncated and safe_response == tool_response:
+        tool_use_id = archive_key(runtime, session_id, tool_name, host_key, args_hash, digest)
+        meta.update(tool_use_id=tool_use_id, host_key=host_key, runtime=runtime, session=session_id)
+        pointer = tripwire.replacement_for(safe_response, tool_use_id, session_id, runtime, live, _breaks_cluster)
+        if not pointer:
+            return
+    elif mcp:
+        # Partial copies are for diagnostics only. They cannot prove a loop.
+        meta[ARGS_HASH_KEY] = None
+        meta["redacted"] = safe_response != tool_response and not truncated
+    if raw_tool_use_id != host_key:
+        if not quiet:
+            print(f"[Tool Archive] Unsafe id archived under key {tool_use_id}", file=sys.stderr)
+        try:
+            meta["tool_use_id_raw"] = _redact_credentials(raw_tool_use_id)
+        except Exception:
+            meta["tool_use_id_raw"] = "<untrusted>"
+
     session_lock = LeaseLock(
         _session_lock_path(archive_dir.parent, session_id),
-        acquire_timeout=0.075,
+        acquire_timeout=0 if mcp else 0.075,
         cohort_throttle=False,
     )
     if not session_lock.acquire():
@@ -1546,10 +1539,23 @@ def archive_result(quiet: bool = False) -> None:
             print(f"[Tool Archive] Archive busy for {tool_name}; leaving output unchanged.", file=sys.stderr)
         return
     try:
-        _mark_session_active(archive_dir)
         entry_path = archive_dir / f"{tool_use_id}.json"
-        _atomic_write_json(entry_path, {**meta, "response": safe_response})
         manifest_path = archive_dir / "manifest.jsonl"
+        serialized = json.dumps({**meta, "response": safe_response})
+        if pointer:
+            # The session lease keeps other writers from changing these sizes.
+            files = sum(not p.exists() for p in (entry_path, manifest_path, archive_dir / ".active"))
+            reserve = (files, len(serialized) + len(json.dumps(meta)) + len(os.linesep))
+            if not unique_location(archive_dir, tool_use_id) or not _cleanup_archives_if_due(session_id, reserve):
+                return
+        _mark_session_active(archive_dir)
+        if pointer and not _session_is_active(archive_dir):
+            return
+        _atomic_write_json(entry_path, serialized)
+        if pointer and (not entry_path.is_file() or entry_path.is_symlink()
+                        or entry_path.stat().st_size != len(serialized)
+                        or entry_path.read_bytes() != serialized.encode("ascii")):
+            return
         _append_manifest_line(manifest_path, meta)
     except OSError:
         if not quiet:
@@ -1562,28 +1568,13 @@ def archive_result(quiet: bool = False) -> None:
     # leased, so ordinary synchronous PostToolUse calls do only O(1) metadata
     # work instead of restatting the full archive tree.
     try:
-        _cleanup_archives_if_due(session_id)
+        if not pointer:
+            _cleanup_archives_if_due(session_id)
     except Exception:
         pass
 
-    # Re-check that the entry survived the retention pass.  _cleanup_archives_if_due
-    # runs AFTER the write and retention ceilings prune even protected sessions
-    # (TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES=1 reproduces this), so the entry
-    # we just wrote can be gone by the time we build the pointer.  When it is, serve
-    # the full result — a missing-entry pointer would strand the model with an
-    # unrecoverable expand.
-    replacement_emitted = False  # set below only when the pointer is actually emitted
-    entry_exists = archive_entry_exists(session_id, tool_use_id)
-    if not entry_exists:
-        if not quiet:
-            print(
-                f"[Tool Archive] Entry {tool_use_id} was pruned by retention pass "
-                f"after write; serving full result instead of pointer.",
-                file=sys.stderr,
-            )
-        # Fall through: the MCP replacement path below is skipped because
-        # replacement_emitted stays False, so the hook returns without printing
-        # an updatedMCPToolOutput — the original tool output reaches context.
+    if not archive_entry_exists(session_id, tool_use_id):
+        return
 
     if not quiet:
         print(f"[Tool Archive] Archived {tool_name} result ({char_count:,} chars, ~{token_est:,} tokens): {tool_use_id}", file=sys.stderr)
@@ -1604,7 +1595,7 @@ def archive_result(quiet: bool = False) -> None:
         # SessionStore is durable. Hash the REDACTED response so the identity hash
         # matches the redacted preview/archive rather than pre-redaction plaintext.
         safe_command_or_path = _redact_credentials(str(command_or_path), command=bool(tool_command))
-        output_hash = hashlib.sha256(safe_response[:10000].encode("utf-8", errors="replace")).hexdigest()[:16]
+        output_hash = digest[:16]
         # U5: source lineage tags. When the tool input carried a file_path,
         # record it (redacted) plus the detected language and the archive
         # origin so the row is self-identifiable and joinable to the file
@@ -1618,7 +1609,7 @@ def archive_result(quiet: bool = False) -> None:
                 lineage_language = detect_structure_language(lineage_source_file)
             except Exception:
                 lineage_language = None
-        store = SessionStore(session_id)
+        store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0 if mcp else None)
         store.insert_tool_output(
             tool_use_id=tool_use_id,
             tool_name=tool_name,
@@ -1644,37 +1635,19 @@ def archive_result(quiet: bool = False) -> None:
         if store is not None:
             store.close()
 
-    # Allowlisted tools serve their full result.
-    if "__" in tool_name and _is_archive_exempt(tool_name):
-        if not quiet:
-            print(f"[Tool Archive] {tool_name} is allowlisted; serving full result (archived for expand).", file=sys.stderr)
-        return
-
-    # MCP tools emit updatedMCPToolOutput.
-    if not entry_exists:
-        return
-
-    if "__" in tool_name:
-        output_type = _detect_output_type(safe_response)
-        from _measure.mcp_archive_tripwire import DENIAL_BUDGET, RECOVERY_TOKENS, structured_preview
-        preview = structured_preview(safe_response, breaks_cluster=_breaks_cluster)
-        suffix = f" ({output_type})" if output_type != "text" else ""
-        size_note = f"{original_char_count:,} chars{suffix}, truncated to 5MB" if original_char_count > _ARCHIVE_MAX_SIZE else f"{char_count:,} chars{suffix}"
-        replacement = f"{preview}\n\n[Full result archived ({size_note}) — saved to disk, not lost.\n{_expand_instruction(tool_use_id, tool_name)}\n]"
-        original_tokens = int(original_char_count / CODE_CHARS_PER_TOKEN)
-        replacement_tokens = int(len(replacement) / CODE_CHARS_PER_TOKEN)
-        tokens_saved = max(0, original_tokens - replacement_tokens - DENIAL_BUDGET - RECOVERY_TOKENS)
-        if not tokens_saved: return
+    if mcp:
+        if not pointer:
+            return
+        replacement, tokens_saved = pointer
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replacement}}))
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
         _log_savings_event("tool_archive", tokens_saved, session_id=session_id, detail=detail)
-        import archive_verify  # read back earlier replacements from the transcript, then queue this one
-        archive_verify.verify(TRENDS_DB, session_id)
-        if tokens_saved > 0: archive_verify.record(TRENDS_DB, session_id, raw_tool_use_id, tool_name,
-                                                   original_char_count, len(replacement), hook_input.get("transcript_path"), detail)
-        output = json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replacement}})
-        print(output)
-        from _measure.mcp_archive_tripwire import record
-        record(TRENDS_DB, tool_name, sanitize_sid(session_id), tool_use_id, tokens_saved)
+        tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
+        if hook_input.get("transcript_path"):
+            import archive_verify
+            archive_verify.verify(TRENDS_DB, session_id)
+            archive_verify.record(TRENDS_DB, session_id, raw_tool_use_id, tool_name,
+                                  original_char_count, len(replacement), hook_input["transcript_path"], detail)
     elif tool_name in ("Grep", "Glob"):
         try:
             from builtin_tool_compress import maybe_emit_builtin_replacement

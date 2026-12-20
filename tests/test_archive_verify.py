@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 SID = "11111111-1111-1111-1111-111111111111"
-BODY = "payload\n" * 1000
+BODY = "payload\n" * 1024
 
 
 def _env(tmp_path):

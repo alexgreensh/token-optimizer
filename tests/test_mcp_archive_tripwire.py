@@ -68,12 +68,15 @@ def test_demotes_per_tool_after_completed_window_and_shadow_is_nonblocking(tmp_p
     conn.commit()
     conn.close()
     for i in range(20):
-        record(db, 'mcp__one', 'session', 'id%d' % i, 100, now=1000 + i)
+        record(db, 'mcp__one', 'session', 'id%d' % i, 500, now=1000 + i)
     conn = sqlite3.connect(db)
     for i in range(20):
         from datetime import datetime
         stamp = datetime.fromtimestamp(1020 + i).isoformat()
-        conn.execute('INSERT INTO savings_events VALUES (?,?,?,?,?)', (stamp, 'tool_archive_reexpand', 'session', 'id%d' % i, 100 - expand_call_overhead('id%d' % i)))
+        # Price the pinned path and window as well as framing, exactly at break-even.
+        cost = 500 - expand_call_overhead('id%d' % i, 'session')
+        assert cost > 0
+        conn.execute('INSERT INTO savings_events VALUES (?,?,?,?,?)', (stamp, 'tool_archive_reexpand', 'session', 'id%d' % i, cost))
     conn.commit()
     conn.close()
     for i in range(20):
@@ -101,7 +104,7 @@ def test_hook_shadow_and_active_modes(tmp_path):
     conn.close()
     env = dict(os.environ, HOME=str(home), TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(snap), TOKEN_OPTIMIZER_RUNTIME='claude')
     payload = {'tool_name': 'mcp__demo__dump', 'session_id': 'session-1', 'tool_use_id': 'toolu_1',
-               'tool_input': {}, 'tool_response': 'head\n' + 'x' * 6000 + '\ntail'}
+               'tool_input': {}, 'tool_response': 'head\n' + 'x' * 8192 + '\ntail'}
     def run():
         return subprocess.run([sys.executable, str(scripts / 'archive_result.py')], input=json.dumps(payload),
                               env=env, text=True, capture_output=True, check=True).stdout
@@ -110,8 +113,10 @@ def test_hook_shadow_and_active_modes(tmp_path):
     env['TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE'] = 'shadow'
     out = json.loads(run())['hookSpecificOutput']['updatedMCPToolOutput']
     assert 'head' in out and 'tail' in out and 'expand toolu_1' in out
+    key = out.split('expand ')[1].split()[0]
+    assert key.startswith('toolu_1_mcp_')
     for _ in range(2):
-        subprocess.run([sys.executable, str(scripts / 'measure.py'), 'expand', 'toolu_1', '--session', 'session-1'],
+        subprocess.run([sys.executable, str(scripts / 'measure.py'), 'expand', key, '--session', 'session-1'],
                        env=env, text=True, capture_output=True, check=True)
     conn = sqlite3.connect(db)
     assert conn.execute('SELECT count(*) FROM mcp_archive_expand_calls').fetchone()[0] == 2

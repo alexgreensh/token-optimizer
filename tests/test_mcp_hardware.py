@@ -26,7 +26,8 @@ def test_mcp_hardware_learns_live_across_sessions(tmp_path):
     assert not read(tmp_path, "reg2", "2", "another-session")
     assert not read(tmp_path, "reg3", "1")
     archives = tmp_path / "snap/tool-archive"
-    assert sorted(p.name for p in archives.glob("*/reg*.json")) == ["reg1.json"]
+    only, = archives.glob("*/reg*.json")
+    assert only.stem.startswith("reg1_mcp_") and json.loads(only.read_text())["host_key"] == "reg1"
     assert json.loads(guard(tmp_path))["hookSpecificOutput"].get("permissionDecision") is None
 
 
@@ -56,7 +57,7 @@ def test_guard_requires_identical_archive_bodies(tmp_path):
     assert read(tmp_path, "reg2", "1")
     # Older archives can predate live-tool learning. One differing byte
     # anywhere in the saved result must prevent the redirect.
-    entry = tmp_path / "snap/tool-archive" / SID / "reg1.json"
+    entry, = (tmp_path / "snap/tool-archive" / SID).glob("reg1_mcp_*.json")
     saved = json.loads(entry.read_text())
     saved["response"] = saved["response"][:-1] + "2"
     entry.write_text(json.dumps(saved))
@@ -89,10 +90,17 @@ def test_mcp_archive_break_even(tmp_path):
         return _hook("archive_result.py", _post(TOOL, "x" * length, key, {"bank": length}), tmp_path)
 
     assert archive(4607, "small") == ""
-    pointer = json.loads(archive(4608, "large"))["hookSpecificOutput"]["updatedMCPToolOutput"]
+    assert archive(4608, "old-cutoff") == ""
+    assert archive(8191, "below") == ""
+    pointer = json.loads(archive(8192, "large"))["hookSpecificOutput"]["updatedMCPToolOutput"]
     with sqlite3.connect(tmp_path / "snap/trends.db") as conn:
         saved, = conn.execute("SELECT tokens_saved FROM savings_events WHERE event_type='tool_archive'").fetchone()
-    assert saved == int(4608 / 3.3) - int(len(pointer) / 3.3) - 384 > 0
+    from math import ceil
+    command = pointer.splitlines()[-2].strip()
+    denial = "Identical results twice. Saved window (omit range for full):\n    " + command
+    recovery = max(288, ceil(len(command) / 3.3) + 16 + 192)
+    overhead = recovery + max(96, ceil(len(denial) / 3.3))
+    assert saved == int(8192 / 3.3) - ceil(len(pointer) / 3.3) - overhead > 0
 
 
 def test_mcp_loop_window_cannot_exceed_two_minutes(monkeypatch):

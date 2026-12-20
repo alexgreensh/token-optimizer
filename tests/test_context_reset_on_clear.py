@@ -244,7 +244,8 @@ def _refetch(root: Path, tool: str, tool_input: dict) -> str:
 
 
 def test_refetch_guard_allows_a_call_whose_result_was_cleared(tmp_path):
-    tool, args = "mcp__github__get_file_contents", {"owner": "a", "repo": "b", "path": "README.md"}
+    # A default-exempt verbatim fetch cannot exercise the guard before clear.
+    tool, args = "mcp__github__search_code", {"owner": "a", "repo": "b", "path": "README.md"}
     _seed_mcp_archive(tmp_path, SESSION, tool, args)
     assert _refetch(tmp_path, tool, args) == "deny", "precondition: guard is live"
 

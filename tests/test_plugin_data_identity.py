@@ -546,16 +546,14 @@ def test_refetch_guard_renderable_check(monkeypatch, tmp_path):
     good_entry.write_text(json.dumps({"response": "valid content"}), encoding="utf-8")
 
     # The bad entry file does NOT exist (or is empty/corrupt).
-    # This tests that _lookup_archived skips the bad newest entry and returns
-    # the older good one.
+    # An older matching pair cannot tell us what the newest result held.
 
     tool_use_id, tokens = rg._lookup_archived(
         "session-1", "mcp__test__query", "abc123"
     )
-    assert tool_use_id == "good-entry", (
-        f"Expected good-entry, got {tool_use_id} — bad entry was not skipped"
-    )
-    assert tokens == 300
+    assert (tool_use_id, tokens) == (None, 0)
+    (archive_dir / "bad-entry.json").write_text(json.dumps({"response": "valid content"}))
+    assert rg._lookup_archived("session-1", "mcp__test__query", "abc123") == ("bad-entry", 500)
 
 
 def test_refetch_guard_empty_response_is_not_renderable(monkeypatch, tmp_path):
@@ -659,7 +657,7 @@ def test_archive_result_post_prune_serves_full_result(monkeypatch, tmp_path):
     hook_input = {
         "tool_name": "mcp__test__big_query",
         "tool_use_id": "test-entry-1",
-        "tool_response": {"text": "x" * 5000},
+        "tool_response": {"text": "x" * 8192},
         "session_id": "test-session",
         "tool_input": {"query": "hello"},
     }
@@ -811,7 +809,7 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     hook_input = {
         "tool_name": "mcp__test__query",
         "tool_use_id": "test-entry-2",
-        "tool_response": {"text": "x" * 5000},
+        "tool_response": {"text": "x" * 8192},
         "session_id": "test-session",
         "tool_input": {"query": "hello"},
     }

@@ -37,16 +37,20 @@ def test_padding_up_to_the_cut_is_not_archived(in_process, tmp_path, body):  # n
     VALUE + " " * (CAP + 5_000),
     {"stdout": VALUE + " " * (CAP + 5_000)},
 ], ids=["last-kept-character", "value-first", "after-a-label"])
-def test_one_kept_character_of_content_is_enough(in_process, body):  # noqa: F811
+def test_kept_content_is_diagnostic_only_after_a_cut(in_process, body):  # noqa: F811
     out, kept, credited = in_process(body)
-    assert "Full result archived" in out and kept and credited
+    assert not out and not credited
+    if isinstance(body, str):
+        assert kept[:CAP] == body[:CAP] and "TRUNCATED" in kept[CAP:]
+    else:
+        assert kept is None  # MCP stdout envelopes cannot be flattened losslessly
 
 
 def test_padding_that_redaction_moves_the_value_into_is_judged_after_redaction(in_process, monkeypatch):  # noqa: F811
     # The check is on what is kept: redaction shrinks the padding and the value moves in.
     monkeypatch.setattr(ar, "_redact_credentials", lambda text, **kw: text.replace(" " * 1000, " "))
-    out, kept, _ = in_process(" " * (CAP + 1) + VALUE)
-    assert VALUE in kept and "Full result archived" in out
+    out, kept, credited = in_process(" " * (CAP + 1) + VALUE)
+    assert VALUE in kept and not out and not credited
 
 
 @pytest.mark.parametrize("extra", [1, 262_000, 900_000], ids=["just-over", "near-the-ceiling", "over-the-ceiling"])

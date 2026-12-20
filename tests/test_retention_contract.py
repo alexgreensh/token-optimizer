@@ -189,18 +189,20 @@ def test_active_session_entries_obey_age_and_aggregate_caps(monkeypatch, tmp_pat
 
 def test_archive_hot_path_does_not_scan_tree_before_each_write(monkeypatch, tmp_path):
     module = _load_archive_result(monkeypatch, tmp_path)
+    # Two bodies, a session heartbeat and the manifest.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES", "4")
     payloads = iter([
         {
             "session_id": "session-1",
             "tool_use_id": "tool-1",
             "tool_name": "mcp__example",
-            "tool_response": "x" * 5000,
+            "tool_response": "x" * 8192,
         },
         {
             "session_id": "session-1",
             "tool_use_id": "tool-2",
             "tool_name": "mcp__example",
-            "tool_response": "y" * 5000,
+            "tool_response": "y" * 8192,
         },
     ])
     monkeypatch.setattr(module, "read_stdin_hook_input", lambda _cap: next(payloads))
@@ -211,9 +213,10 @@ def test_archive_hot_path_does_not_scan_tree_before_each_write(monkeypatch, tmp_
     )
     cleanup_calls = 0
 
-    def cleanup(**_kwargs):
+    def cleanup(*, usage, **_kwargs):
         nonlocal cleanup_calls
         cleanup_calls += 1
+        usage[:] = [0, 0]
         return 0
 
     monkeypatch.setattr(module, "cleanup_old_archives", cleanup)
@@ -221,8 +224,9 @@ def test_archive_hot_path_does_not_scan_tree_before_each_write(monkeypatch, tmp_
     module.archive_result(quiet=True)
 
     assert cleanup_calls == 1
-    assert (tmp_path / "tool-archive" / "session-1" / "tool-1.json").exists()
-    assert (tmp_path / "tool-archive" / "session-1" / "tool-2.json").exists()
+    for key in ("tool-1", "tool-2"):
+        path, = (tmp_path / "tool-archive" / "session-1").glob(key + "_mcp_*.json")
+        assert json.loads(path.read_text())["host_key"] == key
 
 
 def test_hot_path_and_session_end_both_run_configured_cleanup():

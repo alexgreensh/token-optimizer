@@ -51,7 +51,7 @@ def _run(tmp_path, body):
 def test_a_single_line_export_keeps_its_first_5mb(tmp_path, start):
     body = start + "abcdefgh," * (SIZE // 9)
     out, kept = _run(tmp_path, body)
-    assert "Full result archived" in out
+    assert out == "", "a truncated diagnostic copy cannot replace the original"
     assert kept[:CAP] == body[:CAP], f"kept {len(kept)} of {CAP} characters"
     assert "TRUNCATED at 5MB" in kept[CAP:]
 
@@ -94,9 +94,17 @@ def test_nothing_kept_means_the_host_result_stays_and_no_credit(in_process, monk
     assert in_process("abcdefgh," * (SIZE // 9)) == ("", None, [])
 
 
-def test_the_same_run_with_a_working_redactor_is_replaced_and_credited(in_process):
+def test_a_working_redactor_still_does_not_make_a_partial_copy_recoverable(in_process):
     out, kept, credited = in_process("abcdefgh," * (SIZE // 9))
-    assert "Full result archived" in out and len(kept) > CAP and credited and credited[0][1] > 1_000_000
+    assert not out and kept[CAP:].startswith("\n\n[TRUNCATED") and not credited
+
+
+def test_complete_copy_at_the_cap_is_replaced_and_credited(in_process, tmp_path):
+    body = "abcdefgh," * (CAP // 9) + "x" * (CAP % 9)
+    out, _, credited = in_process(body)
+    assert "Full result archived" in out and credited and credited[0][1] > 1_000_000
+    entry, = (tmp_path / "tool-archive" / SID).glob("toolu_kept1_mcp_*.json")
+    assert json.loads(entry.read_text())["response"] == body
 
 
 def test_a_broken_custom_pattern_file_is_still_announced(in_process, monkeypatch):

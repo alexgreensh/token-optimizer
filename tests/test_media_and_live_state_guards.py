@@ -93,7 +93,8 @@ def test_large_text_mcp_result_is_still_archived(tmp_path):
                       {"q": "x"}),
                 tmp_path)
     assert "updatedMCPToolOutput" in out
-    assert (_archive_dir(tmp_path) / "toolu_text.json").exists()
+    path, = _archive_dir(tmp_path).glob("toolu_text_mcp_*.json")
+    assert json.loads(path.read_text())["response"] == "issue line\n" * 2000
 
 
 def test_live_state_archive_footer_does_not_forbid_recalling(tmp_path):
@@ -111,7 +112,7 @@ def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds):
     from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "archived body"}))
+    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
     prior = tool_use_id + "_prior"
     (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
@@ -270,9 +271,14 @@ def test_structured_data_mentioning_images_still_archives(tmp_path):
     # A Notion/Slack-style payload that DESCRIBES an image node is data, not media.
     payload = {"results": [{"type": "image", "image": {"url": "https://x/y.png"}, "id": i}
                            for i in range(300)]}
+    # Preserve typed objects inline. JSON text describing an image is still text.
+    assert not _hook("archive_result.py",
+                     _post("mcp__notion__search", payload, "object", {"q": "object"}), tmp_path)
     out = _hook("archive_result.py",
-                _post("mcp__notion__search", payload, "toolu_notion", {"q": "x"}), tmp_path)
+                _post("mcp__notion__search", json.dumps(payload), "toolu_notion", {"q": "x"}), tmp_path)
     assert "updatedMCPToolOutput" in out
+    path, = _archive_dir(tmp_path).glob("toolu_notion_mcp_*.json")
+    assert json.loads(json.loads(path.read_text())["response"]) == payload
 
 
 def test_read_tool_image_shape_is_media(tmp_path):

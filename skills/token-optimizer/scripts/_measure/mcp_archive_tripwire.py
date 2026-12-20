@@ -1,17 +1,20 @@
 """Helpers for evaluating MCP archive re-expansion and building previews."""
 
+import os
 import re
 import math
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
-# At 3.3 chars/token allow ~700 tokens for head, outline and tail,
-# 160 for the footer, 96 for expand command + framing, 96 for denial
-# and 192 for an extra turn. 4608/3.3 - 700 - 160 - 384 leaves ~152
-# tokens. Actual expanded content is debited separately on retrieval.
+# Break-even full-expand rate = initial saving / (full output + command).
+# With the review fixture's 3,863-char pointer and 73-token command:
+# 4,096 chars => 71/(1,242+73) = 5.4%, 8,192 => 1,312/(2,483+73) = 51.3%.
+# Keep the smaller preview and price the actual hint before replacing anything.
 PREVIEW_CHARS = 2304
-MCP_MIN_CHARS = 4608
+MCP_MIN_CHARS = 8192
 DENIAL_BUDGET = 96
 RECOVERY_TOKENS = 96 + 192
 SAMPLE_SIZE = 20
@@ -19,14 +22,15 @@ WINDOW = 300
 
 
 def _connect(db):
-    conn = sqlite3.connect(str(db), timeout=0.05)
+    conn = sqlite3.connect(str(db), timeout=0)
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_observations '
                  '(tool TEXT NOT NULL, session TEXT NOT NULL, archive_id TEXT NOT NULL, '
                  'created REAL NOT NULL, saved INTEGER NOT NULL, PRIMARY KEY(session, archive_id))')
     conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_net_observations_tool_time '
                  'ON mcp_archive_net_observations(tool, created DESC)')
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_expand_calls '
-                 '(session TEXT NOT NULL, archive_id TEXT NOT NULL, created REAL NOT NULL)')
+                 '(session TEXT NOT NULL, archive_id TEXT NOT NULL, created REAL NOT NULL, output_tokens INTEGER)')
     conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_expand_calls_lookup '
                  'ON mcp_archive_expand_calls(session, archive_id, created)')
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_demotions '
@@ -38,59 +42,163 @@ def _connect(db):
 def record(db, tool, session, archive_id, saved, now=None):
     """Record a replacement, never an archive that served the full result."""
     try:
-        with _connect(db) as conn:
+        with closing(_connect(db)) as conn, conn:
             conn.execute('INSERT OR IGNORE INTO mcp_archive_net_observations VALUES (?,?,?,?,?)',
                          (tool, session, archive_id, time.time() if now is None else now, saved))
     except sqlite3.Error:
         pass
 
 
-def expand_call_overhead(archive_id):
-    """Conservative proxy: command characters plus 16 framing tokens."""
-    return 16 + math.ceil(len('python3 measure.py expand ' + archive_id) / 3.3)
+def expand_call_overhead(archive_id, session=None):
+    """Estimate the printed command, including the locator path and tool framing."""
+    from refetch_fingerprint import expand_command
+    command = expand_command(archive_id)
+    if session:
+        command += f" --session {session} --start 1536 --chars 1200"
+        if " --runtime " not in command:
+            command += " --runtime claude"
+    return 16 + math.ceil(len(command) / 3.3)
 
 
-def record_expand(db, session, archive_id, now=None):
-    """Count every expand call, including repeats without a fresh debit."""
+def demoted(db, tool):
+    """Read the last decision without creating tables or taking a writer lock."""
+    if os.environ.get("TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE", "active").lower() != "active":
+        return False
+    db = Path(db)
+    if not db.exists():
+        return False
     try:
-        with _connect(db) as conn:
-            conn.execute('INSERT INTO mcp_archive_expand_calls SELECT ?,?,? WHERE EXISTS '
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_archive_net_demotions'").fetchone():
+                return False
+            return bool(conn.execute("SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?", (tool,)).fetchone())
+    except (sqlite3.Error, OSError, ValueError):
+        return True
+
+
+def single_text(event):
+    """Allow a plain string or one text block. Joining blocks loses boundaries."""
+    if (any(event.get(k) for k in ("isError", "is_error", "error", "tool_error", "tool_response_error"))
+            or any(k in event for k in ("structuredContent", "cursor", "nextCursor"))
+            or event.get("success") is False or event.get("status") in ("error", "failed")):
+        return None
+    value = event["tool_response"]
+    if isinstance(value, dict) and "content" in value:
+        if (value.keys() - {"content", "isError", "is_error"}
+                or value.get("isError", False) is not False or value.get("is_error", False) is not False):
+            return None
+        value = value["content"]
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    if isinstance(value, dict) and not value.keys() - {"type", "text"} and value.get("type", "text") == "text":
+        value = value.get("text")
+    if not isinstance(value, str) or "\x00" in value or (not value.isascii() and re.search(r"[\ud800-\udfff]", value)):
+        return None
+    return value
+
+
+def replacement_for(response, key, sid, runtime, live, breaks_cluster):
+    from refetch_fingerprint import recovery_command, recovery_window
+    from token_estimate import CODE_CHARS_PER_TOKEN, estimate_tokens
+    flags, sample = recovery_window(response)
+    command = recovery_command(key, sid, runtime, flags)
+    if not command:
+        return None
+    preview = structured_preview(response, breaks_cluster=breaks_cluster)
+    hint = "For fresh data, call the tool again for current state." if live else "Call again for fresh data."
+    replacement = (f"{preview}\n\n[Full result archived ({len(response):,} chars). {hint}\n"
+                   f"Saved window (omit range for full):\n    {command}\n]")
+    # Count the entire message. Reserve at least a denial, a recovery call
+    # with framing and an extra turn. Retrieved text is debited on expand.
+    call = estimate_tokens(command) + 16
+    redirect = command[:-len(flags)] + "--start 1536 --chars 1200"
+    denial = estimate_tokens("Identical results twice. Saved window (omit range for full):\n    " + redirect)
+    saved = (int(len(response) / CODE_CHARS_PER_TOKEN) - estimate_tokens(replacement)
+             - max(DENIAL_BUDGET, denial) - max(RECOVERY_TOKENS, call + 192))
+    # Current bounded reader prints up to three navigation commands plus
+    # provenance. Do not issue a pointer if even one targeted read loses.
+    if saved <= 3 * call + 180 + estimate_tokens(sample):
+        return None
+    return replacement, saved
+
+
+def record_rendered(db, session, data, archive_id, rendered):
+    if '__' in (data.get('tool_name') or ''):
+        record_expand(db, session, archive_id, rendered=rendered)
+
+
+def record_expand(db, session, archive_id, now=None, rendered=None):
+    """Price every CLI response, even when the ledger has no fresh debit."""
+    try:
+        from token_estimate import estimate_tokens
+        tokens = estimate_tokens(rendered) if rendered is not None else None
+        with closing(_connect(db)) as conn, conn:
+            # Migrate old histories on expand, off the hook path. NULL
+            # distinguishes calls that only have the historical ledger.
+            conn.execute('BEGIN IMMEDIATE')
+            if not _priced_calls(conn):
+                conn.execute('ALTER TABLE mcp_archive_expand_calls ADD COLUMN output_tokens INTEGER')
+            conn.execute('INSERT INTO mcp_archive_expand_calls (session,archive_id,created,output_tokens) '
+                         'SELECT ?,?,?,? WHERE EXISTS '
                          '(SELECT 1 FROM mcp_archive_net_observations WHERE session=? AND archive_id=?)',
-                         (session, archive_id, time.time() if now is None else now, session, archive_id))
+                         (session, archive_id, time.time() if now is None else now, tokens, session, archive_id))
     except Exception:
         pass
+
+
+def _priced_calls(conn):
+    return any(r[1] == 'output_tokens' for r in conn.execute('PRAGMA table_info(mcp_archive_expand_calls)'))
+
+
+def _recovery_cost(conn, session, archive_id, created, now, priced):
+    # Use the indexed call history for current readers. Only pre-upgrade
+    # calls need the old, range-deduplicated savings ledger.
+    totals = ('sum(output_tokens), count(output_tokens), min(CASE WHEN output_tokens IS NOT NULL THEN created END)'
+              if priced else '0, 0, NULL')
+    calls, tokens, measured, first = conn.execute(
+        'SELECT count(*), ' + totals + ' FROM mcp_archive_expand_calls '
+        'WHERE session=? AND archive_id=? AND created>=? AND created<=?',
+        (session, archive_id, created, now)).fetchone()
+    tokens = tokens or 0
+    if calls > measured:
+        start = datetime.fromtimestamp(created).isoformat()
+        end = datetime.fromtimestamp(now if first is None else first).isoformat()
+        matches = conn.execute("SELECT detail,tokens_saved FROM savings_events WHERE event_type='tool_archive_reexpand' "
+                               "AND session_id=? AND timestamp>=? AND timestamp<=?", (session, start, end))
+        tokens += sum(t or 0 for detail, t in matches if (detail or '').split(' ', 1)[0] == archive_id)
+    return tokens, calls * expand_call_overhead(archive_id, session) if calls else 0
 
 
 def decide(db, tool, active=True, now=None):
     """Recompute a sticky demotion on mature samples; shadow never blocks."""
     now = time.time() if now is None else now
+    blocked = False
     try:
-        with _connect(db) as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            demoted = conn.execute('SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone()
-            if not demoted:
+        with closing(_connect(db)) as conn, conn:
+            conn.execute('BEGIN')
+            blocked = conn.execute('SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone()
+            if not blocked:
                 rows = conn.execute('SELECT session, archive_id, created, saved FROM mcp_archive_net_observations '
                                     'WHERE tool=? AND created<=? ORDER BY created DESC, rowid DESC LIMIT ?',
                                     (tool, now - WINDOW, SAMPLE_SIZE)).fetchall()
+                if len(rows) < SAMPLE_SIZE:
+                    return False
                 expanded = overhead = 0
-                for session, archive_id, created, saved in rows:
-                    start = datetime.fromtimestamp(created).isoformat()
-                    end = datetime.fromtimestamp(now).isoformat()
-                    matches = conn.execute("SELECT detail,tokens_saved FROM savings_events WHERE event_type='tool_archive_reexpand' "
-                                           'AND session_id=? AND timestamp>=? AND timestamp<=?',
-                                           (session, start, end)).fetchall()
-                    expanded += sum(tokens or 0 for detail, tokens in matches if (detail or '').split(' ', 1)[0] == archive_id)
-                    calls = conn.execute('SELECT COUNT(*) FROM mcp_archive_expand_calls WHERE session=? AND archive_id=? AND created>=? AND created<=?',
-                                         (session, archive_id, created, now)).fetchone()[0]
-                    overhead += calls * expand_call_overhead(archive_id)
+                priced = _priced_calls(conn)
+                for session, archive_id, created, _ in rows:
+                    output, command = _recovery_cost(conn, session, archive_id, created, now, priced)
+                    expanded += output
+                    overhead += command
                 archived = sum(row[3] for row in rows)
-                if len(rows) == SAMPLE_SIZE and expanded + overhead >= archived:
+                if expanded + overhead >= archived:
+                    blocked = True
                     conn.execute('INSERT OR IGNORE INTO mcp_archive_net_demotions VALUES (?,?,?,?,?,?)',
                                  (tool, now, len(rows), archived, expanded, overhead))
-                    demoted = True
-            return bool(active and demoted)
+            return bool(active and blocked)
     except (sqlite3.Error, OSError, ValueError):
-        return False
+        # A writer can prevent schema setup or committing a new decision.
+        # Keep known losses suppressed and never wait for the writer.
+        return bool(active and (blocked or demoted(db, tool)))
 
 
 def evaluate(events, sample_size=20):
@@ -104,14 +212,20 @@ def structured_preview(text, limit=PREVIEW_CHARS, breaks_cluster=None):
     if len(text) <= limit:
         return text
     headings = []
+    outline_chars = 0
     for line in text[:131072].splitlines():
         line = line.strip()
+        prior = len(headings)
         if re.match(r'^#{1,6}\s+\S', line):
             headings.append(line[:120])
         else:
             key = re.match(r'^"([^"\\]{1,80})"\s*:', line)
             if key and key.group(1) not in headings:
                 headings.append(key.group(1))
+        if len(headings) > prior:
+            outline_chars += len(headings[-1]) + 1
+            if outline_chars > min(1000, limit // 3):
+                break
     outline = '\n'.join(headings)
     outline = outline[:min(1000, limit // 3)]
     prefix = '\n\n[Outline]\n' + outline if outline else ''

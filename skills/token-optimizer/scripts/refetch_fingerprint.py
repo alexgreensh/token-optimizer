@@ -10,12 +10,14 @@ two from drifting apart — the class of gap that caused a regression.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
 import re
 import sqlite3
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 # SINGLE SOURCE OF TRUTH for the manifest field name the writer stores and the
@@ -24,6 +26,87 @@ from pathlib import Path
 # a renamed field makes `entry.get("args_hash")` return None and the guard stops
 # denying with zero error).
 ARGS_HASH_KEY = "args_hash"
+
+_DEFAULT_EXEMPT_PATTERNS = (
+    "mcp__context7__query-docs",
+    "mcp__octocode__githubGetFileContent",
+    "mcp__octocode__localGetFileContent",
+    "mcp__github__get_file_contents",
+    "mcp__deepwiki__read_wiki_contents",
+)
+
+
+def is_archive_exempt(tool_name):
+    """Use current policy on both sides of the manifest, even in a persistent bridge."""
+    from runtime_env import settings_env_value
+
+    def setting(name):
+        return os.environ.get(name, "").strip() or settings_env_value(name)
+
+    user = setting("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS")
+    if any(fnmatch.fnmatch(tool_name, p.strip()) for p in user.split(",") if p.strip()):
+        return True
+    return (tool_name in _DEFAULT_EXEMPT_PATTERNS
+            and setting("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS").lower() not in ("off", "false", "0", "none"))
+
+
+def archive_session(sid, runtime):
+    """Pin exactly the directory expand --session will select, including short IDs."""
+    if not isinstance(sid, str) or not sid.strip():
+        return None
+    if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{5,127}", sid) or sid == "unknown"
+            or (runtime == "codex" and sid.startswith("rollout-"))):
+        return "mcp_" + hashlib.sha256(sid.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    return sid
+
+
+def archive_key(runtime, session, tool, host_key, args_hash, digest):
+    """Content and call identity travel with the key, even in a bare expand."""
+    identity = json.dumps([runtime, session, tool, host_key, args_hash, digest]).encode()
+    prefix = host_key[:72] if not host_key.startswith("-") else "mcp"
+    return prefix + "_mcp_" + hashlib.sha256(identity).hexdigest()[:24]
+
+
+def pinned_key(key):
+    return bool(re.fullmatch(r"[A-Za-z0-9_][-A-Za-z0-9_]{0,71}_mcp_[0-9a-f]{24}", key))
+
+
+def unique_location(directory, key):
+    """Refuse a pinned lookup that could hit a different plugin identity."""
+    from plugin_env import snapshot_dir_candidates
+    for candidate in snapshot_dir_candidates():
+        other = candidate / "tool-archive" / directory.name
+        if other != directory and (other / (key + ".json")).exists():
+            return False
+    return True
+
+
+def matches_archive(data, key, sid, runtime):
+    """Check a qualified entry against the name the caller actually requested."""
+    response = data.get("response")
+    if not isinstance(response, str) or not response or data.get("truncated") or data.get("redacted"):
+        return False
+    if not pinned_key(key):
+        return data.get("tool_use_id", key) == key and "host_key" not in data
+    if (data.get("runtime") != runtime or data.get("session") != sid
+            or data.get("tool_use_id") != key or data.get("chars") != len(response)
+            or not isinstance(data.get("host_key"), str)):
+        return False
+    digest = hashlib.sha256(response.encode()).hexdigest()
+    return key == archive_key(runtime, sid, data.get("tool_name"), data["host_key"],
+                              data.get(ARGS_HASH_KEY), digest)
+
+
+def read_archive(path, key):
+    """Validate the requested identity before returning even a partial window."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if pinned_key(key):
+        # A bare expand may find the archive via cross-runtime fallback. An
+        # explicit runtime (including --runtime) must match the stored one.
+        runtime = os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip() or data.get("runtime")
+        if not matches_archive(data, key, path.parent.name, runtime):
+            raise OSError("archive integrity check failed")
+    return data
 
 
 # Tools that OBSERVE live state (a browser page, a screen). Identical arguments
@@ -134,46 +217,92 @@ def _env_live_state_patterns() -> tuple[str, ...]:
     return parsed
 
 
+def _pending_dir(root, tool):
+    return root / ("mcp-pending-" + hashlib.sha256(tool.encode()).hexdigest())
+
+
+def _pending(root, tool, limit=1):
+    try:
+        directory = _pending_dir(root, tool)
+        with os.scandir(directory) as entries:
+            if directory.is_symlink():
+                raise OSError("invalid observation directory")
+            batch = [Path(e.path) for e in islice(entries, limit)]
+            if any(not re.fullmatch(r"[0-9a-f]{16}\.[0-9a-f]{64}", p.name) for p in batch):
+                raise ValueError("invalid observation")
+            return batch
+    except FileNotFoundError:
+        return []
+
+
 def learned(root, tool):
     db = root / "mcp-live.sqlite3"
-    if not db.exists():
-        return False
     try:
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=.05)) as conn:
+        if _pending(root, tool):
+            return True  # A skipped write may invalidate every old pair.
+        if not db.exists():
+            return False
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
             return bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
-    except (sqlite3.Error, ValueError):
+    except (sqlite3.Error, OSError, ValueError):
         return True  # Uncertain state must never cause a denial.
 
 
-def observe(root, tool, fingerprint, response):
-    """Serialize competing observations. Compare even small or empty results."""
-    try:
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        digest = hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
-        with closing(sqlite3.connect(root / "mcp-live.sqlite3", timeout=.1)) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("CREATE TABLE IF NOT EXISTS live(tool TEXT PRIMARY KEY)")
-            conn.execute("CREATE TABLE IF NOT EXISTS seen(tool TEXT, args TEXT, digest BLOB,"
-                         " PRIMARY KEY(tool,args))")
-            if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
-                return True
-            row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?",
-                               (tool, fingerprint)).fetchone()
-            if not row:
-                conn.execute("INSERT INTO seen VALUES(?,?,?)", (tool, fingerprint, digest))
-            elif row[0] != digest:
-                conn.execute("INSERT INTO live VALUES(?)", (tool,))
-                conn.execute("DELETE FROM seen WHERE tool=?", (tool,))
-                return True
-    except (sqlite3.Error, OSError, ValueError, TypeError):
+def _observe_digest(conn, tool, fingerprint, digest):
+    row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?",
+                       (tool, fingerprint)).fetchone()
+    if not row:
+        conn.execute("INSERT INTO seen VALUES(?,?,?)", (tool, fingerprint, digest))
+    elif row[0] != digest:
+        conn.execute("INSERT INTO live VALUES(?)", (tool,))
+        conn.execute("DELETE FROM seen WHERE tool=?", (tool,))
         return True
     return False
 
 
-def is_live_state_tool(tool_name: str, *, include_learned=True) -> bool:
+def observe(root, tool, fingerprint, response):
+    """Serialize competing observations. Compare even small or empty results."""
+    digest = None
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        digest = hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
+        pending = _pending(root, tool, 9)
+        with closing(sqlite3.connect(root / "mcp-live.sqlite3", timeout=0)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS live(tool TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE IF NOT EXISTS seen(tool TEXT, args TEXT, digest BLOB,"
+                         " PRIMARY KEY(tool,args))")
+            live = bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
+            for path in pending[:8]:
+                args, value = path.name.split(".")
+                live = live or _observe_digest(conn, tool, args, bytes.fromhex(value))
+            live = live or _observe_digest(conn, tool, fingerprint, digest)
+        # Only remove replayed digests after commit. Identical concurrent
+        # publications are idempotent, different ones have distinct names.
+        for path in pending[:8]:
+            path.unlink(missing_ok=True)
+        return live or len(pending) > 8
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        # A contended hook has no time to retry. Publish just the two hashes
+        # as an atomic empty file so even a fresh guard sees the uncertainty.
+        if digest is not None and re.fullmatch("[0-9a-f]{16}", fingerprint):
+            try:
+                directory = _pending_dir(root, tool)
+                directory.mkdir(mode=0o700, exist_ok=True)
+                if not directory.is_symlink():
+                    with (directory / (fingerprint + "." + digest.hex())).open("xb"):
+                        pass
+            except OSError:
+                pass
+        return True
+
+
+def is_live_state_tool(tool_name: str, *, include_learned=True, refresh=False) -> bool:
     """True for tools whose result depends on live external state. Never raises."""
     try:
-        import fnmatch
+        global _LIVE_STATE_PATTERNS_CACHE
+        if refresh:
+            _LIVE_STATE_PATTERNS_CACHE = _LIVE_STATE_PATTERNS_UNSET
         name = (tool_name or "").lower()
         from plugin_env import resolve_snapshot_dir
         return (include_learned and learned(resolve_snapshot_dir(), tool_name)) or any(
@@ -200,13 +329,51 @@ def tool_fingerprint(tool_name: str, tool_input) -> str:
 
 
 def measure_py_path() -> str:
-    """Absolute path to measure.py (this module ships in the same scripts dir).
+    """Cursor and Hermes copy the bridge but install a locator for the CLI."""
+    sibling = Path(__file__).resolve().with_name("measure.py")
+    if not sibling.is_file():
+        locator = sibling.with_name("measure-path")
+        try:
+            if locator.is_file() and not locator.is_symlink() and locator.stat().st_size <= 4096:
+                target = Path(locator.read_text(encoding="utf-8").strip())
+                if (target.is_absolute() and target.name == "measure.py"
+                        and target.is_file() and not target.is_symlink()
+                        and not any(c in str(target) for c in "\r\n")):
+                    return str(target)
+        except (OSError, ValueError):
+            pass
+    return str(sibling)
 
-    Shared by the archive footer and the guard's deny reason so the `expand`
-    command they print can never diverge. Correct at any install layout because
-    it resolves from this file's own location.
-    """
-    return str(Path(__file__).resolve().parent / "measure.py")
+
+def recovery_command(key, sid, runtime, window):
+    """Return only runnable, copy-safe, session-pinned archive commands."""
+    import shutil
+    from runtime_env import _VALID_RUNTIMES
+    path = Path(measure_py_path())
+    if (not shutil.which(hint_python()) or not path.is_absolute()
+            or path.name != "measure.py" or path.is_symlink() or any(c in str(path) for c in "\r\n")
+            or not path.is_file() or not os.access(path, os.R_OK)
+            or not path.with_name("archive_window.py").is_file()
+            or not (path.parent / "_measure" / "cli.py").is_file()
+            or not (path.parent / "_measure" / "quality_archive.py").is_file()
+            or runtime not in _VALID_RUNTIMES or not _RUNTIME_NAME.fullmatch(runtime)
+            or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}", key)
+            or not sid or archive_session(sid, runtime) != sid):
+        return None
+    return (f"{hint_python()} {shell_path(str(path))} --runtime {runtime} expand {key}"
+            f" --session {sid} {window}")
+
+
+def recovery_window(response):
+    """Return the flags and exact text to budget, using characters for wide rows."""
+    start = 1536
+    left = response.rfind("\n", 0, start) + 1
+    right = response.rfind("\n", left, left + 1200)
+    if left >= start - 256 and right > start:
+        first = response.count("\n", 0, left) + 1
+        count = response.count("\n", left, right + 1)
+        return f"--lines {first}:{first + count - 1}", response[left:right + 1]
+    return f"--start {start} --chars 1200", response[start:start + 1200]
 
 
 def _pinned_runtime_flag() -> str:

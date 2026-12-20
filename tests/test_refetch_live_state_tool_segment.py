@@ -54,7 +54,7 @@ def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5):
     from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "archived body"}))
+    (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
     prior = tool_use_id + "_prior"
     (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
@@ -197,7 +197,8 @@ def _write_archive(tmp_path, tool_name, tool_input, tool_use_id="toolu_written")
     manifest = _archive_dir(tmp_path) / "manifest.jsonl"
     assert manifest.exists(), f"no manifest written: {p.stdout[:400]}"
     entries = [json.loads(l) for l in manifest.read_text().splitlines() if l.strip()]
-    (entry,) = [e for e in entries if e.get("tool_use_id") == tool_use_id]
+    (entry,) = [e for e in entries if e.get("host_key") == tool_use_id]
+    assert entry["tool_use_id"].startswith(tool_use_id + "_mcp_")
     return entry
 
 

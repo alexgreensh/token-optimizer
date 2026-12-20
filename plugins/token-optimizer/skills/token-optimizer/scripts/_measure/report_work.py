@@ -23,7 +23,9 @@ REST_SECONDS = 0.6
 # Bump only for changed extraction rules. A release alone must not expire history.
 INPUT_VERSION = 1
 _active = ContextVar("report_work", default=None)
+_reading = ContextVar("report_reader", default=None)
 _hook = ContextVar("report_hook", default=False)
+_process = ContextVar("report_process", default=(None, None))
 _MARKER = re.compile(
     r"(?:once-(?:ensure-health|compact-restore-new-session|quality-cache-force)"
     r"|prompt-cache|resumable|quality-cache)-[a-zA-Z0-9_-]{1,160}\.json"
@@ -163,9 +165,10 @@ def explicit_hook():
         return False
     if "--hook" in sys.argv or os.environ.get("TOKEN_OPTIMIZER_HOOK", "").strip().lower() in ("1", "true", "on", "yes"):
         return True
-    # Fossil SessionEnd commands pipe JSON but carry no hook marker.
+    # A quiet collect with redirected stdin is also a normal batch command.
+    # Its dispatcher already bounds legacy hook invocations with HookDeadline.
     return (Path(sys.argv[0]).name == "measure.py" and len(sys.argv) > 1
-            and sys.argv[1] in ("collect", "dashboard") and "--quiet" in sys.argv
+            and sys.argv[1] == "dashboard" and "--quiet" in sys.argv
             and "--rebuild" not in sys.argv and "--serve" not in sys.argv
             and _compat.facade()._running_under_hook())
 
@@ -182,6 +185,87 @@ def request_drain(m):
 
     work.after_release.callback(launch)
     return True
+
+
+def active():
+    """Providers enter once at their public entry point and retain their identity."""
+    return _active.get() is not None
+
+
+def inventory_start(pid):
+    """Reuse the inventory for this lookup only, including nested report calls."""
+    current, started = _process.get()
+    return started if current == pid else None
+
+
+def session_versions(m, sessions):
+    """Share version matches across dashboard opens, never PID reuse."""
+    work = _active.get()
+    db = work.db if work else None
+    source = hashlib.sha256(os.fsencode(m.CLAUDE_DIR)).digest()
+    previous = getattr(m, "_session_versions", {}).get(source, {})
+    # Keep only the latest inventory per profile in the existing report DB.
+    if db is not None:
+        try:
+            row = db.execute("SELECT value FROM inputs WHERE kind='live-versions' AND source=? "
+                             "AND stamp='1'", (source,)).fetchone()
+            if row:
+                saved = json.loads(row[0])
+                if isinstance(saved, dict):
+                    previous = saved
+        except (sqlite3.Error, ValueError, TypeError):
+            pass
+    current = {}
+    now = time.time()
+    for session in sessions:
+        pid, started = session["pid"], session.get("started")
+        if not started:
+            session["version"] = m._find_session_version_for_pid(pid)
+            continue
+        key = str(pid)
+        entry = previous.get(key)
+        # A new process can appear before its first transcript. Retry misses
+        # on the same cadence as the project stat cache.
+        if not (isinstance(entry, list) and len(entry) == 3 and entry[0] == started
+                and (isinstance(entry[1], str) or
+                     (entry[1] is None and isinstance(entry[2], (int, float))
+                      and 0 <= now - entry[2] < m._PROJECT_JSONL_STAT_TTL))):
+            token = _process.set((pid, started))
+            try:
+                entry = [started, m._find_session_version_for_pid(pid), now]
+            finally:
+                _process.reset(token)
+        session["version"] = entry[1]
+        current[key] = entry
+    m._session_versions = {source: current}
+    if db is not None and current != previous:
+        try:
+            db.execute("INSERT OR REPLACE INTO inputs VALUES ('live-versions',?,'1',?)",
+                       (source, json.dumps(current)))
+        except (sqlite3.Error, TypeError, ValueError):
+            pass
+
+
+def invoke(domain, name, *args, **kwargs):
+    """Re-enter the provider under the lock, without calling a patched export twice."""
+    provider = _compat.facade()._measure_providers[domain]
+    return guarded(getattr(provider, name))(*args, **kwargs)
+
+
+@contextlib.contextmanager
+def report_lock(m, name):
+    # An explicit settings install persists instructions based on the last
+    # week's trends. Let a concurrent flush publish them before that read.
+    # Hooks and competing scans always make a single nonblocking attempt.
+    install = (name == "_collect_trends_from_db" and sys.argv[1:2] == ["compact-instructions"]
+               and "--install" in sys.argv and "--dry-run" not in sys.argv)
+    deadline = time.monotonic() + 2 if install else None
+    while True:
+        with single_flight(m.SNAPSHOT_DIR) as held:
+            if held or deadline is None or time.monotonic() >= deadline:
+                yield held
+                return
+        time.sleep(0.025)
 
 
 def guarded(operation):
@@ -205,7 +289,7 @@ def guarded(operation):
                     "force", args[2] if len(args) > 2 else False))
             return _defer(m, name)
         work = Pass(m)
-        with work.after_release, single_flight(m.SNAPSHOT_DIR) as held:
+        with work.after_release, report_lock(m, name) as held:
             if not held:
                 if worker:
                     with hook_only():
@@ -311,19 +395,23 @@ def cached(kind, path, compute, extra=None, priced=False, valid=None):
     return value
 
 
-def session_reader(operation):
-    @functools.wraps(operation)
-    def read(filepath, *args, **kwargs):
-        def compute():
-            return operation(filepath, *args, **kwargs)
+def cacheable(name):
+    return active() and _reading.get() != name
 
-        if not _active.get() or args or kwargs:
-            return compute()
-        m = _compat.facade()
-        return cached(operation.__name__, filepath, compute, m._use_codex_session_adapter(filepath),
-                      priced=operation.__name__ == "parse_session_turns",
-                      valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
-    return read
+
+def read(name, filepath):
+    def compute():
+        token = _reading.set(name)
+        try:
+            domain = "quality_archive" if name == "_session_stale_waste_tokens" else "sessions"
+            return getattr(m._measure_providers[domain], name)(filepath)
+        finally:
+            _reading.reset(token)
+
+    m = _compat.facade()
+    return cached(name, filepath, compute, m._use_codex_session_adapter(filepath),
+                  priced=name == "parse_session_turns",
+                  valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
 
 
 def first_usage(m, path):
@@ -358,6 +446,16 @@ def detectors(path, parsed, run):
     return cached("detectors", path, lambda: run(parsed), configuration, priced=True)
 
 
+def cached_quality(m, path):
+    return cached("dashboard-quality", path, lambda: dashboard_quality(m, path),
+                  extra=(m.detect_runtime(), m.detect_context_window()), valid=bool)
+
+
+def cached_advice(m, path):
+    return cached("compact-advice", path, lambda: m._advice_session_data(path),
+                  valid=lambda data: not data.get("unreadable"))
+
+
 def dashboard_quality(m, path):
     data = m._parse_jsonl_for_quality(path)
     if not data:
@@ -371,12 +469,14 @@ def dashboard_quality(m, path):
     return result
 
 
-def group_stamp(m, path):
+def group_stamp(m, path, *, require_complete=False):
     """A copy or delegated file can change without touching its parent."""
     from . import transcript_stream
     try:
         files = [path, *m._session_copy_files(path), *m._session_subagent_files(path)]
-        if any(transcript_stream.needs_resume(p) for p in files):
+        # Completing a pending index during a scan does not change the source.
+        # Only a cache hit requires that all indexes are already complete.
+        if require_complete and any(transcript_stream.needs_resume(p) for p in files):
             return None
         return json.dumps(sorted((str(p), *fingerprint(p)) for p in files))
     except OSError:
@@ -413,7 +513,7 @@ def indexed(m, conn, path, collected):
     except sqlite3.OperationalError:
         return None  # database from before the file index
     if row is not None:
-        return bool(row[0]) and row[0] == group_stamp(m, path)
+        return bool(row[0]) and row[0] == group_stamp(m, path, require_complete=True)
     return None
 
 

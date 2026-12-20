@@ -42,7 +42,6 @@ def _claude_rates_for_model(model, tier_data):
         return claude_models[normalized]
     return None
 
-
 def _get_cache_ttl_waste(days=None, collect_sessions=None):
     """Detect prompt-cache waste caused by cache-expiry.
 
@@ -81,6 +80,8 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
       }
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("cache_policy", "_get_cache_ttl_waste", days, collect_sessions)
     runtime = _measure_facade.detect_runtime()
     tier = _measure_facade._load_pricing_tier()
     tier_data = _measure_facade.PRICING_TIERS.get(tier, _measure_facade.PRICING_TIERS["anthropic"])
@@ -149,8 +150,7 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
         try:
             import codex_session
             files = [fp for fp, _m, _p in codex_session.find_all_jsonl_files(days=days)]
-            from . import report_work
-            parse_fn = lambda path: report_work.cached(
+            parse_fn = lambda path: _measure_facade._report_work.cached(
                 "codex-ttl", path, lambda: codex_session.parse_session_turns(path))
         except Exception:
             files = []
@@ -2649,7 +2649,6 @@ def _keepwarm_index_active(index, clock, window, exclude_ts=None):
             return True
     return False
 
-
 def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
     """Replay the LIVE keep-warm policy over the last `days` of real history.
 
@@ -2667,6 +2666,8 @@ def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
     cost. Returns a dict with per-mode {pings, ping_cost_usd, avoided_writes,
     saving_usd, net_usd} plus reconciliation diagnostics.
     """
+    if not _compat.facade()._report_work.active():
+        return _compat.facade()._report_work.invoke("cache_policy", "keepwarm_backfill", days, now, files, parse_fn)
     _measure_facade = _compat.facade(); from . import keepwarm_economics
     if now is None:
         now = _measure_facade.time.time()
@@ -2714,9 +2715,8 @@ def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
                "tokens_saved": 0, "saving_usd": 0.0, "net_usd": 0.0}
            for m in modes}
 
-    from . import report_work
     for project_key, recon in sessions:
-        report_work.checkpoint()
+        _compat.facade()._report_work.checkpoint()
         own_resume_times = recon["resume_times"]
         proj_idx = project_index.get(project_key, [])
         for label, mode in modes.items():
@@ -2899,7 +2899,6 @@ def keepwarm_backfill_run(days=None, now=None, write_fence=None, files=None,
     return {"result": result, "reconcile": reconcile,
             "decision": decision, "wrote_fence": wrote}
 
-
 def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automatic=False):
     """PERSONALIZED projected savings, computed from the user's OWN history.
 
@@ -2919,6 +2918,8 @@ def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automat
     replay but NEVER writes the promotion sidecar. Never raises.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("cache_policy", "keepwarm_forecast", days, now, files, parse_fn, automatic=automatic)
     if now is None:
         now = _measure_facade.time.time()
     try:
@@ -2944,7 +2945,6 @@ def keepwarm_forecast(days=None, now=None, files=None, parse_fn=None, *, automat
         }
     except Exception as exc:
         return {"available": False, "error": str(exc), "period_days": days}
-
 
 def _keepwarm_realized_write_usd(prefix_tokens, model):
     """USD value of ONE realized warm resume = the avoided 1h prefix re-write.

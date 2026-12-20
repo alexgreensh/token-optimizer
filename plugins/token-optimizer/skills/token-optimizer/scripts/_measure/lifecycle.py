@@ -170,6 +170,8 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
     is left of the calling hook's own deadline so the flush can never outlive
     the hook timeout."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active() and not _measure_facade._report_work.explicit_hook():
+        return _measure_facade._report_work.invoke("lifecycle", "_run_session_end_flush_worker", args, budget_seconds)
     lock_dir = _measure_facade._acquire_session_end_flush_lock()
     if lock_dir is None:
         _measure_facade._record_hook_status("stop_flush", "skipped: another refresh was already running")
@@ -178,8 +180,7 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
     old_budget = _measure_facade._install_hook_budget(budget_seconds)
     _flush_result = "error: stopped early"
     try:
-        from . import report_work
-        if report_work.explicit_hook():
+        if _measure_facade._report_work.explicit_hook():
             # No refresh took place, so leave the next worker's throttle untouched.
             _measure_facade._flush_capture_checkpoint(args)
             _flush_result = "ran checkpoint only"
@@ -513,8 +514,7 @@ def _dispatch_session_end_flush(args, budget_seconds=None):
     if _measure_facade._remote_lean_profile():
         # The VM may go away at exit. Capture the checkpoint here but leave
         # historical work to a report process.
-        from . import report_work
-        with report_work.hook_only():
+        with _measure_facade._report_work.hook_only():
             _measure_facade._run_session_end_flush_worker(
                 args, budget_seconds=_measure_facade._inline_flush_budget_seconds(cap=budget_seconds))
         return "inline-remote"

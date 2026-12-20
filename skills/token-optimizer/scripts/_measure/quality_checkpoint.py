@@ -79,9 +79,8 @@ def restore(handle, checkpoint):
 
 def lines(handle, max_line):
     check_start(handle)
-    start = handle.tell()
+    offset = start = handle.tell()
     while True:
-        offset = handle.tell()
         check(offset - start)
         line = handle.readline(max_line + 1)
         if not line:
@@ -90,8 +89,24 @@ def lines(handle, max_line):
             while line and not line.endswith(b'\n'):
                 check(handle.tell() - start)
                 line = handle.readline(65536)
+            offset = handle.tell()
             continue
         yield offset, line.decode('utf-8', errors='replace')
+        offset += len(line)
+
+
+def records(handle, max_line, invalid=json.JSONDecodeError):
+    """Yield every offset and read-only record, reusing one bounded decode."""
+    previous = None
+    for offset, line in lines(handle, max_line):
+        if line != previous:
+            try:
+                record = json.loads(line)
+            except invalid:
+                continue
+            previous = line if len(line) <= 65536 else None
+        if isinstance(record, dict):
+            yield offset, line, record
 
 
 class ParseFailure(dict):

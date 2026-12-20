@@ -115,15 +115,14 @@ def _extract_session_state(filepath, tail_lines=None):
     if _measure_facade._use_codex_session_adapter(filepath):
         return _measure_facade.codex_session.extract_session_state(filepath, tail_lines=tail_lines, max_files=_measure_facade._CHECKPOINT_MAX_FILES)
 
-    question_re = _measure_facade.re.compile(r'\?|TODO|FIXME|HACK|XXX', _measure_facade.re.IGNORECASE)
-
     # Redact each transcript string where it ENTERS the state, before any of
     # the width cuts below (200/300/500...). A cut first leaves a secret that
     # straddles it as a prefix no pattern recognises (a token shorter than its
     # shape, a database URI cut before its "@", a PEM block cut before END).
     # No redactor means no state: the caller writes nothing rather than raw text.
     try:
-        from credential_patterns import redact_credentials as _ingest_redact
+        from credential_patterns import redact_credentials
+        _ingest_redact = checkpoint_direction.reuse_redaction(redact_credentials)
     except Exception:
         return None
 
@@ -162,13 +161,11 @@ def _extract_session_state(filepath, tail_lines=None):
     if not records:
         return None
 
-    tail = records  # Already bounded by deque maxlen
-
     seen_files = set()
     recent_errors = []
     file_count = 0
 
-    for record in tail:
+    for record in records:
         if not isinstance(record, dict) or record.get("isSidechain"):
             continue
         rec_type = record.get("type")
@@ -197,7 +194,7 @@ def _extract_session_state(filepath, tail_lines=None):
                         if len(tool_results) > 200:
                             tool_results.pop(0)
             # Check for questions
-            if question_re.search(text):
+            if checkpoint_direction.has_question(text):
                 snippet = text[:200].strip()
                 if snippet and snippet not in open_questions:
                     open_questions.append(snippet)
@@ -230,7 +227,7 @@ def _extract_session_state(filepath, tail_lines=None):
                                     break
 
                         # Open questions in assistant responses
-                        if question_re.search(txt):
+                        if checkpoint_direction.has_question(txt):
                             for sentence in _measure_facade.re.split(r'[.!?\n]', txt):
                                 s = sentence.strip()
                                 if s and ("?" in s or _measure_facade.re.search(r'\bTODO\b|\bFIXME\b', s, _measure_facade.re.IGNORECASE)):

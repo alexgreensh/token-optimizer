@@ -27,14 +27,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Optional
 
 _MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
 _MAX_MESSAGES = 4000
 _WRITER_SCHEMA = "cursor-transcriptstore-jsonl@2026.11.05"
 
 
-def _confined_transcript_path(transcript_path: Any, home: Path) -> Optional[Path]:
+def _confined_transcript_path(transcript_path: object, home: Path) -> Path | None:
     """Resolve a transcript path confined under <home>/projects, else None."""
     if not transcript_path:
         return None
@@ -49,7 +48,7 @@ def _confined_transcript_path(transcript_path: Any, home: Path) -> Optional[Path
     return path if path.is_file() else None
 
 
-def read_cursor_messages(transcript_path: Any, home: Path) -> tuple[list[dict], int]:
+def read_cursor_messages(transcript_path: object, home: Path) -> tuple[list[dict], int]:
     """Read a Cursor transcript into normalized messages.
 
     Returns (messages, skipped_lines). Each message: {"role": str,
@@ -184,7 +183,7 @@ def messages_to_cc_records(messages: list[dict]) -> list[dict]:
     return records
 
 
-def translate_transcript(transcript_path: Any, home: Path, conversation_id: str) -> Optional[Path]:
+def translate_transcript(transcript_path: object, home: Path, conversation_id: str) -> Path | None:
     """Translate a Cursor transcript to a redacted CC-shaped JSONL file.
 
     Writes ``<home>/token-optimizer/transcripts/<conversation_id>.jsonl``

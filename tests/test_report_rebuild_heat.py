@@ -76,6 +76,9 @@ def exercise(scripts, stage):
     m._spawn_upgrade_drain = lambda: False
     m._ensure_dashboard_daemon = lambda **kw: None
     m._spawn_detached_dashboard_selfheal = lambda **kw: None
+    # A synthetic HOME cannot isolate the host's process table.
+    m._collect_posix_claude_sessions = lambda **kw: []
+    m._collect_windows_claude_sessions = lambda **kw: []
     paths = sorted((home / ".claude/projects/synthetic").glob("*.jsonl"))
     # Both copies share the same report cutoff and ledger computation time.
     cutoff = paths[0].stat().st_mtime + 4 * 3600
@@ -213,6 +216,45 @@ def exercise(scripts, stage):
     report = json.loads(out.getvalue()) if stage == "savings" else None
     print(json.dumps(dict(cpu=round(elapsed, 5), rss=round(rss, 2), opens=opened, rows=rows,
                           counted=counted, report=report)))
+
+
+def test_version_cache_reuses_inventory_and_expires_misses(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from _measure import report_work
+
+    calls = []
+    now = [0]
+    monkeypatch.setattr(report_work.time, "time", lambda: now[0])
+
+    def lookup(pid):
+        calls.append((pid, report_work.inventory_start(pid)))
+        assert report_work.inventory_start(-1) is None
+        return "2.1.0" if pid == 1 else None
+
+    def read(started):
+        # A separate facade and DB connection per open, as in the CLI.
+        m = SimpleNamespace(SNAPSHOT_DIR=tmp_path, CLAUDE_DIR=tmp_path / ".claude",
+                            _find_session_version_for_pid=lookup, _PROJECT_JSONL_STAT_TTL=30)
+        sessions = [dict(pid=1, started=started), dict(pid=2, started="b")]
+        work = report_work.Pass(m)
+        work.connect()
+        token = report_work._active.set(work)
+        try:
+            report_work.session_versions(m, sessions)
+            assert [s["version"] for s in sessions] == ["2.1.0", None]
+            assert report_work.inventory_start(2) is None
+        finally:
+            report_work._active.reset(token)
+            work.db.close()
+
+    read("a")
+    read("a")
+    assert calls == [(1, "a"), (2, "b")]
+    now[0] = 30
+    read("a")
+    read("c")
+    assert calls == [(1, "a"), (2, "b"), (2, "b"), (1, "c")]
 
 
 def test_report_rebuild_incremental_matches_fresh_history(tmp_path):

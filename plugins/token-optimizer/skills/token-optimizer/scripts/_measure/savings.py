@@ -306,17 +306,17 @@ def _counted_score_detail(turns, compacts, ev_dt, tokens, tier_data, oneshot_flo
             out[kind + "_unpriced_" + sign + "_tokens"] += abs(tokens)
     return _measure_facade._counted_coverage_totals(out)
 
-
 def _counted_score_event(turns, compacts, ev_dt, tokens, tier_data):
     """Compatibility tuple: one-shot dollars, reread tokens/dollars and turns."""
     _measure_facade = _compat.facade()
     out = _measure_facade._counted_score_detail(turns, compacts, ev_dt, tokens, tier_data)
     return tuple(out[k] for k in ("oneshot_usd", "reread_tokens", "reread_usd", "turns_counted"))
 
-
 def _counted_window_summary(conn, window_start, window_end):
     """Price counted savings inside one real window, including rereads."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_counted_window_summary", conn, window_start, window_end)
     out = {"available": False}
     try:
         exists = conn.execute(
@@ -598,13 +598,11 @@ def _counted_store_score(conn, key, source, uuid, ts, tokens, score, mtime,
          mtime, _measure_facade.datetime.now().isoformat(), _measure_facade.json.dumps(detail)))
     return True
 
-
 def _counted_stored_rows(conn):
     _measure_facade = _compat.facade()
     cursor = conn.execute("SELECT * FROM counted_reread")
     names = [c[0] for c in cursor.description]
     return {row[0]: dict(zip(names, row)) for row in cursor}
-
 
 def _update_counted_cumulative(conn, max_sessions=None,
                                deadline_seconds=None,
@@ -614,9 +612,10 @@ def _update_counted_cumulative(conn, max_sessions=None,
     A session is rewalked when events are new or its transcript has grown.
     Bounded by a soft deadline; the backlog converges over passes. Fail-open."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_update_counted_cumulative", conn, max_sessions, deadline_seconds, quiet)
     from . import first_read_revive, mod_compaction_booking
     first_read_revive.reconcile(conn, _measure_facade.SNAPSHOT_DIR)
-    from . import report_work
     limit_units.reconcile_pending(_measure_facade, conn)
     stats = {"sessions_walked": 0, "rows_written": 0, "pending_sessions": 0, "unmeasured_events": 0, **_compat.facade()._counted_subagents.collect_stats()}
     try:
@@ -666,7 +665,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
         todo.sort(reverse=True)  # freshest first: the active session updates every pass
 
         for mtime, uuid, path, evs in todo[:max_sessions]:
-            report_work.checkpoint()
+            _measure_facade._report_work.checkpoint()
             if deadline_seconds is not None and _measure_facade.time.monotonic() - started > deadline_seconds:
                 break
             proof = None
@@ -749,7 +748,6 @@ def _update_counted_cumulative(conn, max_sessions=None,
         pass
     return stats
 
-
 def _counted_marker_backfill(conn, max_files=None,
                              deadline_seconds=None,
                              quiet=None):
@@ -759,6 +757,8 @@ def _counted_marker_backfill(conn, max_files=None,
     Cursor-resumable over collect passes. Completed passes retry changed source
     evidence; unavailable history retains its coverage and refresh status."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_counted_marker_backfill", conn, max_files, deadline_seconds, quiet)
     stats = {"files_scanned": 0, "rows_written": 0, "done": False}
     # These are Claude Code's transcripts: no other runtime's ledger may book them.
     if _measure_facade.detect_runtime() != "claude":
@@ -817,9 +817,8 @@ def _counted_marker_backfill(conn, max_files=None,
         tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
         processed_any = False
         last = cursor
-        from . import report_work
         for sp in paths:
-            report_work.checkpoint()
+            _measure_facade._report_work.checkpoint()
             if processed_any and _measure_facade._collect_drain_mode() == "full":
                 upgrade_drain_control.commit_marker_cursor(conn, _measure_facade._COUNTED_META_MARKER_CURSOR, last)
                 processed_any = False
@@ -920,16 +919,15 @@ def _counted_marker_backfill(conn, max_files=None,
         pass
     return stats
 
-
 def _purge_counted_without_transcripts(conn):
     """Quarantine unverifiable prices without erasing stored history."""
     return 0
 
-
 def _counted_backfill_all(conn, quiet=None):
     """Finish refresh attempts, retaining quarantined history."""
+    if not _compat.facade()._report_work.active():
+        return _compat.facade()._report_work.invoke("savings", "_counted_backfill_all", conn, quiet)
     return upgrade_drain_control.counted_backfill_all(_compat.facade(), conn, quiet)
-
 
 def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=None, day=None):
     """[(cache_read_tokens, usd_per_mtok or None)] for one stored session.
@@ -960,7 +958,6 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
             breakdown, lambda model: _measure_facade._counted_exact_card(model, tier_data, None, day), rate_key)
     memo[memo_key] = mix
     return mix
-
 
 def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
     """Only verified prices count. Show session mix estimates separately.
@@ -1168,10 +1165,11 @@ def _counted_cumulative_summary(days=None, now=None):
     except (_measure_facade.sqlite3.Error, OSError, TypeError, ValueError):
         return out
 
-
 def _dashboard_savings_data(days=None, include_billing_mode=None, fail_open=None):
     """Build one savings payload with counted-to-date as the source of truth."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_dashboard_savings_data", days, include_billing_mode, fail_open)
     source_failed = False
     try:
         savings_data = _measure_facade._get_merged_savings(days=days)
@@ -6049,7 +6047,6 @@ def _action_savings_components(summary, reread=None):
             class_premium=premium),
     }
 
-
 def _get_merged_savings(days=None, since=None):
     """Merge savings_events and compression_events into one unified savings view.
 
@@ -6062,8 +6059,10 @@ def _get_merged_savings(days=None, since=None):
 
     Prefer savings_events for mirrored categories. Recovery charges always apply.
     """
-    from . import cold_guard
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_get_merged_savings", days, since)
+    from . import cold_guard
     since = since or savings_story.install_anchor()
     savings = _measure_facade._get_savings_summary(days=days, since=since)
     compression = _measure_facade._get_compression_summary(days=days, since=since)
@@ -6316,7 +6315,6 @@ def _savings_since_install():
     except Exception:
         return None
 
-
 def _live_savings_payload(days=None):
     """Recompute the dashboard's savings + cache-health blocks live.
 
@@ -6328,6 +6326,8 @@ def _live_savings_payload(days=None):
     failed eval degrades to a safe empty shape instead of raising.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("savings", "_live_savings_payload", days)
     savings_data = _measure_facade._dashboard_savings_data(
         days=days, include_billing_mode=True, fail_open=True)
     # Mirror generate_standalone_dashboard: only stamp billing_mode when the
@@ -6407,7 +6407,6 @@ def _headline_tripwire(measured_usd, events, days):
         pass
     return None
 
-
 def _reread_savings_for_window(days):
     """Re-read savings (removed context not re-read on later turns) for the last
     `days`; {} when the counted ledger is unavailable. Never raises."""
@@ -6425,9 +6424,10 @@ def _reread_savings_for_window(days):
     except Exception:
         return {}
 
-
 def savings_report(days=None, as_json=None):
     """Display savings from logged actions and the counted repeat-read cohort."""
+    if not _compat.facade()._report_work.active():
+        return _compat.facade()._report_work.invoke("savings", "savings_report", days, as_json)
     from . import cold_guard
     _measure_facade = _compat.facade(); from . import autocompact_advice; autocompact_advice.refresh_if_allowed(_measure_facade, explicit=True)
     summary = _measure_facade._get_merged_savings(days=days)

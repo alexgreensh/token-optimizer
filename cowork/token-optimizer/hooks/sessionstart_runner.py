@@ -69,7 +69,6 @@ import io
 import json
 import os
 import sys
-import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -236,6 +235,7 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
         try:
             buf = io.StringIO()
             buf.write(f"[Token Optimizer] {name} failed, continuing\n")
+            import traceback
             traceback.print_exc(file=buf)
             _write_diagnostics(buf.getvalue())
         except Exception:

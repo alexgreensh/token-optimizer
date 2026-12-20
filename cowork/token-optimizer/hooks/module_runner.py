@@ -252,7 +252,7 @@ def _bytecode_fresh(source: str, cache: str) -> bool:
 
     try:
         st = os.stat(source)
-        with open(cache, "rb") as fh:
+        with open(cache, "rb", buffering=0) as fh:
             head = fh.read(16)
     except OSError:
         return False
@@ -351,9 +351,20 @@ def _measure_bytecode_ready(plugin_scripts: str, wait_s: float) -> bool:
         cache = _bytecode_path(measure_src)
     except Exception:
         return True
+    pending = None
+
     def ready():
-        return all(_bytecode_fresh(source, _bytecode_path(source))
-                   for source in _runtime_sources(measure_src))
+        nonlocal pending
+        sources = _runtime_sources(measure_src)
+        # Avoid re-reading the entire compiled prefix at each poll. Only
+        # return ready after validating the complete current source set.
+        if pending in sources and not _bytecode_fresh(pending, _bytecode_path(pending)):
+            return False
+        for source in sources:
+            if not _bytecode_fresh(source, _bytecode_path(source)):
+                pending = source
+                return False
+        return True
 
     if ready():
         return True
@@ -522,9 +533,22 @@ def main() -> int:
     except Exception:
         deadline = None
     previous_measure = sys.modules.get('measure')
+    hook_package = None
     try:
+        if (module_name == "measure" and os.path.abspath(scripts_dir) == _plugin_scripts
+                and script_args[:1] in (["compact-capture"], ["checkpoint-trigger"], ["quality-cache"])):
+            # Use the same deferred imports as the consolidated runners.
+            try:
+                import _measure
+            except ImportError:
+                pass  # legacy unsplit script
+            else:
+                hook_package = _measure
+                _measure.HOOK_IMPORT = True
         runpy.run_module(module_name, run_name="__main__", alter_sys=True)
     finally:
+        if hook_package is not None:
+            hook_package.HOOK_IMPORT = False
         if previous_measure is None and module_name == 'measure':
             sys.modules.pop('measure', None)
         elif previous_measure is not None:

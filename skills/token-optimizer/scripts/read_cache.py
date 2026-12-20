@@ -29,7 +29,10 @@ import time
 from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from structure_map import StructureMapResult
 
 import delta_serve; from path_privacy import redacted, safe_path
 from hook_io import read_stdin_hook_input
@@ -46,12 +49,16 @@ except ImportError:
     def mark_context_reset(*_a, **_k):  # type: ignore[misc]
         return None
 
-try:
-    from credential_patterns import redact_credentials as _redact_creds
-    from credential_patterns import pop_redaction_warning as _pop_redaction_warning
-except ImportError:
-    _redact_creds = None
-    _pop_redaction_warning = None
+
+def _redact_creds(text):
+    from credential_patterns import redact_credentials
+    return redact_credentials(text)
+
+
+def _pop_redaction_warning():
+    from credential_patterns import pop_redaction_warning
+    return pop_redaction_warning()
+
 
 def _redact_for_storage(text: str) -> Optional[str]:
     """Credential-redacted copy of ``text`` for persistence, or None.
@@ -61,8 +68,6 @@ def _redact_for_storage(text: str) -> Optional[str]:
     text in either case would store content the configured redaction rules
     were meant to cover — the cache simply goes without the content.
     """
-    if _redact_creds is None:
-        return None
     try:
         return _redact_creds(text)
     except Exception:
@@ -79,13 +84,26 @@ def _marker_key(kind: str, file_path: str) -> Optional[str]:
     import hashlib
     return f"{kind}:sha256:" + hashlib.sha256(file_path.encode("utf-8", "surrogatepass")).hexdigest()
 
-from structure_map import (
-    StructureMapResult,
-    detect_structure_language,
-    is_structure_supported_file,
-    summarize_code_file,
-    summarize_code_source,
-)
+
+def is_structure_supported_file(path):
+    from structure_map import is_structure_supported_file as supported
+    return supported(path)
+
+
+def detect_structure_language(path):
+    from structure_map import detect_structure_language as language
+    return language(path)
+
+
+def summarize_code_file(*args, **kwargs):
+    from structure_map import summarize_code_file as summarize
+    return summarize(*args, **kwargs)
+
+
+def summarize_code_source(*args, **kwargs):
+    from structure_map import summarize_code_source as summarize
+    return summarize(*args, **kwargs)
+
 
 try:
     from token_estimate import estimate_tokens_from_bytes, estimate_tokens
@@ -753,13 +771,12 @@ def _emit_pretool_response(
         hook_output["additionalContext"] = additional_context
     # A broken custom pattern file keeps redacted writes out of every cache —
     # surface that once per file hash as a user-visible systemMessage.
-    if _pop_redaction_warning is not None:
-        try:
-            _warn_msg = _pop_redaction_warning()
-        except Exception:
-            _warn_msg = None
-        if _warn_msg:
-            payload["systemMessage"] = _warn_msg
+    try:
+        warning = _pop_redaction_warning()
+    except Exception:
+        warning = None
+    if warning:
+        payload["systemMessage"] = warning
     print(json.dumps(payload), flush=True)
 
 
@@ -1210,29 +1227,16 @@ def _serve_first_read_retarget(
 
 def _resolve_first_read_shadow_on_edit(
     file_path: str,
-    language: str,
     session_id: str,
     store: "SessionStore",
 ) -> None:
     """Resolve a shadow first-read ledger marker at the Edit/Write hook.
 
-    A shadow-measured first read followed by an edit to the same file is the
-    "the model needed the full file" proxy. Emit an Opportunity-tier follow-up
-    event so coverage can compute the cohort edit-rate
-    (followups / shadows). Marked resolved so repeated edits count once.
-    Fully fail-open.
-
-    Known limitation: the marker lives in the per-session store, so an edit in a
-    DIFFERENT session than the shadow read is not resolved. The proxy therefore
-    undercounts edits for cross-session read→edit patterns, biasing the edit-rate
-    LOW (toward "promote"). The promotion decision must account for this with
-    a conservative gate and human review before any active-mode flip — it must
-    not auto-promote purely on this proxy.
+    Resolve once per session. The active cohort feeds the live demotion
+    threshold, while the shadow cohort is only a quality proxy. Edits in
+    another session cannot resolve this session's markers. The resulting
+    undercount biases promotion, so never promote on this proxy alone.
     """
-    # Resolve BOTH the shadow marker (measure-only cohorts, opportunity tier) and
-    # the active marker (promoted cohorts, measured tier). The active follow-ups
-    # feed the WS2 runtime tripwire's per-cohort live edit-rate; a demotion fires
-    # when that rate exceeds the gate.
     for _kind, _tier, _detail in (
         ("shadow_fr", "opportunity", "shadow first-read followed by edit"),
         ("active_fr", "measured", "active first-read skeleton followed by edit"),
@@ -1242,7 +1246,7 @@ def _resolve_first_read_shadow_on_edit(
             continue
         _resolve_first_read_marker(
             store, _key, FEATURE_FIRST_READ_EDIT_FOLLOWUP,
-            _tier, session_id, language, _detail,
+            _tier, session_id, file_path, _detail,
         )
 
 
@@ -1252,7 +1256,7 @@ def _resolve_first_read_marker(
     feature: str,
     tier: str,
     session_id: str,
-    language: str,
+    file_path: str,
     detail: str,
 ) -> None:
     """Resolve one first-read ledger marker, emitting a follow-up event once.
@@ -1276,7 +1280,7 @@ def _resolve_first_read_marker(
         if data.get("resolved"):
             return
         band = data.get("band")
-        lang = data.get("lang") or language
+        lang = data.get("lang") or detect_structure_language(file_path)
         # Pack lang|band so the tripwire can recover the cohort; fall back to bare
         # lang for shadow markers (the opportunity proxy is language-agnostic).
         pattern = f"{lang}|{band}" if band else lang
@@ -1870,17 +1874,9 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
         pass
 
     # U5: resolve the first-read shadow quality proxy (edit-after-shadow-read).
-    _resolve_first_read_shadow_on_edit(
-        file_path, detect_structure_language(file_path), session_id, store
-    )
+    _resolve_first_read_shadow_on_edit(file_path, session_id, store)
 
-    # Instead of deleting the cache entry on edit, UPDATE it with the
-    # post-edit file state. Deleting the entry forces the next read into the
-    # first-read path (full re-read, no savings) and starves delta mode of its
-    # primary trigger (read -> edit -> re-read). By refreshing the entry with
-    # the new mtime/size/content, the next read of an unchanged file hits the
-    # structure-map path (saves tokens), and a subsequent external modification
-    # triggers delta (saves tokens). Falls back to delete on any error.
+    # Keep the post-edit baseline for delta reads. On failure purge stale state.
     try:
         existing = store.get_file_entry(file_path)
     except Exception:

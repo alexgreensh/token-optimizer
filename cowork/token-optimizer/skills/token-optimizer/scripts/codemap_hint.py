@@ -20,7 +20,6 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -50,7 +49,7 @@ def _has_code(root: Path) -> bool:
     return False
 
 
-def _project_root(cwd: str) -> Optional[Path]:
+def _project_root(cwd: str) -> Path | None:
     import codemap_index as ci
     if not cwd:
         return None  # hosts always send cwd; never guess (and never index) an unknown dir
@@ -184,10 +183,13 @@ def _clean_old_indexes(directory: Path) -> None:
 def cleanup_old_indexes_daily() -> None:
     """Run the legacy cleanup at most once a day when the engine is enabled."""
     try:
-        import codemap_index as ci
         import fcntl
         import stat
-        if not ci.codemap_enabled() or not hasattr(os, "O_NOFOLLOW"):
+        from plugin_env import resolve_snapshot_dir
+        if not hasattr(os, "O_NOFOLLOW") or not (resolve_snapshot_dir() / "codemap").is_dir():
+            return
+        import codemap_index as ci
+        if not ci.codemap_enabled():
             return
         directory = ci.index_dir()
         fd = os.open(directory, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0))
@@ -263,7 +265,7 @@ def session_text(hook_input: dict) -> str:
         return ""
 
 
-def subagent_payload(hook_input: dict) -> Optional[dict]:
+def subagent_payload(hook_input: dict) -> dict | None:
     agent_type = str(hook_input.get("agent_type") or "")
     if agent_type in SKIP_AGENT_TYPES:
         return None

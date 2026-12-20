@@ -4,9 +4,7 @@ import json
 import os
 import re
 import stat
-import tempfile
 from pathlib import Path
-from typing import Any
 
 
 def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = False,
@@ -26,7 +24,14 @@ def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = Fa
         content = content.replace("\n", "\r\n")
     write_path = path if replace_symlink or not path.is_symlink() else path.resolve(strict=False)
     write_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{write_path.name}.", dir=str(write_path.parent), text=True)
+    if replace_symlink and os.name == "posix":
+        # Bridge tallies and end markers need exclusive creation in the same
+        # directory. Avoid loading tempfile, shutil and the compression codecs.
+        tmp_name = str(write_path.with_name(".to-" + os.urandom(12).hex()))
+        fd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    else:
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{write_path.name}.", dir=str(write_path.parent), text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
@@ -248,7 +253,7 @@ def toggle_skill(data, text, loads, target, enabled):
     ))
 
 
-def atomic_write_json(path: Path, data: Any, mode: int = 0o600,
+def atomic_write_json(path: Path, data: object, mode: int = 0o600,
                       replace_symlink: bool = False) -> None:
     """Serialize data as JSON and write to path atomically."""
     atomic_write(path, json.dumps(data, indent=2, sort_keys=False) + "\n", mode=mode,

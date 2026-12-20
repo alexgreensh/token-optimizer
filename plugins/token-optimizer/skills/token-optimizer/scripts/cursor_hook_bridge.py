@@ -40,13 +40,16 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 _observed_warned = False
+if os.name == "nt" or __name__ != "__main__":
+    import subprocess
+else:
+    subprocess = None  # POSIX handlers only need it on the degraded spawn path
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -72,6 +75,7 @@ def spawn_detached(argv, **popen_kwargs):
         from spawn_utils import spawn_detached as spawn
     except ImportError:  # pragma: no cover - broken install
         _logger().warning("[cursor] spawn_utils import failed; using degraded fallback")
+        import subprocess
         kwargs = dict(popen_kwargs)
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | _NO_WINDOW
         try:

@@ -5,14 +5,25 @@ from pathlib import Path
 
 WINDOW_BYTES = 8 * 1024 * 1024
 BLOCK_BYTES = 64 * 1024
+_QUESTION = re.compile(r"\?|TODO|FIXME|HACK|XXX", re.IGNORECASE)
 _RULE = re.compile(r"(?:\b(?:never|always|must|don['’]t|do not|only|cap)\b|^no\s+(?!no\b)\w+)", re.I)
 _PING = re.compile(r"^(?:ok(?:ay)?|yes|yep|no|nope|thanks|thank you|continue|proceed|go on|remove|status(?:\s+(?:plz|please))?|/\S+)[.!?\s]*$", re.I)
 
 
-def _reverse_lines(path):
+def has_question(text):
+    """Use native substring search for ASCII. Preserve Unicode case matching."""
+    if not text.isascii():
+        return bool(_QUESTION.search(text))
+    upper = text.upper()
+    return "?" in text or "TODO" in upper or "FIXME" in upper or "HACK" in upper or "XXX" in upper
+
+
+def _reverse_lines(path, rollout_limit=None):
     """Yield complete JSONL records from the last bounded window, newest first."""
     with open(path, 'rb') as stream:
         end = stream.seek(0, 2)
+        if rollout_limit is not None and not WINDOW_BYTES < end <= rollout_limit:
+            return  # let the normal streaming or indexed rollout reader handle it
         floor = max(0, end - WINDOW_BYTES)
         pending = b''
         while end > floor:
@@ -45,10 +56,55 @@ def merge_constraints(recent, cached):
     return list(reversed(result))
 
 
+def rollout_tail(path, count, max_line, max_size, fallback):
+    """Read a bounded suffix when it contains enough valid Codex records.
+
+    Preserve the indexed reader above max_size and the full reader for sparse
+    or malformed tails. The first line after a seek may be a partial record.
+    """
+    from collections import deque
+    # The reverse reader discards the first (possibly partial) line, so
+    # every retained record, including its newline, fits within the window.
+    if count and WINDOW_BYTES <= max_line:
+        rows = deque(maxlen=count)
+        try:
+            for line in _reverse_lines(path, max_size):
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(record, dict):
+                    rows.appendleft(record)
+                    if len(rows) == count:
+                        return rows
+        except OSError:
+            pass
+    return deque(fallback(path), maxlen=count)
+
+
+def reuse_redaction(redact):
+    """Remember one bounded input for the lifetime of this extraction only."""
+    from functools import lru_cache
+
+    cached = lru_cache(maxsize=1)(redact)
+
+    def apply(text):
+        if isinstance(text, str) and len(text) <= BLOCK_BYTES:
+            return cached(text)
+        return redact(text)
+
+    return apply
+
+
 def scan(path, user_text, redact, checkpoint_state, max_line):
     recent, constraints, seen = [], [], set()
+    previous = previous_line = None
     try:
         for line in _reverse_lines(path):
+            # Once direction is full, an identical record cannot contribute
+            # a new constraint. Keep looking for earlier distinct sources.
+            if len(recent) == 3 and line == previous_line:
+                continue
             if len(line) > max_line or b'"user"' not in line:
                 continue
             try:
@@ -61,9 +117,17 @@ def scan(path, user_text, redact, checkpoint_state, max_line):
             if not raw.strip():
                 continue
             text = redact(raw).strip()
+            previous_line = line if len(line) <= BLOCK_BYTES else None
             ident = record.get('uuid')
-            if len(recent) < 3 and not _PING.fullmatch(text) and len(text.split()) >= 2:
+            if len(recent) < 3 and not _PING.fullmatch(text) and len(text.split(None, 1)) >= 2:
                 recent.append({'text': text[:400], 'source': {'kind': 'user_message', 'id': ident}})
+            # Newest first. Identical text can only repeat already-seen rules.
+            # Keep every direction and its source above, even on a repeat.
+            if len(recent) == 3 and len(constraints) == 8:
+                break
+            if text == previous or len(constraints) == 8:
+                continue
+            previous = text
             for sentence in reversed(checkpoint_state._sentences(text)):
                 cue = _RULE.search(sentence)
                 if not cue or sentence.rstrip().endswith('?'):

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import sys
 import os
-import hashlib
 import time
 from pathlib import Path
 
@@ -210,6 +209,9 @@ def restore_for_workspace(fields, root, to_dir, sessions_dir, load_tally, active
                         return None
                 except (TypeError, ValueError):
                     continue
+        if not (to_dir / "restore-context").is_dir():
+            return None
+        import hashlib
         digest = hashlib.sha1(root.encode("utf-8", "replace")).hexdigest()
         path = to_dir / "restore-context" / (digest + ".md")
         if (path.is_symlink() or path.parent.is_symlink()

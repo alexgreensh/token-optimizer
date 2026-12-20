@@ -29,17 +29,27 @@ def wrapper_args(command):
     return args
 
 
+def _python_available():
+    """The POSIX recovery CLI needs an executable python3 on PATH."""
+    if os.environ.get("PATH") == "":
+        return False
+    for directory in os.get_exec_path():
+        path = os.path.join(directory, "python3")
+        if os.path.exists(path) and os.access(path, os.X_OK) and not os.path.isdir(path):
+            return True
+    return False
+
+
 def build_command(runtime, command, session=""):
     """Return None if the wrapper or its recovery CLI is unavailable."""
     args = wrapper_args(command)
     if os.name == "nt" or not args:
         return None
     from refetch_fingerprint import measure_py_path
-    import shutil
 
     measure = Path(measure_py_path())
     root = measure.parent
-    if not measure.is_absolute() or not shutil.which("python3"):
+    if not measure.is_absolute() or not _python_available():
         return None
     entry = root / "adapter_bash_compress.py"
     for path in (measure, entry, root / "bash_compress.py", root / "archive_result.py",

@@ -29,7 +29,6 @@ import re
 import sqlite3
 import sys
 import time
-import uuid
 from itertools import islice
 import path_privacy, session_store_guard
 from _measure import session_store_spool
@@ -174,6 +173,7 @@ def _sanitize_session_id(sid: str) -> str:
     # A static fallback would cause all invalid/missing session IDs to share
     # one SQLite database, leaking data across unrelated sessions.
     if not sid or not re.match(r"^[a-zA-Z0-9_-]+$", sid):
+        import uuid
         return f"fallback-{uuid.uuid4().hex[:12]}"
     return sid
 

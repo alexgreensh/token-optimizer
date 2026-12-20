@@ -27637,6 +27637,7 @@
     "schema_cost",
     "session_cleanup",
     "dated_cards",
+    "report_work",
     "run_memo",
     "connector_cache",
     "keepwarm_budget",

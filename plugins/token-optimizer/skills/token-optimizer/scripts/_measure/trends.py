@@ -41,13 +41,11 @@ def _classify_jsonl_is_sidechain(filepath, max_lines=None):
     except (OSError, ValueError):
         return (None, None)
 
-
 def _scan_jsonl_is_sidechain(filepath, max_lines=None):
     """Return True/False for a readable transcript, otherwise None."""
     _measure_facade = _compat.facade()
     verdict, _reason = _measure_facade._classify_jsonl_is_sidechain(filepath, max_lines=max_lines)
     return verdict
-
 
 def _backfill_is_sidechain(conn, batch_limit=None):
     """Reclassify legacy rows once with the corrected classifier.
@@ -63,6 +61,8 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     written when the cursor reaches the end.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_is_sidechain", conn, batch_limit)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS token_optimizer_meta "
         "(key TEXT PRIMARY KEY, value TEXT)"
@@ -100,8 +100,7 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     missing = 0
     last_id = cursor_id
     for row_id, jpath in rows:
-        from . import report_work
-        report_work.checkpoint()
+        _measure_facade._report_work.checkpoint()
         verdict, reason = _measure_facade._classify_jsonl_is_sidechain(jpath)
         last_id = row_id
         if verdict is None:
@@ -139,13 +138,14 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     conn.commit()
     return (len(updates), missing)
 
-
 def _backfill_reported_token_usage(conn, batch_limit=None):
     """Persist the official-compatible, non-deduped usage basis for old rows.
 
     Batched with a resume cursor (see _backfill_is_sidechain for rationale).
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_reported_token_usage", conn, batch_limit)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS token_optimizer_meta "
         "(key TEXT PRIMARY KEY, value TEXT)"
@@ -328,7 +328,6 @@ def _repair_osrc_sidechain_misflag(conn):
     conn.commit()
     return len(updates)
 
-
 def _recompute_session_tokens(conn, rel_tol=None, limit=None):
     """Re-parse stored sessions with the CURRENT collector and refresh stale token columns.
 
@@ -347,6 +346,8 @@ def _recompute_session_tokens(conn, rel_tol=None, limit=None):
     `recompute-tokens` command or a maintenance pass.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_recompute_session_tokens", conn, rel_tol, limit)
     rows = conn.execute(
         "SELECT id, jsonl_path, input_tokens FROM session_log "
         "WHERE jsonl_path IS NOT NULL ORDER BY id DESC"
@@ -927,11 +928,10 @@ def _init_trends_db():
         conn.commit()
     except (_measure_facade.sqlite3.Error, OSError, ValueError) as _e:
         _measure_facade._log_migration_error("session_uuid backfill", _e)
-    from . import report_work
     sidechain_changed = 0
-    if not report_work.explicit_hook():
+    if not _measure_facade._report_work.explicit_hook():
         try:
-            pending = report_work.pending_migrations(conn)
+            pending = _measure_facade._report_work.pending_migrations(conn)
             if "sidechain_classifier_v2_done" in pending:
                 sidechain_changed, _ = _measure_facade._backfill_is_sidechain(conn)
             if "reported_token_backfill_done" in pending:
@@ -1171,7 +1171,7 @@ def _init_trends_db():
         pre_activity_rows = conn.execute(
             "SELECT jsonl_path,date,first_activity_day,last_activity_day,daily_calls_json FROM session_log").fetchall()
     try:
-        if not report_work.explicit_hook() and _measure_facade.repair_activity_dates(conn):
+        if not _measure_facade._report_work.explicit_hook() and _measure_facade.repair_activity_dates(conn):
             _measure_facade._snapshot_activity_dating_prestate(conn, pre_activity_rows)
             _measure_facade._rebuild_aggregate_tables(conn)
             # Keep original evidence recoverable. These derived comparisons used
@@ -1228,7 +1228,6 @@ def _make_session_key(jsonl_path):
     normalized = str(_measure_facade.Path(jsonl_path).resolve())
     return _measure_facade.hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
-
 def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None):
     """Retry a database operation with exponential backoff on lock errors.
 
@@ -1251,15 +1250,15 @@ def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None)
                 return None  # exhausted retries on lock error — fail open
             raise  # non-lock error — propagate, don't swallow
 
-
 def _backfill_session_metrics(conn, days=None, limit=None):
     """Fill missing derived metrics in a bounded batch."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_session_metrics", conn, days, limit)
     cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
     
     def fetch_rows():
-        from . import report_work
-        return report_work.metric_candidates(conn, cutoff, limit)
+        return _measure_facade._report_work.metric_candidates(conn, cutoff, limit)
     
     rows = _measure_facade._retry_db_operation(conn, fetch_rows)
     if rows is None:
@@ -1304,7 +1303,6 @@ def _backfill_session_metrics(conn, days=None, limit=None):
     result = _measure_facade._retry_db_operation(conn, batch_update)
     return result if result is not None else 0
 
-
 def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     """Fill daily_usage_json for rows collected before per-day attribution.
 
@@ -1314,6 +1312,8 @@ def _backfill_daily_usage(conn, days=None, budget_seconds=None):
     incomplete; missing transcripts can be filled when their files return.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("trends", "_backfill_daily_usage", conn, days, budget_seconds)
     # Hermes skill days are real metadata evidence. Its undated token totals
     # stay unknown; generic non-JSONL cleanup would wipe those skill days.
     rows = _measure_facade._retry_db_operation(conn, lambda: conn.execute(

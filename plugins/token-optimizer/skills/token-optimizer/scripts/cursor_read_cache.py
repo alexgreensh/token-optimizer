@@ -38,9 +38,7 @@ from __future__ import annotations
 import json
 import hashlib
 import fnmatch
-import uuid
 import os
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -156,6 +154,13 @@ def _is_legacy_key(key) -> bool:
     return bool(sep) and not tail.startswith("sha256:")
 
 
+def _private_temp(directory, prefix):
+    """Keep atomic replacements on the same filesystem without loading shutil."""
+    path = directory / (prefix + os.urandom(16).hex() + ".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.open(path, flags, 0o600), path
+
+
 def clear_session_reads(sid):
     """Advance the compaction epoch; if that fails, discard the store."""
     if not sid or sid == "unknown":
@@ -164,9 +169,9 @@ def clear_session_reads(sid):
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".epoch-", dir=str(path.parent))
+        fd, tmp = _private_temp(path.parent, ".epoch-")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(uuid.uuid4().hex)
+            fh.write(os.urandom(16).hex())
         for attempt in range(3):
             try:
                 os.replace(tmp, path)
@@ -247,7 +252,7 @@ def _save_store(sid: str, store: dict) -> None:
         encoded = json.dumps(store).encode("utf-8")
         if len(encoded) > _MAX_STORE_BYTES:
             return
-        fd, tmp = tempfile.mkstemp(prefix=".fingerprint-", suffix=".tmp", dir=str(path.parent))
+        fd, tmp = _private_temp(path.parent, ".fingerprint-")
         with os.fdopen(fd, "wb") as fh:
             fh.write(encoded)
         os.replace(tmp, path)

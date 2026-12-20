@@ -4,7 +4,6 @@ import os
 import sqlite3
 import sys
 import time
-import uuid
 from itertools import islice
 from .lease_candidate_cleanup import owner_is_gone
 
@@ -46,13 +45,15 @@ def _enqueue(store, data):
     # Only edits are read immediately by the repeat-command guard. Other
     # activity is consumed after drain_for_read by checkpoint/compaction,
     # or by the existing background collection worker.
-    deferred = (data.get("kind") == "activity" and data.get("bucket") != "edit"
-                and os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
+    hook = bool(os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
+    activity = data.get("kind") == "activity"
+    deferred = hook and activity and data.get("bucket") != "edit"
+    urgent_edit = hook and (data.get("kind") == "file_edit" or (activity and data.get("bucket") == "edit"))
     index_only = (data.get("kind") == "tool_output" and data["values"][2] == "mcp"
                   and store._busy_timeout_ms == 0)
     directory = store._store_dir / (store.session_id + ".spool")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    event_id = uuid.uuid4().hex
+    event_id = os.urandom(16).hex()
     temporary = directory / (event_id + "." + str(os.getpid()) + ".writing")
     uncertain = data.get("kind") == "hint_serves" and data.get("reset_epoch") is None
     pending = directory / (event_id + (".deferred" if uncertain else ".pending"))
@@ -72,15 +73,17 @@ def _enqueue(store, data):
         except OSError:
             pass
         raise
-    if deferred:
-        # Bound the queue even during long runs without a checkpoint or a
-        # collector. Leave room in the next 64-event drain for a real edit.
+    if deferred or urgent_edit:
+        # At the high-water mark always drain everything, including any
+        # outstanding activity from an earlier busy database.
         with os.scandir(directory) as entries:
-            if next(islice(entries, 31, 32), None) is None:
-                return
+            below_limit = next(islice(entries, 31, 32), None) is None
+        if deferred and below_limit:
+            return
+        urgent_edit = urgent_edit and below_limit
     try:
         conn = store._connect()
-        drain(store, conn, limit=1 if index_only else 64)
+        drain(store, conn, limit=1 if index_only else 64, defer_activity=urgent_edit)
     except sqlite3.OperationalError as exc:
         store.close()
         if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
@@ -109,7 +112,7 @@ def _sweep_stranded_receipts(conn, directory, already_unlinked=()):
         conn.rollback()
 
 
-def drain(store, conn, limit=64, deadline=None):
+def drain(store, conn, limit=64, deadline=None, *, defer_activity=False):
     if conn.in_transaction:
         return
     directory = store._store_dir / (store.session_id + ".spool")
@@ -142,6 +145,12 @@ def drain(store, conn, limit=64, deadline=None):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if data["id"] != path.stem:
+                    continue
+                # An edit must reach the repeat guard immediately. Don't pay
+                # for a transaction per queued read on its way there. The
+                # regular high-water, pre-capture and collector drains still
+                # publish everything. Mode detection orders by timestamp.
+                if defer_activity and data.get("kind") == "activity" and data.get("bucket") != "edit":
                     continue
                 if data.get("kind") == "hint_serves" and data.get("reset_epoch") is None:
                     continue

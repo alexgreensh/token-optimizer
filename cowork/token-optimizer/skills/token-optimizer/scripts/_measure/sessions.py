@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, upgrade_drain_control
+from . import _compat
 
 
 def _find_all_jsonl_files(days=None):
@@ -67,6 +67,7 @@ def _extract_skills_and_agents_from_subagent(filepath):
     Model-level token attribution is handled separately in collect_sessions()
     via _parse_session_jsonl() on each subagent file (the model attribution fix).
     """
+    from . import transcript_stream
     _measure_facade = _compat.facade()
     skills = {}
     subagents = {}
@@ -197,6 +198,7 @@ def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
     Returns list of dicts: [{text, tokens_in, tokens_out, cost_usd, model, timestamp}]
     sorted by cost descending, limited to top_n.
     """
+    from . import transcript_stream
     _measure_facade = _compat.facade()
     if tier is None:
         tier = _measure_facade._load_pricing_tier()
@@ -554,6 +556,7 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     so a single process invocation never re-parses the same unchanged file
     (e.g. backfill + collect both touching the same transcript).
     """
+    from . import transcript_stream
     # Memoization: skip re-parse if the file hasn't changed since we last saw it.
     _measure_facade = _compat.facade()
     try:
@@ -986,6 +989,7 @@ def parse_session_turns(filepath):
 
     Returns empty list if file is empty/unparseable.
     """
+    from . import transcript_stream
     _measure_facade = _compat.facade()
     if _measure_facade._use_codex_session_adapter(filepath):
         turns = _measure_facade.codex_session.parse_session_turns(filepath)
@@ -1156,6 +1160,7 @@ def parse_session_turns(filepath):
 
 def score_session_quality(session_data):
     """Score observed current occupancy through the common v3 scorer."""
+    from . import quality_continuity
     return quality_continuity.session_quality(
         session_data.get("context_tokens"), session_data.get("model_context_window"),
         session_data.get("model"), session_data.get("compactions", 0))
@@ -1264,6 +1269,7 @@ def _load_overhead_snapshots():
 
 def _is_file_collected(conn, jsonl_path, check_mtime=None):
     """Check stored IDs; file collectors also check delegated transcript changes."""
+    from . import transcript_stream
     _measure_facade = _compat.facade()
     row = conn.execute(
         "SELECT collected_at FROM session_log WHERE jsonl_path = ?",
@@ -1324,6 +1330,7 @@ def _store_adapter_activity(conn, dedup_key, parsed):
     Multi-day sessions without daily usage remain incomplete, never spread or
     assigned wholesale to the collector's date.
     """
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     row = conn.execute("SELECT input_tokens,output_tokens,daily_metrics_json FROM session_log WHERE jsonl_path=?", (dedup_key,)).fetchone()
     if row is None or tuple(row[:2]) != (parsed.get("total_input_tokens"), parsed.get("total_output_tokens")):
@@ -1350,10 +1357,14 @@ def _store_adapter_activity(conn, dedup_key, parsed):
     changed = upgrade_drain_control.session_write(conn,
         "UPDATE session_log SET first_activity_day=?,last_activity_day=?,date=?,daily_usage_json=?, "
         "parent_daily_usage_json=?,daily_calls_json=? WHERE jsonl_path=?", params)
-    return int(changed is not None)
+    if changed is None:
+        raise _measure_facade.sqlite3.OperationalError("adapter activity write deferred: database is locked")
+    if changed.rowcount != 1:
+        raise _measure_facade.sqlite3.IntegrityError("adapter activity update did not reach its session")
+    return 1
 
 
-def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallback, quiet=None):
+def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallback, quiet=None, *, rebuild=False):
     """Insert or upgrade one normalized session row; returns 1 on new/upgraded.
 
     Owns the 33-column session_log INSERT and the in-place upgrade. An existing
@@ -1366,6 +1377,7 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
         complete (incomplete=0) with refreshed totals.
     Uses INSERT OR IGNORE so the dedup key (`<platform>:<slug>`) is idempotent.
     """
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     slug = parsed.get("slug") or ""
     if not slug:
@@ -1420,7 +1432,7 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
             ).fetchone()
         except _measure_facade.sqlite3.Error:
             existing = None
-        if existing is not None and int(existing[0]) == is_incomplete:
+        if not rebuild and existing is not None and int(existing[0]) == is_incomplete:
             return _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
         try:
             changed = upgrade_drain_control.session_write(conn,
@@ -1437,11 +1449,13 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
                    WHERE jsonl_path=?""",
                 values + (dedup_key,),
             )
-            if changed is None:
+            if changed is None or changed.rowcount != 1:
                 return 0
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             return 1
         except _measure_facade.sqlite3.Error as exc:
+            if rebuild:
+                raise
             if not quiet:
                 print(f"[Token Optimizer] could not upgrade a {platform} session: {exc}")
             return 0
@@ -1461,6 +1475,8 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
             (dedup_key,) + values,
         )
     except _measure_facade.sqlite3.Error as exc:
+        if rebuild:
+            raise
         if not quiet:
             print(f"[Token Optimizer] skipped a {platform} session: {exc}")
         return 0
@@ -1592,63 +1608,13 @@ def _needs_streaming_dedup_rebuild(conn):
 
 
 def _migrate_model_daily(conn, quiet=None):
-    """One-time migration for the model attribution fix: wipe model_daily so it rebuilds correctly.
-
-    Only deletes model_daily (lightweight aggregate table). session_log is
-    preserved. New sessions collected after this get correct model attribution.
-    Users wanting full historical accuracy can run `collect --rebuild`.
-    """
-    _measure_facade = _compat.facade()
-    try:
-        # Set version FIRST to break retry loop on failure (Error Handling H1).
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
-        conn.execute("DELETE FROM model_daily")
-        conn.commit()
-        if not quiet:
-            print("[Token Optimizer] Migrated model_daily for corrected model attribution.")
-            print("  New sessions will have correct model mix. For full historical accuracy:")
-            print(_measure_facade._hint("  python3 measure.py collect --rebuild"))
-    except _measure_facade.sqlite3.Error as e:
-        print(f"  [Token Optimizer] model_daily migration failed: {e}", file=_measure_facade.sys.stderr)
+    """The same per-transcript refresh corrects both legacy parser versions."""
+    _compat.facade()._migrate_streaming_dedup(conn, quiet=quiet)
 
 
 def _migrate_streaming_dedup(conn, quiet=None):
-    """v5.4.9 one-time migration: wipe ALL aggregate tables so the next
-    session-end-flush rebuilds with streaming-aware MAX-dedup and subagent
-    roll-up. session_log stores per-session output_tokens which was wrong
-    pre-v5.4.9, so we wipe that too. Reparsing happens automatically on
-    next `collect` (triggered by SessionEnd hook or /token-dashboard).
-
-    v5.4.13: set user_version FIRST (before DELETE) to prevent a
-    migration loop where a failed COMMIT leaves user_version < 3 and
-    triggers a full data wipe on every subsequent SessionStart. If the
-    DELETE then fails, user_version is already 3 so the migration won't
-    re-fire — the data stays stale but doesn't get wiped repeatedly.
-    """
-    _measure_facade = _compat.facade()
-    try:
-        # Set version FIRST to break the retry loop on failure.
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
-        conn.execute("DELETE FROM session_log")
-        conn.execute("DELETE FROM session_log_aliases")
-        conn.execute("DELETE FROM usage_request_claims")
-        conn.execute("DELETE FROM daily_stats")
-        conn.execute("DELETE FROM model_daily")
-        conn.execute("DELETE FROM skill_daily")
-        conn.execute("DELETE FROM subagent_daily")
-        # Drop event tables too: their session_id/session_uuid references would
-        # otherwise dangle (no FK constraints) and silently inflate savings.
-        conn.execute("DELETE FROM savings_events")
-        conn.execute("DELETE FROM compression_events")
-        conn.execute("DELETE FROM counted_reread")
-        conn.commit()
-        if not quiet:
-            print("[Token Optimizer] Migrated to v5.4.9 streaming-aware token counting.")
-            print("  Old data cleared. Your next session will rebuild automatically.")
-    except _measure_facade.sqlite3.Error as e:
-        print(f"  [Token Optimizer] migration failed: {e}", file=_measure_facade.sys.stderr)
+    from . import history_migration
+    history_migration.upgrade(conn)
 
 
 def _hermes_refresh_session_totals(conn, dedup_key, parsed):
@@ -1659,6 +1625,7 @@ def _hermes_refresh_session_totals(conn, dedup_key, parsed):
     snapshot wins only when it is >= the stored row on every counter and > on
     at least one. Quality and skill counts are refreshed independently.
     """
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     stored = conn.execute(
         "SELECT message_count, input_tokens, output_tokens, api_calls "
@@ -1726,6 +1693,8 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
     Mirrors collect_sessions() on hermes_state.recent_sessions() + hermes_session.normalize_session().
     Uses session slug as the dedup key (jsonl_path column) so idempotent.
     """
+    from . import upgrade_drain_control
+
     def _merge_hermes_skills(*snapshots):
         """Reconcile overlapping whole-session counters without adding them."""
         merged = {}
@@ -1799,11 +1768,12 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
     if _measure_facade.runtime_opted_out("hermes"): return 0
     import hermes_state as _hs  # noqa: PLC0415
 
-    conn = _measure_facade._init_trends_db()
+    from . import history_migration
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
+        return 0
     try:
-        # Read Hermes first: a rebuild that wiped the trends DB before finding
-        # state.db absent, locked or empty lost every session for good (the
-        # Claude path has the same `rebuild and files` guard).
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         rows = _hs.recent_sessions(days=days)
         skill_views = _hs.session_skill_views(days=days)
         known_ids = {str(row.get("id") or "") for row in rows}
@@ -1818,21 +1788,8 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
                       + (" Nothing rebuilt; stored history kept." if rebuild else ""))
             return 0
 
-        if rebuild:
-            if not quiet:
-                print("[Token Optimizer] Rebuilding Hermes trends DB...")
-            conn.execute("PRAGMA user_version = 3")
-            conn.execute("DELETE FROM session_log")
-            conn.execute("DELETE FROM session_log_aliases")
-            conn.execute("DELETE FROM daily_stats")
-            conn.execute("DELETE FROM model_daily")
-            conn.execute("DELETE FROM skill_daily")
-            conn.execute("DELETE FROM subagent_daily")
-            # Hook-recorded savings stay: no state.db row can bring them back (R14).
-            # No commit here: the wipe and the re-insert are one transaction, so
-            # a failure part-way (or no usable row) rolls back to the old history.
-
         rollup_skills = _measure_facade.__dict__.get("_HERMES_ROLLUP_SKILLS", {})
+        staged = [] if rebuild else None
         new_count = 0
         updated_count = 0
         for row in rows:
@@ -1850,6 +1807,9 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             if not dedup_key:
                 continue
 
+            if rebuild:
+                staged.append((dedup_key, parsed, undated, dated))
+                continue
             if _measure_facade._is_file_collected(conn, dedup_key):
                 new_count += _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
                 # A collect that ran while the session was still live stored
@@ -1955,18 +1915,20 @@ def _collect_hermes_sessions(days=None, quiet=None, rebuild=None):
             _refresh_hermes_skills(conn, dedup_key, undated, dated)
             new_count += 1
 
-        if rebuild and new_count == 0:
-            conn.rollback()
-            if not quiet:
-                print("[Token Optimizer] No usable Hermes sessions; nothing rebuilt, stored history kept.")
-            return 0
+        if rebuild:
+            from . import history_rebuild
+            new_count = history_rebuild.apply_adapter(
+                _measure_facade, conn, "hermes", staged, version, refresh_skills=_refresh_hermes_skills)
+            if not new_count:
+                return 0
         # Q2: only rebuild aggregates when rows were actually inserted or
         # refreshed (daily_stats carries avg_quality_score / worst_grade).
         if new_count > 0 or updated_count > 0:
             _measure_facade._rebuild_aggregate_tables(conn)
+        history_migration.upgrade(conn)
         conn.commit()
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
     finally:
         conn.close()
 
@@ -2384,32 +2346,23 @@ def _collect_grok_sessions(days=None, quiet=None, rebuild=None):
     import grok_state as _gs  # noqa: PLC0415
     import grok_session  # noqa: PLC0415
 
+    from . import history_migration
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
+        return 0
     try:
-        conn = _measure_facade._init_trends_db()
-    except _measure_facade.sqlite3.DatabaseError:
-        if _measure_facade.TRENDS_DB.exists():
-            try:
-                stamp = int(_measure_facade.datetime.now().timestamp())
-                _measure_facade.TRENDS_DB.rename(_measure_facade.TRENDS_DB.with_suffix(f".db.corrupt.{stamp}"))
-            except OSError:
-                pass
-        conn = _measure_facade._init_trends_db()
-    try:
-        if rebuild:
-            if not quiet:
-                print("[Token Optimizer] Rebuilding Grok trends DB...")
-            conn.execute("PRAGMA user_version = 3")
-            conn.execute("DELETE FROM session_log WHERE jsonl_path LIKE 'grok:%'")
-            conn.commit()
-
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         try:
             raw_sessions = list(_gs.read_all_sessions())
         except Exception as exc:
             if not quiet:
                 print(f"[Token Optimizer] Grok Build scan failed: {exc}")
+            if rebuild:
+                return 0
             raw_sessions = []
 
         cutoff = _measure_facade.datetime.now().timestamp() - days * 86400
+        staged = [] if rebuild else None
         new_count = 0
         normalized = []
         for raw in raw_sessions:
@@ -2422,6 +2375,9 @@ def _collect_grok_sessions(days=None, quiet=None, rebuild=None):
             if not slug:
                 continue
             dedup_key = f"grok:{slug}"
+            if rebuild:
+                staged.append((dedup_key, parsed))
+                continue
             is_incomplete = 1 if parsed.get("incomplete") else 0
             if _measure_facade._is_file_collected(conn, dedup_key):
                 new_count += _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
@@ -2519,11 +2475,17 @@ def _collect_grok_sessions(days=None, quiet=None, rebuild=None):
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             new_count += 1
 
+        if rebuild:
+            from . import history_rebuild
+            new_count = history_rebuild.apply_adapter(_measure_facade, conn, "grok", staged, version, cutoff)
+            if not new_count:
+                return 0
         if new_count > 0:
             _measure_facade._rebuild_aggregate_tables(conn)
+        history_migration.upgrade(conn)
         conn.commit()
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
     finally:
         conn.close()
 
@@ -2614,35 +2576,19 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     except ImportError:
         _cpv = None
 
+    from . import history_migration
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
+        return 0
     try:
-        conn = _measure_facade._init_trends_db()
-    except _measure_facade.sqlite3.DatabaseError:
-        # Corrupt trends.db (disk error, partial write): quarantine it and
-        # start fresh rather than crashing the silent stop-hook rollup.
-        if _measure_facade.TRENDS_DB.exists():
-            try:
-                stamp = int(_measure_facade.datetime.now().timestamp())
-                _measure_facade.TRENDS_DB.rename(_measure_facade.TRENDS_DB.with_suffix(f".db.corrupt.{stamp}"))
-            except OSError:
-                pass
-        conn = _measure_facade._init_trends_db()
-    try:
-        if rebuild:
-            if not quiet:
-                print("[Token Optimizer] Rebuilding Copilot trends DB...")
-            conn.execute("PRAGMA user_version = 3")
-            # Scope the wipe to Copilot rows ONLY — session_log is shared with
-            # Claude/Codex/Hermes/OpenCode. An unscoped DELETE would nuke every
-            # runtime's history. Aggregates are fully recomputed from the
-            # surviving session_log rows below.
-            conn.execute("DELETE FROM session_log WHERE jsonl_path LIKE 'copilot:%'")
-            conn.commit()
-
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         try:
             raw_sessions = list(_cps.read_all_sessions())
         except Exception as exc:
             if not quiet:
                 print(f"[Token Optimizer] Copilot CLI scan failed: {exc}")
+            if rebuild:
+                return 0
             raw_sessions = []
         if _cpv is not None:
             try:
@@ -2650,8 +2596,11 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
             except Exception as exc:
                 if not quiet:
                     print(f"[Token Optimizer] VS Code Copilot scan skipped: {exc}")
+                if rebuild:
+                    return 0
 
         cutoff = _measure_facade.datetime.now().timestamp() - days * 86400
+        staged = [] if rebuild else None
         new_count = 0
         normalized = []
         for raw in raw_sessions:
@@ -2664,6 +2613,9 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
             if not slug:
                 continue
             dedup_key = f"copilot:{slug}"
+            if rebuild:
+                staged.append((dedup_key, parsed))
+                continue
             is_incomplete = 1 if parsed.get("incomplete") else 0
             if _measure_facade._is_file_collected(conn, dedup_key):
                 new_count += _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
@@ -2773,11 +2725,17 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             new_count += 1
 
+        if rebuild:
+            from . import history_rebuild
+            new_count = history_rebuild.apply_adapter(_measure_facade, conn, "copilot", staged, version, cutoff)
+            if not new_count:
+                return 0
         if new_count > 0:
             _measure_facade._rebuild_aggregate_tables(conn)
+        history_migration.upgrade(conn)
         conn.commit()
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
     finally:
         conn.close()
 
@@ -2965,24 +2923,12 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
     except ImportError:
         _ch = None
 
+    from . import history_migration
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
+        return 0
     try:
-        conn = _measure_facade._init_trends_db()
-    except _measure_facade.sqlite3.DatabaseError:
-        if _measure_facade.TRENDS_DB.exists():
-            try:
-                stamp = int(_measure_facade.datetime.now().timestamp())
-                _measure_facade.TRENDS_DB.rename(_measure_facade.TRENDS_DB.with_suffix(f".db.corrupt.{stamp}"))
-            except OSError:
-                pass
-        conn = _measure_facade._init_trends_db()
-    try:
-        if rebuild:
-            if not quiet:
-                print("[Token Optimizer] Rebuilding Cursor trends DB...")
-            conn.execute("PRAGMA user_version = 3")
-            conn.execute("DELETE FROM session_log WHERE jsonl_path LIKE 'cursor:%'")
-            conn.commit()
-
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         home = _ch() if _ch is not None else _measure_facade.Path.home() / ".cursor"
         tallies = []
         for p in _cst.find_tallies(home):
@@ -2999,6 +2945,7 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
         except Exception:
             bubble_tokens = {}
 
+        staged = [] if rebuild else None
         new_count = 0
         normalized = []
         for t in tallies:
@@ -3021,14 +2968,23 @@ def _collect_cursor_sessions(days=None, quiet=None, rebuild=None):
                 continue
 
             dedup_key = f"cursor:{cid}"
+            if rebuild:
+                staged.append((dedup_key, parsed))
+                continue
             if _measure_facade._insert_normalized_session(conn, dedup_key, parsed, "cursor", "cursor", quiet=quiet):
                 new_count += 1
 
+        if rebuild:
+            from . import history_rebuild
+            new_count = history_rebuild.apply_adapter(_measure_facade, conn, "cursor", staged, version, cutoff)
+            if not new_count:
+                return 0
         if new_count > 0:
             _measure_facade._rebuild_aggregate_tables(conn)
+        history_migration.upgrade(conn)
         conn.commit()
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
     finally:
         conn.close()
 
@@ -3219,32 +3175,23 @@ def _collect_antigravity_sessions(days=None, quiet=None, rebuild=None):
                   "`bash install.sh --antigravity` to record consent.")
         return 0
 
+    from . import history_migration
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
+        return 0
     try:
-        conn = _measure_facade._init_trends_db()
-    except _measure_facade.sqlite3.DatabaseError:
-        if _measure_facade.TRENDS_DB.exists():
-            try:
-                stamp = int(_measure_facade.datetime.now().timestamp())
-                _measure_facade.TRENDS_DB.rename(_measure_facade.TRENDS_DB.with_suffix(f".db.corrupt.{stamp}"))
-            except OSError:
-                pass
-        conn = _measure_facade._init_trends_db()
-    try:
-        if rebuild:
-            if not quiet:
-                print("[Token Optimizer] Rebuilding Antigravity trends rows...")
-            conn.execute("PRAGMA user_version = 3")
-            conn.execute("DELETE FROM session_log WHERE jsonl_path LIKE 'antigravity:%'")
-            conn.commit()
-
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         try:
             raw_sessions = list(_ags.read_all_sessions())
         except Exception as exc:
             if not quiet:
                 print(f"[Token Optimizer] Antigravity scan failed: {exc}")
+            if rebuild:
+                return 0
             raw_sessions = []
 
         cutoff = _measure_facade.datetime.now().timestamp() - days * 86400
+        staged = [] if rebuild else None
         new_count = 0
         normalized = []
         for raw in raw_sessions:
@@ -3259,6 +3206,9 @@ def _collect_antigravity_sessions(days=None, quiet=None, rebuild=None):
 
             dedup_key = parsed.get("dedup_key")
             if not dedup_key:
+                continue
+            if rebuild:
+                staged.append((dedup_key, parsed))
                 continue
             is_incomplete = 1 if parsed.get("incomplete") else 0
             if _measure_facade._is_file_collected(conn, dedup_key):
@@ -3374,11 +3324,17 @@ def _collect_antigravity_sessions(days=None, quiet=None, rebuild=None):
             _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
             new_count += 1
 
+        if rebuild:
+            from . import history_rebuild
+            new_count = history_rebuild.apply_adapter(_measure_facade, conn, "antigravity", staged, version, cutoff)
+            if not new_count:
+                return 0
         if new_count > 0:
             _measure_facade._rebuild_aggregate_tables(conn)
+        history_migration.upgrade(conn)
         conn.commit()
-        conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
     finally:
         conn.close()
 
@@ -3466,7 +3422,7 @@ def _usage_owner_id(filepath):
     return _measure_facade._canonical_session_uuid(filepath) or str(filepath)
 
 
-def _live_usage_owners(conn):
+def _live_usage_owners(conn, *, strict=False):
     """Owner hashes of every session that currently has a row (or a tracked copy)."""
     _measure_facade = _compat.facade()
     live = set()
@@ -3478,6 +3434,8 @@ def _live_usage_owners(conn):
                 if path:
                     live.add(_measure_facade._stable_hash63(path))
         except _measure_facade.sqlite3.Error:
+            if strict:
+                raise
             continue
     return live
 
@@ -3489,7 +3447,7 @@ def _empty_share():
     return share
 
 
-def _claim_state(conn, owner_id, keys, live_owners):
+def _claim_state(conn, owner_id, keys, live_owners, *, strict=False):
     """What the stored sessions have counted of the requests in `keys`.
 
     A request Claude Code copied into a resumed or forked session's transcript
@@ -3517,6 +3475,8 @@ def _claim_state(conn, owner_id, keys, live_owners):
                 "FROM usage_request_claims WHERE request_hash IN (%s)" % ",".join("?" * len(batch)),
                 batch).fetchall()
         except _measure_facade.sqlite3.Error:
+            if strict:
+                raise
             return {}, {}
         for request_hash, owner_hash, calls, *fields in rows:
             if owner_hash == me:
@@ -3571,7 +3531,7 @@ def _net_of_counted(requests, counted, own=None):
     return net
 
 
-def _retained_requests(conn, owner_id, keys):
+def _retained_requests(conn, owner_id, keys, *, strict=False):
     """The session's recorded shares of requests its transcripts no longer hold.
 
     Transcripts rotate and copies get removed. What a session was already
@@ -3586,6 +3546,8 @@ def _retained_requests(conn, owner_id, keys):
             "SELECT request_hash, calls, inp, out, cr, cc, cc_1h, cc_5m, model, day "
             "FROM usage_request_claims WHERE owner_hash = ?", (_measure_facade._stable_hash63(owner_id),)).fetchall()
     except _measure_facade.sqlite3.Error:
+        if strict:
+            raise
         return {}
     kept = {}
     for request_hash, calls, *fields, model, day in rows:
@@ -3597,7 +3559,7 @@ def _retained_requests(conn, owner_id, keys):
     return kept
 
 
-def _claim_requests(conn, owner_id, net_requests):
+def _claim_requests(conn, owner_id, net_requests, *, strict=False):
     """Record this session's share of each request (as returned by `_net_of_counted`)."""
     _measure_facade = _compat.facade()
     me = _measure_facade._stable_hash63(owner_id)
@@ -3613,12 +3575,15 @@ def _claim_requests(conn, owner_id, net_requests):
     if not rows:
         return
     try:
-        conn.executemany(
+        written = conn.executemany(
             "INSERT OR REPLACE INTO usage_request_claims "
             "(request_hash, owner_hash, calls, inp, out, cr, cc, cc_1h, cc_5m, model, day) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", list(rows.values()))
+        if strict and written.rowcount != len(rows):
+            raise _measure_facade.sqlite3.IntegrityError("incomplete request claims")
     except _measure_facade.sqlite3.Error:
-        pass
+        if strict:
+            raise
 
 
 def _net_and_record(requests, ledger):
@@ -3699,6 +3664,7 @@ def _stale_usage_row_paths(conn):
     whose transcript is gone is never visited and keeps its stored numbers (on
     the current side its messages then count as missing unless it shares no
     request with another session; see upgrade_drain_control)."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)
     try:
@@ -3721,6 +3687,7 @@ def _stale_usage_row_paths(conn):
 def _stamp_usage_parser_version(conn, filepath):
     """Mark a row as current when a re-parse has nothing to change, so it is not
     re-parsed on every collect."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     try:
         upgrade_drain_control.session_write(conn,
@@ -4067,6 +4034,7 @@ def _upgrade_drain_after_pass(conn, backlog):
     """After a bounded collect pass: once per version, hand any re-scoring
     backlog to a detached drain. A pass with no backlog records the version as
     drained. Returns True when a drain child was started. Never raises."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     try:
         key = _measure_facade._upgrade_drain_key()
@@ -4098,11 +4066,13 @@ def _upgrade_drain_after_pass(conn, backlog):
 
 def _upgrade_drain_claim_lock():
     """Claim the drain lock file (O_EXCL); reclaim one left by a dead child."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     return upgrade_drain_control.claim(_measure_facade)
 
 
 def _upgrade_drain_release_lock():
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     upgrade_drain_control.release(_measure_facade)
 
@@ -4110,6 +4080,7 @@ def _upgrade_drain_release_lock():
 def _spawn_upgrade_drain():
     """Start `measure.py upgrade-drain` fully detached (POSIX new session,
     Windows DETACHED_PROCESS with no console window). Never raises."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     try:
         env = dict(_measure_facade.os.environ)
@@ -4154,6 +4125,7 @@ def _upgrade_drain_days():
 def _run_upgrade_drain(days=None, quiet=None):
     """Body of `measure.py upgrade-drain`: one uncapped collect (usage re-parse,
     per-day usage, counted ledger and markers), then release the lock."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     # Scoped to this run: the CLI exits right after, but an in-process caller (a test, an embedding host)
     # must not keep every later collect_sessions() in drain mode.
@@ -4180,14 +4152,15 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     """Parse new JSONL files and insert into SQLite. Zero token cost.
 
     Refreshes changed files in place. Safe to run repeatedly.
-    With rebuild=True, drops and re-collects all data (e.g., after a measurement fix).
+    With rebuild=True, refresh only sessions covered by this runtime’s scan.
     """
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
     from . import install_baseline, own_price_card
     install_baseline.drop_leaked(_measure_facade)
     if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
-        # It may have been frozen from rows this rebuild drops; the next figure freezes it again.
+        # It may have been frozen from rows this rebuild refreshes; the next figure freezes it again.
         # Only this runtime's file: one stamped by another runtime stays on disk.
         try:
             anchor = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
@@ -4210,482 +4183,436 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     if _measure_facade._use_grok_session_adapter():
         return _measure_facade._collect_grok_sessions(days=days, quiet=quiet, rebuild=rebuild)
 
-    conn = _measure_facade._init_trends_db()
-    _session_log_has_origin = bool(_measure_facade._origin_insert_parts(conn, "session_log")[0])
-    _session_log_columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
-    _session_log_has_usage_version = "usage_parser_version" in _session_log_columns
-    _session_log_has_messages_version = "messages_version" in _session_log_columns
-
-    # Capture the existing comparison before refreshing historical session rows.
-    # The user's baseline must not move as collection catches up.
-    if not rebuild and not (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").exists():
-        _measure_facade._session_weight_pool_savings(
-            (_measure_facade.datetime.now() - _measure_facade.timedelta(days=30)).date().isoformat())
-
-    # One-time migration for the model attribution fix: wipe model_daily (safe, fast, no data loss)
-    if _measure_facade._needs_model_daily_rebuild(conn):
-        _measure_facade._migrate_model_daily(conn, quiet=quiet)
-
-    # v5.4.9 one-time migration: streaming-dedup + subagent roll-up changed
-    # how output_tokens and model_usage are computed. Pre-v5.4.9 data is wrong.
-    # Wipe everything so the loop below re-parses all JSONL files with the
-    # corrected logic. This makes `rebuild=True` implicit on first v5.4.9 run.
-    if _measure_facade._needs_streaming_dedup_rebuild(conn):
-        _measure_facade._migrate_streaming_dedup(conn, quiet=quiet)
-        rebuild = True  # force re-parse of all sessions
-
-    files = _measure_facade._find_all_jsonl_files(None)
-    if rebuild and files:
-        if not quiet:
-            print("[Token Optimizer] Rebuilding trends DB (re-parsing all sessions)...")
-        # Mark version FIRST so a killed process doesn't re-trigger
-        conn.execute("PRAGMA user_version = 3")
-        conn.execute("DELETE FROM session_log")
-        conn.execute("DELETE FROM session_log_aliases")
-        conn.execute("DELETE FROM usage_request_claims")
-        conn.execute("DELETE FROM daily_stats")
-        conn.execute("DELETE FROM model_daily")
-        conn.execute("DELETE FROM skill_daily")
-        conn.execute("DELETE FROM subagent_daily")
-        # Hook-recorded savings stay: no transcript can bring them back (R14).
-        conn.commit()
-    if not files:
-        upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)  # needs no transcript; otherwise run with the stale rows below
-        if not quiet:
-            print(f"No session logs found in the last {days} days.")
-        conn.close()
+    from . import history_migration, history_rebuild
+    conn = history_migration.open_history(_measure_facade, quiet, rebuild)
+    if conn is None:
         return 0
-
+    spool = None
     try:
-        _measure_facade._dedupe_session_rows(conn)
-    except _measure_facade.sqlite3.Error:
-        pass
+        _session_log_has_origin = bool(_measure_facade._origin_insert_parts(conn, "session_log")[0])
+        _session_log_columns = {r[1] for r in conn.execute("PRAGMA table_info(session_log)").fetchall()}
+        _session_log_has_usage_version = "usage_parser_version" in _session_log_columns
+        _session_log_has_messages_version = "messages_version" in _session_log_columns
 
-    new_count = 0
-    live_owners = _measure_facade._live_usage_owners(conn)
-    stale_usage_rows = _measure_facade._stale_usage_row_paths(conn)
-    drain = _measure_facade._collect_drain_mode()
-    budgets = _measure_facade._COLLECT_DRAIN_BUDGETS.get(drain, _measure_facade._COLLECT_DRAIN_BUDGETS[None])
-    parse_deadline = (_measure_facade.time.monotonic() + budgets["parse_seconds"]
-                      if budgets["parse_seconds"] is not None else None)
-    commit_batch = budgets["commit_batch"] or _measure_facade._COLLECT_COMMIT_BATCH
-    parse_truncated = False
-    for filepath, mtime, project_name in files:
-        if (_measure_facade._is_file_collected(conn, filepath, check_mtime=True)
-                and str(filepath) not in stale_usage_rows):
-            continue
+        # Capture the existing comparison before refreshing historical session rows.
+        # The user's baseline must not move as collection catches up.
+        if not rebuild and not (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").exists():
+            _measure_facade._session_weight_pool_savings(
+                (_measure_facade.datetime.now() - _measure_facade.timedelta(days=30)).date().isoformat())
 
-        # Bounded per-run collection: never parse more than _COLLECT_MAX_PER_RUN new
-        # sessions in one flush. `files` is newest-first, so recent sessions are always
-        # collected and any large backlog drains over subsequent flushes rather than
-        # blocking turn-end. (rebuild re-collects everything, so it opts out.)
-        # A drain run (see _collect_drain_mode) has no count cap; an inline drain
-        # stops at its wall-clock budget instead.
-        if (budgets["count_capped"] and _measure_facade._COLLECT_MAX_PER_RUN and not rebuild
-                and new_count >= _measure_facade._COLLECT_MAX_PER_RUN):
-            parse_truncated = True
-            break
-        if parse_deadline is not None and not rebuild and _measure_facade.time.monotonic() > parse_deadline:
-            parse_truncated = True
-            break
+        version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
+        files = _measure_facade._find_all_jsonl_files(None)
+        if not files:
+            if not rebuild:
+                history_migration.upgrade(conn)
+                upgrade_drain_control.stamp_unshared_messages(_measure_facade, conn)
+            if not quiet:
+                print(f"No session logs found in the last {days} days.")
+            return 0
 
-        collection_started = _measure_facade.datetime.now().isoformat()
-        # Rollups must not mutate the parser cache when only a child grows.
-        parsed = _measure_facade.copy.deepcopy(_measure_facade._parse_session_jsonl(filepath))
-        if not parsed:
-            _measure_facade._stamp_usage_parser_version(conn, filepath)
-            continue
-        owner_id = _measure_facade._usage_owner_id(filepath)
-
-        # Scan subagent JSONL files for skills, agents, and model usage.
-        # Single pass over subagent files to avoid duplicate glob. Includes
-        # subagents stored under other copies of this session (worktrees).
-        subagent_files = _measure_facade._session_subagent_files(filepath)
-        # Keep parsed["daily_metrics"] parent-only: _session_daily_metrics merges
-        # subagent days into a copy, and mutating the memoized parse result would
-        # double-count subagent metrics on any later pass over the same file.
-        session_daily_metrics = _measure_facade._session_daily_metrics(parsed, subagent_files)
-        for sub_jf in subagent_files:
-            sub_skills, sub_agents = _measure_facade._extract_skills_and_agents_from_subagent(sub_jf)
-            for sk, cnt in sub_skills.items():
-                parsed["skills_used"][sk] = parsed["skills_used"].get(sk, 0) + cnt
-            for ag, cnt in sub_agents.items():
-                parsed["subagents_used"][ag] = parsed["subagents_used"].get(ag, 0) + cnt
-
-        # a follow-up fix: Build combined model usage (parent + subagents) for
-        # model_daily attribution. Kept SEPARATE from parsed["model_usage"]
-        # which stays parent-only for: session_log storage, dom_model
-        # selection, and cost calculations. Merging into model_usage would
-        # flip dom_model to a cheaper subagent model, mispricing sessions.
-        #
-        # v5.4.9: ALSO aggregate subagent input/output/cache tokens into the
-        # session-level totals so session_log.output_tokens (and the dashboard
-        # "Billable Tokens" headline derived from it) captures work the main
-        # thread delegated to agents. Without this, sessions that fan out
-        # heavily via Task tool appeared to use ~0 tokens.
-        all_model_usage = dict(parsed["model_usage"])
-        for sub_jf in subagent_files:
-            sub_parsed = _measure_facade._parse_session_jsonl(sub_jf)
-            if not sub_parsed:
-                continue
-            # Aggregate model_usage (for model_daily)
-            if sub_parsed.get("model_usage"):
-                for model_id, tokens in sub_parsed["model_usage"].items():
-                    if model_id.startswith("<"):  # skip synthetic IDs
-                        continue
-                    all_model_usage[model_id] = (
-                        all_model_usage.get(model_id, 0) + tokens
-                    )
-            # v5.4.9: also roll subagent token totals up into session_log
-            parsed["total_input_tokens"] = (parsed.get("total_input_tokens") or 0) + (sub_parsed.get("total_input_tokens") or 0)
-            parsed["total_output_tokens"] = (parsed.get("total_output_tokens") or 0) + (sub_parsed.get("total_output_tokens") or 0)
-            parsed["total_cache_create_1h"] = (parsed.get("total_cache_create_1h") or 0) + (sub_parsed.get("total_cache_create_1h") or 0)
-            parsed["total_cache_create_5m"] = (parsed.get("total_cache_create_5m") or 0) + (sub_parsed.get("total_cache_create_5m") or 0)
-            # Recompute cache_hit_rate over combined totals:
-            # total_full_input already includes cache_read + cache_create per _parse_session_jsonl
-            # but the stored cache_hit_rate is parent-only. Leave as-is (parent-derived)
-            # since mixing subagent hit rates isn't meaningful for per-session display.
-
-        merged = _measure_facade._session_merged_requests(filepath, parsed, subagent_files)
-        # What another stored session already counts of a request (a resumed or
-        # forked transcript repeats its parent's history, and a copy can hold a
-        # longer streamed reply) is left out of this one; this session adds only
-        # the difference, so the sessions together hold each request's largest usage.
-        counted, retained, own_shares = {}, {}, {}
-        raw_requests = parsed.get("request_usage")
-        if merged is not None:
-            if _measure_facade._stable_hash63(owner_id) in live_owners:
-                retained = _measure_facade._retained_requests(conn, owner_id, merged)
-            else:
-                # Shares recorded by a session that has no row any more are not history.
-                try:
-                    conn.execute("DELETE FROM usage_request_claims WHERE owner_hash = ?",
-                                 (_measure_facade._stable_hash63(owner_id),))
-                except _measure_facade.sqlite3.Error:
-                    pass
-            counted, own_shares = _measure_facade._claim_state(conn, owner_id, merged, live_owners)
-            if counted or own_shares:
-                merged = _measure_facade._net_of_counted(merged, counted, own_shares)
-                parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own_shares)
-                from session_activity import net_replayed_messages
-                session_daily_metrics = net_replayed_messages(
-                    session_daily_metrics, raw_requests, parsed.get("request_usage"), _measure_facade._request_base_key)
-            if retained:
-                merged = {**merged, **retained}
-                parsed = _measure_facade._parsed_with_requests(
-                    parsed, {**(parsed.get("request_usage") or {}), **retained})
-        if merged is not None:
-            daily_usage = _measure_facade._daily_usage_from_merged(merged)
+        if rebuild:
+            spool = history_rebuild.stage_transcripts(_measure_facade, files)
+            if spool is None or not history_rebuild.begin(conn, version):
+                return 0
+            rows = history_rebuild.staged_transcripts(files, spool)
         else:
-            daily_usage = _measure_facade._session_daily_usage(filepath, parsed=parsed, subagent_files=subagent_files)
-        if subagent_files or counted or retained or own_shares or _measure_facade._session_copy_files(filepath):
-            # The per-file sums above count a request written into both the
-            # parent and a subagent file twice; restate the stored token totals
-            # from the same request-merged set the cost uses.
-            if merged is not None:
-                parsed["total_input_tokens"] = sum(int(u.get("inp") or 0) + int(u.get("cr") or 0) + int(u.get("cc") or 0)
-                                                   for u in merged.values())
-                parsed["total_output_tokens"] = sum(int(u.get("out") or 0) for u in merged.values())
-                parsed["total_cache_create_1h"] = sum(int(u.get("cc_1h") or 0) for u in merged.values())
-                parsed["total_cache_create_5m"] = sum(int(u.get("cc_5m") or 0) for u in merged.values())
-                all_model_usage = {}
-                for u in merged.values():
-                    if _measure_facade._net_request_is_empty(u):
-                        continue
-                    model_id = u.get("model") or "unknown"
-                    if model_id.startswith("<"):
-                        continue
-                    all_model_usage[model_id] = all_model_usage.get(model_id, 0) + (
-                        int(u.get("inp") or 0) + int(u.get("cc") or 0) + int(u.get("out") or 0))
-
-        parent_daily = parsed.get("daily_usage") or {}
-        activity_bounds = _measure_facade._activity_bounds(daily_usage, parent_daily, session_daily_metrics)
-        date = activity_bounds[-1] if activity_bounds else ""
-        skills_used = parsed["skills_used"]
-        subagents_used = parsed["subagents_used"]
-
-        # One row per session (#200): if this session is already stored under
-        # another path (worktree dir, sandboxed-config mirror), keep whichever
-        # copy is more complete instead of counting the session twice.
-        session_uuid = _measure_facade._canonical_session_uuid(filepath)
-        # Origin of this row. A session first collected in a cloud VM keeps
-        # 'cloud' when a more complete copy (a teleported transcript) replaces
-        # it, so the one surviving row still says where the session ran.
-        row_origin = _measure_facade.run_origin()
-        if session_uuid:
-            other = conn.execute(
-                "SELECT id, message_count, input_tokens, output_tokens FROM session_log "
-                "WHERE session_uuid = ? AND jsonl_path != ?",
-                (session_uuid, str(filepath)),
-            ).fetchall()
+            history_migration.upgrade(conn)
             try:
-                if conn.execute(
-                    "SELECT 1 FROM session_log WHERE session_uuid = ? AND origin = 'cloud' LIMIT 1",
-                    (session_uuid,),
-                ).fetchone():
-                    row_origin = "cloud"
+                _measure_facade._dedupe_session_rows(conn)
             except _measure_facade.sqlite3.Error:
                 pass
-            mine = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"),
-                                 parsed.get("total_output_tokens"))
-            # A tie keeps the stored copy, matching _dedupe_session_rows.
-            if any(_measure_facade._session_rank(r[1], r[2], r[3]) >= mine for r in other):
-                conn.execute(
-                    "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
-                    "VALUES (?, ?, ?)", (str(filepath), session_uuid, collection_started))
-                # This copy changed since last seen and may hold requests the
-                # stored copy lacks; its per-day usage (merged across copies) is
-                # recomputed by the next backfill.
-                changed = upgrade_drain_control.session_write(conn,
-                    "UPDATE session_log SET daily_usage_json = NULL WHERE session_uuid = ? AND jsonl_path != ?",
-                    (session_uuid, str(filepath)))
-                if changed is None:
-                    conn.rollback(); parse_truncated = True; break
-                _measure_facade._stamp_usage_parser_version(conn, filepath)
+            stale_usage_rows = _measure_facade._stale_usage_row_paths(conn)
+            rows = ((*file, None) for file in files)
+
+        new_count = 0
+        live_owners = _measure_facade._live_usage_owners(conn, strict=rebuild)
+        drain = _measure_facade._collect_drain_mode()
+        budgets = _measure_facade._COLLECT_DRAIN_BUDGETS.get(drain, _measure_facade._COLLECT_DRAIN_BUDGETS[None])
+        parse_deadline = (_measure_facade.time.monotonic() + budgets["parse_seconds"]
+                          if budgets["parse_seconds"] is not None else None)
+        commit_batch = budgets["commit_batch"] or _measure_facade._COLLECT_COMMIT_BATCH
+        parse_truncated = False
+        for filepath, mtime, project_name, evidence in rows:
+            if (not rebuild and _measure_facade._is_file_collected(conn, filepath, check_mtime=True)
+                    and str(filepath) not in stale_usage_rows):
                 continue
-        else:
-            other = []
 
-        sq = _measure_facade.score_session_quality(parsed)
-        stale_waste = _measure_facade._session_stale_waste_tokens(filepath)
-        # Resolve the platform for this session. Codex transcripts carry
-        # "runtime": "codex" in their parsed dict; Claude transcripts do not
-        # set the key, so detect_runtime() (which returns the active runtime,
-        # e.g. "claude" or "opencode") is the correct fallback.
-        session_platform = parsed.get("runtime") or _measure_facade.detect_runtime()
+            # Bounded per-run collection: never parse more than _COLLECT_MAX_PER_RUN new
+            # sessions in one flush. `files` is newest-first, so recent sessions are always
+            # collected and any large backlog drains over subsequent flushes rather than
+            # blocking turn-end. (rebuild re-collects everything, so it opts out.)
+            # A drain run (see _collect_drain_mode) has no count cap; an inline drain
+            # stops at its wall-clock budget instead.
+            if (budgets["count_capped"] and _measure_facade._COLLECT_MAX_PER_RUN and not rebuild
+                    and new_count >= _measure_facade._COLLECT_MAX_PER_RUN):
+                parse_truncated = True
+                break
+            if parse_deadline is not None and not rebuild and _measure_facade.time.monotonic() > parse_deadline:
+                parse_truncated = True
+                break
 
-        # Insert session_log. ``origin`` rides along only when the column
-        # exists: if the migration lost its busy wait, every insert naming a
-        # missing column would fail and the whole collect would store nothing
-        # (review #10). Same rule as the event writers (_origin_insert_parts).
-        o_col, o_mark, o_val, o_upd = "", "", (), ""
-        if _session_log_has_origin:
-            o_col += ", origin"
-            o_mark += ", ?"
-            o_val += (row_origin,)
-            o_upd += ",\n               origin=COALESCE(session_log.origin, excluded.origin)"
-        if _session_log_has_usage_version:
-            o_col += ", usage_parser_version"
-            o_mark += ", ?"
-            o_val += (_measure_facade._USAGE_PARSER_VERSION,)
-            o_upd += ",\n               usage_parser_version=excluded.usage_parser_version"
-        if _session_log_has_messages_version:
-            from session_activity import MESSAGES_VERSION
-            o_col, o_mark, o_val = o_col + ", messages_version", o_mark + ", ?", o_val + (MESSAGES_VERSION,)
-            o_upd += ",\n               messages_version=excluded.messages_version"
-        cur = upgrade_drain_control.session_write(conn,
-            """INSERT INTO session_log
-               (jsonl_path, date, project, duration_minutes, input_tokens,
-                output_tokens, message_count, api_calls, cache_hit_rate,
-                cache_create_1h_tokens, cache_create_5m_tokens, cache_ttl_scanned,
-                avg_call_gap_seconds, max_call_gap_seconds, p95_call_gap_seconds,
-                skills_json, subagents_json, tool_calls_json, model_usage_json,
-                    all_model_usage_json, model_usage_breakdown_json, version, slug, topic, collected_at,
-                    quality_score, quality_grade, stale_waste_tokens, is_sidechain,
-                    sidechain_reason, reported_input_tokens, reported_output_tokens,
-                    reported_model_usage_json, platform, session_uuid, daily_usage_json""" + o_col + """)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?""" + o_mark + """)
-               ON CONFLICT(jsonl_path) DO UPDATE SET
-               date=excluded.date,
-               project=excluded.project,
-               duration_minutes=excluded.duration_minutes,
-               input_tokens=excluded.input_tokens,
-               output_tokens=excluded.output_tokens,
-               message_count=excluded.message_count,
-               api_calls=excluded.api_calls,
-               cache_hit_rate=excluded.cache_hit_rate,
-               cache_create_1h_tokens=excluded.cache_create_1h_tokens,
-               cache_create_5m_tokens=excluded.cache_create_5m_tokens,
-               cache_ttl_scanned=excluded.cache_ttl_scanned,
-               avg_call_gap_seconds=excluded.avg_call_gap_seconds,
-               max_call_gap_seconds=excluded.max_call_gap_seconds,
-               p95_call_gap_seconds=excluded.p95_call_gap_seconds,
-               skills_json=excluded.skills_json,
-               subagents_json=excluded.subagents_json,
-               tool_calls_json=excluded.tool_calls_json,
-               model_usage_json=excluded.model_usage_json,
-               all_model_usage_json=excluded.all_model_usage_json,
-               model_usage_breakdown_json=excluded.model_usage_breakdown_json,
-               version=excluded.version,
-               slug=excluded.slug,
-               topic=excluded.topic,
-               collected_at=excluded.collected_at,
-               quality_score=excluded.quality_score,
-               quality_grade=excluded.quality_grade,
-               stale_waste_tokens=excluded.stale_waste_tokens,
-               is_sidechain=excluded.is_sidechain,
-               sidechain_reason=excluded.sidechain_reason,
-               reported_input_tokens=excluded.reported_input_tokens,
-               reported_output_tokens=excluded.reported_output_tokens,
-               reported_model_usage_json=excluded.reported_model_usage_json,
-               platform=excluded.platform,
-               session_uuid=COALESCE(excluded.session_uuid, session_log.session_uuid),
-               daily_usage_json=excluded.daily_usage_json""" + o_upd + """
-               WHERE session_log.collected_at IS NULL
-                  OR excluded.collected_at >= session_log.collected_at""",
-            (
-                str(filepath), date, project_name,
-                parsed["duration_minutes"],
-                parsed["total_input_tokens"],
-                parsed["total_output_tokens"],
-                parsed["message_count"],
-                parsed.get("api_calls", 0),
-                parsed["cache_hit_rate"],
-                parsed.get("total_cache_create_1h", 0),
-                parsed.get("total_cache_create_5m", 0),
-                1,
-                parsed.get("avg_call_gap_seconds"),
-                parsed.get("max_call_gap_seconds"),
-                parsed.get("p95_call_gap_seconds"),
-                _measure_facade.json.dumps(skills_used),
-                _measure_facade.json.dumps(subagents_used),
-                _measure_facade.json.dumps(parsed["tool_calls"]),
-                _measure_facade.json.dumps(parsed["model_usage"]),
-                _measure_facade.json.dumps(all_model_usage),
-                _measure_facade.json.dumps(parsed.get("model_usage_breakdown", {})),
-                parsed["version"],
-                parsed.get("slug"),
-                parsed.get("topic"),
-                collection_started,
-                # Unmeasured sessions (grade "?") store NULL, never the
-                # scorer's fallback (last_measured_score, default 100): a
-                # stored 100 read as a perfect score in every average (#360).
-                sq["score"] if sq.get("measured") else None,
-                sq["grade"],
-                int(stale_waste or 0),
-                1 if parsed.get("is_sidechain") else 0,
-                parsed.get("sidechain_reason"),
-                int(parsed.get("reported_input_tokens", 0) or 0),
-                int(parsed.get("reported_output_tokens", 0) or 0),
-                _measure_facade.json.dumps(parsed.get("reported_model_usage", {})),
-                session_platform,
-                session_uuid,
-                _measure_facade.json.dumps(daily_usage),
-            ) + o_val,
-        )
-        if cur is None:
-            conn.rollback(); parse_truncated = True; break
-        if cur.rowcount != 1:
-            continue
-        calls = dict(parsed.get("daily_calls") or {})
-        for u in (merged or parsed.get("request_usage") or {}).values():
-            if not u.get("advisor") and u.get("n", 1) and u.get("day"):
-                day = u["day"]
-                calls[day] = calls.get(day, 0) + 1
-        changed = upgrade_drain_control.session_write(conn,
-            "UPDATE session_log SET first_activity_day=?, last_activity_day=?, transcript_mtime=?, "
-            "parent_daily_usage_json=?, daily_calls_json=?, daily_metrics_json=? WHERE jsonl_path=?",
-            (activity_bounds[0] if activity_bounds else None, activity_bounds[-1] if activity_bounds else None, mtime,
-             _measure_facade.json.dumps(parent_daily), _measure_facade.json.dumps(calls), _measure_facade.json.dumps(session_daily_metrics), str(filepath)))
-        if changed is None:
-            conn.rollback(); parse_truncated = True; break
-        if merged is not None:
-            _measure_facade._claim_requests(conn, owner_id, merged)
-            live_owners.add(_measure_facade._stable_hash63(owner_id))
-            live_owners.add(_measure_facade._stable_hash63(str(filepath)))
-        if session_uuid:
-            # Retire the older copies only now that this row has landed; an
-            # upsert the WHERE guard rejected must not leave the session with
-            # no current row.
-            if other:
-                losers = conn.execute(
-                    "SELECT jsonl_path, collected_at FROM session_log WHERE session_uuid = ? AND jsonl_path != ?",
+            if not rebuild:
+                evidence = history_rebuild.scan(_measure_facade, filepath, False)
+                if not evidence:
+                    _measure_facade._stamp_usage_parser_version(conn, filepath)
+                    continue
+            (collection_started, parsed, session_daily_metrics, all_model_usage, merged,
+             daily_usage, has_related, stale_waste) = evidence
+            owner_id = _measure_facade._usage_owner_id(filepath)
+            session_uuid = _measure_facade._canonical_session_uuid(filepath)
+            session_platform = parsed.get("runtime") or _measure_facade.detect_runtime()
+            if rebuild and not history_rebuild.owns_transcript(
+                    conn, session_platform, _measure_facade.detect_runtime(), filepath, session_uuid):
+                continue
+
+            # What another stored session already counts of a request (a resumed or
+            # forked transcript repeats its parent's history, and a copy can hold a
+            # longer streamed reply) is left out of this one; this session adds only
+            # the difference, so the sessions together hold each request's largest usage.
+            counted, retained, own_shares = {}, {}, {}
+            raw_requests = parsed.get("request_usage")
+            if merged is not None:
+                if _measure_facade._stable_hash63(owner_id) in live_owners:
+                    retained = _measure_facade._retained_requests(conn, owner_id, merged, strict=rebuild)
+                else:
+                    # Shares recorded by a session that has no row any more are not history.
+                    try:
+                        conn.execute("DELETE FROM usage_request_claims WHERE owner_hash = ?",
+                                     (_measure_facade._stable_hash63(owner_id),))
+                    except _measure_facade.sqlite3.Error:
+                        if rebuild:
+                            raise
+                counted, own_shares = _measure_facade._claim_state(conn, owner_id, merged, live_owners, strict=rebuild)
+                if counted or own_shares:
+                    merged = _measure_facade._net_of_counted(merged, counted, own_shares)
+                    parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own_shares)
+                    from session_activity import net_replayed_messages
+                    session_daily_metrics = net_replayed_messages(
+                        session_daily_metrics, raw_requests, parsed.get("request_usage"), _measure_facade._request_base_key)
+                if retained:
+                    merged = {**merged, **retained}
+                    parsed = _measure_facade._parsed_with_requests(
+                        parsed, {**(parsed.get("request_usage") or {}), **retained})
+            if merged is not None:
+                daily_usage = _measure_facade._daily_usage_from_merged(merged)
+            if has_related or counted or retained or own_shares or (not rebuild and _measure_facade._session_copy_files(filepath)):
+                # The per-file sums above count a request written into both the
+                # parent and a subagent file twice; restate the stored token totals
+                # from the same request-merged set the cost uses.
+                if merged is not None:
+                    parsed["total_input_tokens"] = sum(int(u.get("inp") or 0) + int(u.get("cr") or 0) + int(u.get("cc") or 0)
+                                                       for u in merged.values())
+                    parsed["total_output_tokens"] = sum(int(u.get("out") or 0) for u in merged.values())
+                    parsed["total_cache_create_1h"] = sum(int(u.get("cc_1h") or 0) for u in merged.values())
+                    parsed["total_cache_create_5m"] = sum(int(u.get("cc_5m") or 0) for u in merged.values())
+                    all_model_usage = {}
+                    for u in merged.values():
+                        if _measure_facade._net_request_is_empty(u):
+                            continue
+                        model_id = u.get("model") or "unknown"
+                        if model_id.startswith("<"):
+                            continue
+                        all_model_usage[model_id] = all_model_usage.get(model_id, 0) + (
+                            int(u.get("inp") or 0) + int(u.get("cc") or 0) + int(u.get("out") or 0))
+
+            parent_daily = parsed.get("daily_usage") or {}
+            activity_bounds = _measure_facade._activity_bounds(daily_usage, parent_daily, session_daily_metrics)
+            date = activity_bounds[-1] if activity_bounds else ""
+            skills_used = parsed["skills_used"]
+            subagents_used = parsed["subagents_used"]
+
+            # One row per session (#200): if this session is already stored under
+            # another path (worktree dir, sandboxed-config mirror), keep whichever
+            # copy is more complete instead of counting the session twice.
+            # Origin of this row. A session first collected in a cloud VM keeps
+            # 'cloud' when a more complete copy (a teleported transcript) replaces
+            # it, so the one surviving row still says where the session ran.
+            row_origin = _measure_facade.run_origin()
+            if session_uuid:
+                other = conn.execute(
+                    "SELECT id, message_count, input_tokens, output_tokens FROM session_log "
+                    "WHERE session_uuid = ? AND jsonl_path != ?",
                     (session_uuid, str(filepath)),
                 ).fetchall()
-                conn.executemany(
-                    "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
-                    "VALUES (?, ?, ?)", [(r[0], session_uuid, r[1]) for r in losers])
-                if upgrade_drain_control.session_write(conn, "DELETE FROM session_log WHERE id = ?", [(r[0],) for r in other], many=True) is None:
-                    conn.rollback(); parse_truncated = True; break
-            conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))
-
-        new_count += 1
-        # Bank progress every batch so an interrupted deep backfill (a hook timeout
-        # mid-parse) persists what it already collected instead of rolling back the
-        # whole transaction. _is_file_collected skips banked files on the next run, so
-        # the backfill converges over a few cycles rather than looping forever.
-        if new_count % commit_batch == 0:
-            try:
-                conn.commit()
-            except _measure_facade.sqlite3.Error:
-                pass
-
-    # Bounded backfill of derived metrics for previously-collected sessions that
-    # are missing columns added by a later upgrade (e.g. quality_score, call gaps).
-    # Called ONCE after the collection loop with a small cap (50) so a new column
-    # never re-triggers a full-history re-parse storm. The rolling window converges
-    # over a few flushes instead of blocking turn-end for minutes.
-    try:
-        _measure_facade._backfill_session_metrics(conn, days=days, limit=50)
-    except Exception:
-        pass
-    daily_truncated = False
-    try:
-        _daily_started = _measure_facade.time.monotonic()
-        _measure_facade._backfill_daily_usage(conn, days=days if drain == "full" else min(days, 90),
-                              budget_seconds=budgets["daily_seconds"])
-        daily_truncated = _measure_facade.time.monotonic() - _daily_started >= budgets["daily_seconds"]
-    except Exception:
-        daily_truncated = True
-    try:
-        _measure_facade._pretool_anchor_step(budget_seconds=3600.0 if drain == "full" else 5.0)
-    except Exception:
-        pass
-
-    # Keep the counted-cumulative ledger fresh in the SAME bounded
-    # collect pass (never at dashboard-regen time). Both helpers carry their
-    # own per-pass caps + soft deadline and are fail-open, so a slow transcript
-    # can never hold the flush; the backlog converges over passes.
-    counted_pending = 1
-    try:
-        # Sessions where Token Optimizer ran elsewhere (cloud) and logged nothing
-        # here: rebuild their events from its own transcript markers first.
-        transcript_stats = _measure_facade._transcript_backfill.collect_pass(conn, _measure_facade, drain, budgets, quiet=quiet)
-        if drain == "full":
-            counted_stats = _measure_facade._counted_backfill_all(conn, quiet=quiet)
-            counted_pending = int(counted_stats.get("pending_sessions", 0) or 0) + int(not counted_stats.get("marker_backfill_done"))
-        else:
-            counted_pending = int(_measure_facade._update_counted_cumulative(
-                conn, max_sessions=budgets["counted_sessions"],
-                deadline_seconds=budgets["counted_seconds"],
-                quiet=quiet).get("pending_sessions", 0) or 0)
-            if drain == "inline":
-                marker_stats = _measure_facade._counted_marker_backfill(conn, max_files=None,
-                                         deadline_seconds=budgets["counted_seconds"], quiet=quiet)
+                try:
+                    if conn.execute(
+                        "SELECT 1 FROM session_log WHERE session_uuid = ? AND origin = 'cloud' LIMIT 1",
+                        (session_uuid,),
+                    ).fetchone():
+                        row_origin = "cloud"
+                except _measure_facade.sqlite3.Error:
+                    pass
+                mine = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"),
+                                     parsed.get("total_output_tokens"))
+                # A tie keeps the stored copy, matching _dedupe_session_rows.
+                if any(_measure_facade._session_rank(r[1], r[2], r[3]) >= mine for r in other):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
+                        "VALUES (?, ?, ?)", (str(filepath), session_uuid, collection_started))
+                    if rebuild:
+                        # An unavailable winning copy may hold the only dated evidence.
+                        continue
+                    # This copy changed since last seen and may hold requests the
+                    # stored copy lacks; its per-day usage (merged across copies) is
+                    # recomputed by the next backfill.
+                    changed = upgrade_drain_control.session_write(conn,
+                        "UPDATE session_log SET daily_usage_json = NULL WHERE session_uuid = ? AND jsonl_path != ?",
+                        (session_uuid, str(filepath)))
+                    if changed is None:
+                        conn.rollback(); parse_truncated = True; break
+                    _measure_facade._stamp_usage_parser_version(conn, filepath)
+                    continue
             else:
-                marker_stats = _measure_facade._counted_marker_backfill(conn, quiet=quiet)
-            counted_pending += int(not marker_stats.get("done"))
-        counted_pending += int(upgrade_drain_control.backfill_pending(transcript_stats))
-    except Exception:
-        counted_pending = max(1, counted_pending)
-    # Verbosity nudges against matched un-nudged replies (savings-truth U5).
-    # Read-only on the DB, one derived JSON file, at most daily, and never on
-    # the hook path: it walks every recent transcript.
-    if drain in ("inline", "full"):
+                other = []
+
+            sq = _measure_facade.score_session_quality(parsed)
+            if not rebuild:
+                stale_waste = _measure_facade._session_stale_waste_tokens(filepath)
+            # Insert session_log. ``origin`` rides along only when the column
+            # exists: if the migration lost its busy wait, every insert naming a
+            # missing column would fail and the whole collect would store nothing
+            # (review #10). Same rule as the event writers (_origin_insert_parts).
+            o_col, o_mark, o_val, o_upd = "", "", (), ""
+            if _session_log_has_origin:
+                o_col += ", origin"
+                o_mark += ", ?"
+                o_val += (row_origin,)
+                o_upd += ",\n               origin=COALESCE(session_log.origin, excluded.origin)"
+            if _session_log_has_usage_version:
+                o_col += ", usage_parser_version"
+                o_mark += ", ?"
+                o_val += (_measure_facade._USAGE_PARSER_VERSION,)
+                o_upd += ",\n               usage_parser_version=excluded.usage_parser_version"
+            if _session_log_has_messages_version:
+                from session_activity import MESSAGES_VERSION
+                o_col, o_mark, o_val = o_col + ", messages_version", o_mark + ", ?", o_val + (MESSAGES_VERSION,)
+                o_upd += ",\n               messages_version=excluded.messages_version"
+            cur = upgrade_drain_control.session_write(conn,
+                """INSERT INTO session_log
+                   (jsonl_path, date, project, duration_minutes, input_tokens,
+                    output_tokens, message_count, api_calls, cache_hit_rate,
+                    cache_create_1h_tokens, cache_create_5m_tokens, cache_ttl_scanned,
+                    avg_call_gap_seconds, max_call_gap_seconds, p95_call_gap_seconds,
+                    skills_json, subagents_json, tool_calls_json, model_usage_json,
+                        all_model_usage_json, model_usage_breakdown_json, version, slug, topic, collected_at,
+                        quality_score, quality_grade, stale_waste_tokens, is_sidechain,
+                        sidechain_reason, reported_input_tokens, reported_output_tokens,
+                        reported_model_usage_json, platform, session_uuid, daily_usage_json""" + o_col + """)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?""" + o_mark + """)
+                   ON CONFLICT(jsonl_path) DO UPDATE SET
+                   date=excluded.date,
+                   project=excluded.project,
+                   duration_minutes=excluded.duration_minutes,
+                   input_tokens=excluded.input_tokens,
+                   output_tokens=excluded.output_tokens,
+                   message_count=excluded.message_count,
+                   api_calls=excluded.api_calls,
+                   cache_hit_rate=excluded.cache_hit_rate,
+                   cache_create_1h_tokens=excluded.cache_create_1h_tokens,
+                   cache_create_5m_tokens=excluded.cache_create_5m_tokens,
+                   cache_ttl_scanned=excluded.cache_ttl_scanned,
+                   avg_call_gap_seconds=excluded.avg_call_gap_seconds,
+                   max_call_gap_seconds=excluded.max_call_gap_seconds,
+                   p95_call_gap_seconds=excluded.p95_call_gap_seconds,
+                   skills_json=excluded.skills_json,
+                   subagents_json=excluded.subagents_json,
+                   tool_calls_json=excluded.tool_calls_json,
+                   model_usage_json=excluded.model_usage_json,
+                   all_model_usage_json=excluded.all_model_usage_json,
+                   model_usage_breakdown_json=excluded.model_usage_breakdown_json,
+                   version=excluded.version,
+                   slug=excluded.slug,
+                   topic=excluded.topic,
+                   collected_at=excluded.collected_at,
+                   quality_score=excluded.quality_score,
+                   quality_grade=excluded.quality_grade,
+                   stale_waste_tokens=excluded.stale_waste_tokens,
+                   is_sidechain=excluded.is_sidechain,
+                   sidechain_reason=excluded.sidechain_reason,
+                   reported_input_tokens=excluded.reported_input_tokens,
+                   reported_output_tokens=excluded.reported_output_tokens,
+                   reported_model_usage_json=excluded.reported_model_usage_json,
+                   platform=excluded.platform,
+                   session_uuid=COALESCE(excluded.session_uuid, session_log.session_uuid),
+                   daily_usage_json=excluded.daily_usage_json""" + o_upd + """
+                   WHERE session_log.collected_at IS NULL
+                      OR excluded.collected_at >= session_log.collected_at""",
+                (
+                    str(filepath), date, project_name,
+                    parsed["duration_minutes"],
+                    parsed["total_input_tokens"],
+                    parsed["total_output_tokens"],
+                    parsed["message_count"],
+                    parsed.get("api_calls", 0),
+                    parsed["cache_hit_rate"],
+                    parsed.get("total_cache_create_1h", 0),
+                    parsed.get("total_cache_create_5m", 0),
+                    1,
+                    parsed.get("avg_call_gap_seconds"),
+                    parsed.get("max_call_gap_seconds"),
+                    parsed.get("p95_call_gap_seconds"),
+                    _measure_facade.json.dumps(skills_used),
+                    _measure_facade.json.dumps(subagents_used),
+                    _measure_facade.json.dumps(parsed["tool_calls"]),
+                    _measure_facade.json.dumps(parsed["model_usage"]),
+                    _measure_facade.json.dumps(all_model_usage),
+                    _measure_facade.json.dumps(parsed.get("model_usage_breakdown", {})),
+                    parsed["version"],
+                    parsed.get("slug"),
+                    parsed.get("topic"),
+                    collection_started,
+                    # Unmeasured sessions (grade "?") store NULL, never the
+                    # scorer's fallback (last_measured_score, default 100): a
+                    # stored 100 read as a perfect score in every average (#360).
+                    sq["score"] if sq.get("measured") else None,
+                    sq["grade"],
+                    int(stale_waste or 0),
+                    1 if parsed.get("is_sidechain") else 0,
+                    parsed.get("sidechain_reason"),
+                    int(parsed.get("reported_input_tokens", 0) or 0),
+                    int(parsed.get("reported_output_tokens", 0) or 0),
+                    _measure_facade.json.dumps(parsed.get("reported_model_usage", {})),
+                    session_platform,
+                    session_uuid,
+                    _measure_facade.json.dumps(daily_usage),
+                ) + o_val,
+            )
+            if cur is None:
+                conn.rollback(); parse_truncated = True; break
+            if cur.rowcount != 1:
+                continue
+            calls = dict(parsed.get("daily_calls") or {})
+            for u in (merged or parsed.get("request_usage") or {}).values():
+                if not u.get("advisor") and u.get("n", 1) and u.get("day"):
+                    day = u["day"]
+                    calls[day] = calls.get(day, 0) + 1
+            changed = upgrade_drain_control.session_write(conn,
+                "UPDATE session_log SET first_activity_day=?, last_activity_day=?, transcript_mtime=?, "
+                "parent_daily_usage_json=?, daily_calls_json=?, daily_metrics_json=? WHERE jsonl_path=?",
+                (activity_bounds[0] if activity_bounds else None, activity_bounds[-1] if activity_bounds else None, mtime,
+                 _measure_facade.json.dumps(parent_daily), _measure_facade.json.dumps(calls), _measure_facade.json.dumps(session_daily_metrics), str(filepath)))
+            if changed is None or (rebuild and changed.rowcount != 1):
+                conn.rollback(); parse_truncated = True; break
+            if merged is not None:
+                _measure_facade._claim_requests(conn, owner_id, merged, strict=rebuild)
+                live_owners.add(_measure_facade._stable_hash63(owner_id))
+                live_owners.add(_measure_facade._stable_hash63(str(filepath)))
+            if session_uuid:
+                # Retire the older copies only now that this row has landed; an
+                # upsert the WHERE guard rejected must not leave the session with
+                # no current row.
+                if other:
+                    losers = conn.execute(
+                        "SELECT jsonl_path, collected_at FROM session_log WHERE session_uuid = ? AND jsonl_path != ?",
+                        (session_uuid, str(filepath)),
+                    ).fetchall()
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
+                        "VALUES (?, ?, ?)", [(r[0], session_uuid, r[1]) for r in losers])
+                    if upgrade_drain_control.session_write(conn, "DELETE FROM session_log WHERE id = ?", [(r[0],) for r in other], many=True) is None:
+                        conn.rollback(); parse_truncated = True; break
+                conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))
+
+            new_count += 1
+            # Bank progress every batch so an interrupted deep backfill (a hook timeout
+            # mid-parse) persists what it already collected instead of rolling back the
+            # whole transaction. _is_file_collected skips banked files on the next run, so
+            # the backfill converges over a few cycles rather than looping forever.
+            if not rebuild and new_count % commit_batch == 0:
+                try:
+                    conn.commit()
+                except _measure_facade.sqlite3.Error:
+                    pass
+
+        if rebuild:
+            # Backfill helpers commit independently. Keep them outside this transaction.
+            if parse_truncated or not new_count:
+                return 0
+            _measure_facade._rebuild_aggregate_tables(conn)
+            history_migration.upgrade(conn)
+            conn.commit()
+            if not quiet:
+                print(f"[Token Optimizer] Rebuilt {new_count} sessions.")
+            return new_count
+
+        # Bounded backfill of derived metrics for previously-collected sessions that
+        # are missing columns added by a later upgrade (e.g. quality_score, call gaps).
+        # Called ONCE after the collection loop with a small cap (50) so a new column
+        # never re-triggers a full-history re-parse storm. The rolling window converges
+        # over a few flushes instead of blocking turn-end for minutes.
         try:
-            _measure_facade._output_reread.refresh_study(conn, deadline=(
-                None if drain == "full"
-                else _measure_facade.time.monotonic() + budgets["counted_seconds"]))
+            _measure_facade._backfill_session_metrics(conn, days=days, limit=50)
         except Exception:
             pass
-    # ATOMICITY INVARIANT: _rebuild_aggregate_tables does DELETE-then-reINSERT and must
-    # NOT commit internally. The whole wipe+rebuild is one transaction that commits only on
-    # the next line, so a _HookTimeout (BaseException) mid-rebuild rolls back cleanly and the
-    # prior aggregates survive intact. NEVER insert a conn.commit() between the DELETE and the
-    # re-INSERTs -- a half-applied commit would leave the dashboard reading empty aggregates.
-    _measure_facade._rebuild_aggregate_tables(conn)
-    conn.commit()
-    try:
-        if drain == "full" and not (parse_truncated or daily_truncated or counted_pending):
-            _measure_facade._upgrade_drain_mark_done(conn)
-        elif drain != "full" and not rebuild:
-            _measure_facade._upgrade_drain_after_pass(conn, backlog=bool(parse_truncated or daily_truncated or counted_pending))
-    except Exception:
-        pass
-    # Ensure schema version is set (idempotent, also set in migration and rebuild)
-    conn.execute("PRAGMA user_version = 3")
-    conn.commit()  # PRAGMA write must be committed explicitly
-    conn.close()
+        daily_truncated = False
+        try:
+            _daily_started = _measure_facade.time.monotonic()
+            _measure_facade._backfill_daily_usage(conn, days=days if drain == "full" else min(days, 90),
+                                  budget_seconds=budgets["daily_seconds"])
+            daily_truncated = _measure_facade.time.monotonic() - _daily_started >= budgets["daily_seconds"]
+        except Exception:
+            daily_truncated = True
+        try:
+            _measure_facade._pretool_anchor_step(budget_seconds=3600.0 if drain == "full" else 5.0)
+        except Exception:
+            pass
+
+        # Keep the counted-cumulative ledger fresh in the SAME bounded
+        # collect pass (never at dashboard-regen time). Both helpers carry their
+        # own per-pass caps + soft deadline and are fail-open, so a slow transcript
+        # can never hold the flush; the backlog converges over passes.
+        counted_pending = 1
+        try:
+            # Sessions where Token Optimizer ran elsewhere (cloud) and logged nothing
+            # here: rebuild their events from its own transcript markers first.
+            transcript_stats = _measure_facade._transcript_backfill.collect_pass(conn, _measure_facade, drain, budgets, quiet=quiet)
+            if drain == "full":
+                counted_stats = _measure_facade._counted_backfill_all(conn, quiet=quiet)
+                counted_pending = int(counted_stats.get("pending_sessions", 0) or 0) + int(not counted_stats.get("marker_backfill_done"))
+            else:
+                counted_pending = int(_measure_facade._update_counted_cumulative(
+                    conn, max_sessions=budgets["counted_sessions"],
+                    deadline_seconds=budgets["counted_seconds"],
+                    quiet=quiet).get("pending_sessions", 0) or 0)
+                if drain == "inline":
+                    marker_stats = _measure_facade._counted_marker_backfill(conn, max_files=None,
+                                             deadline_seconds=budgets["counted_seconds"], quiet=quiet)
+                else:
+                    marker_stats = _measure_facade._counted_marker_backfill(conn, quiet=quiet)
+                counted_pending += int(not marker_stats.get("done"))
+            counted_pending += int(upgrade_drain_control.backfill_pending(transcript_stats))
+        except Exception:
+            counted_pending = max(1, counted_pending)
+        # Verbosity nudges against matched un-nudged replies (savings-truth U5).
+        # Read-only on the DB, one derived JSON file, at most daily, and never on
+        # the hook path: it walks every recent transcript.
+        if drain in ("inline", "full"):
+            try:
+                _measure_facade._output_reread.refresh_study(conn, deadline=(
+                    None if drain == "full"
+                    else _measure_facade.time.monotonic() + budgets["counted_seconds"]))
+            except Exception:
+                pass
+        # ATOMICITY INVARIANT: _rebuild_aggregate_tables does DELETE-then-reINSERT and must
+        # NOT commit internally. The whole wipe+rebuild is one transaction that commits only on
+        # the next line, so a _HookTimeout (BaseException) mid-rebuild rolls back cleanly and the
+        # prior aggregates survive intact. NEVER insert a conn.commit() between the DELETE and the
+        # re-INSERTs -- a half-applied commit would leave the dashboard reading empty aggregates.
+        _measure_facade._rebuild_aggregate_tables(conn)
+        conn.commit()
+        try:
+            if drain == "full" and not (parse_truncated or daily_truncated or counted_pending):
+                _measure_facade._upgrade_drain_mark_done(conn)
+            elif drain != "full" and not rebuild:
+                _measure_facade._upgrade_drain_after_pass(conn, backlog=bool(parse_truncated or daily_truncated or counted_pending))
+        except Exception:
+            pass
+    except _measure_facade.sqlite3.DatabaseError as exc:
+        return history_migration.defer_busy(exc, quiet)
+    finally:
+        conn.close()
+        if spool is not None:
+            spool.close()
 
     if not quiet:
         total = _measure_facade.conn_total_sessions() if _measure_facade.TRENDS_DB.exists() else new_count

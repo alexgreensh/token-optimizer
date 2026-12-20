@@ -4253,9 +4253,9 @@ def _generate_foreign_auto_recommendations(components, trends=None, days=None):
 def _is_own_tool_skill(name) -> bool:
     """True if `name` is one of Token Optimizer's own skills (never recommend cutting it)."""
     _measure_facade = _compat.facade()
-    if not name:
-        return False
-    n = str(name).strip().lower()
+    n = str(name or "").strip().lower().replace("\\", "/").rstrip("/")
+    if n.endswith("/skill.md"):
+        n = n.rsplit("/", 1)[0]
     base = n.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
     return (
         n in _measure_facade._OWN_TOOL_SKILLS
@@ -4559,22 +4559,15 @@ def generate_auto_recommendations(components, trends=None, days=None):
     if plugin_dupes:
         dupe_count = sum(len(v) - 1 for v in plugin_dupes.values())
         dupe_names = [_measure_facade._strip_ansi(str(n)) for n in plugin_dupes.keys()]
-        # Estimate wasted tokens: each duplicate copy loads the same skill frontmatter again
+        ps_data = components["plugin_skills"]
         avg_tokens = _measure_facade.TOKENS_PER_SKILL_APPROX
-        ps_data = components.get("plugin_skills", {})
         if ps_data.get("count", 0) > 0:
-            avg_tokens = ps_data.get("tokens", 0) // ps_data.get("count", 1)
-        wasted = dupe_count * avg_tokens
-        paths_example = list(plugin_dupes.values())[0][:2]
+            avg_tokens = ps_data.get("tokens", 0) // ps_data["count"]
         quick.append(
-            f"**Remove {dupe_count} duplicate plugin skills (likely from worktrees)**: "
-            f"These skills are loaded {len(paths_example)}+ times each because the plugin registry "
-            f"has multiple install paths: {', '.join(dupe_names[:5])}.\n"
-            f"  Claude Code loads skills from EVERY registered install path, so duplicates "
-            f"genuinely consume extra context tokens (a Claude Code bug).\n"
-            f"  Fix: `{_measure_facade._measure_cli()} plugin-cleanup` (or `--dry-run` to preview). "
-            f"Run `--dry-run` first to preview changes. "
-            f"~{wasted:,} tokens recoverable."
+            f"**Review {dupe_count} duplicate plugin skill registrations**\n"
+            f"  The plugin registry lists multiple install paths for {', '.join(dupe_names[:5])}. "
+            f"If every copy loads, the extra listings may use ~{dupe_count * avg_tokens:,} tokens. "
+            "Check which installations are intentional in the plugin manager before changing any registration."
         )
     if plugin_suspicious:
         node_mod = [s for s in plugin_suspicious if s["reason"] == "node_modules"]
@@ -4585,18 +4578,13 @@ def generate_auto_recommendations(components, trends=None, days=None):
                 f"Plugin '{node_mod[0]['plugin']}' has an install path inside node_modules. "
                 f"This is likely unintentional and may load skills from dependency internals.\n"
                 f"  Path: {node_mod[0]['path']}\n"
-                f"  Fix: `{_measure_facade._measure_cli()} plugin-cleanup` removes stale/suspicious paths."
+                "  Check the plugin registry and confirm this is the intended installation."
             )
         if worktree and not plugin_dupes:
             quick.append(
                 f"**Plugin loaded from worktree directory ({len(worktree)} path{'s' if len(worktree) > 1 else ''})**: "
                 f"Plugin '{worktree[0]['plugin']}' has install paths inside worktree directories. "
-                f"These accumulate as you create worktrees and may cause duplicate skill loading "
-                f"(a Claude Code bug).\n"
-                f"  Fix: 1) Remove old manual worktrees: `git worktree list` then `git worktree remove <name>` "
-                f"for unused ones. 2) Use `claude -w` instead of `git worktree add` going forward, "
-                f"the built-in flag avoids the duplication bug. "
-                f"3) `{_measure_facade._measure_cli()} plugin-cleanup` removes stale cache dirs."
+                "Check the plugin registry for outdated registrations. Keep the checkouts intact."
             )
 
     # --- Rule 10: Rules directory overhead ---

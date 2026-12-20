@@ -22,6 +22,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from helpers.session_approval import confirm_stale, preview_token
 from pathlib import Path
 import pytest
 
@@ -789,10 +790,7 @@ def _health_with(monkeypatch, measure, sessions):
     monkeypatch.setattr(measure, "_collect_health_data", lambda: {"running_sessions": sessions})
     monkeypatch.setattr(measure.os, "getpid", lambda: 9999)
     monkeypatch.setattr(measure.os, "getppid", lambda: 9998)
-    # Hermetic: fixture pids (1, 2, 9999...) are made up, but kill_stale walks the
-    # REAL process table for ancestors. On a host where pid 9999 exists, or where
-    # the chain reaches pid 1 (it always does), the fixture "session" 1 would be
-    # excluded as "my ancestor". Tests that want an ancestor set their own.
+    # Real ancestry includes PID 1, which is a simulated candidate here.
     monkeypatch.setattr(measure, "_posix_ancestor_pids", lambda pid: set())
 
 
@@ -807,7 +805,7 @@ def test_kill_stale_terminates_only_terminal_cli_after_reverification(monkeypatc
     _fresh(monkeypatch, measure, [dict(s) for s in sessions])
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append((pid, sig)))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     import signal
     assert killed == [(1, signal.SIGTERM)]
     assert "Skipping 2 long-running sessions" in capsys.readouterr().out
@@ -817,7 +815,7 @@ def test_kill_stale_never_kills_untagged_sessions(monkeypatch):
     measure = _load_measure()
     _health_with(monkeypatch, measure, [_tagged(7, identity=None)])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("terminated a session with no identity"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_identity_changes_before_termination(monkeypatch, capsys):
@@ -825,7 +823,7 @@ def test_kill_is_skipped_when_identity_changes_before_termination(monkeypatch, c
     _health_with(monkeypatch, measure, [_tagged(500)])
     _fresh(monkeypatch, measure, [_tagged(500, "embedded_session")])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a re-classified process"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert "identity changed" in capsys.readouterr().out
 
 
@@ -834,7 +832,7 @@ def test_kill_is_skipped_when_pid_was_reused_by_a_newer_process(monkeypatch):
     _health_with(monkeypatch, measure, [_tagged(500)])
     _fresh(monkeypatch, measure, [_tagged(500, started="Sat Oct 10 09:00:00 2026")])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a reused PID"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_the_command_line_changed(monkeypatch):
@@ -842,7 +840,7 @@ def test_kill_is_skipped_when_the_command_line_changed(monkeypatch):
     _health_with(monkeypatch, measure, [_tagged(500, command="claude")])
     _fresh(monkeypatch, measure, [_tagged(500, command="claude --resume other")])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a process whose argv changed"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_the_pid_vanished(monkeypatch):
@@ -850,7 +848,7 @@ def test_kill_is_skipped_when_the_pid_vanished(monkeypatch):
     _health_with(monkeypatch, measure, [_tagged(500)])
     _fresh(monkeypatch, measure, [])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a vanished pid"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_start_time_unknown(monkeypatch):
@@ -859,7 +857,7 @@ def test_kill_is_skipped_when_start_time_unknown(monkeypatch):
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions",
                         lambda process_name="claude": pytest.fail("no re-collect needed when start is unknown"))
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed without a verifiable start time"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_reverification_error_blocks_the_kill(monkeypatch):
@@ -871,7 +869,7 @@ def test_reverification_error_blocks_the_kill(monkeypatch):
 
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", boom)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed after a failed re-verification"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_reverification_with_unreadable_ps_blocks_the_kill(monkeypatch):
@@ -879,7 +877,7 @@ def test_reverification_with_unreadable_ps_blocks_the_kill(monkeypatch):
     _health_with(monkeypatch, measure, [_tagged(500)])
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", lambda process_name="claude": None)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed with ps unreadable"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_each_candidate_is_reverified_immediately_before_its_own_kill(monkeypatch):
@@ -893,7 +891,7 @@ def test_each_candidate_is_reverified_immediately_before_its_own_kill(monkeypatc
 
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", fresh)
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: events.append(("kill", pid)))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert events == ["collect", ("kill", 1), "collect", ("kill", 2)]
 
 
@@ -915,7 +913,7 @@ def test_kill_stale_never_kills_the_session_it_runs_inside_of(monkeypatch):
     _fresh(monkeypatch, measure, [_tagged(4000), _tagged(4001)])
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [4001]
 
 
@@ -928,16 +926,14 @@ def test_ancestor_walk_follows_the_parent_chain_and_is_unknown_when_ps_is_unread
 
 
 def test_kill_stale_never_kills_own_pid_or_parent(monkeypatch):
-    # getpid/getppid are 9999/9998 (see _health_with). Re-verification sees all
-    # three, so only the own-pid/parent guard can spare them; 4001 proves the
-    # kill path is live.
+    # Re-verification sees all three. Only the PID and parent guards spare 9999 and 9998.
     measure = _load_measure()
     sessions = [_tagged(9999), _tagged(9998), _tagged(4001)]
     _health_with(monkeypatch, measure, sessions)
     _fresh(monkeypatch, measure, [dict(s) for s in sessions])
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [4001]
 
 
@@ -967,7 +963,7 @@ def test_kill_stale_end_to_end_spares_desktop_headless_ide_orphan_and_subcommand
     monkeypatch.setattr(measure.platform, "system", lambda: "Linux")
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [500]
     assert "Skipping 5 long-running sessions" in capsys.readouterr().out
 
@@ -985,7 +981,7 @@ def test_kill_stale_end_to_end_tmux_session_is_terminable(monkeypatch):
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [1002]
 
 
@@ -996,6 +992,7 @@ def test_kill_stale_end_to_end_pid_reuse_between_snapshot_and_kill(monkeypatch):
     monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     real_collect = measure._collect_posix_claude_sessions
+    token = preview_token(measure, threshold_hours=12)
     state = {"n": 0}
 
     def collect_then_reuse(process_name="claude"):
@@ -1007,7 +1004,7 @@ def test_kill_stale_end_to_end_pid_reuse_between_snapshot_and_kill(monkeypatch):
 
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", collect_then_reuse)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a reused pid"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    measure.kill_stale_sessions(confirmation=token, threshold_hours=12)
     assert state["n"] == 2
 
 
@@ -1336,7 +1333,7 @@ def _orphan_world(monkeypatch, measure, extra=()):
 def test_kill_stale_default_lists_orphans_but_never_terminates_them(monkeypatch, capsys):
     measure = _load_measure()
     _, killed = _orphan_world(monkeypatch, measure)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == [(500, _signal.SIGTERM)]
     assert "1 orphaned session" in out
@@ -1360,7 +1357,7 @@ def test_kill_stale_default_with_only_orphans_kills_nothing_and_prints_command(m
 def test_kill_stale_include_orphans_terminates_them_after_reverification(monkeypatch, capsys):
     measure = _load_measure()
     _, killed = _orphan_world(monkeypatch, measure)
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    confirm_stale(measure, threshold_hours=12, include_orphans=True)
     assert sorted(killed) == [(500, _signal.SIGTERM), (513, _signal.SIGTERM)]
     assert "Terminated 2 stale sessions" in capsys.readouterr().out
 
@@ -1382,7 +1379,7 @@ def test_kill_stale_include_orphans_respects_the_hours_threshold(monkeypatch, ca
     monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("a young orphan was killed"))
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    confirm_stale(measure, threshold_hours=12, include_orphans=True)
     assert "No stale sessions found" in capsys.readouterr().out
 
 
@@ -1400,7 +1397,7 @@ def test_kill_stale_include_orphans_never_touches_unknown_or_embedded(monkeypatc
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    confirm_stale(measure, threshold_hours=12, include_orphans=True)
     assert killed == [513]
 
 
@@ -1411,6 +1408,7 @@ def test_kill_stale_orphan_that_gains_a_parent_before_the_kill_is_skipped(monkey
     monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     real_collect = measure._collect_posix_claude_sessions
+    token = preview_token(measure, threshold_hours=12, include_orphans=True)
     state = {"n": 0}
 
     def collect_then_adopt(process_name="claude"):
@@ -1422,7 +1420,7 @@ def test_kill_stale_orphan_that_gains_a_parent_before_the_kill_is_skipped(monkey
 
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", collect_then_adopt)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed an orphan that gained a parent"))
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    measure.kill_stale_sessions(confirmation=token, threshold_hours=12, include_orphans=True)
     assert state["n"] == 2
     assert "PID 513 skipped" in capsys.readouterr().out
 
@@ -1434,6 +1432,7 @@ def test_kill_stale_orphan_pid_reuse_between_snapshot_and_kill_is_skipped(monkey
     monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
     monkeypatch.setattr(measure.platform, "system", lambda: "Darwin")
     real_collect = measure._collect_posix_claude_sessions
+    token = preview_token(measure, threshold_hours=12, include_orphans=True)
     state = {"n": 0}
 
     def collect_then_reuse(process_name="claude"):
@@ -1444,7 +1443,7 @@ def test_kill_stale_orphan_pid_reuse_between_snapshot_and_kill_is_skipped(monkey
 
     monkeypatch.setattr(measure, "_collect_posix_claude_sessions", collect_then_reuse)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a reused pid"))
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    measure.kill_stale_sessions(confirmation=token, threshold_hours=12, include_orphans=True)
 
 
 def test_kill_stale_revalidation_requires_the_identity_the_session_had(monkeypatch):
@@ -1468,7 +1467,7 @@ def test_kill_stale_never_kills_its_own_ancestor_even_as_an_orphan(monkeypatch):
     monkeypatch.setattr(measure.os, "getpid", lambda: 9999)
     monkeypatch.setattr(measure.os, "getppid", lambda: 9998)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed the session it runs inside"))
-    measure.kill_stale_sessions(threshold_hours=12, include_orphans=True)
+    confirm_stale(measure, threshold_hours=12, include_orphans=True)
 
 
 def test_kill_stale_arg_parser_reads_include_orphans_hours_and_dry_run():

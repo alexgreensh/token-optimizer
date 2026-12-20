@@ -118,10 +118,20 @@ def _plugins(facade, data):
 
 def dependencies(facade, data):
     """Index instructions once per preview. Exclude a skill's own definition."""
+    from . import project_md_walk
     documents = {}
     project = Path.cwd()
     roots = [facade.CLAUDE_DIR, project / '.claude', *_plugins(facade, data)]
     files = [(None, project / 'CLAUDE.md'), (None, project / 'CLAUDE.local.md')]
+    home = getattr(facade, 'HOME', None)
+    if home:
+        files.append((None, home / 'CLAUDE.md'))
+    homes = project_md_walk.homes(facade) if home else ()
+    # Match the audit's three project ancestors and its home exclusions.
+    for parent in list(project.parents)[:3]:
+        if homes and project_md_walk.is_home(facade, parent, homes):
+            continue  # The global profile and HOME are handled separately.
+        files.extend((None, parent / name) for name in ('CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'))
     for root in roots:
         files.append((None, root / 'CLAUDE.md'))
         for folder in ('skills', 'commands', 'agents', 'rules'):
@@ -212,7 +222,8 @@ def server_target(facade, name, scope, data, docs, inventory):
                 identity=server_identity(entry))
 
 
-def move_server(facade, name, original, target, action, expected_sha256):
+def move_server(facade, name, original, target, action, expected_sha256, *,
+                settings_replaced=None, keep_disabled_map=False):
     """Permit earlier approved moves in the same batch, never an unrelated write."""
     scope = context(facade)
     if not target or scope['settings'] != target['path']:
@@ -235,10 +246,11 @@ def move_server(facade, name, original, target, action, expected_sha256):
         if not server_target(facade, name, scope, data, docs, facade.count_mcp_tools_and_servers()):
             return False
     if not move_mcp(facade, action, name, expected_path=target['path'],
-                    expected_sha256=expected_sha256, expected_server=entry):
+                    expected_sha256=expected_sha256, expected_server=entry,
+                    settings_replaced=settings_replaced, keep_disabled_map=keep_disabled_map):
         return False
     original.setdefault(dest, {})[name] = original[src].pop(name)
-    if action == 'enable' and not original[src]:
+    if action == 'enable' and not original[src] and not keep_disabled_map:
         del original[src]
     return True
 

@@ -1375,10 +1375,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
     if plugin_cache.exists():
         candidates.extend((p, "plugin") for p in plugin_cache.rglob("skills/*/SKILL.md"))
 
-    # Plugins disabled in config.toml ([plugins."name@marketplace"] enabled=false)
-    # do not expose their cached skills to the model — they belong in "disabled",
-    # not "active", or the inventory reports an advertised surface larger than
-    # what Codex actually loads.
+    # A disabled plugin's cached skills are also disabled.
     disabled_plugin_keys: set[str] = set()
     plugins_cfg = cfg.get("plugins")
     if isinstance(plugins_cfg, dict):
@@ -1438,6 +1435,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
             continue
         seen.add(resolved)
         meta = _measure_facade._parse_skill_frontmatter(path)
+        protected = any(_measure_facade._is_own_tool_skill(n) for n in (path, resolved, meta.get("name")))
         item = {
             "name": meta.get("name") or path.parent.name,
             "skill_name": meta.get("name") or path.parent.name,
@@ -1445,7 +1443,7 @@ def _collect_codex_skill_inventory(cfg: dict, *, project: Path) -> dict[str, lis
             "tokens": meta.get("tokens", 0),
             "source": source,
             "path": _measure_facade._display_path(resolved),
-            "disable_cmd": f"{_measure_facade._runtime_cli('codex')} codex-skill disable --path {_measure_facade.shlex.quote(resolved)}",
+            "disable_cmd": None if protected else f"{_measure_facade._runtime_cli('codex')} codex-skill disable --path {_measure_facade.shlex.quote(resolved)}",
             "enable_cmd": f"{_measure_facade._runtime_cli('codex')} codex-skill enable --path {_measure_facade.shlex.quote(resolved)}",
         }
         _pkey = _plugin_key_for(resolved)
@@ -1593,7 +1591,6 @@ def _decode_toml_string(raw: str) -> str:
 def _codex_skill_target(raw_path: str | None = None, name: str | None = None) -> Path | None:
     _measure_facade = _compat.facade()
     project = _measure_facade.Path.cwd().resolve(strict=False)
-    # We need both groups. Their enabled state does not affect identity.
     inventory = _measure_facade._collect_codex_skill_inventory({}, project=project)
     all_items = inventory["active"] + inventory["disabled"]
     if raw_path:
@@ -1621,8 +1618,10 @@ def _manage_codex_skill(action: str, *, raw_path: str | None = None, name: str |
         target = _measure_facade._codex_skill_target(raw_path=raw_path, name=name)
         if not target:
             return False
-        return _measure_facade.codex_io.toggle_skill(
-            data, text, _measure_facade.tomllib.loads, target, action == "enable")
+        if action == "disable" and any(_measure_facade._is_own_tool_skill(n) for n in
+                (raw_path, name, target, _measure_facade._parse_skill_frontmatter(target).get("name"))):
+            return False
+        return _measure_facade.codex_io.toggle_skill(data, text, _measure_facade.tomllib.loads, target, action == "enable")
 
     return mutate_config(_measure_facade, "codex", edit, allow_missing=True)
 

@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import dated_cards
+from . import config_cache, dated_cards
 
 
 LABEL = "Cold-session guard"
@@ -826,13 +826,17 @@ def plan_item(facade):
     events, dollars = opportunity["events"], opportunity["cost_saved_usd"]
     if events < 3:
         return None
+    path = config_cache.approval_path(facade)
+    current = _configured_mode(facade)
+    saved = "cold_guard_mode" in config_cache.read(facade.CONFIG_PATH, json)
     return {
         "id": "cold_guard:ask", "kind": "cold_guard",
+        "config_path": path, "current": current, "choice": {"saved": saved},
         "label": "Ask before re-reading a cold session over 300K",
         "tokens_per_request": None, "net_usd_month": None, "own_cost_usd_month": 0.0,
         "basis": f"{events:,} cold resumes cost ${dollars:,.2f} in your last 30 days; "
                  "the saving depends on what you choose each time",
-        "undo": "measure.py cold-guard set warn", "default_selected": True,
+        "undo": "measure.py apply-safe --undo <receipt_id>", "default_selected": True,
     }
 
 
@@ -844,7 +848,22 @@ def _set_mode(facade, mode):
 
 def apply_item(facade, item):
     previous = _configured_mode(facade)
-    _set_mode(facade, "ask")
+    if 'config_path' in item:
+        if previous != item['current']:
+            return {'ok': False}
+
+        def edit(cfg):
+            config_cache.check_path(facade, item['config_path'])
+            if (_configured_mode(facade) != previous
+                    or ('cold_guard_mode' in cfg) != item['choice']['saved']
+                    or cfg.get('cold_guard_mode', previous) != previous):
+                raise config_cache.Changed('Cold guard mode changed')
+            cfg['cold_guard_mode'] = 'ask'
+        facade._write_config_flag('cold_guard_mode', edit)
+        if _configured_mode(facade) != 'ask':
+            return {'ok': False}
+    else:
+        _set_mode(facade, "ask")
     return {'ok': True, 'before': previous, 'after': 'ask'}
 
 
@@ -852,6 +871,19 @@ def undo_item(facade, receipt):
     before = receipt.get('before')
     if before not in MODES or _configured_mode(facade) != receipt.get('after'):
         return False
+    if 'config_path' in receipt:
+        def restore(cfg):
+            config_cache.check_path(facade, receipt['config_path'])
+            if cfg.get('cold_guard_mode') != receipt['after']:
+                raise config_cache.Changed('Cold guard mode changed')
+            if receipt['choice']['saved']:
+                cfg['cold_guard_mode'] = before
+            else:
+                del cfg['cold_guard_mode']
+        facade._write_config_flag('cold_guard_mode', restore)
+        cfg = config_cache.read(facade.CONFIG_PATH, json)
+        return (cfg.get('cold_guard_mode', before) == before
+                and ('cold_guard_mode' in cfg) == receipt['choice']['saved'])
     _set_mode(facade, before)
     return True
 

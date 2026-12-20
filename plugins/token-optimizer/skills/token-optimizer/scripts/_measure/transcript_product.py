@@ -158,7 +158,7 @@ def _events(source, cache=None):
 
 
 def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped=False):
-    from . import schema_cost
+    from . import schema_cost, report_work
     history, listed, scoped_samples, looked_up = {}, set(), {}, set()
     unmatched = dict(calls=0, bytes=0, tokens=0)
     now = now or datetime.now(timezone.utc)
@@ -172,6 +172,7 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
         local = project is not None and not path.is_symlink() and path.parent.resolve() == project
         files = [path] + sorted((path.parent / path.stem / 'subagents').glob('*.jsonl'))
         for source in files:
+            report_work.checkpoint()
             ev = _events(source, cache)
             incomplete = incomplete or ev['bad'] or ev['error']
             # A lookup is evidence against disabling the server even if it

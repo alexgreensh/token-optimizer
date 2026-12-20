@@ -2184,11 +2184,7 @@ def _codex_memory_review_data(mem):
 
 
 def generate_standalone_dashboard(days=None, quiet=None, force=None):
-    """Generate a persistent Trends + Health dashboard (no audit data needed).
-
-    Outputs to DASHBOARD_PATH (~/.claude/_backups/token-optimizer/dashboard.html).
-    Used by the SessionEnd hook for auto-refresh and for standalone viewing.
-    """
+    """Generate the standalone dashboard in a report process."""
     # Skip regeneration if dashboard was updated within the last 60 seconds
     # (prevents rapid /clear cycles from blocking on repeated full pipelines).
     # force=True bypasses the throttle -- used by ensure-health's
@@ -3626,6 +3622,8 @@ def _status_bar_savings_or_reason(session_id, _retried=None):
         daily.append({"date": d, "tokens": int(b.get("tokens", 0)),
                       "usd": float(b.get("usd", 0.0))})
     headline = _measure_facade._get_merged_savings(days=_measure_facade._STATUS_BAR_DAYS)
+    if not headline or headline.get("refresh_pending"):
+        return None, "savings database busy"
     from . import headline as headline_module
     from . import savings_headline as savings_headline_module
     counted = _measure_facade._counted_cumulative_summary(days=_measure_facade._STATUS_BAR_DAYS) if has_counted else {"available": False}

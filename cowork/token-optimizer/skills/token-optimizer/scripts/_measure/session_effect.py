@@ -207,36 +207,27 @@ def _evidence(conn, paths, budget_s):
             except ValueError:
                 pass
         pending.append((path, st))
-    if len(pending) >= _PARALLEL_EVIDENCE_MIN and getattr(scan_transcript, '__module__', None) == __name__:
-        from . import evidence_parallel
-        batches = evidence_parallel.batches(pending, deadline, transcript_stream.LARGE_BYTES) if evidence_parallel.safe_entrypoint() else None
-    else:
-        batches = None
-    if batches is None:
-        def serial():
-            for path, st in pending:
-                if deadline is not None and time.monotonic() > deadline:
-                    break
-                yield [((path, st), scan_transcript(path))]
-        batches = serial()
-    for batch in batches:
-        for (path, st), scan in batch:
-            if scan is None:
-                continue
-            out[path] = scan
-            if writable and not transcript_stream.needs_resume(path):
-                try:
-                    conn.execute('INSERT OR REPLACE INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)',
-                                 (path, st.st_size, st.st_mtime, SCANNER_VERSION, scan['markers'],
-                                  scan['injections'], scan['restore_tokens'], json.dumps(scan['days']),
-                                  time.strftime('%Y-%m-%dT%H:%M:%S')))
-                except Exception:
-                    writable = False
-    if writable:
-        try:
-            conn.commit()
-        except Exception:
-            pass
+    from . import report_work
+    for path, st in pending:
+        report_work.checkpoint()
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        scan = scan_transcript(path)
+        if scan is None:
+            continue
+        out[path] = scan
+        if writable and not transcript_stream.needs_resume(path):
+            try:
+                after = os.stat(path)
+                if (after.st_ino, after.st_size, after.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
+                    continue
+                conn.execute('INSERT OR REPLACE INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)',
+                             (path, st.st_size, st.st_mtime, SCANNER_VERSION, scan['markers'],
+                              scan['injections'], scan['restore_tokens'], json.dumps(scan['days']),
+                              time.strftime('%Y-%m-%dT%H:%M:%S')))
+                conn.commit()
+            except Exception:
+                writable = False
     return out
 
 

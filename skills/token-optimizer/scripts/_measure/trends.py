@@ -100,6 +100,8 @@ def _backfill_is_sidechain(conn, batch_limit=None):
     missing = 0
     last_id = cursor_id
     for row_id, jpath in rows:
+        from . import report_work
+        report_work.checkpoint()
         verdict, reason = _measure_facade._classify_jsonl_is_sidechain(jpath)
         last_id = row_id
         if verdict is None:
@@ -925,19 +927,17 @@ def _init_trends_db():
         conn.commit()
     except (_measure_facade.sqlite3.Error, OSError, ValueError) as _e:
         _measure_facade._log_migration_error("session_uuid backfill", _e)
-    # One-time backfill of the corrected sidechain classifier. It revisits old
-    # rows, including the 1-valued rows the broad marker test misclassified.
+    from . import report_work
     sidechain_changed = 0
-    try:
-        sidechain_changed, _sidechain_missing = _measure_facade._backfill_is_sidechain(conn)
-    except (_measure_facade.sqlite3.Error, OSError) as _e:
-        _measure_facade._log_migration_error("sidechain backfill", _e)
-    # One-time backfill of official-compatible usage for existing rows. New
-    # collection writes these fields directly from every assistant record.
-    try:
-        _measure_facade._backfill_reported_token_usage(conn)
-    except (_measure_facade.sqlite3.Error, OSError) as _e:
-        _measure_facade._log_migration_error("reported token backfill", _e)
+    if not report_work.explicit_hook():
+        try:
+            pending = report_work.pending_migrations(conn)
+            if "sidechain_classifier_v2_done" in pending:
+                sidechain_changed, _ = _measure_facade._backfill_is_sidechain(conn)
+            if "reported_token_backfill_done" in pending:
+                _measure_facade._backfill_reported_token_usage(conn)
+        except (_measure_facade.sqlite3.Error, OSError) as _e:
+            _measure_facade._log_migration_error("transcript backfill", _e)
     if sidechain_changed:
         try:
             _measure_facade._rebuild_aggregate_tables(conn)
@@ -1171,7 +1171,7 @@ def _init_trends_db():
         pre_activity_rows = conn.execute(
             "SELECT jsonl_path,date,first_activity_day,last_activity_day,daily_calls_json FROM session_log").fetchall()
     try:
-        if _measure_facade.repair_activity_dates(conn):
+        if not report_work.explicit_hook() and _measure_facade.repair_activity_dates(conn):
             _measure_facade._snapshot_activity_dating_prestate(conn, pre_activity_rows)
             _measure_facade._rebuild_aggregate_tables(conn)
             # Keep original evidence recoverable. These derived comparisons used
@@ -1253,75 +1253,37 @@ def _retry_db_operation(conn, operation, max_retries=None, initial_backoff=None)
 
 
 def _backfill_session_metrics(conn, days=None, limit=None):
-    """Populate derived session metrics for rows collected before fields existed.
-    
-    Bounded per-flush work (limit=50) to prevent re-parse storms. Batched
-    UPDATEs in single transaction to minimize lock duration. Retry with backoff
-    on DB lock errors (mirrors Total Recall's pattern).
-    """
+    """Fill missing derived metrics in a bounded batch."""
     _measure_facade = _compat.facade()
     cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
     
     def fetch_rows():
-        _measure_facade = _compat.facade()
-        return conn.execute(
-            """SELECT jsonl_path
-               FROM session_log
-               WHERE date >= ?
-                 AND (
-                       IFNULL(cache_ttl_scanned, 0) = 0
-                    OR avg_call_gap_seconds IS NULL
-                    OR max_call_gap_seconds IS NULL
-                    OR p95_call_gap_seconds IS NULL
-                    -- quality_score IS NULL on an unmeasured ('?') row is the
-                    -- stored truth, not a gap: re-parsing it every flush is a
-                    -- perpetual latency tax that can never fill (#360).
-                    OR (quality_score IS NULL AND IFNULL(quality_grade, '') != '?')
-                 )
-               ORDER BY date DESC, collected_at DESC
-               LIMIT ?""",
-            (cutoff, limit),
-        ).fetchall()
+        from . import report_work
+        return report_work.metric_candidates(conn, cutoff, limit)
     
     rows = _measure_facade._retry_db_operation(conn, fetch_rows)
     if rows is None:
         return 0
 
-    updates = []
+    updates, stamps = [], []
     for row in rows:
-        jsonl_path = row[0]
-        ttl_1h = 0
-        ttl_5m = 0
-        avg_gap = None
-        max_gap = None
-        p95_gap = None
-        q_score = None
-        q_grade = None
-        parsed = _measure_facade._parse_session_jsonl(jsonl_path) if jsonl_path and _measure_facade.os.path.exists(jsonl_path) else None
+        jsonl_path, stamp = row
+        parsed = _measure_facade._parse_session_jsonl(jsonl_path)
         if not parsed or parsed.get("incomplete"):
             continue
-        if parsed:
-            ttl_1h = int(parsed.get("total_cache_create_1h", 0) or 0)
-            ttl_5m = int(parsed.get("total_cache_create_5m", 0) or 0)
-            avg_gap = parsed.get("avg_call_gap_seconds")
-            max_gap = parsed.get("max_call_gap_seconds")
-            p95_gap = parsed.get("p95_call_gap_seconds")
-            sq = _measure_facade.score_session_quality(parsed)
-            q_score = sq["score"] if sq.get("measured") else None
-            q_grade = sq["grade"]
-        updates.append((ttl_1h, ttl_5m, avg_gap, max_gap, p95_gap, q_score, q_grade, str(jsonl_path)))
+        sq = _measure_facade.score_session_quality(parsed)
+        updates.append((int(parsed.get("total_cache_create_1h", 0) or 0),
+                        int(parsed.get("total_cache_create_5m", 0) or 0),
+                        parsed.get("avg_call_gap_seconds"), parsed.get("max_call_gap_seconds"),
+                        parsed.get("p95_call_gap_seconds"), sq["score"] if sq.get("measured") else None,
+                        sq["grade"], str(jsonl_path)))
+        stamps.append((str(jsonl_path), stamp))
     
     if not updates:
         return 0
     
     def batch_update():
-        # Batch all UPDATEs into one commit to minimize lock duration (Total
-        # Recall's small-chunk pattern). Deliberately NO explicit BEGIN IMMEDIATE:
-        # a caller (collect_sessions) may have uncommitted inserts on this same
-        # conn — an explicit BEGIN would raise "transaction within a transaction",
-        # and rolling back on that error would DISCARD the caller's pending work.
-        # Sharing the implicit transaction commits our updates and theirs together.
-        _measure_facade = _compat.facade()
+        # Share the caller's transaction so a retry cannot discard pending inserts.
         conn.executemany(
             """UPDATE session_log
                SET cache_create_1h_tokens = ?,
@@ -1335,6 +1297,7 @@ def _backfill_session_metrics(conn, days=None, limit=None):
                WHERE jsonl_path = ?""",
             updates,
         )
+        conn.executemany("INSERT OR REPLACE INTO report_metrics VALUES (?, ?)", stamps)
         conn.commit()
         return len(updates)
     

@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Codex session JSONL adapter for Token Optimizer.
-
-Codex stores session logs in a different JSONL shape than Claude Code. This
-module normalizes the parts Token Optimizer needs so the mature quality,
-trends, and dashboard pipeline can stay shared.
-"""
+"""Codex session JSONL adapter for Token Optimizer."""
 
 from __future__ import annotations
 
@@ -300,8 +295,6 @@ def find_all_jsonl_files(days: int = 30, max_files: int = 500) -> list[tuple[Pat
             if mtime < cutoff:
                 continue
             results.append((jf, mtime))
-    # Limit after ordering, not before: rglob often returns old date folders
-    # first. Read metadata only for the selected files.
     newest = heapq.nlargest(max_files, results, key=lambda item: (item[1], str(item[0])))
     return [(jf, mtime, _project_name_from_file(jf)) for jf, mtime in newest]
 
@@ -397,6 +390,11 @@ def _session_meta_id(path: Path) -> str | None:
 
 
 def _project_name_from_file(path: Path) -> str:
+    from _measure import report_work
+    return report_work.cached("codex-project", path, lambda: _read_project_name(path))
+
+
+def _read_project_name(path):
     for record in _iter_json_records(path, skip_large_file=True):
         if record.get("type") != "session_meta":
             continue

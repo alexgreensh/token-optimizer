@@ -93,7 +93,7 @@ def signature(path):
     """What a transcript's parsed content depends on, or None when unreadable."""
     try:
         stat = os.stat(path)
-        return (str(path), stat.st_mtime_ns, stat.st_size)
+        return (str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except OSError:
         return None
 
@@ -110,6 +110,9 @@ def file_memo(table, path, key, compute):
         return values[sign, key]
     value = compute()
     if signature(path) == sign:
+        # Per-turn lists can dwarf the HTML. Older entries live in report-inputs.db.
+        if len(values) >= 32:
+            values.pop(next(iter(values)))
         values[sign, key] = value
     return value
 

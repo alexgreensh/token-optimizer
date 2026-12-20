@@ -58,15 +58,14 @@ def group_events(facade, conn, events, resolve=True):
             groups.setdefault(None, []).append(ev)
     if noid:
         info = sub.event_info(conn, [ev[0] for ev in noid])
-        commands = {key: data[1] for key, data in info.items() if key.startswith('ce:') and data[1]}
+        commands = {key: sub.command_key(data[1]) for key, data in info.items() if key.startswith('ce:') and data[1]}
         hits = defaultdict(list)
         for path in list(base.glob('*/*.jsonl')) + [p for paths in agent_index.values() for p in paths]:
             if not fixture_context.allowed_path(_parent(path)):
                 continue
-            for dt, tid, name, command, size in sub.index_results(path, path.parent.name == 'subagents'):
-                if name == 'Bash' and command:
-                    stored = sub._stored_command(command)
-                    if stored in commands.values():
+            if commands:
+                for dt, tid, name, stored, size in sub.matching_results(path, path.parent.name == 'subagents'):
+                    if name == 'Bash' and stored in commands.values():
                         hits[stored].append((dt, path, tid))
         candidates = {}
         for ev in noid:

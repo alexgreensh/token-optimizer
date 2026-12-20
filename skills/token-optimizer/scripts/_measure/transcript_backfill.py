@@ -301,7 +301,7 @@ def _cursor(conn):
     return value
 
 
-from . import fixture_context, transcript_stream
+from . import fixture_context, transcript_stream, report_work
 
 
 def candidate_sessions(conn, since_date, is_fixture):
@@ -341,6 +341,7 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
         local = local_event_sessions(conn)
         started = time.monotonic()
         for uuid, logged_path in candidate_sessions(conn, since_date, m._is_fixture_session_id).items():
+            report_work.checkpoint()
             stats["sessions_considered"] += 1
             path = Path(logged_path) if logged_path else None
             if path is None or not path.is_file():
@@ -376,7 +377,8 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
                 written = write_rows(conn, ce_rows, se_rows)
                 stats["rows_written"] += written
                 entry.update(rows=len(ce_rows) + len(se_rows), written=written, skipped=skipped)
-            if not transcript_stream.needs_resume(path):
+            after = path.stat()
+            if stamp == [after.st_size, after.st_mtime_ns] and not transcript_stream.needs_resume(path):
                 cursor[uuid] = stamp
                 from . import upgrade_drain_control
                 upgrade_drain_control.commit_transcript(conn, uuid, stamp)

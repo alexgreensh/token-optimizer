@@ -136,11 +136,6 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
     }
     session_detail = [] if collect_sessions else None  # W8 drill-down rows
 
-    # Resolve the session source for the active runtime. Claude reads Claude
-    # JSONL; Codex reads Codex rollouts (real cached_input_tokens + timestamps —
-    # see codex_session.parse_session_turns). Other platforms have no per-turn
-    # cache+timestamp source the Python engine can read; they are documented
-    # coverage gaps rendered from `coverage_gaps`.
     parse_fn = None
     if runtime not in _measure_facade._CACHE_WIRED_RUNTIMES:
         files = []
@@ -154,7 +149,9 @@ def _get_cache_ttl_waste(days=None, collect_sessions=None):
         try:
             import codex_session
             files = [fp for fp, _m, _p in codex_session.find_all_jsonl_files(days=days)]
-            parse_fn = codex_session.parse_session_turns
+            from . import report_work
+            parse_fn = lambda path: report_work.cached(
+                "codex-ttl", path, lambda: codex_session.parse_session_turns(path))
         except Exception:
             files = []
     else:
@@ -2717,7 +2714,9 @@ def keepwarm_backfill(days=None, now=None, files=None, parse_fn=None):
                "tokens_saved": 0, "saving_usd": 0.0, "net_usd": 0.0}
            for m in modes}
 
+    from . import report_work
     for project_key, recon in sessions:
+        report_work.checkpoint()
         own_resume_times = recon["resume_times"]
         proj_idx = project_index.get(project_key, [])
         for label, mode in modes.items():

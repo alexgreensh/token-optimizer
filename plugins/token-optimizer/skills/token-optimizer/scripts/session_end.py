@@ -58,6 +58,7 @@ def _spawn(hook_input):
     from spawn_utils import spawn_detached
     env = {**os.environ, "TOKEN_OPTIMIZER_RUNTIME": detect_runtime(),
            PAYLOAD_SHAPE_ENV: payload_shape(hook_input)}
+    env.pop("TOKEN_OPTIMIZER_HOOK", None)
     measure = Path(__file__).resolve().with_name("measure.py")
     args = keepwarm_safety.capture_args(FLUSH_ARGS, hook_input)
     return spawn_detached(

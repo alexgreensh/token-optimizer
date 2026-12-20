@@ -225,7 +225,19 @@ def _routing_block(f):
     return _facade(f).generate_model_routing_block(trends={})
 
 
-def _inject_once(f, notices):
+def _queue_injection(f, target):
+    """The worker rechecks the target, opt-out and version before writing."""
+    from subprocess import DEVNULL
+    script = Path(__file__).resolve().parents[1] / "routing_worker.py"
+    proc = f.spawn_detached(
+        [f._detached_python_exe(), str(script), str(target), str(_data_dir(f))],
+        env={**os.environ, "TOKEN_OPTIMIZER_RUNTIME": f.detect_runtime()},
+        stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, close_fds=True)
+    if proc is None:
+        raise OSError("could not start routing worker")
+
+
+def _inject_once(f, notices, *, defer=False):
     """Inject the routing block into the global instruction file. Idempotent."""
     f = _facade(f)
     if routing_removed_at(f):
@@ -241,11 +253,21 @@ def _inject_once(f, notices):
     # own write time. The writer ignores timestamps when comparing content.
     stamp = None if injected else f"{_utc_today()}T00:00"
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not defer:
+            target.parent.mkdir(parents=True, exist_ok=True)
         import injection
         result = injection.inject_managed_block(
             str(target), SECTION, block, timestamp=stamp,
-            writer_version=getattr(f, "TOKEN_OPTIMIZER_VERSION", None))
+            writer_version=getattr(f, "TOKEN_OPTIMIZER_VERSION", None), defer=defer,
+            allowed=lambda: not routing_removed_at(f))
+        if result["action"] == "cancelled" or result.get("absent"):
+            return
+        if result["action"] == "deferred":
+            _queue_injection(f, target)
+            if not injected:
+                notices.append(f"[Token Optimizer] Queued model-routing guidance for {target.name}. "
+                               "Opt out: TOKEN_OPTIMIZER_ROUTING=0.")
+            return
     except Exception as exc:
         _write_marker(f, FAILURE_MARKER, type(exc).__name__)
         return
@@ -261,7 +283,8 @@ def _inject_once(f, notices):
         # The block is present (fresh write or already there): stamp the
         # credit-window start once. "unchanged" still counts -- a missing
         # marker with a live block means the date was lost, not the guidance.
-        record_injection(f)
+        if not routing_removed_at(f):
+            record_injection(f)
     if action in ("inserted", "replaced"):
         notices.append(_INJECT_NOTICE.format(name=target.name))
 
@@ -293,16 +316,14 @@ def uninstall_routing(f=None):
     ``routing_removed_at``. Returns {"files": [paths removed]}."""
     f = _facade(f)
     removed = []
-    try:
-        import injection
-        for candidate in managed_instruction_candidates(f):
-            if not candidate.exists():
-                continue
+    import injection
+    for candidate in managed_instruction_candidates(f):
+        try:
             result = injection.remove_managed_block(str(candidate), SECTION)
             if result.get("action") == "removed":
                 removed.append(str(candidate))
-    except Exception:
-        pass
+        except (OSError, ValueError):
+            continue
     injected, prior_removed = routing_credit_window(f)
     if injected and not prior_removed:
         _append_interval(_data_dir(f), {'removed_at': _utc_today()}, injected, prior_removed)
@@ -340,7 +361,7 @@ def _maybe_offer_audit(f, notices):
 # ------------------------------------------------------------- entry point
 
 
-def session_start(f=None, environ=None):
+def session_start(f=None, environ=None, *, defer=False):
     """SessionStart body. Returns user-facing notice strings (possibly empty).
 
     Cheap by contract: env checks, two marker stats, one instruction-file
@@ -365,7 +386,7 @@ def session_start(f=None, environ=None):
         return notices
     if not _env_disabled(environ):
         try:
-            _inject_once(f, notices)
+            _inject_once(f, notices, defer=defer)
         except Exception:
             pass
     try:

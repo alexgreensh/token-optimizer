@@ -2152,19 +2152,16 @@ def _manage_skill_locked(action, name):
         return False
 
 
-def _manage_mcp(action, name):
+def _manage_mcp(action, name, **binding):
     """Disable or enable an MCP server by moving between mcpServers and _disabledMcpServers."""
-    # Defense-in-depth: never mutate ~/.claude/settings.json under
-    # a foreign runtime (OpenCode, Copilot), even when reached outside the CLI
-    # dispatch guard (e.g. the dashboard /api/mcp/{enable,disable} HTTP path),
-    # mirroring _manage_skill_locked.
+    # Dashboard actions can arrive outside the CLI runtime guard.
     _measure_facade = _compat.facade()
     if _measure_facade._is_foreign_runtime():
         print(f"  [!] Refusing to modify ~/.claude settings under the {_measure_facade.runtime_name_for_humans()} runtime.")
         return False
 
     from config_mutation import move_mcp
-    if not move_mcp(_measure_facade, action, name):
+    if not move_mcp(_measure_facade, action, name, **binding):
         print(f"  Could not {action} MCP server '{name}'. Check the source and destination in settings.json.")
         return False
     print(f"  {action.capitalize()}d MCP server: {name}")

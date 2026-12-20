@@ -151,13 +151,29 @@ def move_mcp(facade, action, name, *, expected_path=None, expected_sha256=None,
         return False
     active, disabled = "mcpServers", "_disabledMcpServers"
     src, dst = (active, disabled) if action == "disable" else (disabled, active)
+    if expected_server is None:
+        # Direct dashboard/CLI actions have no plan. Pin the chosen entry now,
+        # allowing unrelated siblings to change while waiting for the lease.
+        try:
+            target = facade.SETTINGS_PATH.resolve(strict=True)
+            if expected_path is not None and target != Path(expected_path):
+                return False
+            if _identity(target) is None:
+                return False
+            data = json.loads(target.read_bytes(), object_pairs_hook=_unique_object)
+            expected_server = data[src][name]
+            expected_path = target
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            return False
+    if not isinstance(expected_server, dict):
+        return False
 
     def move(data, text):
         source, target = data.get(src), data.get(dst, {})
         if not isinstance(source, dict) or not isinstance(target, dict) or name in target:
             return False
         entry = source.get(name)
-        if not isinstance(entry, dict) or (expected_server is not None and not _same(entry, expected_server)):
+        if not _same(entry, expected_server):
             return False
         target[name] = source.pop(name)
         data[dst] = target

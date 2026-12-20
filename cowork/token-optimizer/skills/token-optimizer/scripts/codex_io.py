@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,105 @@ def read_config_text(path: Path) -> tuple[str, bool]:
     return text, crlf
 
 
+def _parse_config(text):
+    try:
+        import tomllib
+    except ImportError:
+        from _measure._vendor import tomli as tomllib
+    return tomllib.loads(text)
+
+
+def read_install_config(path):
+    """Only an absent regular path allows starting with an empty config."""
+    from config_mutation import _identity
+    if path.is_symlink():
+        raise ValueError("config.toml must not be a symlink")
+    if _identity(path) is None:
+        return "", False
+    try:
+        text, crlf = read_config_text(path)
+        _parse_config(text)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Cannot read config.toml as UTF-8 TOML. Left it untouched.") from exc
+    return text, crlf
+
+
+def check_managed_edit(text, updated, expected, uninstall=False):
+    """A marker in a string or an unrelated setting inside a block is not ours."""
+    from config_mutation import _same
+    before, after = _parse_config(text), _parse_config(updated)
+    prompt_key = "experimental_compact_prompt_file"
+    if prompt_key in expected:
+        old, new = before, after
+        old.pop("compact_prompt", None)
+        new.pop("compact_prompt", None)
+    else:
+        old, new = before.setdefault("tui", {}), after.setdefault("tui", {})
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            raise ValueError("Invalid [tui] configuration")
+    for key, value in expected.items():
+        old.pop(key, None)
+        actual = new.pop(key, None)
+        if not uninstall and not _same(actual, value):
+            raise ValueError(f"Could not verify {key} in config.toml")
+    if prompt_key in expected and not _same(before, after):
+        # Older installers put their prompt under the last table (#276).
+        # Permit moving only our exact path out of that table.
+        def strip_misplaced(table):
+            if isinstance(table, list):
+                for child in table:
+                    strip_misplaced(child)
+            elif isinstance(table, dict):
+                if table.get(prompt_key) == expected[prompt_key]:
+                    table.pop(prompt_key)
+                for child in table.values():
+                    strip_misplaced(child)
+
+        strip_misplaced(before)
+        strip_misplaced(after)
+    if not _same(before, after):
+        raise ValueError("Refusing to change unrelated config.toml settings")
+
+
+def edit_install_config(home, edit, expected, *, prepare=None, cleanup=None, uninstall=False):
+    """Serialize installer edits with dashboard toggles, including prompt changes."""
+    from config_mutation import _identity
+    from hook_runtime import current_deadline, lease_lock
+
+    path = ensure_codex_child(home, "config.toml")
+    target = home.resolve(strict=True) / path.name
+    with lease_lock(home / ".codex-config.lease", deadline=current_deadline(),
+                    acquire_timeout=0.05, cohort_throttle=False, reclaim_released=True) as acquired:
+        if not acquired:
+            raise ValueError("config.toml is busy. Try again.")
+        try:
+            info = _identity(path)
+            text, crlf = read_install_config(path)
+        except ValueError:
+            if uninstall:
+                return "noop"
+            raise
+
+        def unchanged():
+            return (not path.is_symlink() and path.resolve(strict=False) == target
+                    and _identity(path) == info)
+
+        updated, action = edit(text)
+        check_managed_edit(text, updated, expected, uninstall)
+        if not unchanged():
+            raise ValueError("config.toml changed during the edit")
+        if prepare:
+            prepare()
+        if updated != text:
+            atomic_write(path, updated, mode=stat.S_IMODE(info[4]) if info else 0o600,
+                         crlf=crlf, replace_symlink=True, before_replace=unchanged)
+        if path.is_symlink() or path.resolve(strict=False) != target or read_install_config(path)[0] != updated:
+            raise ValueError("Could not verify config.toml")
+        if cleanup and cleanup():
+            return "removed"
+        return action
+
+
 def _table_spans(text, loads, header):
     """Locate candidate header lines, including array tables and quoted keys.
 
@@ -78,7 +178,7 @@ def _table_spans(text, loads, header):
 def _toggle(text, entry, span, enabled):
     if "enabled" in entry and type(entry["enabled"]) is not bool:
         return False
-    if entry.get("enabled") is enabled:
+    if entry.get("enabled", True) is enabled:
         return text
     start, end = span
     block = text[start:end]

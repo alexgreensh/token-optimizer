@@ -22,7 +22,7 @@ def _settings_lock(user_initiated=None):
         deadline=deadline,
         acquire_timeout=2.0 if user_initiated else (0 if deadline else 0.075),
         cohort_throttle=not user_initiated,
-        reclaim_released=user_initiated,
+        reclaim_released=user_initiated, durable=deadline is None,
     ) as acquired:
         yield acquired
 
@@ -1246,11 +1246,9 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     landed before ``_write_settings_atomic`` fingerprinted the file (an edit
     after that is caught by the identity check before the replace and merged on
     a second try). Merge environment variables and MCP servers individually.
-    Returns the merged dict, or None
-    when there is nothing to merge (no recorded read, the file is unchanged, or
-    the payload drops keys it was not licensed to drop, which the write guard
-    then refuses as before). Caller must hold the settings lease.
+    Returns None if no merge is needed. Caller holds the settings lease.
     """
+    from config_mutation import _same, merge_server_edits
     _measure_facade = _compat.facade()
     if not snapshot or not isinstance(mine, dict):
         return None
@@ -1271,18 +1269,18 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
         if base:
             raise ValueError("settings.json disappeared since the checked read")
         return None
-    if fresh == base:
+    if _same(fresh, base):
         return None
     merged = dict(fresh)
     for key, value in mine.items():
-        if key in base and base[key] == value:
+        if key in base and _same(base[key], value):
             continue
         base_env, fresh_env = base.get("env"), fresh.get("env")
         if key == "env" and isinstance(value, dict) and isinstance(base_env, dict) \
                 and isinstance(fresh_env, dict):
             env = dict(fresh_env)
             for var, val in value.items():
-                if var not in base_env or base_env[var] != val:
+                if var not in base_env or not _same(base_env[var], val):
                     env[var] = val
             for var in base_env:
                 if var not in value and ("env" in allowed or "env." + var in allowed):
@@ -1293,9 +1291,7 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     for key in allowed:
         if key not in mine:
             merged.pop(key, None)
-    if any(base.get(key) != mine.get(key) for key in ("mcpServers", "_disabledMcpServers")):
-        from config_mutation import merge_server_edits
-        merge_server_edits(base, mine, fresh, merged)
+    merge_server_edits(base, mine, fresh, merged)
     return merged
 
 
@@ -2464,7 +2460,7 @@ def _is_regular_file(path) -> bool:
         return False
 
 
-def _read_settings_json_checked():
+def _read_settings_json_checked(*, path=None):
     """Read settings.json, return (data, path, ok).
 
     ``ok`` is False when the file exists but could not be parsed or read
@@ -2476,24 +2472,25 @@ def _read_settings_json_checked():
     round-tripping an unknown-state ``{}`` destroys every key the user has.
     """
     _measure_facade = _compat.facade()
-    if _measure_facade.SETTINGS_PATH.exists():
+    path = _measure_facade.SETTINGS_PATH if path is None else path
+    if path.exists():
         # open() on a FIFO blocks until a writer appears, which would
         # stall a SessionStart hook to its deadline. Anything that is not a
         # regular file (FIFO, socket, device, directory) is "unknown", not data.
-        if not _measure_facade._is_regular_file(_measure_facade.SETTINGS_PATH):
-            return {}, _measure_facade.SETTINGS_PATH, False
+        if not _measure_facade._is_regular_file(path):
+            return {}, path, False
         try:
             # utf-8-sig tolerates a BOM (whether the host tolerates
             # one is not verified, but a BOM-prefixed file must at least be
             # readable here so "unknown" never means "lost"). Non-JSONC
             # comments stay malformed.
-            with open(_measure_facade.SETTINGS_PATH, "r", encoding="utf-8-sig") as f:
-                return _measure_facade.json.load(f), _measure_facade.SETTINGS_PATH, True
+            with open(path, "r", encoding="utf-8-sig") as f:
+                return _measure_facade.json.load(f), path, True
         except (_measure_facade.json.JSONDecodeError, UnicodeDecodeError, PermissionError, OSError):
             # UnicodeDecodeError is a ValueError, not an OSError: a cp1252
             # file saved by an ANSI editor is "unknown", not a traceback.
-            return {}, _measure_facade.SETTINGS_PATH, False
-    return {}, _measure_facade.SETTINGS_PATH, True
+            return {}, path, False
+    return {}, path, True
 
 
 def _read_settings_for_write(allow_missing=None):
@@ -4374,11 +4371,11 @@ def _settings_read_restored_keys() -> set:
     return set()
 
 
-def _settings_write_atomic_silent(settings_data, allow_removing_keys=None) -> bool:
+def _settings_write_atomic_silent(settings_data, allow_removing_keys=None, *, expected_path=None) -> bool:
     """Run a heal callback with the guard silenced only for this write."""
     from config_mutation import mutate_config
     return mutate_config(_compat.facade(), "claude", settings_data, user_initiated=False,
-                         allow_removing_keys=allow_removing_keys)
+                         allow_removing_keys=allow_removing_keys, expected_path=expected_path)
 
 
 def _settings_reconstruct_extra_known_marketplaces() -> dict | None:
@@ -4653,7 +4650,8 @@ def _maybe_self_heal_settings() -> None:
         settings_backup.migrate_to_secret_free(_measure_facade)
         if settings_backup.heal_disabled():
             return
-        data, _path, ok = _measure_facade._read_settings_json_checked()
+        target = _measure_facade.SETTINGS_PATH.resolve(strict=False)
+        data, _path, ok = _measure_facade._read_settings_json_checked(path=target)
         if not ok or not isinstance(data, dict):
             return  # unreadable or malformed: fail open
 
@@ -4724,7 +4722,7 @@ def _maybe_self_heal_settings() -> None:
                 live[key], sources[key] = candidates[key]
             return True
 
-        if _measure_facade._settings_write_atomic_silent(restore):
+        if _measure_facade._settings_write_atomic_silent(restore, expected_path=target):
             restored = list(sources)
             _notice = settings_backup.restore_notice(restored, settings_backup.read_meta(_measure_facade))
             _measure_facade._settings_heal_log(

@@ -264,3 +264,37 @@ def test_injection_failure_is_reported_and_cleared(tmp_path, monkeypatch):
     monkeypatch.setattr(injection, 'inject_managed_block', original)
     rd._inject_once(None, [])
     assert not (snap / rd.FAILURE_MARKER).exists()
+
+
+def test_deferred_session_never_takes_lease_or_writes_instructions(tmp_path, monkeypatch):
+    measure, rd, snap, home = _load(tmp_path, monkeypatch)
+    import hook_runtime
+    import injection
+    import routing_worker
+    target = _instruction_file(home)
+    spawned = []
+    monkeypatch.setattr(measure, "spawn_detached", lambda argv, **kw: spawned.append(argv) or object())
+    with monkeypatch.context() as guard:
+        guard.setattr(hook_runtime, "lease_lock", lambda *a, **kw: pytest.fail("hook took a lease"))
+        guard.setattr(injection, "_write_atomic", lambda *a, **kw: pytest.fail("hook wrote instructions"))
+        rd.session_start(defer=True)
+    assert not target.exists()
+    assert not (snap / rd.INJECTED_MARKER).exists()
+    assert len(spawned) == 1 and Path(spawned[0][1]).is_file()
+    routing_worker.run(measure, *spawned[0][2:])
+    assert "Model & Effort Routing" in target.read_text()
+    assert rd.routing_injected_at() == rd._utc_today()
+    assert rd.session_start(defer=True) == []
+    assert len(spawned) == 1
+
+
+def test_deferred_install_respects_later_uninstall(tmp_path, monkeypatch):
+    measure, rd, _, home = _load(tmp_path, monkeypatch)
+    import routing_worker
+    spawned = []
+    monkeypatch.setattr(measure, "spawn_detached", lambda argv, **kw: spawned.append(argv) or object())
+    rd.session_start(defer=True)
+    rd.uninstall_routing()
+    routing_worker.run(measure, *spawned[0][2:])
+    assert not _instruction_file(home).exists()
+    assert rd.routing_injected_at() is None

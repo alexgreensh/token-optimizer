@@ -1016,7 +1016,9 @@ def main():
 
             _measure_facade.target = _measure_facade._resolve_instruction_file(_measure_facade.args)
             _measure_facade.dry = "--dry-run" in _measure_facade.args and _measure_facade.args[0] != "setup-coach-injection"
-            _measure_facade.result = _measure_facade.inject_managed_block(_measure_facade.target, _measure_facade.section, _measure_facade.block, dry_run=_measure_facade.dry)
+            _measure_facade.result = _measure_facade.inject_managed_block(
+                _measure_facade.target, _measure_facade.section, _measure_facade.block,
+                dry_run=_measure_facade.dry, writer_version=_measure_facade.TOKEN_OPTIMIZER_VERSION)
 
             if _measure_facade.dry:
                 print(f"\n  [DRY RUN] Would {_measure_facade.result['action']} {_measure_facade.section} block in {_measure_facade.result['filepath']}")
@@ -1032,22 +1034,14 @@ def main():
                     # Stamp routing_injected_at once and clear any earlier
                     # routing_removed_at so the credit window matches reality.
                     from . import routing_default as _measure_routing_default
-                    _measure_routing_default.record_injection()
+                    if not _measure_facade.result.get("absent"):
+                        _measure_routing_default.record_injection()
     elif _measure_facade.args[0] == "check-staleness":
-        from injection import check_staleness as _measure_import_38; _measure_facade.check_staleness = _measure_import_38; del _measure_import_38; from injection import remove_managed_block as _measure_import_39; _measure_facade.remove_managed_block = _measure_import_39; del _measure_import_39
+        from injection import expire_stale
+        from .routing_default import managed_instruction_candidates
         _measure_facade.section = _measure_facade.args[1] if len(_measure_facade.args) > 1 else "COACH"
-        _measure_facade.cwd = _measure_facade.Path.cwd()
-        if _measure_facade.detect_runtime() == "codex":
-            _measure_facade.candidates = [_measure_facade.cwd / "AGENTS.md", _measure_facade.cwd / "AGENTS.override.md", _measure_facade.runtime_home() / "AGENTS.md"]
-        else:
-            _measure_facade.candidates = [_measure_facade.cwd / "CLAUDE.md", _measure_facade.cwd / ".claude" / "CLAUDE.md", _measure_facade.CLAUDE_DIR / "CLAUDE.md"]
-        for _measure_facade.candidate in _measure_facade.candidates:
-            if _measure_facade.candidate.exists():
-                _measure_facade.s = _measure_facade.check_staleness(str(_measure_facade.candidate), _measure_facade.section)
-                if _measure_facade.s["exists"] and _measure_facade.s["stale"]:
-                    _measure_facade.remove_managed_block(str(_measure_facade.candidate), _measure_facade.section)
-                    print(f"[Token Optimizer] Removed stale {_measure_facade.section} block from {_measure_facade.candidate.name} "
-                          f"(age: {_measure_facade.s['age_hours']:.0f}h, TTL: 48h)", file=_measure_facade.sys.stderr)
+        expire_stale(managed_instruction_candidates(_measure_facade), _measure_facade.section,
+                     _measure_facade.TOKEN_OPTIMIZER_VERSION)
     elif _measure_facade.args[0] == "coach":
         _measure_facade._coach_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "deterministic-candidates":

@@ -1,36 +1,55 @@
-"""Token Optimizer - CLAUDE.md managed block injection.
+"""Checked insertion and removal of managed instruction blocks."""
 
-Injects and removes auto-generated advice blocks between managed markers.
-Blocks are bounded by <!-- TOKEN_OPTIMIZER:{SECTION} --> markers and include
-a 48h staleness TTL to prevent serving zombie advice.
-"""
-
+import os
 import re
 import stat
 import sys
+from collections import namedtuple
 from datetime import datetime
 from pathlib import Path
 
 
 def _read(filepath):
+    """Refuse links, devices and pipes even when the destination does not exist."""
     try:
-        return filepath.read_bytes().decode("utf-8")
+        if not stat.S_ISREG(filepath.lstat().st_mode):
+            raise ValueError("expected a regular instruction file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(filepath, flags), "rb") as stream:
+            return stream.read().decode("utf-8")
     except FileNotFoundError:
         return None
 
 
 def _write_atomic(filepath, content, original):
-    """Reject changes by editors outside the lease, including new files."""
+    """Neither follow a substituted symlink nor overwrite an outside edit."""
     from codex_io import atomic_write
-    mode = stat.S_IMODE(filepath.stat().st_mode) if original is not None else 0o600
-    atomic_write(filepath, content, mode=mode, before_replace=lambda: _read(filepath) == original)
+    mode = stat.S_IMODE(filepath.lstat().st_mode) if original is not None else 0o600
+    if not mode & 0o222:
+        raise PermissionError("read-only instruction file")
+    atomic_write(filepath, content, mode=mode, replace_symlink=True,
+                 before_replace=lambda: _read(filepath) == original)
     if _read(filepath) != content:
         raise OSError("instruction file write could not be verified")
 
 
+def _lease(path):
+    from hook_runtime import lease_lock
+    # This lock only coordinates live processes. No crash durability needed.
+    return lease_lock(path.with_name(f".{path.name}.token-optimizer.lease"),
+                      acquire_timeout=0, reclaim_released=True, durable=False)
+
+
 _MARKER_OPEN = "<!-- TOKEN_OPTIMIZER:{section} -->"
 _MARKER_CLOSE = "<!-- /TOKEN_OPTIMIZER:{section} -->"
-_TIMESTAMP_PATTERN = re.compile(r"updated (\d{4}-\d{2}-\d{2}T\d{2}:\d{2})")
+_ROUTING = "MODEL_ROUTING"
+# Pre-version writers replace their first marker pair or append when absent.
+# Give them an empty pair BEFORE the authoritative instructions. Even repeated
+# legacy writes cannot consume the new advice, its stamp, or adjacent notes.
+_START = "<!--TO:R-->"
+_END = "<!--/TO:R-->"
+_STAMP = re.compile(r"<!-- updated (\d{4}-\d\d-\d\dT\d\d:\d\d)(?: v(\S+))? -->")
+_Block = namedtuple("_Block", "start end body stamp legacy_edit")
 DEFAULT_MAX_AGE_HOURS = 48
 
 
@@ -40,158 +59,217 @@ def _version(value):
     return (0, 0, 0)
 
 
+def _writer(explicit):
+    return explicit or getattr(sys.modules.get("measure"), "TOKEN_OPTIMIZER_VERSION", "0.0.0")
+
+
 def _routing_text(body):
-    # Offset the version in the existing comment by omitting redundant
-    # attribution and shortening the command label in generated advice.
     header = "## Model & Effort Routing (by Token Optimizer)\n"
     if body.startswith(header):
         body = "## Model & Effort Routing\n" + body[len(header):]
-        body = body.replace("\n- For a specific task, run: ", "\n- Task advice: ")
+        body = body.replace("\n- For a specific task, run: ", "\n- ")
+        body = body.replace("For each task pick both a model and an effort level. Effort maps to this platform's ",
+                            "Override earlier routing. Pick a model per task. Set effort via ")
     return body
 
 
-def _keep_routing(old_body, content, version):
-    body, _, stamp = old_body.replace("\r\n", "\n").strip("\n").rpartition("\n")
-    match = re.fullmatch(r"<!-- updated \d{4}-\d\d-\d\dT\d\d:\d\d(?: v(\S+))? -->", stamp)
-    # Unknown metadata may be a newer format. Never downgrade it.
-    if not match or not any(_version(version)):
-        return True
-    previous = match.group(1)
-    if previous and (not any(_version(previous)) or _version(previous) > _version(version)):
-        return True
-    return _routing_text(body) == content
+def _find(text, section):
+    opening = _MARKER_OPEN.format(section=section)
+    closing = _MARKER_CLOSE.format(section=section)
+    routing = section == _ROUTING
+    wrapped = routing and (_START in text or _END in text)
+    if routing:
+        for left, right in ((opening, closing), (_START, _END)):
+            if text.count(left) != text.count(right) or text.count(left) > 1:
+                raise ValueError("ambiguous routing markers")
+    start = text.find(_START if wrapped else opening)
+    if start < 0:
+        return None
+    body_start = start + len(_START if wrapped else opening)
+    end = text.find(_END if wrapped else closing, body_start)
+    if end < 0:
+        raise ValueError("incomplete managed block")
+    legacy_edit = False
+    if wrapped:
+        # A legacy uninstaller can also remove its own pair.
+        if text.startswith(opening, body_start):
+            stop = text.find(closing, body_start)
+            if not body_start < stop < end:
+                raise ValueError("ambiguous legacy routing markers")
+            legacy_edit = stop != body_start + len(opening)
+            body_start = stop + len(closing)
+        elif opening in text:
+            raise ValueError("unexpected legacy routing block")
+        else:
+            legacy_edit = True
+    body, _, stamp = text[body_start:end].replace("\r\n", "\n").strip("\n").rpartition("\n")
+    return _Block(start, end + len(_END if wrapped else closing), body, _STAMP.fullmatch(stamp), legacy_edit)
 
 
-def inject_managed_block(filepath, section, content, dry_run=False, timestamp=None, *, writer_version=None):
-    """Return the proposed or committed diff. Unchanged routing needs one read."""
-    filepath = Path(filepath)
-    marker_open = _MARKER_OPEN.format(section=section)
-    marker_close = _MARKER_CLOSE.format(section=section)
-    routing = section == "MODEL_ROUTING"
-    version = writer_version or getattr(sys.modules.get("measure"), "TOKEN_OPTIMIZER_VERSION", "0.0.0")
+def _previous(block):
+    """Unknown stamps may belong to a newer format. Fail closed."""
+    if not block:
+        return (0, 0, 0)
+    if not block.stamp:
+        return None
+    value = block.stamp.group(2)
+    return None if value and not any(_version(value)) else _version(value)
+
+
+def _floor(path, advance=None):
+    """Keep the maximum writer outside the prompt when no text edit is needed."""
+    sidecar = path.with_name(f".{path.name}.token-optimizer.routing-version")
+    raw = _read(sidecar)
+    version = _version(raw)
+    if raw is not None and not any(version):
+        raise ValueError("unrecognized routing version")
+    if advance and _version(advance) > version:
+        from codex_io import atomic_write
+        atomic_write(sidecar, advance, replace_symlink=True, before_replace=lambda: _read(sidecar) == raw)
+        if _read(sidecar) != advance:
+            raise OSError("routing version was not saved")
+    return version
+
+
+def inject_managed_block(filepath, section, content, dry_run=False, timestamp=None, *,
+                         writer_version=None, defer=False, allowed=None):
+    """Plan once on the hook. Only synchronous callers take the write lease."""
+    path = Path(filepath)
+    if not defer:
+        path = path.parent.resolve() / path.name
+    routing = section == _ROUTING
+    opening = _MARKER_OPEN.format(section=section)
+    closing = _MARKER_CLOSE.format(section=section)
+    version = _writer(writer_version)
+    current = _version(version)
     if routing:
         content = _routing_text(content)
     unchanged = {"action": "unchanged", "diff": "", "filepath": str(filepath)}
 
     def plan(original):
         text = original or ""
-        start = text.find(marker_open)
-        end = text.find(marker_close)
-        if routing and (text.count(marker_open) != text.count(marker_close)
-                        or text.count(marker_open) > 1 or end < start):
-            raise ValueError("ambiguous routing markers")
-        exists = 0 <= start < end
-        if exists and routing and _keep_routing(
-                text[start + len(marker_open):end], content, version):
-            return unchanged, None
-        stamp = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
-        if routing and any(_version(version)):
+        existing = _find(text, section)
+        stamp = timestamp
+        if routing:
+            previous = _previous(existing)
+            if previous is None or previous > current or (existing and not any(current)):
+                return unchanged, None, False
+            same = existing and existing.body == content
+            if same and not existing.legacy_edit:
+                # Identical installed versions only read the instruction file.
+                advance = current > previous and current > _floor(path)
+                return unchanged, None, advance
+            if current < _floor(path):
+                return dict(unchanged, absent=not existing), None, False
+            if same:
+                stamp = existing.stamp.group(1)
+        stamp = stamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
+        if routing and any(current):
             stamp += f" v{version}"
-        block = f"{marker_open}\n{content}\n<!-- updated {stamp} -->\n{marker_close}"
+            block = f"{_START}{opening}{closing}\n{content}\n<!-- updated {stamp} -->{_END}"
+        else:
+            block = f"{opening}\n{content}\n<!-- updated {stamp} -->\n{closing}"
         eol = "\r\n" if "\r\n" in text else "\n"
         block = block.replace("\n", eol)
-        if exists:
-            end += len(marker_close)
-            old = text[start:end]
+        if existing:
+            old = text[existing.start:existing.end]
             if old == block:
-                return unchanged, None
-            new = text[:start] + block + text[end:]
+                return unchanged, None, False
+            new = text[:existing.start] + block + text[existing.end:]
             action, diff = "replaced", f"--- {old}\n+++ {block}"
         else:
             prefix = text.rstrip("\r\n") + 2 * eol if text else ""
             new = prefix + block + eol
             action, diff = "inserted", f"+++ {block}"
-        return {"action": action, "diff": diff, "filepath": str(filepath)}, new
+        return {"action": action, "diff": diff, "filepath": str(filepath)}, new, False
 
-    original = _read(filepath)
-    result, new = plan(original)
-    if dry_run or new is None:
+    result, new, advance = plan(_read(path))
+    if dry_run or (new is None and not advance):
         return result
-
-    # A newer writer may have won since the cheap check. Re-plan under a
-    # nonblocking lease only for actual changes, never on the common path.
-    from hook_runtime import lease_lock
-    lease = filepath.with_name(f".{filepath.name}.token-optimizer.lease")
-    with lease_lock(lease, acquire_timeout=0, reclaim_released=True) as acquired:
+    if defer:
+        return dict(unchanged, action="deferred")
+    with _lease(path) as acquired:
         if not acquired:
             raise BlockingIOError("instruction file busy")
-        latest = _read(filepath)
-        if latest != original:
-            result, new = plan(latest)
+        if allowed is not None and not allowed():
+            return dict(unchanged, action="cancelled")
+        # The version may have advanced even if the prompt bytes didn't.
+        latest = _read(path)
+        result, new, advance = plan(latest)
+        if advance:
+            _floor(path, version)
         if new is not None:
-            _write_atomic(filepath, new, latest)
+            _write_atomic(path, new, latest)
         return result
 
 
-def remove_managed_block(filepath, section, dry_run=False):
-    """Remove a managed block from a file.
-
-    Returns:
-        dict with: action ("removed"|"not_found"), filepath
-    """
-    filepath = Path(filepath)
-    original = _read(filepath)
-    if original is None:
-        return {"action": "not_found", "filepath": str(filepath)}
-
-    marker_open = _MARKER_OPEN.format(section=section)
-    marker_close = _MARKER_CLOSE.format(section=section)
-
-    pattern = re.compile(
-        r"(?:\r?\n)?" + re.escape(marker_open) + r".*?" + re.escape(marker_close) + r"(?:\r?\n)?",
-        re.DOTALL,
-    )
-    match = pattern.search(original)
-    if not match:
-        return {"action": "not_found", "filepath": str(filepath)}
-
-    new_content = original[:match.start()] + original[match.end():]
-    # Clean up double blank lines left behind
-    new_content = re.sub(r"\n{3,}", "\n\n", new_content)
-
-    if dry_run:
-        return {"action": "removed", "filepath": str(filepath)}
-
-    _write_atomic(filepath, new_content, original)
-    return {"action": "removed", "filepath": str(filepath)}
+def _age(block, max_age_hours):
+    if not block:
+        return {"stale": False, "age_hours": None, "exists": False}
+    if block.stamp:
+        try:
+            then = datetime.fromisoformat(block.stamp.group(1))
+            hours = (datetime.now() - then).total_seconds() / 3600
+            return {"stale": hours > max_age_hours, "age_hours": round(hours, 1), "exists": True}
+        except ValueError:
+            pass
+    return {"stale": True, "age_hours": None, "exists": True}
 
 
 def check_staleness(filepath, section, max_age_hours=DEFAULT_MAX_AGE_HOURS):
-    """Check if a managed block is stale (older than max_age_hours).
+    return _age(_find(_read(Path(filepath)) or "", section), max_age_hours)
 
-    Returns:
-        dict with: stale (bool), age_hours (float|None), exists (bool)
-    """
-    filepath = Path(filepath)
-    if not filepath.exists():
-        return {"stale": False, "age_hours": None, "exists": False}
 
-    content = filepath.read_text(encoding="utf-8")
-    marker_open = _MARKER_OPEN.format(section=section)
-    marker_close = _MARKER_CLOSE.format(section=section)
+def remove_managed_block(filepath, section, dry_run=False, *, stale_only=False, writer_version=None):
+    """Check the current block under the writer lease before expiring it."""
+    path = Path(filepath)
+    result = {"action": "not_found", "filepath": str(path)}
 
-    pattern = re.compile(
-        re.escape(marker_open) + r".*?" + re.escape(marker_close),
-        re.DOTALL,
-    )
-    match = pattern.search(content)
-    if not match:
-        return {"stale": False, "age_hours": None, "exists": False}
+    def remove(original, commit):
+        block = _find(original or "", section)
+        if not block:
+            return result
+        if stale_only:
+            age = _age(block, DEFAULT_MAX_AGE_HOURS)
+            if not age["stale"]:
+                return dict(result, action="unchanged")
+            if section == _ROUTING:
+                version = _writer(writer_version)
+                previous = _previous(block)
+                if (previous is None or not any(_version(version))
+                        or _version(version) < max(previous, _floor(path))):
+                    return dict(result, action="unchanged")
+                if commit:
+                    _floor(path, version)
+        if commit:
+            before, after = original[:block.start], original[block.end:]
+            if before.endswith("\r\n\r\n"):
+                before = before[:-2]
+            elif before.endswith("\n\n"):
+                before = before[:-1]
+            eol = "\r\n" if after.startswith("\r\n") else "\n"
+            _write_atomic(path, before + after.removeprefix(eol), original)
+        return dict(result, action="removed")
 
-    # Extract timestamp from block
-    block_text = match.group(0)
-    ts_match = _TIMESTAMP_PATTERN.search(block_text)
-    if not ts_match:
-        # No timestamp found, treat as stale
-        return {"stale": True, "age_hours": None, "exists": True}
+    path = path.parent.resolve() / path.name
+    original = _read(path)
+    if dry_run or not _find(original or "", section):
+        return remove(original, False)
+    with _lease(path) as acquired:
+        if not acquired:
+            raise BlockingIOError("instruction file busy")
+        return remove(_read(path), True)
 
-    try:
-        block_time = datetime.fromisoformat(ts_match.group(1))
-        age_hours = (datetime.now() - block_time).total_seconds() / 3600
-        return {
-            "stale": age_hours > max_age_hours,
-            "age_hours": round(age_hours, 1),
-            "exists": True,
-        }
-    except (ValueError, TypeError):
-        return {"stale": True, "age_hours": None, "exists": True}
+
+def expire_stale(candidates, section, version):
+    for path in candidates:
+        try:
+            state = check_staleness(path, section)
+            if not state["stale"]:
+                continue
+            result = remove_managed_block(path, section, stale_only=True, writer_version=version)
+            if result["action"] == "removed":
+                print(f"[Token Optimizer] Removed stale {section} block from {path.name} "
+                      f"(TTL: {DEFAULT_MAX_AGE_HOURS}h)", file=sys.stderr)
+        except (OSError, ValueError):
+            continue

@@ -56,6 +56,23 @@ def _live_usage(facade, cutoff):
     return used, tools
 
 
+def _mcp_binding(path, raw):
+    """Bind the target and original bytes without publishing server credentials."""
+    return hashlib.sha256(os.fsencode(path) + b'\0' + raw).hexdigest()
+
+
+def _move_approved(facade, action, name, target, original):
+    from config_mutation import _identity
+    entry = (original.get('mcpServers') or {}).get(name)
+    if not isinstance(entry, dict) or _identity(target) is None:
+        return False
+    # Earlier selections in this plan can legitimately change other entries.
+    # Check the approved server and this step's bytes together under the lease.
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    return facade._manage_mcp(action, name, expected_path=target, expected_sha256=digest,
+                              expected_server=entry)
+
+
 def build_plan(facade):
     """Build an advisory plan using only locally recorded evidence."""
     now = datetime.now()
@@ -119,6 +136,14 @@ def build_plan(facade):
         inventory.append({'name': name, 'kind': 'skill', 'tokens': tokens, 'uses': 0, 'duplicate': duplicate})
     settings_old = _old_enough(facade.SETTINGS_PATH)
     if tools_known and settings_old:
+        from config_mutation import _identity, _unique_object
+        try:
+            target = facade.SETTINGS_PATH.resolve(strict=True)
+            raw = target.read_bytes() if _identity(target) else b''
+            active = json.loads(raw, object_pairs_hook=_unique_object)['mcpServers']
+            binding = _mcp_binding(target, raw)
+        except (KeyError, OSError, TypeError, ValueError, RuntimeError):
+            active = {}
         connector_rows = {transcript_product._normalize(item['server']): item for item in observations.get('unused_connectors', []) if item.get('server')}
         for server in (management.get('mcp_servers') or {}).get('active', []):
             name = server.get('name')
@@ -126,7 +151,8 @@ def build_plan(facade):
             called = any(tool.startswith('mcp__') and normalized(tool.split('__', 2)[1]) == normalized(name) for tool in tools if isinstance(tool, str) and isinstance(name, str))
             observed = connector_rows.get(transcript_product._normalize(name)) if isinstance(name, str) else None
             tokens = int((observed or {}).get('estimated_tokens_per_call') or 0)
-            if name and tokens > 0 and not called and not observations.get('incomplete'):
+            if (name and isinstance(active, dict) and isinstance(active.get(name), dict)
+                    and tokens > 0 and not called and not observations.get('incomplete')):
                 inventory.append({'name': name, 'kind': 'mcp_server', 'tokens': tokens, 'uses': 0})
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
@@ -148,6 +174,8 @@ def build_plan(facade):
                       'tokens_per_request': tokens, 'net_usd_month': net, 'own_cost_usd_month': 0.0,
                       'basis': '0 uses in 30 days; {} tokens on {} requests'.format(tokens, activity['total_requests']),
                       'undo': 'measure.py apply-safe --undo <receipt_id>', 'default_selected': True})
+        if kind == 'unused_mcp':
+            items[-1]['mcp_binding'] = binding
     items.sort(key=lambda item: (('duplicate_skill', 'unused_skill', 'unused_mcp').index(item['kind']), item['id']))
     advice = autocompact_advice.recommend(facade)
     compact = autocompact_advice.plan_item(facade, advice) if advice and not advice.get('blocked') else None
@@ -173,6 +201,8 @@ def plan_token(items):
     selected = []
     for item in items:
         entry = {key: item.get(key) for key in fields}
+        if item['kind'] == 'unused_mcp':
+            entry['mcp_binding'] = item['mcp_binding']
         for key in ('net_usd_month', 'own_cost_usd_month'):
             amount = item.get(key)
             entry[key] = round(float(amount), 2) if amount is not None else None
@@ -247,10 +277,22 @@ def apply(facade, plan, selected_ids, token):
     except (KeyError, ValueError, TypeError):
         return {'ok': False, 'error': 'Your setup changed since the plan was shown. Run it again.'}
     receipt_id = uuid.uuid4().hex
+    target = facade.SETTINGS_PATH.resolve(strict=False)
     backup = facade._backup_settings_file(facade.SNAPSHOT_DIR / 'apply-safe-backups')
     if not backup:
         return {'ok': False, 'error': 'Settings backup failed. Nothing was changed.'}
     receipt = {'receipt_id': receipt_id, 'ts': datetime.now().isoformat(), 'items': [], 'backup_path': str(backup)}
+    servers = [item for item in selected if item['kind'] == 'unused_mcp']
+    if servers:
+        try:
+            raw = backup.read_bytes()
+            binding = _mcp_binding(target, raw)
+            if any(item['mcp_binding'] != binding for item in servers):
+                raise ValueError('stale backup')
+            original = json.loads(raw)
+            receipt['mcp_binding'] = binding
+        except (OSError, ValueError):
+            return {'ok': False, 'error': 'Settings changed during backup. Run the plan again.'}
     try:
         _append_receipt(facade, dict(receipt, status='pending', selected_ids=selected_ids))
     except OSError:
@@ -282,7 +324,8 @@ def apply(facade, plan, selected_ids, token):
                 row.update(undo_action='restore', before=name, after=name)
                 row['ok'] = bool(facade._manage_skill('archive', name))
             elif kind == 'unused_mcp':
-                row.update(ok=bool(facade._manage_mcp('disable', name)), undo_action='enable', before=name, after=name)
+                row.update(ok=_move_approved(facade, 'disable', name, target, original),
+                           undo_action='enable', before=name, after=name)
                 if row['ok']:
                     row['applied'] = True
                     trim = structural_ledger.make_trim('mcp_tools', name, 'global', item['tokens_per_request'], 0,
@@ -352,16 +395,21 @@ def _receipts(facade):
     return rows
 
 
-def _restore_settings_format(facade, backup):
+def _restore_settings_format(facade, backup, expected_path=None, binding=None):
     """Restore original bytes only when no other setting differs."""
+    from config_mutation import _same
     original = backup.read_bytes()
+    if binding and binding != _mcp_binding(expected_path, original):
+        return False
     original_data = json.loads(original)
     with facade._settings_lock(user_initiated=True) as acquired:
         if not acquired:
             return False
         path = facade.SETTINGS_PATH.resolve(strict=True)
+        if expected_path is not None and path != expected_path:
+            return False
         current = path.read_bytes()
-        if json.loads(current) != original_data:
+        if not _same(json.loads(current), original_data) or current == original:
             return True
         mode = path.stat().st_mode & 0o777
         fd, temp = tempfile.mkstemp(prefix='.apply-safe-', dir=path.parent)
@@ -419,7 +467,12 @@ def undo(facade, receipt_id):
     backup = facade.Path(receipt['backup_path'])
     try:
         backup.resolve().relative_to((facade.SNAPSHOT_DIR / 'apply-safe-backups').resolve())
-        original = json.loads(backup.read_text(encoding='utf-8'))
+        target = facade.SETTINGS_PATH.resolve(strict=True)
+        raw = backup.read_bytes()
+        original = json.loads(raw)
+        if any(i.get('undo_action') == 'enable' for i in receipt['items']):
+            if receipt.get('mcp_binding') != _mcp_binding(target, raw):
+                return {'ok': False, 'error': 'Cannot verify the original MCP settings target.'}
     except (OSError, ValueError, TypeError):
         return {'ok': False, 'error': 'Settings backup is unavailable.'}
     results = []
@@ -436,11 +489,7 @@ def undo(facade, receipt_id):
                 if candidates and str(candidates[0]) == item.get('archive'):
                     ok = bool(facade._manage_skill('restore', name))
             elif action == 'enable':
-                current, valid = facade._read_settings_for_write()
-                old_config = (original.get('mcpServers') or {}).get(name)
-                disabled = (current.get('_disabledMcpServers') or {}).get(name)
-                if valid and old_config is not None and disabled == old_config and name not in (current.get('mcpServers') or {}):
-                    ok = bool(facade._manage_mcp('enable', name))
+                ok = _move_approved(facade, 'enable', name, target, original)
             elif action == 'restore_window':
                 ok = autocompact_advice.undo_item(facade, item.get('setting') or {})
             elif action == 'lane':
@@ -457,7 +506,8 @@ def undo(facade, receipt_id):
         if not any(item['id'] == 'keepwarm_auto:on' for item in receipt['items']):
             results.append({'id': 'keepwarm_auto:on', 'ok': False})
     try:
-        format_ok = _restore_settings_format(facade, backup) if all(row['ok'] for row in results) else False
+        format_ok = all(row['ok'] for row in results) and _restore_settings_format(
+            facade, backup, target, receipt.get('mcp_binding'))
         result = {'receipt_id': uuid.uuid4().hex, 'undo_of': receipt_id, 'ts': datetime.now().isoformat(),
                   'items': results, 'ok': all(row['ok'] for row in results) and format_ok}
         _append_receipt(facade, result)

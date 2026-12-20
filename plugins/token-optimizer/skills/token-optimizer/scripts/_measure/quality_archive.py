@@ -2931,32 +2931,14 @@ def _find_archive_entry(archive_roots, tool_use_id, session_id=None, strict=None
 def _expand_may_cross_runtimes():
     """True for a bare expand: no --runtime / TOKEN_OPTIMIZER_RUNTIME pin and
     no sandbox snapshot override."""
-    _measure_facade = _compat.facade()
-    return not (_measure_facade.os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip()
-                or _measure_facade.os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip())
+    from visibility_rule import may_cross_runtimes
+    return may_cross_runtimes()
 
 
 def _cross_runtime_archive_roots(exclude):
     """tool-archive dirs under every other runtime's home. Never raises."""
-    _measure_facade = _compat.facade()
-    roots = []
-    seen = set(exclude)
-    try:
-        from runtime_env import runtime_home_for
-        from plugin_env import snapshot_roots_for_home
-    except Exception:
-        return roots
-    for runtime in _measure_facade._EXPAND_FALLBACK_RUNTIMES:
-        try:
-            home = runtime_home_for(runtime)
-            for snapshot_root in snapshot_roots_for_home(home):
-                root = snapshot_root / "tool-archive"
-                if root not in seen:
-                    seen.add(root)
-                    roots.append(root)
-        except Exception:
-            continue
-    return roots
+    from visibility_rule import cross_runtime_archive_roots
+    return cross_runtime_archive_roots(exclude, _compat.facade()._EXPAND_FALLBACK_RUNTIMES)
 
 
 def _expand_window_command(tool_use_id, session_dir_name, args=None):
@@ -3283,13 +3265,15 @@ def expand_search(query, session_id=None, limit=None):
         from visibility_rule import index_matches, valid_session
         if not valid_session(sid):
             raise ValueError("specify an exact session with --session")
+        roots = [p / "tool-archive" for p in _measure_facade.snapshot_dir_candidates()]
+        if _measure_facade._expand_may_cross_runtimes():
+            roots += _measure_facade._cross_runtime_archive_roots(roots)
         store = SessionStore(sid)
         try:
-            results = store.search_tool_outputs(query, limit=limit)
+            results = store.search_tool_outputs(
+                query, limit=limit, accept=lambda row: index_matches(roots, sid, row, store=store))
         finally:
             store.close()
-        roots = [p / "tool-archive" for p in _measure_facade.snapshot_dir_candidates()]
-        results = [row for row in results if index_matches(roots, sid, row)]
     except Exception as e:
         print(f"[Error] Search failed: {e}", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)

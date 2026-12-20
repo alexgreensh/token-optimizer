@@ -149,15 +149,23 @@ def test_quality_archive_corrupt_or_stale_snapshot_rejected(tmp_path):
 
 def test_bash_compress_corrupt_write_never_emits(monkeypatch, tmp_path, capsys):
     import archive_result
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     monkeypatch.setattr(archive_result, "SNAPSHOT_DIR", tmp_path)
     monkeypatch.setenv("CLAUDE_SESSION_ID", "unit-test-corrupt")
+    monkeypatch.setattr(bash_compress_hook, "_log_event", lambda *a, **kw: None)
+    corrupt = False
+
     def bad_write(content, sid, key, name):
         folder = archive_result._archive_dir_for_session(sid)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / (key + ".json")).write_text(json.dumps({"response": "other", "tool_use_id": key}))
+        response = "other" if corrupt else content
+        (folder / (key + ".json")).write_text(json.dumps({
+            "response": response, "tool_use_id": key, "tool_name": name}))
         return key
     monkeypatch.setattr(archive_result, "archive_original", bad_write)
     raw = "".join(f"   Compiling module_{i} v0.1.0\n" for i in range(130))
+    assert bash_compress_hook._try_build_output_compress("cargo build", raw)
+    corrupt = True
     assert bash_compress_hook._try_build_output_compress("cargo build", raw) is None
     assert list(tmp_path.rglob("*.json"))
     assert not capsys.readouterr().out

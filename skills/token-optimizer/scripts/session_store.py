@@ -30,6 +30,7 @@ import sqlite3
 import sys
 import time
 import uuid
+from itertools import islice
 import path_privacy, session_store_guard
 from _measure import session_store_spool
 from pathlib import Path
@@ -643,19 +644,29 @@ class SessionStore(ResetEpochMixin):
 
     # ----- tool_outputs search (U6: FTS5 with LIKE fallback) -----
 
-    def search_tool_outputs(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        """Full-text search over archived tool outputs Returns rows carrying
-        (tool_use_id, tool_name, command_or_path, source_file_path, language,
-        archived_from, output_hash, output_chars, timestamp, truncated,
-        index_truncated, snippet) ranked by relevance. Uses FTS5 ``bm25()`` when available; falls back to a
-        bounded ``LIKE '%term%'`` query over the lineage + output_text
-        columns when FTS5 is not compiled into SQLite. Never raises: an
-        empty/invalid query or a missing index returns an empty list.
+    def indexed_output_matches(self, key, text):
+        """Legacy prefix hashes need the complete indexed body as a witness."""
+        return self._connect().execute(
+            "SELECT 1 FROM tool_outputs WHERE tool_use_id=? AND output_text=? AND NOT COALESCE(index_truncated,0)",
+            (key, text)).fetchone() is not None
+
+    def search_tool_outputs(self, query: str, limit: int = 20, *, accept=None) -> list[dict[str, Any]]:
+        """Return accepted archive rows with lineage, hash and snippet.
+
+        Rank with FTS5 bm25, falling back to a literal LIKE search over
+        lineage and output text. Apply the limit after snapshot validation.
         """
         if not query or not query.strip():
             return []
         conn = self._connect()
         safe_limit = max(1, min(int(limit or 20), 200))
+        # A pruned hit must not consume a result slot. Stream ranked rows
+        # only until enough retrievable snapshots have been found.
+
+        def collect(rows):
+            return list(islice(filter(accept, map(dict, rows)), safe_limit))
+
+        sql_limit = safe_limit if accept is None else -1
         if SessionStore._fts5_available:
             try:
                 rows = conn.execute(
@@ -669,13 +680,13 @@ class SessionStore(ResetEpochMixin):
                        WHERE tool_outputs_fts MATCH ?
                        ORDER BY bm25(tool_outputs_fts)
                        LIMIT ?""",
-                    (query, safe_limit),
-                ).fetchall()
+                    (query, sql_limit),
+                )
                 # fix (LOW): the external-content mirror covers every base row,
                 # so a successful-but-EMPTY FTS result is authoritative -- there
                 # is no match. Return it directly; only fall through to LIKE on
                 # an actual OperationalError (e.g. an FTS MATCH syntax error).
-                return [dict(r) for r in rows]
+                return collect(rows)
             except sqlite3.OperationalError:
                 pass  # FTS query failed (e.g. MATCH syntax) -> try LIKE
         # LIKE fallback: bounded substring search over lineage + output_text.
@@ -699,9 +710,9 @@ class SessionStore(ResetEpochMixin):
                       OR compressed_preview LIKE ? ESCAPE '\'
                    ORDER BY timestamp DESC
                    LIMIT ?""",
-                (pattern, pattern, pattern, pattern, pattern, pattern, pattern, safe_limit),
-            ).fetchall()
-            return [dict(r) for r in rows]
+                (pattern, pattern, pattern, pattern, pattern, pattern, pattern, sql_limit),
+            )
+            return collect(rows)
         except sqlite3.OperationalError:
             return []
 

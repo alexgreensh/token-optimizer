@@ -3524,7 +3524,7 @@ _session_mix_class_terms = _measure_compat.bind(_measure_providers['pricing']._s
 # 1h cache-write rate of the avoided reload (v5.13.1 resume_lean rework); it is
 # estimated-tier and never reaches the counted headline, so the reprice leaves
 # its rows exactly as logged.
-_REPRICE_SKIP_EVENT_TYPES = frozenset({"resume_lean"})
+_REPRICE_SKIP_EVENT_TYPES = frozenset({"resume_lean", "expand_round_trip"})
 
 # Token class each event type's avoided tokens belong to. The default is fresh
 # input. A measured verbosity reduction is output tokens (counted from the
@@ -3539,7 +3539,8 @@ _EVENT_RATE_CLASS = {"verbosity_steer_measured": "output", "verbosity_steer": "o
 _REPRICE_SQL = _sql_variants(
     "SELECT {day}, " + _counted_cap.reexpand_type("e") + ", SUM(e.tokens_saved), SUM(e.cost_saved_usd), {mu}, {amu}, {mdl} "
     "FROM {table} e "
-    "LEFT JOIN session_log s ON e.session_uuid = s.session_uuid "
+    "LEFT JOIN session_log s ON s.rowid = (SELECT MAX(owner.rowid) FROM session_log owner "
+    "WHERE owner.session_uuid = e.session_uuid) "
     "WHERE e.timestamp >= ? {scope}"
     "GROUP BY 1, 2, e.session_uuid, 7",
     table={"counted_savings_events": "counted_savings_events", "savings_events": "savings_events"},
@@ -3558,17 +3559,7 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 
 
 # ---------------------------------------------------------------------------
-# The cumulative COUNTED number for the "Counted to date" card.
-# Method: context REMOVALS only, trajectory held fixed -- each removal's
-# prevented re-reads are the deduped API turns from the event to the next REAL
-# compact_boundary in its own session, priced at that turn's model cache-read
-# rate. resume_lean (counterfactual lever) and opportunity/unapplied rows are
-# excluded; the one-shot floor prices each removal once at the input rate of
-# the first call after it. Pre-ledger months (before _COUNTED_LEDGER_ERA_START)
-# are represented by the transcripts' own "Full result archived" markers so
-# thin early logging cannot zero the period out.
-# ---------------------------------------------------------------------------
-
+# The cumulative counted ledger follows removals through compaction.
 # Only measured changes to context count through compaction. Deliberately absent:
 #   * resume_lean -- estimated tier; the avoided reload is a counterfactual;
 #   * checkpoint_restore -- estimated tier; the credit is the working set the
@@ -3578,7 +3569,7 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 #     estimated tier, so a counted annuity here would cross tiers);
 #   * verbosity_* -- output reductions are estimated, not counted removals.
 _COUNTED_SE_EVENT_TYPES = (
-    "tool_archive", "tool_archive_reexpand", "tool_archive_refetch_block",
+    "tool_archive", "tool_archive_reexpand", "refetch_denial",
     "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "read_retry_cost",
     "builtin_grep", "builtin_glob", "big_read_preview",
 )
@@ -4488,7 +4479,7 @@ _existing_line_ending = _measure_compat.bind(_measure_providers['lifecycle']._ex
 _note_settings_os_error = _measure_compat.bind(_measure_providers['lifecycle']._note_settings_os_error, __name__)
 
 
-_write_settings_atomic_locked = _measure_compat.bind(_measure_providers['lifecycle']._write_settings_atomic_locked, __name__, defaults=(None, True, None,))
+_write_settings_atomic_locked = _measure_compat.bind(_measure_providers['lifecycle']._write_settings_atomic_locked, __name__, defaults=(None, True, None, None))
 
 
 _merge_concurrent_settings = _measure_compat.bind(_measure_providers['lifecycle']._merge_concurrent_settings, __name__, defaults=(None,))
@@ -5475,7 +5466,9 @@ _subtract_char_ranges = _measure_compat.bind(_measure_providers['quality_archive
 _reexpand_detail_ranges = _measure_compat.bind(_measure_providers['quality_archive']._reexpand_detail_ranges, __name__)
 
 
-_log_reexpand_debit = _measure_compat.bind(_measure_providers['quality_archive']._log_reexpand_debit, __name__, defaults=("", None,))
+def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name="", content_ranges=None):
+    from _measure import limit_units
+    limit_units.delivery(sys.modules[__name__], session_id, tool_use_id, response_text, tool_name, content_ranges)
 
 
 _find_archive_entry = _measure_compat.bind(_measure_providers['quality_archive']._find_archive_entry, __name__, defaults=(None, False,))
@@ -6919,7 +6912,8 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 # The runway figure is the measured floor, so it leaves them out too.
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
-     "checkpoint_restore", "codemap_lookup"})
+     "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))
@@ -7570,7 +7564,9 @@ _realized_savings_buckets = _measure_compat.bind(_measure_providers['dashboard']
 _open_trends_db_readonly = _measure_compat.bind(_measure_providers['dashboard']._open_trends_db_readonly, __name__, defaults=(2.0,))
 
 
-_dashboard_saved_tokens = _measure_compat.bind(_measure_providers['dashboard']._dashboard_saved_tokens, __name__)
+def _dashboard_saved_tokens(summary):
+    from _measure import savings_story
+    return savings_story.dashboard_tokens(summary or {})
 
 
 _status_bar_savings_or_reason = _measure_compat.bind(_measure_providers['dashboard']._status_bar_savings_or_reason, __name__, defaults=(False,))

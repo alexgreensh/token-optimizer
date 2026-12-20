@@ -5654,13 +5654,8 @@ def cleanup(dry_run=None, this_install_only=None):
             if backed is None:
                 print(f"    WARNING: could not back up settings.json; entries left in place.")
             else:
-                # Re-read under the backup, re-remove, write atomically.
-                #
-                # A failed re-read yields {} ("unknown"), and
-                # writing that would erase every key the user owns. Refuse to
-                # write on a bad read and say so -- their entries stay in
-                # place, which is recoverable; an emptied settings.json is not.
-                fresh, _, read_ok = _measure_facade._read_settings_json_checked()
+                # Bind this write to the post-backup read, never a previous edit's snapshot.
+                fresh, read_ok = _measure_facade._read_settings_for_write()
                 if not read_ok:
                     print(
                         "    WARNING: settings.json became unreadable (malformed "

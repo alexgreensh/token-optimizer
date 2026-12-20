@@ -164,8 +164,8 @@ def test_event_reprice(m, same, by_day):
 def compression(m, rows):
     conn = m._init_trends_db()
     for ts, uid, model in rows:
-        conn.execute("INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model)"
-                     " VALUES (?,?,?,?,?,?,?,?)", (ts, uid, uid, "bash_compress_git", 1_000_000, 0, "measured", model))
+        conn.execute("INSERT INTO compression_events (timestamp,session_id,session_uuid,feature,original_tokens,compressed_tokens,tier,model,verified)"
+                     " VALUES (?,?,?,?,?,?,?,?,1)", (ts, uid, uid, "bash_compress_git", 1_000_000, 0, "measured", model))
     conn.commit()
     return conn
 

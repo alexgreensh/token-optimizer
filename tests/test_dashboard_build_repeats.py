@@ -399,9 +399,14 @@ def _one_build(tmp_path, monkeypatch, arm, resets_at):
     m._SESSION_WEIGHT_MIN_ANCHOR_SESSIONS = 2
     m._AFTER_MIN_SESSIONS = 1
     if arm == "before":
-        monkeypatch.setattr(transcript_product, "scan",
-                            lambda paths, budget=None, now=None, days=30, cache=None: _reference_scan(
-                                transcript_product, paths, budget=budget, now=now, days=days))
+        def reference(paths, budget=None, now=None, days=30, cache=None, project=None, scoped=False):
+            # This fixture's history belongs exclusively to a different project.
+            assert scoped and project is None
+            result = _reference_scan(transcript_product, paths, budget=budget, now=now, days=days)
+            return dict(result, schema_costs={}, unmatched_lookups=dict(calls=0, bytes=0, tokens=0),
+                        listed_skills=[], project_connectors=[])
+
+        monkeypatch.setattr(transcript_product, "scan", reference)
         monkeypatch.setattr(weekly_activity, "_settled_before", lambda paths, start: False, raising=False)
     returns = collections.defaultdict(list)
     for owner, name in ((transcript_product, "from_facade"), (weekly_activity, "price")):

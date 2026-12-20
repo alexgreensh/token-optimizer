@@ -208,16 +208,8 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
 
 def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int,
                        denial: str = "") -> None:
-    """Record a blocked re-fetch as a savings event — a denied duplicate is real tokens
-    saved (the model would have re-pulled the preview, or the full result on a host
-    that ignored the replacement; see _measure/refetch_credit.py).
-
-    Lazy import + fail-open: the common allow path never pays for the SQLite dependency,
-    and a logging failure can never turn into a wedged tool call. (Headline-savings
-    categorization is deliberately left as a separate change to the compression-category
-    registry; this row is the persistent metric/audit trail of guard denies.)
-    """
-    if saved_tokens <= 0:
+    """Charge the denial even when the diagnostic opportunity is zero."""
+    if saved_tokens <= 0 and not denial:
         return
     try:
         from archive_result import _log_savings_event
@@ -264,7 +256,7 @@ def refetch_guard() -> None:
         _emit()
         return
     reason = f"Identical results twice. Saved window (omit range for full):\n    {command}"
-    # The denial goes back into the conversation, so the credit is net of it.
+    # Only the reason reaches the conversation. The avoided result is hypothetical.
     _log_refetch_block(session_id, tool_name, archived_id, saved_tokens, reason)
     _debug(f"denied re-fetch of {tool_name}; redirecting to expand {archived_id}")
     _emit(permission_decision="deny", reason=reason)

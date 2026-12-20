@@ -457,13 +457,14 @@ def test_big_read_preview_without_model_preserves_unpriced_tokens(isolated_env, 
     assert summary["reprice_detail"]["unpriced_tokens"] == 12500
 
 
-def test_big_read_preview_shows_up_in_savings_summary_with_human_label(isolated_env, monkeypatch):
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6"])
+def test_big_read_preview_shows_up_in_savings_summary_with_human_label(isolated_env, monkeypatch, model):
     """Addendum requirement: big_read_preview appears in savings summary JSON with a human label,
     flows into counted removals / limits / dashboard, and never double-counts."""
     import measure
 
     # The positive-dollar assertion requires a model with a rate card.
-    monkeypatch.setenv("TOKEN_OPTIMIZER_SESSION_MODEL", "claude-sonnet-4-5")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SESSION_MODEL", model)
     db = isolated_env / "trends.db"
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", isolated_env)
     monkeypatch.setattr(measure, "TRENDS_DB", db)

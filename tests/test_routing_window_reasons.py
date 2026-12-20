@@ -1,8 +1,6 @@
 """Routing in a shorter window can exceed a longer one only when the older days cost more; the screen then says so.
 
-Every window is the same signed sum (starting mix cost minus actual cost), floored at zero for the dollar shown.
-Invented numbers: 7 days net 0.81, 30 days net 0.01, since install net -0.55, so the older days cost 1.36 more than
-the week gained. No dollar shown changes because of these notes.
+Current totals include the signed routing change. Older payloads can still carry a floored display value.
 """
 import pytest
 
@@ -31,7 +29,7 @@ def _pilot(monkeypatch, measure, net7=0.81, net=-0.55, **all_in):
     return report, '\n'.join(pilot_report.render(report))
 
 
-def test_since_install_carries_the_signed_net_beside_the_floored_dollar(m, monkeypatch):
+def test_since_install_charges_the_signed_routing_net_once(m, monkeypatch):
     _install(m, 120)
     full_ = {'total_cost_usd': 2.24, 'model_routing': dict(_model_routing(-0.55, 0.0), baseline_opus_share=0.35,
                                                            baseline_source='history')}
@@ -39,9 +37,9 @@ def test_since_install_carries_the_signed_net_beside_the_floored_dollar(m, monke
     monkeypatch.setattr(m, '_counted_cumulative_summary', lambda days=None, **k: {'available': False})
     all_in = m._savings_since_install()['all_in']
     assert all_in['routing_net_usd'] == pytest.approx(-0.55)
-    # The floored figures stay as they were: a debit never lowers the total.
-    assert all_in['components_usd']['routing_estimated'] == 0.0
-    assert all_in['total_usd'] == pytest.approx(2.24)
+    assert all_in['components_usd']['routing_estimated'] == -0.55
+    assert all_in['routing_usd'] == -0.55
+    assert all_in['total_usd'] == pytest.approx(1.69)
 
 
 @pytest.mark.parametrize('evidence', ['pending', 'unavailable'])

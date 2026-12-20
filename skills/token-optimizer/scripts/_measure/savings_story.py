@@ -36,6 +36,24 @@ def _number(value):
         return 0
 
 
+def routing_value(routing):
+    from . import routing_credit
+    if routing.get("evidence") in ("pending", "unavailable"):
+        return 0.0
+    signed = routing_credit.window_net(routing)
+    if signed is not None and signed < 0:
+        return signed
+    return float(routing.get("realized_cost_usd") or 0)
+
+
+def pricing_complete(summary, counted):
+    return not any((summary.get("compression_unpriced_tokens"), summary.get("round_trip_unknown"),
+                    summary.get("round_trip_unpriced_tokens"), (summary.get("reprice_detail") or {}).get("unpriced_tokens"),
+                    ((summary.get("session_effect") or {}).get("overhead") or {}).get("unpriced_tokens"),
+                    (counted or {}).get("pricing_complete") is False,
+                    (counted or {}).get("reread_pricing_complete") is False))
+
+
 def verbosity_logged(summary):
     return sum(float(row.get('cost_saved_usd') or 0) for name, row in
                (summary.get('by_category') or {}).items()
@@ -54,20 +72,27 @@ def excluded_since_install(summary):
     return {'routing': routing, 'lean_resumes': lean, 'verbosity': verbosity}
 
 
+def dashboard_tokens(summary):
+    measured = _number(summary.get("total_tokens"))
+    if isinstance(summary.get("action_savings"), dict) and isinstance(summary.get("token_headline"), dict):
+        return story_token_total(summary), measured
+    hints = summary.get("hint_followed") or summary.get("hint_followed_estimated") or {}
+    return measured + (_number(hints.get("tokens_saved")) if isinstance(hints, dict) else 0), measured
+
+
 def story_token_total(s):
     """Match the token-bearing rows actually shown in the savings story."""
     a, h = s.get('action_savings') or {}, s.get('token_headline') or {}
     d, o = s.get('structural_detail') or {}, s.get('output_reread') or {}
     ledger = d.get('method') == 'trim_ledger'
     mt = _number(d.get('tokens_saved')) if ledger else 0
-    mu = float(d.get('cost_saved_usd') or 0) if ledger else 0
     removed = (_number(h.get('context_removed_tokens')) + _number(h.get('output_not_generated_tokens'))
                if h.get('context_removed_tokens') is not None else
                _number(h.get('removed_tokens')) - _number(h.get('reload_avoided_tokens')))
-    total = max(0, removed - mt) if float(a.get('logged_usd') or 0) - mu != 0 else 0
-    if a.get('reread_available') is not False and a.get('reread_usd') is not None and float(a.get('reread_usd') or 0) != 0:
+    total = removed - mt
+    if a.get('reread_available') is not False:
         total += _number(h.get('reread_tokens'))
-    if ledger and mu > 0:
+    if ledger:
         total += mt
     estimate = d.get('estimated') or {}
     if ledger and float(estimate.get('cost_saved_usd') or 0) > 0:
@@ -180,6 +205,10 @@ def full_bash_fetch_totals(conn, cutoff, legacy_rows, is_fixture, snapshot_dir=N
 
 def keepwarm_reload_value(facade, record):
     prefix = max(0, int(record.get('prefix_proxy') or 0))
+    if 'cache_read' in record or 'resume_cache_read' in record:
+        prefix = min(prefix, max(0, int(record.get('resume_cache_read', record.get('cache_read')) or 0)))
+    if not record.get("model") or facade._normalize_model_name(record["model"]) not in facade._KEEPWARM_INPUT_USD_PER_TOKEN:
+        return 0.0
     if record.get('auto_warm') and record.get('ttl_kind') == '1h':
         from .keepwarm_auto import avoided_reload
         return max(0.0, avoided_reload(facade, prefix, record.get('model')))

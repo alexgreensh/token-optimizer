@@ -4596,7 +4596,7 @@ var DB = (function() {
     var avoidedSearchN  = hfHasData ? (Number(hf.events) || 0) : (Number(rs.served_sessions) || 0);
     var avoidedSearchUnit = hfHasData ? 'hints used' : 'served';
     var structMo  = mo(sd.cost_saved_usd);
-    var runtimeMo = Math.max(0, mo(s.total_cost_usd) - structMo) + mo(unc.cost_saved_usd);
+    var runtimeMo = mo(s.total_cost_usd) - structMo + mo(unc.cost_saved_usd);
     // behavioral holds every estimated behavioral item (loops + the cohort
     // estimators + avoided-search), so the pillars (struct + runtime + behavioral)
     // always reconcile exactly to gettingMo (measured + estimated). Every estItems
@@ -4808,8 +4808,7 @@ var DB = (function() {
           s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? 'Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.' : '',
           'Includes the later benefit of context removed during this period. Initial removals are counted once.',
           cp.reread_pricing_note ? esc(cp.reread_pricing_note) : '',
-          actionSavings && actionSavings.total_clamped ? 'Signed adjustments give a net total of ' +
-            money(actionSavings.net_total_usd) + '; the headline has a $0 floor.' : '',
+          actionSavings && actionSavings.pricing_complete === false ? 'Priced subtotal. Some costs are unknown.' : '',
           Number(s.compression_unpriced_tokens) > 0 ?
             Math.round(Number(s.compression_unpriced_tokens)).toLocaleString() +
             ' compression tokens are counted without a dollar value because their model rate is unavailable' +
@@ -4891,7 +4890,7 @@ var DB = (function() {
       '</div>';
     var cc = s.counted_cumulative || {};
     var sia = (si && si.all_in) || null;
-    if (sia && Number(sia.total_usd) > 0) {
+    if (sia && Number(sia.total_usd) !== 0) {
       var siaParts = sia.components_usd || {};
       var siaRouting = Number(sia.routing_usd) || ((Number(siaParts.routing_measured) || 0) + (Number(siaParts.routing_estimated) || 0));
       var siaRoutingNote = (sia.routing_baseline_provenance && sia.routing_baseline_provenance.short) ? String(sia.routing_baseline_provenance.short)
@@ -4923,7 +4922,7 @@ var DB = (function() {
           '<p>Other estimates: <strong>' + money(sia.estimated_usd) + '</strong>.</p>' +
           ((Number(cc.total_usd) > 0 || cc.available) && cc.prices_available !== false ?
             '<p>Context trimming on its own (initial removals + repeat reads): ' +
-              money(Math.max(0, Number(cc.total_usd) || 0)) + '.</p>' : '') +
+              money(Number(cc.total_usd) || 0) + '.</p>' : '') +
           countedList([
             cc.pricing_note ? esc(cc.pricing_note) : '',
             cc.media_note ? esc(cc.media_note) : ''
@@ -4934,7 +4933,7 @@ var DB = (function() {
     } else if (cc.prices_available !== false && (Number(cc.total_usd) > 0 || (cc.available && Number(cc.events) > 0))) {
       html += '<div class="card savings-history" style="flex:1;min-width:min(100%,260px);padding:var(--s-4);">' +
         '<div class="label">Context savings &middot; all time</div>' +
-        '<div class="savings-amount">' + money(Math.max(0, Number(cc.total_usd) || 0)) +
+        '<div class="savings-amount">' + money(Number(cc.total_usd) || 0) +
           (cc.remeasuring ? ' <span class="remeasuring-tag" style="font-size:0.45em;color:var(--c-text-dim);">so far</span>' : '') + '</div>' +
         (cc.remeasuring ? '<p class="plain-line remeasuring">Updating history (' + Number(cc.remeasuring_sessions || 0).toLocaleString() +
           ' session' + (Number(cc.remeasuring_sessions) === 1 ? '' : 's') + ' left). This subtotal is in progress and will change when they finish.</p>' : '') +
@@ -4945,7 +4944,6 @@ var DB = (function() {
             'Initial removals + modeled repeat reads.',
             cc.pricing_note ? esc(cc.pricing_note) : '',
             cc.media_note ? esc(cc.media_note) : '',
-            Number(cc.total_usd) < 0 ? 'Signed net: ' + money(cc.total_usd) + '. Savings headline is floored at zero.' : '',
             'Excludes routing, setup and other estimates.'
           ]) +
           (cc.oneshot_prices_available === false ? '' : '<p>' + money(cc.oneshot_usd) + ' initial removals.</p>') +

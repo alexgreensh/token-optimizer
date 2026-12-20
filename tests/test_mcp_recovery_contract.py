@@ -340,6 +340,13 @@ def test_immediate_refetch_prices_newest_full_delivery(hooks, tmp_path):
                             ).fetchone() == (expected,)
         assert conn.execute("SELECT verdict FROM archive_verifications WHERE tool_use_id='host:second'"
                             ).fetchone() == ("full",)
+        # Only the opportunity uses the full size. The actual cost uses the same
+        # qualified archive key and stays negative even for a confirmed delivery.
+        key, = conn.execute("SELECT archive_id FROM archive_verification_keys "
+                            "WHERE session_id=? AND tool_use_id='host:second'", (SESSION,)).fetchone()
+        assert conn.execute("SELECT tokens_saved, detail FROM savings_events WHERE session_id=? "
+                            "AND event_type='refetch_denial'", (SESSION,)).fetchall() == [
+            (-int(len(reason) / 3.3), key + " unpriced")]
 
 
 @pytest.mark.parametrize("worker", [True, False])

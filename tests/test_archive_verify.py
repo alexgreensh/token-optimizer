@@ -12,6 +12,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,12 @@ def _verdicts(tmp_path):
         return dict(conn.execute("SELECT tool_use_id, verdict FROM archive_verifications").fetchall())
 
 
+def _await_verdict(tmp_path, tid):
+    deadline = time.monotonic() + 5
+    while _verdicts(tmp_path)[tid] is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 def test_host_that_kept_the_full_result_is_caught_on_the_next_call(tmp_path):
     transcript = tmp_path / "s.jsonl"
     transcript.write_text("")
@@ -57,10 +64,12 @@ def test_host_that_kept_the_full_result_is_caught_on_the_next_call(tmp_path):
     with transcript.open("a") as f:
         f.write(_result_line("toolu_a", BODY))                      # the host ignored the replacement
     replacement = _hook(tmp_path, "toolu_b", transcript)
+    _await_verdict(tmp_path, "toolu_a")
     assert _verdicts(tmp_path) == {"toolu_a": "full", "toolu_b": None}
     with transcript.open("a") as f:
         f.write(_result_line("toolu_b", replacement))               # this time it was applied
     _hook(tmp_path, "toolu_c", transcript)
+    _await_verdict(tmp_path, "toolu_b")
     assert _verdicts(tmp_path)["toolu_b"] == "pointer"
 
 

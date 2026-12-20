@@ -660,7 +660,7 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
                        verification=None, refetch=None) -> None:
     """Log savings without importing measure.py or waiting on a locked dashboard DB."""
-    if tokens_saved <= 0:
+    if tokens_saved <= 0 and not refetch:
         return
     conn: sqlite3.Connection | None = None
     try:
@@ -669,9 +669,7 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
         conn = sqlite3.connect(str(TRENDS_DB), timeout=_SAVINGS_DB_TIMEOUT_SECONDS)
         _chmod_private_file(TRENDS_DB)
         conn.execute(f"PRAGMA busy_timeout={_SAVINGS_DB_BUSY_TIMEOUT_MS}")
-        # WAL lets a savings write proceed while a dashboard reader holds the DB,
-        # instead of silently dropping the event on SQLITE_BUSY under parallel MCP
-        # calls. (The -wal/-shm chmod below already assumed WAL; this enables it.)
+        # Allow concurrent dashboard readers without waiting on other writers.
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SAVINGS_SCHEMA)
@@ -681,11 +679,11 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
             tokens_saved = credit(TRENDS_DB, session_id, key, entry, tokens_saved, CODE_CHARS_PER_TOKEN,
                                   denial_chars, conn=conn)
             if tokens_saved <= 0:
+                conn.commit()  # The denial still cost tokens.
                 return
         cost_per_mtok = _estimate_savings_cost_per_mtok()
         cost_saved = tokens_saved * cost_per_mtok / 1_000_000
-        # origin (local / cloud / cowork): added in place on an older table;
-        # if that cannot happen right now the event is kept without it.
+        # Older tables may lack origin.
         has_origin = False
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)").fetchall()}
@@ -705,12 +703,16 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
             import archive_verify
             deferred = archive_verify.track_mcp(conn, event.lastrowid, session_id, *verification)
         conn.commit()
+        refetch = None
         if verification and deferred:
             archive_verify.defer(TRENDS_DB, session_id)
         for suffix in ("", "-wal", "-shm"):
             _chmod_private_file(Path(str(TRENDS_DB) + suffix))
     except Exception:
-        pass
+        if refetch and refetch[2]:
+            from _measure.refetch_credit import defer_denial
+            defer_denial(TRENDS_DB, datetime.now().isoformat(), session_id,
+                         refetch[0], int(refetch[2] / CODE_CHARS_PER_TOKEN))
     finally:
         if conn is not None:
             try:
@@ -729,12 +731,7 @@ def _run_origin() -> str:
 
 
 def _estimate_savings_cost_per_mtok() -> float:
-    """Return a tiny hook-safe input-token price estimate.
-
-    Full model-aware attribution lives in measure.py. This hot-path hook keeps
-    the import graph small and uses only env hints, undercounting to Sonnet when
-    the active model is unknown.
-    """
+    """Use environment hints on the hook path. Full pricing lives in measure.py."""
     override = os.environ.get("TOKEN_OPTIMIZER_COST_PER_MTOK", "").strip()
     if override:
         try:

@@ -44,7 +44,10 @@ def _headline(balance, url, *, overall=False):
     correction = balance["last_correction"]
     if correction and not 0 <= (_today() - date.fromisoformat(correction["date"])).days <= 14:
         correction = None
-    if usd >= 1 or overall:
+    if usd < 0:
+        text = f"Extra cost ${-usd:,.2f} since install"
+        display = {"kind": "since", "short": text, "long": text, "url": url}
+    elif usd >= 1 or overall:
         amount = "under $1" if 0 < usd < 1 else _money(usd)
         short_since = day.strftime("%b %Y") if day and not overall else "install"
         long_since = f"{day:%b} {day.day}, {day.year}" if day else "install"

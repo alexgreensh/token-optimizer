@@ -27,7 +27,7 @@ function savingsStoryFmt() {
     usd: function(v) {
       v = num(v);
       var a = Math.abs(v);
-      if (a > 0 && a < 1) return 'under $1';  // sign is carried by the label
+      if (a > 0 && a < 1) return v < 0 ? '-$' + a.toFixed(2) : 'under $1';
       return (v < 0 ? '-' : '') + '$' + Math.round(a).toLocaleString('en-US');
     },
     tok: function(v) {
@@ -120,13 +120,13 @@ function savingsStoryBands(data) {
     : num(th.removed_tokens) - reloadTok;
   var measured = [
     { key: 'context', label: 'Context removed', usd: num(as.logged_usd) - trimMeasuredUsd + num(as.class_premium_usd),
-      tok: Math.max(0, removedTok - trimMeasuredTok), on: has(as.logged_usd), known: true },
+      tok: removedTok - trimMeasuredTok, on: has(as.logged_usd), known: true },
     { key: 'rereads', label: 'Re-reads avoided', usd: as.reread_usd, tok: th.reread_tokens, modeled: true,
       on: as.reread_available !== false && has(as.reread_usd), known: as.reread_available !== false },
     { key: 'setup_measured', label: trimName('measured'), usd: trimMeasuredUsd, tok: trimMeasuredTok, on: trimLedger && trimMeasuredUsd > 0, known: trimLedger }
   ];
   // Tokens count once per row whether or not a price is known (H22).
-  var knownRows = measured.filter(function(r) { return r.known && num(r.tok) > 0; });
+  var knownRows = measured.filter(function(r) { return r.known && num(r.tok) !== 0; });
   var estimated = [
     { key: 'setup_estimated', label: trimName('estimated'), usd: trimInEst, tok: trimEst.tokens_saved,
       on: trimInEst > 0 },
@@ -181,11 +181,11 @@ function savingsStoryHtml(data, extras) {
   var trimLedger = B.trimLedger, trims = B.trims, measured = B.measured, estimated = B.estimated;
   var mUsd = B.mUsd, eUsd = B.eUsd, totalUsd = B.totalUsd, totalTok = B.totalTok;
   var routing30 = has(mr.realized_cost_usd) ? num(mr.realized_cost_usd) : num(as.routing_usd);
-  if (!(routing30 > 0)) routing30 = 0;
+  if (mr.evidence === 'pending' || mr.evidence === 'unavailable') routing30 = 0;
   var bigTotal = totalUsd + routing30, bandCents = savingsBandCents(B, routing30);
   var overall = s.overall_headline;
   function sum(rows, k) { return rows.reduce(function(a, r) { return a + num(r[k]); }, 0); }
-  if (overall || measured.length || estimated.length || totalTok > 0) {
+  if (overall || measured.length || estimated.length || totalTok !== 0 || routing30 !== 0) {
     function cents(rows) { return rows.reduce(function(n, r) { return n + r.cents; }, 0); }
     function table(title, rows) {
       if (!rows.length) return '';
@@ -196,7 +196,7 @@ function savingsStoryHtml(data, extras) {
     }
     var overhead = se.overhead || {};
     var carry = s.lean_resume_carry || {};
-    var incomplete = cp.pricing_complete === false || as.reread_pricing_complete === false;
+    var incomplete = cp.pricing_complete === false || as.reread_pricing_complete === false || as.pricing_complete === false;
     var archive = (s.by_category || {}).tool_archive;
     var builtinGrep = (s.by_category || {}).builtin_grep;
     var builtinGlob = (s.by_category || {}).builtin_glob;
@@ -274,18 +274,18 @@ function savingsStoryHtml(data, extras) {
       (builtinGlob && num(builtinGlob.tokens_saved) > 0 ? '<p>' + esc(builtinGlob.label || 'Built-in Glob compression') + ': ' + savingsTok(builtinGlob.tokens_saved) + ' (' + usd(builtinGlob.cost_saved_usd) + ') across ' + savingsN(builtinGlob.events, 'call') + ', before repeat-reads.</p>' : '') +
       (bigRead && num(bigRead.events) > 0 ? '<p>' + esc(bigReadLabel) + ': ' + count(bigRead.events) + ' preview' + (num(bigRead.events) === 1 ? '' : 's') + ', ' + savingsTok(bigRead.tokens_saved) + ' (' + usd(bigRead.cost_saved_usd) + ' once, before repeat-reads).</p>' : '') +
       (bashExpand ? '<p>Bash compression, net of re-expands: ' + usd(bashNet) + ' once, before repeat-reads.</p>' : '') +
-      (num((as.estimates_usd || {}).expand_overhead) ? '<p>Estimated expand-command overhead: ' + usd(as.estimates_usd.expand_overhead) + '.</p>' : '') +
+      (num((as.estimates_usd || {}).expand_overhead) ? '<p>Estimated expand-command overhead: ' + usd(Math.abs(as.estimates_usd.expand_overhead)) + '.</p>' : '') +
       (num((as.estimates_usd || {}).handover_rerun) > 0 ? '<p>Continuity handovers, ' + usd(as.estimates_usd.handover_rerun) + ' (estimated): sessions resumed from a saved checkpoint re-read fewer stale files than sessions that started cold, and that gap is counted here.</p>' : '') +
       (totalTok > 0 ? '<p>The ' + tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') +
         (B.modeledTok > 0 ? '; ' + tok(B.modeledTok) + ' are modeled re-reads' : '') + (B.unpricedTok > 0 ? '; ' + tok(B.unpricedTok) + ' have no price yet' : '') + '.</p>' : '') +
       '<p>Measured rows come from the ledger: each removal and the cache rate the next call would have paid. Modeled rows price every later turn that would have re-read it, up to the session&rsquo;s next compaction.</p>' +
       (s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? '<p>Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.</p>' : '') +
       savingsPerSessionHtml(ps, overhead) +
-      (incomplete ? '<p>Some older history has no exact price, so this total understates.</p>' : '') +
+      (incomplete ? '<p>Priced subtotal only. Some costs or credits are unknown.</p>' : '') +
       coverage +
       (carry.available && num(carry.carry_cost_usd) > 0 ? '<p>Diagnostic, not counted' + ': the older target-session proxy suggested ' +
         savingsTok(carry.carry_tokens) + ', about ' + usd(carry.carry_cost_usd) + '. That proxy stays out of totals; receiver-linked estimates are counted separately.</p>' : '') +
-      '<p>Valued at API rates. On a subscription this is room inside your limits; nothing is refunded. Opportunity is never part of this total.</p>';
+      '<p>API rates value this usage. Subscription capacity is measured separately. Opportunity is never part of this total.</p>';
     var SIh = savingsSinceInstall(data);
     // While an upgrade re-reads older sessions the totals are partial: say so
     // on each number it affects, with how many sessions are left.
@@ -304,16 +304,16 @@ function savingsStoryHtml(data, extras) {
         }).join('') + '</span>';
     }
     var whole = savingsAllocate([totalUsd, routing30], 1);
-    function part(v, i) { return usd(bigTotal < 1 ? v : whole[i] || v); }
+    function part(v, i) { return usd(Math.abs(bigTotal) < 1 ? v : whole[i] || v); }
     var tipTotalLines = [{ html: 'Measured and estimated savings ' + part(totalUsd, 0) }];
     if (num(as.reread_usd) > 0) tipTotalLines.push({ html: 'Of which re-reads avoided ' + usd(as.reread_usd) });
-    if (routing30 > 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });
-    tipTotalLines.push({ html: 'At API prices. On a subscription this shows up as limit headroom, not a bill.', note: true });
+    if (routing30 !== 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });
+    tipTotalLines.push({ html: 'At API prices. Subscription limits use a separate meter.', note: true });
     if (num(mr.potential_cost_usd) > 0) {
       var tipTarget = /sonnet/i.test(String(mr.target_model || '')) ? 'Sonnet' : /haiku/i.test(String(mr.target_model || '')) ? 'Haiku' : 'a lighter model';
       tipTotalLines.push({ html: 'Want more: route routine work to ' + tipTarget + ', about ' + usd(mr.potential_cost_usd) + ' more per ' + savingsN(days, 'day') + '.' });
     }
-    var tipTokLines = [{ html: 'What it means: text ' + esc(data.runtime_label || 'Claude Code') + ' never had to read again, so each turn was lighter and your window lasted longer.', note: true }];
+    var tipTokLines = [{ html: 'Positive amounts are tokens avoided. Negative amounts are extra tokens used.', note: true }];
     var tipTokParts = [];
     if (num(th.reread_tokens) > 0) tipTokParts.push(tok(th.reread_tokens) + ' re-reads avoided');
     var tipRemoved = has(th.context_removed_tokens) ? num(th.context_removed_tokens) + num(th.output_not_generated_tokens) : num(th.removed_tokens);
@@ -321,26 +321,28 @@ function savingsStoryHtml(data, extras) {
     if (num(th.reload_avoided_tokens) > 0) tipTokParts.push(tok(th.reload_avoided_tokens) + ' not reloaded after compaction');
     if (tipTokParts.length) tipTokLines.push({ html: 'Mostly from: ' + tipTokParts.join(', ') + '.' });
     var tipSinceLines = [];
-    if (SIh && SIh.measured > 0) tipSinceLines.push({ html: 'Measured: ' + usd(SIh.measured) });
-    if (SIh && SIh.estimated > 0) tipSinceLines.push({ html: 'Estimated: ' + usd(SIh.estimated) });
-    if (SIh && SIh.routing > 0) tipSinceLines.push({ html: 'Model routing (estimate): ' + usd(SIh.routing) });
+    if (SIh && SIh.measured !== 0) tipSinceLines.push({ html: 'Measured: ' + usd(SIh.measured) });
+    if (SIh && SIh.estimated !== 0) tipSinceLines.push({ html: 'Estimated: ' + usd(SIh.estimated) });
+    if (SIh && SIh.routing !== 0) tipSinceLines.push({ html: 'Model routing (estimate): ' + usd(SIh.routing) });
     var lifetimeLabel = '<span class="st-mega__unit">saved since you installed';
     var hasDailyClose = Object.prototype.hasOwnProperty.call(s, 'overall_headline');
+    if (SIh && SIh.all < 0) overall = { usd: SIh.all };
     var oldSince = !hasDailyClose && SIh && SIh.all > 0
       ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-since">' + usd(SIh.all) + '</button>' +
         tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) +
         lifetimeLabel + soFar(soFarAll) + '</span></div>' : '';
     var rolling = '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
         tipCard('st-tip-total', 'What makes up ' + usd(bigTotal), tipTotalLines) +
-        '<span class="st-mega__unit">' + (hasDailyClose ? 'Last ' + savingsN(days, 'day') + ' (moves as days roll off)' : 'saved in the last ' + savingsN(days, 'day')) + soFar(soFar30) + '</span></div>';
-    var capacity = s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
+        '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : bigTotal < 0 ? 'Net change, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + savingsN(days, 'day') + (hasDailyClose ? ' (moves as days roll off)' : '') + soFar(soFar30) + '</span></div>';
+    var tokenLabel = totalTok < 0 ? 'net token savings in ' : (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ';
+    var capacity = !incomplete && bigTotal >= 0 && !(SIh && SIh.all < 0) && s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
-      '<h2 class="st-h">What Token Optimizer saved' + (capacity && s.capacity_gain.kind === 'before_after' ? ', and how your capacity changed' : '') + '</h2>' +
+      '<h2 class="st-h">' + (bigTotal < 0 || (SIh && SIh.all < 0) ? 'Net change at API rates' : 'What Token Optimizer saved') + (capacity && s.capacity_gain.kind === 'before_after' ? ', and how your capacity changed' : '') + '</h2>' +
       '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +
         (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
-        (totalTok > 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
-          tipCard('st-tip-tokens', tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context', tipTokLines) +
-          '<span class="st-mega__unit">' + (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ' + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
+        (totalTok !== 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
+          tipCard('st-tip-tokens', tok(totalTok) + (totalTok < 0 ? ' net token savings' : (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context'), tipTokLines) +
+          '<span class="st-mega__unit">' + tokenLabel + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
         capacity +
       '</div>' +
       (capacity ? savingsCapacityNote(s.capacity_gain) : '') +
@@ -417,7 +419,7 @@ function savingsOverallAmount(overall) {
   var note = change ? savingsReason(change).replace(/\.$/, '') + ' (' +
     f.day(change.date) + ', ' + (change.delta_usd > 0 ? '+' : '') + savingsCents(change.delta_usd) + ').' : '';
   return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' +
-    f.usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed</span>' +
+    f.usd(overall.usd) + '</span><span class="st-mega__unit">' + (overall.usd < 0 ? 'net change' : 'saved') + ' since you installed</span>' +
     (note ? '<p class="st-sub">' + esc(note) + '</p>' : '') +
     (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
 }
@@ -436,7 +438,7 @@ function savingsOverallFallback(data) {
   var si = savingsSinceInstall(data), action = s.action_savings || {};
   return '<div class="card st-hero">' + savingsOverallAmount(overall) +
     '<div class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--usd">' +
-    f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))) + '</span><span class="st-mega__unit">Last ' +
+    f.usd(f.num(action.total_usd) + f.num(action.routing_usd)) + '</span><span class="st-mega__unit">Last ' +
     savingsN(Number(s.period_days) || 30, 'day') + ' (moves as days roll off)</span></div>' +
     f.fold('How this is calculated', (si ? savingsSinceInstallBody(data, si) : '') + savingsCountedSplit(s)) + '</div>';
 }
@@ -476,9 +478,9 @@ function savingsSinceInstallBody(data, SI) {
   var updated = overall && Math.abs(overall.usd - SI.all) >= 0.005;
   var split = '<p><strong>' + (updated ? 'Latest breakdown since ' : 'Since ') + since +
     (updated ? '' : ', ' + savingsCents(SI.all)) + '</strong></p><ul>' +
-    (SI.measured > 0 ? '<li>Measured: ' + savingsCents(SI.measured) + '. Context removed, cheaper cache writes and re-reads avoided, counted event by event.</li>' : '') +
-    (SI.estimated > 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.estimated) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
-    (SI.routing > 0 ? '<li>Model routing, estimated: ' + savingsCents(SI.routing) + '. ' + esc_(basis.lead) + (period ? ' Most of it from ' + esc_(period) + '.' : '') + '</li>' : '') +
+    (SI.measured !== 0 ? '<li>Measured: ' + savingsCents(SI.measured) + '. Context removed, cheaper cache writes and re-reads avoided, counted event by event.</li>' : '') +
+    (SI.estimated !== 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.estimated) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
+    (SI.routing !== 0 ? '<li>Model routing, estimated: ' + savingsCents(SI.routing) + '. ' + esc_(basis.lead) + (period ? ' Most of it from ' + esc_(period) + '.' : '') + '</li>' : '') +
     (mr.routing_enabled === false ? '<li>Routing off</li>' : '') + '</ul>';
   var alt = SI.routing > 0 && basis.kind === 'stated' && has(ai.routing_measured_baseline_opus_share) && has(ai.routing_measured_baseline_realized_cost_usd)
     ? '<p>Using the measured starting mix (' + (num(ai.routing_measured_baseline_opus_share) * 100).toFixed(2) + '% Opus), the routing estimate is ' + usd(ai.routing_measured_baseline_realized_cost_usd) + '.</p>' : '';
@@ -670,11 +672,14 @@ function savingsLimitsHtml(data) {
   var rw = (data && data.runway) || null;
   var warm = typeof keepwarmNetHtml === 'function' ? keepwarmNetHtml(data) : '';
   var warmCard = warm ? '<div class="card st-card"><h2 class="st-h">Keep-warm and your limits</h2>' + warm + '</div>' : '';
+  var sv = (data && data.savings) || {}, ba = sv.before_after || {};
+  var action = sv.action_savings || {}, si = sv.since_install || {};
+  if (num(si.total_usd) < 0 || num(action.total_usd) + num(action.routing_usd) < 0 ||
+      ba.transformation_state === 'net_negative' || si.pricing_complete === false || action.pricing_complete === false) return warmCard;
   var weekly = typeof weeklyLimitCardHtml === 'function' ? weeklyLimitCardHtml(data, warm) : '';
   if (weekly) return weekly;
   if (!rw || typeof rw !== 'object') return warmCard;
   if (savingsUnitsDisagree((data || {}).savings)) return warmCard;
-  var sv = (data && data.savings) || {}, ba = sv.before_after || {};
   var actual = num(ba.actual_monthly_usd), before = num(ba.counterfactual_monthly_usd);
   var ratio = ba.transformation_state === 'ok' && actual > 0 && before > actual ? before / actual : 0;
   var gainFb = sv.capacity_gain || {};
@@ -852,16 +857,16 @@ function savingsSinceInstall(data) {
   if (!(num(si.days) > 0)) return null;
   var parts = [['Context removed', c.logged], ['Cheaper cache writes', c.class_premium], ['Re-reads avoided', c.reread], ['Estimates', ai.estimated_usd]]
     .filter(function(p) { return num(p[1]) !== 0; });
-  if (!parts.length) return null;
+  if (!parts.length && !num(ai.routing_usd) && !num(ai.total_usd)) return null;
   var date = si.install_date ? new Date(si.install_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   var base = parts.reduce(function(a, p) { return a + num(p[1]); }, 0);
   var routing = (has(c.routing_estimated) || has(c.routing_measured))
     ? num(c.routing_estimated) + num(c.routing_measured)
     : (has(ai.routing_usd) ? num(ai.routing_usd) : 0);
-  if (!(routing > 0)) routing = 0;
+  if (ai.routing_pending) routing = 0;
   var all = has(ai.total_usd) ? num(ai.total_usd) : base + routing;
   var estimated = num(ai.estimated_usd);
-  return { parts: parts, total: base, all: all, routing: routing, estimated: estimated, measured: all - estimated - routing,
+  return { parts: parts, total: base, all: all, routing: routing, estimated: estimated, measured: base - estimated,
            days: num(si.days), date: date, excluded: si.excluded_usd || null };
 }
 

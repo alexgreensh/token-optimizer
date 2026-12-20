@@ -16,6 +16,30 @@ class Changed(ValueError):
     """The saved settings are no longer the ones a guarded write was decided on."""
 
 
+def approval_path(facade):
+    """Config writes replace the directory entry, so a link is not its referent."""
+    import json
+    from config_mutation import _unique_object
+    path = facade.CONFIG_PATH
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise Changed('Unsupported plugin configuration path')
+    # Normal flag reads fall back to defaults on errors. Cleanup must never
+    # interpret a damaged file as an empty configuration and overwrite it.
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        pass
+    else:
+        if not isinstance(json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object), dict):
+            raise Changed('Invalid plugin configuration')
+    return str(path.resolve())
+
+
+def check_path(facade, expected):
+    if expected is not None and approval_path(facade) != expected:
+        raise Changed('Plugin configuration path changed')
+
+
 def raw(path):
     try:
         return path.read_bytes()

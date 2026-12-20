@@ -387,8 +387,8 @@ def plan_item(facade, advice=None):
                 undo='measure.py apply-safe --undo <receipt_id>')
 
 
-def apply_item(facade, item, before_write=None):
-    """Write the approved window at the setting that currently takes precedence."""
+def apply_item(facade, item, before_write=None, *, expected_sha256=None):
+    """Check the approved file and precedence under the same lease as the write."""
     if getattr(facade, '_is_foreign_runtime', lambda: False)():
         return {'ok': False}
     target, model = item.get('target'), item.get('model')
@@ -398,12 +398,20 @@ def apply_item(facade, item, before_write=None):
         if not acquired:
             return {'ok': False}
         identity = getattr(facade, '_settings_file_identity', lambda: None)()
+        scope = item.get('target_scope')
+        if scope:
+            path = facade.SETTINGS_PATH.resolve(strict=True)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if str(path) != scope['settings'] or digest != (expected_sha256 or scope['settings_sha256']):
+                return {'ok': False}
         settings, ok = facade._read_settings_for_write()
         if not ok or not isinstance(settings, dict):
             return {'ok': False}
         models = settings.get('modelSettings')
         model_settings = models.get(model) if isinstance(models, dict) else None
         per_model = isinstance(model_settings, dict) and 'autoCompactWindow' in model_settings
+        if 'per_model' in item and item['per_model'] is not per_model:
+            return {'ok': False}
         container = model_settings if per_model else settings
         previous = container.get('autoCompactWindow')
         existed = 'autoCompactWindow' in container

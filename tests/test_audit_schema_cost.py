@@ -25,8 +25,10 @@ def encode(value):
     return json.dumps(value, separators=(',', ':'), ensure_ascii=False)
 
 
-def history(path, *rows, day=18):
+def history(path, *rows, day=18, local=True):
     stamp = f'2026-12-{day}T00:00:00Z'
+    if local:
+        rows = (dict(cwd=str(Path.cwd())), *rows)
     path.write_text(''.join(encode(dict(timestamp=stamp, **row)) + '\n' for row in rows))
     return path
 
@@ -38,6 +40,23 @@ def lookup(result):
 
 def scan(project, *paths):
     return transcript_product.scan(paths, now=NOW, project=project.resolve())
+
+
+@pytest.mark.parametrize('extra', [[], [dict(cwd='/other/a_b')],
+                                   [dict(cwd=str(Path.cwd())), dict(cwd='/other/a_b')]])
+def test_cleanup_requires_unambiguous_cwd_even_on_untagged_lines(tmp_path, extra):
+    rows = [dict(type='user', message={'content': 'hello'}, **row) for row in extra]
+    path = history(tmp_path / 'collision.jsonl', *rows, dict(tools=[SCHEMA]), local=False)
+    assert not scan(tmp_path, path)['project_connectors']
+
+
+def test_new_schema_never_erases_earlier_lookup(tmp_path):
+    older = history(tmp_path / 'older.jsonl', dict(cwd=str(Path.cwd())), MENU, *lookup(RESULT))
+    newer = history(tmp_path / 'newer.jsonl', dict(cwd=str(Path.cwd()), tools=[SCHEMA]), day=19)
+    assert scan(tmp_path, newer)['project_connectors']
+    assert not scan(tmp_path, older)['project_connectors']
+    assert not scan(tmp_path, older, newer)['project_connectors']
+    assert not scan(tmp_path, newer, older)['project_connectors']
 
 
 def test_actual_definition_replaces_guesses_in_audit_and_prefix_cost(tmp_path):

@@ -8,6 +8,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from helpers.session_approval import confirm_stale
 from pathlib import Path
 
 import pytest
@@ -87,7 +88,7 @@ def test_kill_stale_terminates_nothing_when_posix_ancestry_is_unknown(monkeypatc
     measure = _load_measure()
     killed = _arrange(monkeypatch, measure, [_session(4000)])
     monkeypatch.setattr(measure, "_posix_process_names", lambda: table)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == []
     assert "Nothing was terminated" in out
@@ -101,7 +102,7 @@ def test_kill_stale_still_terminates_when_posix_ancestry_is_readable(monkeypatch
     monkeypatch.setattr(measure, "_posix_process_names",
                         lambda: {4000: (300, "claude"), 9998: (4000, "zsh"), 9999: (9998, "python3"),
                                  4001: (300, "claude")})
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [4001]  # 4000 is the conversation this command runs inside of
 
 
@@ -158,7 +159,7 @@ def test_kill_loop_survives_oserror_and_continues(monkeypatch, capsys):
             raise OSError(87, "The parameter is incorrect")  # Windows: pid just exited
 
     monkeypatch.setattr(measure.os, "kill", kill)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert attempted == [4000, 4001, 4002]
     assert "Terminated 2 stale sessions" in out
@@ -193,7 +194,7 @@ def test_kill_stale_never_targets_a_process_it_does_not_provably_own(monkeypatch
     measure = _load_measure()
     killed = _arrange(monkeypatch, measure, [_session(4000, uid=uid), _session(4001)])
     monkeypatch.setattr(measure, "_posix_ancestor_pids", lambda pid: set())
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == [4001]
     assert "PID 4000" not in out
@@ -217,7 +218,7 @@ def test_windows_closing_message_does_not_claim_an_owner_filter(monkeypatch, cap
     monkeypatch.setattr(measure.os, "name", "nt")
     monkeypatch.setattr(measure, "_windows_ancestor_pids", lambda pid, names=None: set())
     monkeypatch.setattr(measure, "_revalidate_terminal_cli", lambda s, identity="terminal_cli": True)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert "Terminated 1 stale session" in out
     assert "unaffected" not in out

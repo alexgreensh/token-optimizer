@@ -20,6 +20,7 @@ from helpers.measure_split import exec_source_module as _split_exec_module, meas
 import importlib.util
 import subprocess
 import sys
+from helpers.session_approval import confirm_stale
 from pathlib import Path
 
 import pytest
@@ -414,7 +415,7 @@ def test_kill_stale_terminates_only_identified_terminal_cli(monkeypatch, capsys)
     monkeypatch.setattr(measure.os, "getpid", lambda: 9999)
     monkeypatch.setattr(measure.os, "getppid", lambda: 9998)
 
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
     import signal
     assert killed == [(1, signal.SIGTERM)]
@@ -437,7 +438,7 @@ def test_kill_stale_never_kills_when_nothing_is_identified(monkeypatch, capsys):
     _health_with(monkeypatch, measure, [_session(2, "embedded_session"), _session(3, "unknown")])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("terminated an unverified process"))
 
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
     out = capsys.readouterr().out
     assert "No terminable stale sessions" in out
@@ -454,7 +455,7 @@ def test_kill_stale_never_kills_sessions_without_an_identity_tag(monkeypatch):
     monkeypatch.setattr(measure, "_windows_revalidate_terminal_cli",
                         lambda s: pytest.fail("untagged sessions are never candidates"))
 
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_identity_changes_before_termination(monkeypatch, capsys):
@@ -464,7 +465,7 @@ def test_kill_is_skipped_when_identity_changes_before_termination(monkeypatch, c
     monkeypatch.setattr(measure, "_collect_windows_claude_sessions",
                         lambda **kw: [{"pid": 500, "identity": "embedded_session", "started": "Wed Jan 01 00:00:00 2020"}])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a re-classified process"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert "identity changed" in capsys.readouterr().out
 
 
@@ -474,7 +475,7 @@ def test_kill_is_skipped_when_pid_was_reused_by_a_newer_process(monkeypatch):
     monkeypatch.setattr(measure, "_collect_windows_claude_sessions",
                         lambda **kw: [{"pid": 500, "identity": "terminal_cli", "started": "Thu Oct 08 09:00:00 2026"}])
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a reused PID"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_is_skipped_when_start_time_unknown(monkeypatch):
@@ -483,7 +484,7 @@ def test_kill_is_skipped_when_start_time_unknown(monkeypatch):
     monkeypatch.setattr(measure, "_collect_windows_claude_sessions",
                         lambda **kw: pytest.fail("no re-collect needed when start is unknown"))
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed without a verifiable start time"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_kill_proceeds_when_reverification_matches(monkeypatch):
@@ -493,7 +494,7 @@ def test_kill_proceeds_when_reverification_matches(monkeypatch):
                         lambda **kw: [{"pid": 500, "identity": "terminal_cli", "started": "Wed Jan 01 00:00:00 2020"}])
     killed = []
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: killed.append(pid))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [500]
 
 
@@ -647,7 +648,7 @@ def test_reverification_error_blocks_the_kill(monkeypatch):
 
     monkeypatch.setattr(measure, "_collect_windows_claude_sessions", boom)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed after re-verification failed"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 def test_each_candidate_is_reverified_immediately_before_its_own_kill(monkeypatch):
@@ -660,7 +661,7 @@ def test_each_candidate_is_reverified_immediately_before_its_own_kill(monkeypatc
     monkeypatch.setattr(measure.os, "kill", lambda pid, sig: order.append(f"kill{pid}"))
     monkeypatch.setattr(measure.os, "getpid", lambda: 9999)
     monkeypatch.setattr(measure.os, "getppid", lambda: 9998)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert order == ["collect", "kill1", "collect", "kill2"]
 
 
@@ -771,7 +772,7 @@ def test_reused_pid_between_snapshot_and_cim_blocks_the_kill(monkeypatch):
     monkeypatch.setattr(measure.os, "getpid", lambda: 9999)
     monkeypatch.setattr(measure.os, "getppid", lambda: 9998)
     monkeypatch.setattr(measure.os, "kill", lambda *a: pytest.fail("killed a reused PID"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
 
 
 @pytest.mark.parametrize("a,b,ok", [
@@ -826,7 +827,7 @@ def test_windows_kill_stale_never_kills_the_conversation_it_runs_inside_of(monke
     measure = _load_measure()
     _health_with(monkeypatch, measure, [_session(4000), _session(4001)], real_ancestry=True)
     killed = _as_windows_host(monkeypatch, measure, CHAIN)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [4001]
 
 
@@ -844,7 +845,7 @@ def test_windows_kill_stale_refuses_when_the_process_table_is_unreadable(monkeyp
     measure = _load_measure()
     _health_with(monkeypatch, measure, [_session(4000), _session(4001)], real_ancestry=True)
     killed = _as_windows_host(monkeypatch, measure, None)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
     assert "ancestry" in capsys.readouterr().out.lower()
 
@@ -853,7 +854,7 @@ def test_windows_kill_stale_refuses_when_its_own_pid_is_not_in_the_table(monkeyp
     measure = _load_measure()
     _health_with(monkeypatch, measure, [_session(4000), _session(4001)], real_ancestry=True)
     killed = _as_windows_host(monkeypatch, measure, {4000: (1, "claude.exe"), 4001: (1, "claude.exe")})
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -903,7 +904,7 @@ def test_windows_kill_stale_does_not_look_fixture_pids_up_in_the_real_process_ta
     _revalidates(monkeypatch, measure)
     monkeypatch.setattr(measure, "_windows_process_names",
                         lambda: pytest.fail("kill_stale read the real Windows process table"))
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [1]
 
 

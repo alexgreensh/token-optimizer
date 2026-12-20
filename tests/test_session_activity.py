@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from helpers.session_approval import confirm_stale
 import time
 from pathlib import Path
 
@@ -68,7 +69,7 @@ def _session(pid, elapsed=5 * 86400):
 def _live_session(pid, elapsed=5 * 86400):
     """A collected session dict carrying the activity snapshot kill-stale reads."""
     s = _session(pid, elapsed)
-    s["activity"] = sa.activity(pid)
+    s["activity"] = sa.activity(pid, elapsed_seconds=elapsed)
     s["idle_seconds"] = s["activity"]["idle_seconds"]
     s["idle_human"] = None
     return s
@@ -242,7 +243,7 @@ def test_kill_stale_skips_busy_five_day_session(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _write_record(tmp_path, 601, status="busy", idle_seconds=5 * 86400)
     killed = _kill_stale(measure, monkeypatch, [_live_session(601)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == []
     assert "No stale sessions found" in out
@@ -253,7 +254,7 @@ def test_kill_stale_selects_idle_three_day_session(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _write_record(tmp_path, 602, status="idle", idle_seconds=3 * 86400)
     killed = _kill_stale(measure, monkeypatch, [_live_session(602)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == [602]
     assert "Terminated 1 stale session" in out
@@ -265,7 +266,7 @@ def test_kill_stale_uses_idle_not_elapsed(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _write_record(tmp_path, 603, status="idle", idle_seconds=3600)
     killed = _kill_stale(measure, monkeypatch, [_live_session(603)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -275,7 +276,7 @@ def test_kill_stale_no_record_keeps_elapsed_behavior(tmp_path, monkeypatch, caps
     s = _session(604)  # no record: activity source "none"
     s["activity"] = sa.activity(604)
     killed = _kill_stale(measure, monkeypatch, [s])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == [604]
 
 
@@ -287,7 +288,7 @@ def test_kill_stale_never_kills_session_that_went_busy(tmp_path, monkeypatch, ca
     killed = _kill_stale(measure, monkeypatch, [_live_session(605)])
     # Flip the record to busy after collection; the kill-time re-check must skip it.
     _write_record(tmp_path, 605, status="busy", idle_seconds=0)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     out = capsys.readouterr().out
     assert killed == []
     assert "busy now" in out
@@ -300,7 +301,7 @@ def test_kill_stale_skips_session_that_just_finished_a_turn(tmp_path, monkeypatc
     _write_record(tmp_path, 606, status="idle", idle_seconds=3 * 86400)
     killed = _kill_stale(measure, monkeypatch, [_live_session(606)])
     _write_record(tmp_path, 606, status="idle", idle_seconds=5)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -310,7 +311,7 @@ def test_kill_stale_skips_when_the_fresh_read_fails(tmp_path, monkeypatch, capsy
     _write_record(tmp_path, 607, status="idle", idle_seconds=3 * 86400)
     killed = _kill_stale(measure, monkeypatch, [_live_session(607)])
     (tmp_path / "sessions" / "607.json").unlink()
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -348,7 +349,7 @@ def test_kill_stale_skips_record_that_was_unreadable_then_busy(tmp_path, monkeyp
     (tmp_path / "sessions" / "611.json").write_text("{not json", encoding="utf-8")
     killed = _kill_stale(measure, monkeypatch, [_live_session(611)])
     _write_record(tmp_path, 611, status="busy", idle_seconds=0)
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -358,7 +359,7 @@ def test_kill_stale_skips_unreadable_record_on_both_reads(tmp_path, monkeypatch,
     (tmp_path / "sessions").mkdir(parents=True, exist_ok=True)
     (tmp_path / "sessions" / "612.json").write_text("{not json", encoding="utf-8")
     killed = _kill_stale(measure, monkeypatch, [_live_session(612)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -367,7 +368,7 @@ def test_kill_stale_requires_explicit_idle_status(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _write_record(tmp_path, 613, status="weird", idle_seconds=3 * 86400)
     killed = _kill_stale(measure, monkeypatch, [_live_session(613)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 
@@ -376,7 +377,7 @@ def test_kill_stale_requires_verified_start_time(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _write_record(tmp_path, 614, status="idle", idle_seconds=3 * 86400, started_delta=None)
     killed = _kill_stale(measure, monkeypatch, [_live_session(614)])
-    measure.kill_stale_sessions(threshold_hours=12)
+    confirm_stale(measure, threshold_hours=12)
     assert killed == []
 
 

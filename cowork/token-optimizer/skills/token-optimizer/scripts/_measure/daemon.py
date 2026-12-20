@@ -1880,9 +1880,9 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
     _measure_facade = _compat.facade()
     import signal
 
-    if _measure_facade.detect_runtime() == "codex":
-        print("\n  Codex processes can host multiple active tasks. Process age cannot identify stale tasks; automatic termination is disabled.")
-        return
+    if _measure_facade.detect_runtime() != "claude":
+        print("\n  Outside Claude Code, automatic termination is disabled. Codex processes can host multiple active tasks.")
+        return False
     health = _measure_facade._collect_health_data()
     if health is None:
         print("\n  Session health check is not supported on this platform.")
@@ -1893,9 +1893,7 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
     threshold_seconds = threshold_hours * 3600
 
     def _age_seconds(s):
-        # Inactivity seconds for selection: the session record's idle time when
-        # Claude Code provides one (attached as s["activity"]), else the
-        # historical elapsed-since-start. None when neither signal exists.
+        # Use process age only for sessions with no record.
         act = s.get("activity") or {}
         if act.get("source") not in (None, "none"):
             return act.get("idle_seconds")
@@ -1920,7 +1918,8 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         if fresh.get("source") == "none":
             return not (fresh.get("reason") == "missing" and first.get("source") in (None, "none")
                         and first.get("reason", "missing") == "missing")
-        if not fresh.get("verified") or fresh.get("status") != "idle":
+        if (not fresh.get("verified") or fresh.get("status") != "idle"
+                or session_cleanup.evidence(first) != session_cleanup.evidence(fresh)):
             return True
         idle = fresh.get("idle_seconds")
         return idle is None or idle <= threshold_seconds
@@ -1993,14 +1992,13 @@ def kill_stale_sessions(threshold_hours=None, dry_run=None, include_orphans=None
         idle_col = f"  idle {idle}" if idle else ""
         print(f"    PID {s['pid']:<7d}  {s['elapsed_human']:>10s}{idle_col}  v{s.get('version') or '?':<10s}  {flags}")
 
-    if dry_run or confirmation is not None:
-        from . import session_cleanup
-        if dry_run:
-            print(f"\n  Dry run. Would kill {len(stale)} process{'es' if len(stale) != 1 else ''}.")
-        if not session_cleanup.approved(_measure_facade, stale, threshold_hours, include_orphans, dry_run, confirmation):
-            return False
-        if dry_run:
-            return True
+    from . import session_cleanup
+    if dry_run:
+        print(f"\n  Dry run. Would kill {len(stale)} process{'es' if len(stale) != 1 else ''}.")
+    if not session_cleanup.approved(_measure_facade, stale, threshold_hours, include_orphans, dry_run, confirmation):
+        return False
+    if dry_run:
+        return True
 
     if ancestry_unknown:
         print("\n  Could not read this process's ancestry. Nothing was terminated.\n")

@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import hmac
 import json
-from pathlib import Path
+import os
 
 
 def parse(args):
@@ -36,20 +36,26 @@ def run(facade, args):
     return int(ok is False)
 
 
+def evidence(activity):
+    """Bind the reason for selection, excluding the two ticking clocks."""
+    return [activity.get(k) for k in ('source', 'reason', 'verified', 'status', 'last_active_ts')]
+
+
 def approved(facade, sessions, hours, orphans, preview, confirmation):
-    """Include immutable process attributes, never increasing elapsed time."""
+    """A record-backed preview can never authorize a process-age fallback."""
     if not sessions or any(s.get('started') in (None, '', 'unknown') for s in sessions):
         print('Unverified process start time. No approval issued.')
         return False
     fields = ('pid', 'started', 'identity', 'identity_source', 'uid', 'command')
-    identities = [[s.get(k) for k in fields] for s in sorted(sessions, key=lambda row: row['pid'])]
-    payload = [facade.detect_runtime(), str(facade.CLAUDE_DIR.resolve()), str(Path.cwd()),
+    identities = [([s.get(k) for k in fields], evidence(s.get('activity') or {}))
+                  for s in sorted(sessions, key=lambda row: row['pid'])]
+    payload = [facade.detect_runtime(), str(facade.CLAUDE_DIR.resolve()), os.getcwd(),
                hours, orphans, identities]
     token = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     if preview:
         print('  To approve this exact list, replace --dry-run with --confirm ' + token)
         return True
-    if not confirmation or not hmac.compare_digest(token.encode(), confirmation.encode()):
-        print('Session list or identity changed. Preview again. Nothing terminated.')
+    if not isinstance(confirmation, str) or not hmac.compare_digest(token.encode(), confirmation.encode()):
+        print('Session approval missing or changed. Preview the list, identities and activity again. Nothing terminated.')
         return False
     return True

@@ -418,6 +418,7 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
 
 def plan_item(facade):
     try:
+        path = config_cache.approval_path(facade)
         choice = _choice_state(facade)
         # An unreadable limit or a reset stops pings, but neither is a reason to offer keep-warm again.
         if (_enabled(facade, heed_reset=False) or _chosen(facade, heed_reset=False)
@@ -426,7 +427,7 @@ def plan_item(facade):
         estimate = facade.keepwarm_forecast(days=30, automatic=True)
         if not estimate.get('positive') or estimate['net_usd'] <= 0:
             return None
-        return {'id': 'keepwarm_auto:on', 'kind': 'keepwarm_auto',
+        return {'id': 'keepwarm_auto:on', 'kind': 'keepwarm_auto', 'config_path': path,
                 'label': 'Keep big sessions warm automatically, in session and headless (spends usage; at most 2 per pause, 8 per day, inside the daily limit)',
                 'choice': choice, 'tokens_per_request': None, 'net_usd_month': estimate['net_usd'],
                 'own_cost_usd_month': estimate['ping_cost_usd'],
@@ -450,12 +451,13 @@ def _choice_state(facade):
     return _state(config_cache.read(facade.CONFIG_PATH, json))
 
 
-def _choose(facade, change, mark=None, expected=None):
+def _choose(facade, change, mark=None, expected=None, expected_path=None):
     """The one way a choice is saved: one locked write, with a mark no other choice has.
     False when it did not land; Changed when the choice is no longer the expected one."""
     mark = mark or uuid.uuid4().hex
 
     def edit(cfg):
+        config_cache.check_path(facade, expected_path)
         if expected is not None and _state(cfg) != expected:
             raise config_cache.Changed
         change(cfg)
@@ -495,7 +497,7 @@ def apply_item(facade, item, record=None, ident=None):
                'settings': {'before': before, 'after': _state(new)}}
     if record is not None:
         record(receipt)
-    if not _choose(facade, lambda cfg: cfg.update(new), new[MARK], before):
+    if not _choose(facade, lambda cfg: cfg.update(new), new[MARK], before, item.get('config_path')):
         raise OSError('Keep-warm preference could not be saved')
     return receipt
 
@@ -539,7 +541,7 @@ def undo_item(facade, receipt):
             if saved:
                 cfg[key] = value
     try:
-        if not _choose(facade, restore, mark, after):
+        if not _choose(facade, restore, mark, after, receipt.get('config_path')):
             raise OSError('Keep-warm preference could not be restored')
     except config_cache.Changed:
         return False

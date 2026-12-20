@@ -6137,9 +6137,8 @@ var DB = (function() {
         codexSkills.slice(0, 120).forEach(function(sk) {
           html += '<div class="hook-row" style="padding:8px var(--s-3);">' +
             '<label class="hook-toggle">' +
-            '<input type="checkbox" checked data-manage-cmd="' + esc(sk.disable_cmd || '') + '" data-manage-name="' + esc(sk.path || sk.name) + '" data-manage-type="skill-off">' +
-            '<span class="hook-slider"></span></label>' +
-            '<div class="hook-info">' +
+            '<input type="checkbox" checked ' + (sk.disable_cmd ? '' : 'disabled title="Protected recovery skill" ') + 'data-manage-cmd="' + esc(sk.disable_cmd || '') + '" data-manage-name="' + esc(sk.path || sk.name) + '" data-manage-type="skill-off">' +
+            '<span class="hook-slider"></span></label><div class="hook-info">' +
             '<div class="hook-label" style="font-size:14px;font-family:var(--font-mono);">' + esc(sk.skill_name || sk.name) + ' <span style="color:var(--c-text-dim);font-size:12px;">' + esc(sk.source || 'codex') + '</span></div>' +
             '<div class="hook-desc">' + esc(sk.description || '') + '</div>' +
             '</div></div>';

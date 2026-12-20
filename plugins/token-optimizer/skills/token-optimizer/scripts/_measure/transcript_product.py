@@ -41,7 +41,7 @@ def _time(value):
 # small records the check needs (sizes, stamps, hashed call ids), never transcript text.
 _EVENTS = {}
 _EVENTS_MAX = 20000
-_TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"',
+_TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"', '"cwd"',
          '"input_schema"', '"inputSchema"', '"tool_result"')
 
 
@@ -78,7 +78,7 @@ def _tagged(stream, collector):
     ASCII), so the transcript text nobody reads is never decoded."""
     tags = tuple(tag.encode('ascii') for tag in _TAGS[:-1])
     for raw in stream:
-        # Ordinary tool results can be very large. Decode only while waiting for a lookup.
+        # A plain message can be the only evidence of the project's directory.
         if not any(tag in raw for tag in tags) and not (collector.pending and b'"tool_result"' in raw):
             continue
         line = raw.decode('utf-8', errors='replace')
@@ -106,12 +106,12 @@ def _read_events(source):
                     continue
                 if not isinstance(record, dict):
                     continue
+                stamp = _time(record.get('timestamp'))
+                collector.read(record, stamp)
                 a = record.get('attachment') or {}
                 if not isinstance(a, dict):
                     continue
                 kind = a.get('type')
-                stamp = _time(record.get('timestamp'))
-                collector.read(record, stamp)
                 if kind == 'skill_listing' and a.get('isInitial') and isinstance(a.get('content'), str):
                     ev['listings'].append((stamp, len(a['content']), a.get('skillCount')))
                 if kind in ('deferred_tools_delta', 'mcp_instructions_delta'):
@@ -158,7 +158,7 @@ def _events(source, cache=None):
 
 def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped=False):
     from . import schema_cost
-    history, listed, scoped_samples = {}, set(), {}
+    history, listed, scoped_samples, looked_up = {}, set(), {}, set()
     unmatched = dict(calls=0, bytes=0, tokens=0)
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
@@ -173,6 +173,10 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
         for source in files:
             ev = _events(source, cache)
             incomplete = incomplete or ev['bad'] or ev['error']
+            # A lookup is evidence against disabling the server even if it
+            # predates the latest priced sample or never yielded a schema.
+            looked_up.update(name for stamp, kind, name, _, _ in ev.get('surface', ())
+                             if kind == 'lookup' and (stamp is None or cutoff <= stamp <= now))
             if source == path:
                 local = local and schema_cost.same_directory(ev.get('surface', ()))
                 if local:
@@ -246,6 +250,8 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
                     or unmatched['calls'] or incomplete):
                 row['net_context_tokens'] = None if row['loading'] != 'deferred' else 0
                 continue
+            if name in looked_up or any(sample['incomplete'] or sample['used'] for sample in history[name]):
+                continue  # Keep measured comparisons, including negative savings, visible.
             instructions = scoped_samples.get(name)
             extra_tokens = int(statistics.median(r[1] for r in instructions)) // 4 if instructions else 0
             connectors.append(dict(server=name, estimated_tokens_per_call=row['prefix_tokens'] + extra_tokens))

@@ -208,7 +208,8 @@ def build_plan(facade):
 
 def plan_token(items):
     """Bind approval to the actions, settings and displayed dollar precision."""
-    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target', 'choice', 'target_scope', 'default_selected')
+    fields = ('id', 'kind', 'tokens_per_request', 'model', 'per_model', 'current', 'target',
+              'choice', 'config_path', 'target_scope', 'default_selected')
     selected = []
     for item in items:
         entry = {key: item.get(key) for key in fields}
@@ -269,7 +270,7 @@ def _archive_paths(facade, name):
 def _intent(facade, item, receipt_id):
     ident, kind = item['id'], item['kind']
     name = ident.split(':', 1)[1] if ':' in ident else ''
-    row = {'id': ident, 'kind': kind, 'ok': True}
+    row = {'id': ident, 'kind': kind, 'ok': False}
     if item.get('target_scope'):
         row['target_scope'] = item['target_scope']
     if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
@@ -281,8 +282,7 @@ def _intent(facade, item, receipt_id):
     elif kind == 'unused_mcp':
         row['undo_action'] = 'enable'
     elif kind == 'cold_guard':
-        from . import cold_guard
-        row.update(undo_action='lane', lane_result={'before': cold_guard._configured_mode(facade), 'after': 'ask'})
+        row.update(undo_action='lane', lane_result={'before': item.get('current'), 'after': 'ask'})
     return row
 
 
@@ -350,11 +350,19 @@ def _apply_locked(facade, selected_ids, token):
         return {'ok': False, 'error': 'Receipt could not be written. Nothing was changed.'}
     prior_trims = {trim['id'] for trim in structural_ledger.load_trims(facade.SNAPSHOT_DIR)}
     expected_settings = receipt['backup_sha256']
-    # Archive before settings edits so the approved settings digest still matches.
-    for item in sorted(selected, key=lambda i: i['kind'] not in ('duplicate_skill', 'unused_skill', 'broken_link')):
+    # Archives need the initial digest. Each server move updates our expected
+    # settings before the compact-window writer checks the final digest.
+    order = {'duplicate_skill': 0, 'unused_skill': 0, 'broken_link': 0, 'unused_mcp': 1}
+    for item in sorted(selected, key=lambda i: order.get(i['kind'], 2)):
         ident, kind = item['id'], item['kind']
         name = ident.split(':', 1)[1] if ':' in ident else ''
         row = {'id': ident, 'kind': kind, 'ok': False}
+
+        def record_applied():
+            # Keep recovery independent of readback, trim accounting and the final item.
+            row['applied'] = True
+            _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'applied', 'item': dict(row)})
+
         try:
             if kind not in ('autocompact_window', 'keepwarm_auto'):
                 row = _intent(facade, item, receipt_id)
@@ -368,38 +376,53 @@ def _apply_locked(facade, selected_ids, token):
                     trim = structural_ledger.make_trim('mcp_tools', name, 'project:' + project,
                         item['tokens_per_request'], 0, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
                     row['trim_id'] = trim['id']
-                _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': row})
-                row = dict(row, ok=False)
+                _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row)})
             if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
                 if row.get('target_scope'):
                     row['ok'] = targets.move_skill(facade, row, receipt_id)
                 elif kind == 'unused_skill':
                     row['ok'] = bool(facade._manage_skill('archive', name))
             elif kind == 'unused_mcp':
-                row['ok'] = targets.move_server(facade, name, original, row['target_scope'], 'disable', expected_settings)
+                row['ok'] = targets.move_server(facade, name, original, row['target_scope'], 'disable',
+                                                expected_settings, settings_replaced=record_applied)
                 if row['ok']:
-                    row['applied'] = True
-                    expected_settings = targets.digest(facade.SETTINGS_PATH.read_bytes())
+                    saved = facade.SETTINGS_PATH.read_bytes()
+                    if not targets._same(targets._json(saved), original):
+                        raise ValueError('Settings changed after verification')
+                    expected_settings = targets.digest(saved)
                     if not structural_ledger.record_trim(facade.SNAPSHOT_DIR, trim):
                         raise RuntimeError('trim not recorded')
+                elif row.get('applied'):
+                    row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
             elif kind == 'autocompact_window':
                 def record_window(setting):
-                    intent = {'id': ident, 'kind': kind, 'ok': True,
+                    intent = {'id': ident, 'kind': kind, 'ok': False,
                               'undo_action': 'restore_window', 'setting': setting}
                     _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': intent})
-                result = autocompact_advice.apply_item(facade, item, before_write=record_window)
+                result = autocompact_advice.apply_item(facade, item, before_write=record_window,
+                                                       expected_sha256=expected_settings)
                 row.update(ok=bool(result.get('ok')), undo_action='restore_window', before=result.get('before'), after=result.get('after'), setting=result, main_model=item.get('model'), previous_window=item.get('current'), applied_at=datetime.now().isoformat())
+                if row['ok']:
+                    record_applied()
             elif kind in ('cold_guard', 'keepwarm_auto'):
                 from importlib import import_module
+                from . import config_cache
+                if 'config_path' in item:
+                    config_cache.check_path(facade, item['config_path'])
+                    row['config_path'] = item['config_path']
+                    if kind == 'cold_guard':
+                        row['choice'] = item['choice']
                 module = import_module('.' + kind, __package__)
                 if kind == 'keepwarm_auto':
                     def record_choice(done):
                         row.update(undo_action='lane', lane_result=done)
-                        _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row, ok=True)})
+                        _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row)})
                     result = module.apply_item(facade, item, record_choice, receipt_id)
                 else:
                     result = module.apply_item(facade, item)
                 row.update(ok=bool(result.get('ok')), undo_action='lane', before=result.get('before'), after=result.get('after'), lane_result=result)
+                if kind == 'cold_guard' and row['ok']:
+                    record_applied()
         except Exception as exc:
             row['ok'] = False
             row['error'] = type(exc).__name__
@@ -514,18 +537,25 @@ def _undo_locked(facade, receipt_id):
         pending = next((row for row in reversed(rows) if row.get('receipt_id') == receipt_id and row.get('status') == 'pending'), None)
         if not pending:
             return {'ok': False, 'error': 'Receipt not found.'}
-        entries = [row for row in rows if row.get('receipt_id') == receipt_id and row.get('status') in ('intent', 'item')]
+        entries = [row for row in rows if row.get('receipt_id') == receipt_id and row.get('status') in ('intent', 'applied', 'item')]
         by_id = {}
         for entry in entries:
-            item = entry.get('item') or {}
+            item = dict(entry.get('item') or {})
+            if entry['status'] == 'intent':
+                # Legacy intents even said ok=True. Only a matching archive or
+                # keep-warm's unique choice mark can prove an interrupted move.
+                item.update(ok=False, applied=False, unconfirmed=True)
+                if item.get('undo_action') == 'restore' and item.get('archive'):
+                    item['applied'] = os.path.lexists(item['archive'])
             if item.get('id'):
-                by_id[item['id']] = dict(item)
+                by_id[item['id']] = item
         for item in by_id.values():
             if 'archives_before' in item:
                 name = item['id'].split(':', 1)[1]
                 added = _archive_paths(facade, name) - set(item.pop('archives_before'))
                 if len(added) == 1:
                     item['archive'] = added.pop()
+                    item['applied'] = True
                 else:
                     item['ok'] = False
         receipt = dict(pending, items=list(by_id.values()))
@@ -555,7 +585,11 @@ def _undo_locked(facade, receipt_id):
         return {'ok': False, 'error': 'Settings backup is unavailable.'}
     results = [dict(id=key, ok=False) for key in sorted(selected - recorded)]
     for item in reversed(receipt['items']):
-        if not _may_undo(facade, item) or item['id'] in already_restored:
+        if item['id'] in already_restored:
+            continue
+        if not _may_undo(facade, item):
+            if item.get('unconfirmed'):
+                results.append(dict(id=item['id'], ok=False, error='Write unconfirmed. Left unchanged.'))
             continue
         ident, action = item['id'], item.get('undo_action')
         name = ident.split(':', 1)[1] if ':' in ident else ''
@@ -579,13 +613,18 @@ def _undo_locked(facade, receipt_id):
                         ok = targets._same(active[name], old) and name not in disabled
                     elif targets._same(disabled.get(name), old):
                         target = item.get('target_scope') or dict(path=str(settings), identity=targets.server_identity(old))
-                        ok = targets.move_server(facade, name, current, target, 'enable', scope['settings_sha256'])
+                        ok = targets.move_server(facade, name, current, target, 'enable', scope['settings_sha256'],
+                                                 keep_disabled_map='_disabledMcpServers' in original)
             elif action == 'restore_window':
                 ok = autocompact_advice.undo_item(facade, item.get('setting') or {})
             elif action == 'lane':
                 from importlib import import_module
+                from . import config_cache
+                config_cache.check_path(facade, item.get('config_path'))
                 module = import_module('.' + item['kind'], __package__)
-                ok = bool(module.undo_item(facade, item.get('lane_result') or {}))
+                lane = dict(item.get('lane_result') or {})
+                lane.update({k: item[k] for k in ('config_path', 'choice') if k in item})
+                ok = bool(module.undo_item(facade, lane))
             if ok and item.get('trim_id'):
                 structural_ledger.close_trim(facade.SNAPSHOT_DIR, item['trim_id'], structural_ledger.now_iso(), 'apply-safe undo')
         except Exception:
@@ -681,7 +720,7 @@ def main(facade, args, duplicates_only=False):
             print('{}: {} ({})'.format(item['id'], item['label'], 'unpriced' if value is None else '${:.2f}/month'.format(value)))
             scope = item.get('target_scope')
             if scope:
-                print('  {} in {}'.format(scope.get('path', scope['settings']), scope['project']))
+                print('  {} in {}'.format(item.get('config_path') or scope.get('path', scope['settings']), scope['project']))
             if item.get('basis'):
                 print('  ' + str(item['basis']))
         if plan.get('advice'):
@@ -704,7 +743,7 @@ def main(facade, args, duplicates_only=False):
     result = apply(facade, plan, selected, token)
     receipt = result.get('receipt')
     if receipt:
-        summary = [{k: row[k] for k in ('id', 'ok', 'error', 'receipt_error') if k in row}
+        summary = [{k: row[k] for k in ('id', 'ok', 'applied', 'error', 'receipt_error') if k in row}
                    for row in receipt['items']]
         result['receipt'] = dict(receipt_id=receipt['receipt_id'], items=summary)
     print(json.dumps(result, separators=(',', ':')))

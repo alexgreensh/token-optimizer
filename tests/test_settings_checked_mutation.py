@@ -245,6 +245,22 @@ def test_codex_skill_refuses_unknown_or_ambiguous_config(config, monkeypatch, fa
     assert path.read_bytes() == raw
 
 
+@pytest.mark.parametrize("folder", ["token-optimizer", "resume-checkpoint", "token-coach", "fleet-auditor"])
+def test_codex_recovery_skill_cannot_be_disabled_by_path(config, folder):
+    mod, path = config
+    mod.detect_runtime = lambda: "codex"
+    target = path.parent / "skills" / folder / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# Recovery")
+    path.write_text('model = "keep"\n')
+    assert not mod._manage_codex_skill("disable", raw_path=str(target))
+    assert path.read_text() == 'model = "keep"\n'
+    assert mod._is_own_tool_skill(str(target))
+    assert mod._is_own_tool_skill(str(target).replace("/", "\\"))
+    inventory = mod._collect_codex_skill_inventory({}, project=path.parent)
+    assert not next(s for s in inventory["active"] if s["name"] == folder)["disable_cmd"]
+
+
 def test_codex_skill_first_install_and_reenable(config):
     mod, path = config
     mod.detect_runtime = lambda: "codex"

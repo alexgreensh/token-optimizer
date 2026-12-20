@@ -180,7 +180,7 @@ def summarize(events, week, now):
 
 def same_directory(events):
     expected = hashlib.sha256(os.fsencode(str(Path.cwd().resolve()))).hexdigest()
-    return all(name == expected for _, kind, name, _, _ in events if kind == 'cwd')
+    return {name for _, kind, name, _, _ in events if kind == 'cwd'} == {expected}
 
 
 def compare(history, unmatched):

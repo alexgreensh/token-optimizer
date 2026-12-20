@@ -44,7 +44,8 @@ def _identity(path):
 
 
 def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=None,
-                  allow_missing=False, allow_removing_keys=(), user_initiated=True):
+                  allow_missing=False, allow_removing_keys=(), user_initiated=True,
+                  settings_replaced=None):
     """Call edit(data, text) under the runtime lease, returning verified success.
 
     Mutate the parsed object in place. Return True for Claude, the edited
@@ -53,6 +54,8 @@ def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=
     the absolute resolved path and raw SHA-256 from preview for approved work.
     Only an explicit Codex skill edit may opt into creating a missing file.
     Unknown state, contention, drift or failed readback returns False.
+    For Claude, settings_replaced records a successful replacement independently
+    of verification. A later edit can make readback fail even after a real write.
     """
     if runtime not in ("claude", "codex") or not callable(edit):
         return False
@@ -110,6 +113,8 @@ def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=
                 if not facade._write_settings_atomic_locked(
                         data, allow_removing_keys, _report_refusal=False, expect_identity=info[:3]):
                     return False
+                if settings_replaced is not None:
+                    settings_replaced()
             if path.resolve(strict=False) != dest or (codex and path.is_symlink()):
                 return False
             saved = path.read_bytes().decode(encoding)
@@ -145,7 +150,7 @@ def merge_server_edits(base, mine, fresh, merged):
 
 
 def move_mcp(facade, action, name, *, expected_path=None, expected_sha256=None,
-             expected_server=None):
+             expected_server=None, settings_replaced=None, keep_disabled_map=False):
     """Move exactly one Claude entry. Never replace a destination, even on undo."""
     if action not in ("enable", "disable") or not isinstance(name, str) or not name:
         return False
@@ -177,10 +182,10 @@ def move_mcp(facade, action, name, *, expected_path=None, expected_sha256=None,
             return False
         target[name] = source.pop(name)
         data[dst] = target
-        if src == disabled and not source:
+        if src == disabled and not source and not keep_disabled_map:
             del data[src]
         return True
 
     return mutate_config(facade, "claude", move, expected_path=expected_path,
-                         expected_sha256=expected_sha256,
-                         allow_removing_keys={disabled} if src == disabled else ())
+                         expected_sha256=expected_sha256, settings_replaced=settings_replaced,
+                         allow_removing_keys={disabled} if src == disabled and not keep_disabled_map else ())

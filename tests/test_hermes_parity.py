@@ -450,8 +450,8 @@ def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin, monkeypat
     for call_id in ("call_mcp_1", "call_mcp_2"):
         assert plugin.on_pre_tool_call(**call, tool_call_id=call_id) is None
         out = plugin.on_transform_tool_result(**call, tool_call_id=call_id, result=MCP_RESULT, status="ok")
-        assert out and len(out) < len(MCP_RESULT) // 4
-        assert "Full result archived" in out and "--runtime hermes expand" in out
+        assert out and len(out) < len(MCP_RESULT) // 4 and "--runtime hermes expand" in out  # 2nd: pointer
+        assert ("Full result archived" if call_id == "call_mcp_1" else "[Same result as the previous") in out
     again = plugin.on_pre_tool_call(**call, tool_call_id="call_mcp_3")
     assert again and again["action"] == "block"
     assert "--runtime hermes expand" in again["message"]

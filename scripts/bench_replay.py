@@ -293,7 +293,23 @@ class Hooks:
                                  ["--runtime", self.runtime, "expand", key, "--session", SESSION])
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return False
-        return result.returncode == 0 and result.stdout == expected.encode("utf-8")
+        if result.returncode:
+            return False
+        if result.stdout == expected.encode("utf-8"):
+            return True
+        # Intended real-secret masking is its own outcome, judged by this tree's own redactor.
+        return "redacted" if self.redacts(expected, result.stdout) else False
+
+    def redacts(self, expected, output):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from credential_patterns import redact_credentials as r;"
+                "t = sys.stdin.buffer.read().decode(); m = r(t); sys.stdout.buffer.write(m.encode() if m != t else b'')")
+        try:
+            result = subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", code,
+                                     str(self.tree / SCRIPTS)], env=self.env, cwd=self.home,
+                                    input=expected.encode("utf-8"), capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0 and bool(result.stdout) and result.stdout == output
 
 
 def latency(samples):
@@ -311,7 +327,7 @@ class Stats:
     def __init__(self):
         self.counts = Counter(dict.fromkeys((
             "calls", "raw_tokens", "model_tokens", "allowance", "replacements",
-            "identical_denials", "other_denials", "checked", "failed"), 0))
+            "identical_denials", "identical_repeats", "other_denials", "checked", "redacted", "failed"), 0))
         self.failures = []
         self.unsafe = []
         self.times = defaultdict(list)
@@ -392,6 +408,8 @@ def run_tree(hooks, events, run_id):
                 stats.unsafe.append([run_id, call.number])
         if substituted:
             counts["replacements"] += 1
+            # A repeat delivered as a pointer after it ran, never denied.
+            counts["identical_repeats"] += not denied and previous == original
         if substituted or denied:
             key, hint = pointer("\n".join(messages), hooks.runtime)
             # Reserve one framed call (96 minimum) and an extra turn. Count
@@ -406,7 +424,10 @@ def run_tree(hooks, events, run_id):
     checks.extend(hooks.orphan_checks(events, checks))
     for number, key, expected in checks:
         counts["checked"] += 1
-        if not hooks.expands(key, expected):
+        verdict = hooks.expands(key, expected)
+        if verdict == "redacted":
+            counts["redacted"] += 1
+        elif not verdict:
             counts["failed"] += 1
             stats.failures.append([run_id, number])
     return stats, delivered
@@ -466,12 +487,12 @@ def main(argv=None):
                           "kind": type(sys.exc_info()[1]).__name__, "at": f"{frame.name}:{frame.lineno}"}))
         return 2
     print(json.dumps(report, ensure_ascii=True))
-    print("tree  calls  model_tokens  checked  failed  identical  other  net_saved", file=sys.stderr)
+    print("tree  calls  model_tokens  checked  redacted  failed  identical  repeats  other  net_saved", file=sys.stderr)
     failure = False
     for label in ("old", "new"):
         row = report["total"][label]
-        print(f"{label:4} {row['calls']:6} {row['model_tokens']:13} {row['checked']:8} "
-              f"{row['failed']:7} {row['identical_denials']:10} {row['other_denials']:6} "
+        print(f"{label:4} {row['calls']:6} {row['model_tokens']:13} {row['checked']:8} {row['redacted']:9} "
+              f"{row['failed']:7} {row['identical_denials']:10} {row['identical_repeats']:8} {row['other_denials']:6} "
               f"{row['net_saved']:+10}", file=sys.stderr)
         failure |= bool(row["failed"] or row["other_denials"])
     print(f"Net gain {report['total']['net_gain']:+d} tokens", file=sys.stderr)

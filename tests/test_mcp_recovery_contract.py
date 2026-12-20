@@ -1,5 +1,6 @@
 """MCP replacements must resolve to the exact result even after later calls."""
 import io
+import itertools
 import json
 import os
 import shlex
@@ -85,9 +86,9 @@ def test_search_checks_the_full_pinned_snapshot(hooks, tmp_path):
 def test_new_exemption_overrides_old_pair(hooks, monkeypatch):
     for tid in ("first", "second"):
         assert "updatedMCPToolOutput" in hooks(tid=tid)
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks)
     monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS", "mcp__docs__*")
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks)
 
 
 def test_reset_invalidates_pair_for_punctuated_session(hooks, tmp_path, monkeypatch):
@@ -96,9 +97,9 @@ def test_reset_invalidates_pair_for_punctuated_session(hooks, tmp_path, monkeypa
     monkeypatch.setattr(guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
     for tid in ("first", "second"):
         command(hooks(sid=sid, tid=tid))
-    assert hooks(sid=sid, pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks, sid=sid)
     session_store.mark_context_reset(sid, tmp_path)
-    assert "permissionDecision" not in hooks(sid=sid, pre=True)
+    assert not repeated(hooks, sid=sid)
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "locked", "transcript"])
@@ -110,7 +111,7 @@ def test_clear_invalidates_refetch_even_if_store_fails(hooks, tmp_path, monkeypa
     monkeypatch.setattr(guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
     for tid in ("first", "second"):
         command(hooks(sid=sid, tid=tid))
-    assert hooks(sid=sid, pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks, sid=sid)
 
     store = session_store.SessionStore(sid, tmp_path, busy_timeout_ms=0)
     store._connect()
@@ -138,7 +139,7 @@ def test_clear_invalidates_refetch_even_if_store_fails(hooks, tmp_path, monkeypa
             read_cache.handle_clear_compacted({"session_id": sid}, quiet=True)
         if failure == "locked":
             assert during_failure == [{"hookEventName": "PreToolUse"}]
-        assert "permissionDecision" not in hooks(sid=sid, pre=True)
+        assert not repeated(hooks, sid=sid)
     store.close()
 
 
@@ -158,33 +159,33 @@ def _legacy_pair(root, response):
 
 def test_changed_first_observation_invalidates_legacy_refetch(hooks, tmp_path):
     _legacy_pair(tmp_path, "a" * 8192)
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks, response="a" * 8192)
     assert not hooks("changed")
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks, response="a" * 8192)
 
 
 def test_legacy_refetch_checks_only_matching_observations(hooks, tmp_path):
     body = "a" * 8192
     _legacy_pair(tmp_path, body)
     assert not hooks("different query", tool_input={"q": 2})
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks, response=body)
     assert not fingerprint.observe(tmp_path, TOOL, fingerprint.tool_fingerprint(TOOL, {}), body)
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks, response=body)
 
 
 def test_legacy_refetch_requires_current_savings(hooks, tmp_path):
     _legacy_pair(tmp_path, "漢" * 8192)
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks, response="漢" * 8192)
 
 
 def test_changed_result_under_lock_invalidates_pair(hooks, tmp_path):
     for tid in ("first", "second"):
         command(hooks(tid=tid))
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks)
     with sqlite3.connect(tmp_path / "mcp-live.sqlite3") as writer:
         writer.execute("BEGIN IMMEDIATE")
         assert not hooks("changed")
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks)
     assert fingerprint.learned(tmp_path, TOOL)
     assert not hooks(tid="after-release")
     with sqlite3.connect(tmp_path / "mcp-live.sqlite3") as reader:
@@ -197,7 +198,7 @@ def test_contention_alone_does_not_permanently_disable_a_static_tool(hooks, tmp_
         writer.execute("BEGIN IMMEDIATE")
         assert not hooks(tid="missed")
     command(hooks(tid="two"))
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks)
 
 
 @pytest.mark.parametrize("bounded", [True, False])
@@ -210,13 +211,13 @@ def test_expand_rejects_same_length_corruption(hooks, tmp_path, bounded):
     assert "line of output" not in proc.stdout
 
 
-@pytest.mark.parametrize("length,expected", [(5400, None), (8191, None), (8192, "deny")])
+@pytest.mark.parametrize("length,expected", [(5400, False), (8191, False), (8192, True)])
 def test_legacy_pair_must_meet_current_minimum(tmp_path, length, expected):
-    from test_media_and_live_state_guards import _archive_dir, _guard, _seed_manifest
+    from test_media_and_live_state_guards import _archive_dir, _repeat, _seed_manifest
     _seed_manifest(tmp_path, TOOL, {}, "old", age_seconds=2)
     for name in ("old", "old_prior"):
         (_archive_dir(tmp_path) / (name + ".json")).write_text(json.dumps({"response": "a" * length}))
-    assert _guard(tmp_path, TOOL, {}) == expected
+    assert _repeat(tmp_path, TOOL, {}, response="a" * length) is expected
 
 
 def test_three_identical_windows_charge_all_rendered_output(hooks, tmp_path):
@@ -324,29 +325,23 @@ def _full_delivery(tid):
         {"type": "tool_result", "tool_use_id": tid, "content": BODY}]}}) + "\n"
 
 
-def test_immediate_refetch_prices_newest_full_delivery(hooks, tmp_path):
-    from _measure.mcp_archive_tripwire import RECOVERY_TOKENS
-
+def test_repeat_credit_is_the_preview_less_the_pointer(hooks, tmp_path):
+    """A byte-identical repeat stays one tool_archive event: the preview's own saving
+    plus the preview it did not show, less the pointer. The verifier records the
+    pointer that was actually delivered, and no denial credit or debit is booked."""
+    import math
     transcript = tmp_path / "session.jsonl"
     transcript.write_text("")
-    for tid in ("first", "host:second"):
-        command(hooks(tid=tid, transcript_path=str(transcript)))
-        with transcript.open("a") as stream:
-            stream.write(_full_delivery(tid))
-    reason = hooks(pre=True)["permissionDecisionReason"]
-    expected = int(len(BODY) / 3.3) - int(len(reason) / 3.3) - RECOVERY_TOKENS
+    first, second = (hooks(tid=t, transcript_path=str(transcript))["updatedMCPToolOutput"]
+                     for t in ("call1", "call2"))
+    assert not first.startswith(REPEAT) and second.startswith(REPEAT)
     with sqlite3.connect(tmp_path / "trends.db") as conn:
-        assert conn.execute("SELECT tokens_saved FROM savings_events WHERE event_type='tool_archive_refetch_block'"
-                            ).fetchone() == (expected,)
-        assert conn.execute("SELECT verdict FROM archive_verifications WHERE tool_use_id='host:second'"
-                            ).fetchone() == ("full",)
-        # Only the opportunity uses the full size. The actual cost uses the same
-        # qualified archive key and stays negative even for a confirmed delivery.
-        key, = conn.execute("SELECT archive_id FROM archive_verification_keys "
-                            "WHERE session_id=? AND tool_use_id='host:second'", (SESSION,)).fetchone()
-        assert conn.execute("SELECT tokens_saved, detail FROM savings_events WHERE session_id=? "
-                            "AND event_type='refetch_denial'", (SESSION,)).fetchall() == [
-            (-int(len(reason) / 3.3), key + " unpriced")]
+        rows = conn.execute("SELECT event_type, tokens_saved FROM savings_events ORDER BY id").fetchall()
+        pointers = dict(conn.execute("SELECT tool_use_id, pointer_chars FROM archive_verifications"))
+    assert [kind for kind, _ in rows] == ["tool_archive", "tool_archive"]
+    assert rows[1][1] - rows[0][1] == math.ceil(len(first) / 3.3) - math.ceil(len(second) / 3.3)
+    assert pointers == {"call1": len(first), "call2": len(second)}
+    assert expand(command({"updatedMCPToolOutput": second})[:-2]) == BODY
 
 
 @pytest.mark.parametrize("worker", [True, False])
@@ -390,24 +385,14 @@ def test_mcp_verification_shares_inline_limit_across_transcripts(hooks, tmp_path
         assert rows == {"0": None, "1": "full", "2": "full", "next": None}
 
 
-def test_confirmed_full_credit_for_qualified_key(hooks, tmp_path):
-    import archive_verify
-    from _measure.mcp_archive_tripwire import RECOVERY_TOKENS
-    transcript = tmp_path / "session.jsonl"
-    transcript.write_text("")
+def test_repeat_pointer_recovers_exactly_for_qualified_session(hooks):
     sid = "thread:123"
-    for tid in ("first", "host:second"):
-        command(hooks(tid=tid, sid=sid, transcript_path=str(transcript)))
-    transcript.write_text(json.dumps({"message": {"content": [
-        {"type": "tool_result", "tool_use_id": tid, "content": BODY}]}}) + "\n")
-    db = tmp_path / "trends.db"
-    session = fingerprint.archive_session(sid, "claude")
-    assert archive_verify.verify(db, session) == 1
-    reason = hooks(pre=True, sid=sid)["permissionDecisionReason"]
-    expected = int(len(BODY) / 3.3) - int(len(reason) / 3.3) - RECOVERY_TOKENS
-    with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT tokens_saved FROM savings_events WHERE event_type='tool_archive_refetch_block'"
-                            ).fetchone() == (expected,)
+    command(hooks(tid="first", sid=sid))
+    second = hooks(tid="host:second", sid=sid)["updatedMCPToolOutput"]
+    assert second.startswith(REPEAT)
+    argv = command({"updatedMCPToolOutput": second})
+    assert argv[argv.index("--session") + 1] == fingerprint.archive_session(sid, "claude")
+    assert expand(argv[:-2]) == BODY
 
 
 def test_verification_never_scans_large_transcript_or_waits_on_hooks(hooks, tmp_path, monkeypatch):
@@ -429,7 +414,7 @@ def test_verification_never_scans_large_transcript_or_waits_on_hooks(hooks, tmp_
     monkeypatch.setattr(spawn_utils, "spawn_detached", lambda argv, **opts: jobs.append((argv, opts)))
     monkeypatch.setattr(archive_verify, "_tail_results", lambda *args: scans.append(args) or {})
     command(hooks(tid="second", transcript_path=str(transcript)))
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert repeated(hooks)
     assert not scans
     assert waits and all(wait == 0 for wait in waits)
     (argv, handles), = jobs
@@ -473,13 +458,13 @@ def test_recovery_hint_starts_bounded(hooks):
 
 
 def test_exemption_applies_to_legacy_manifest_without_learning_history(tmp_path, monkeypatch):
-    from test_media_and_live_state_guards import _guard, _seed_manifest
+    from test_media_and_live_state_guards import _repeat, _seed_manifest
     tool = "mcp__github__get_file_contents"
     _seed_manifest(tmp_path, tool, {}, "bare", age_seconds=2)
-    assert _guard(tmp_path, tool, {}) is None
-    assert _guard(tmp_path, tool, {}, TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS="off") == "deny"
-    assert _guard(tmp_path, tool, {}, TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS="off",
-                  TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS="mcp__github__*") is None
+    assert not _repeat(tmp_path, tool, {}, tool_use_id="t1")
+    assert _repeat(tmp_path, tool, {}, tool_use_id="t2", TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS="off")
+    assert not _repeat(tmp_path, tool, {}, tool_use_id="t3", TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_DEFAULTS="off",
+                       TOKEN_OPTIMIZER_ARCHIVE_EXEMPT_TOOLS="mcp__github__*")
 
 
 def test_a_new_session_cannot_spend_capacity_reserved_by_another(hooks, tmp_path, monkeypatch):
@@ -501,7 +486,7 @@ def test_ambiguous_plugin_roots_disable_refetch(hooks, tmp_path, monkeypatch):
     (directory / (argv[5] + ".json")).write_text('{"response":"wrong"}')
     monkeypatch.setattr(plugin_env, "snapshot_dir_candidates", lambda: [sibling, tmp_path])
     assert not hooks(tid="second")
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks)
 
 
 def test_long_recovery_path_can_erase_savings(monkeypatch):
@@ -512,6 +497,18 @@ def test_long_recovery_path_can_erase_savings(monkeypatch):
 
 def command(result):
     return shlex.split(result["updatedMCPToolOutput"].splitlines()[-2])
+
+
+REPEAT = "[Same result as the previous identical call"
+_REPEATS = itertools.count()
+
+
+def repeated(hooks, **kw):
+    """Run the identical call once more. The pre-call guard never denies; True when the
+    model gets the short repeat pointer instead of a second copy of the result."""
+    assert "permissionDecision" not in hooks(pre=True, **{k: v for k, v in kw.items() if k == "sid"})
+    out = hooks(tid=f"repeat{next(_REPEATS)}", **kw).get("updatedMCPToolOutput", "")
+    return out.startswith(REPEAT)
 
 
 def expand(argv):
@@ -546,8 +543,9 @@ def test_single_line_is_really_bounded(hooks):
 @pytest.mark.parametrize("action", ["corrupt", "missing", "same-length", "live", "demote", "live-env"])
 def test_invalid_latest_evidence_never_revives_older_pair(hooks, tmp_path, monkeypatch, action):
     for key in ("first", "second", "latest"):
-        argv = command(hooks(tid=key))
-    assert hooks(pre=True)["permissionDecision"] == "deny"
+        result = hooks(tid=key)
+    assert result["updatedMCPToolOutput"].startswith(REPEAT)
+    argv = command(result)
     path = tmp_path / "tool-archive" / SESSION / (argv[5] + ".json")
     if action == "live":
         assert not hooks("changed")
@@ -563,7 +561,7 @@ def test_invalid_latest_evidence_never_revives_older_pair(hooks, tmp_path, monke
         path.write_text("{")
     else:
         path.unlink()
-    assert "permissionDecision" not in hooks(pre=True)
+    assert not repeated(hooks)
 
 
 @pytest.mark.parametrize("fault", ["disk-full", "corrupt", "missing-cli", "redacted", "error"])

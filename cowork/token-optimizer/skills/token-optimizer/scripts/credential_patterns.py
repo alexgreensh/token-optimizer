@@ -1133,32 +1133,15 @@ _PATTERN_ANCHORS = {
 # next character is not a letter, so "tokenizer" and "keyboard" are not names),
 # then "=" or ":", then a value. The NAME and the surrounding quotes stay, the
 # VALUE goes whole, quoted values with spaces included.
-#
-# Skipped values: an existing placeholder, a plain number up to 6 digits
-# (max_tokens=4096, tokens: 1200), true/false/yes/no/on/off/null/none/nil/
-# undefined, a type name (string, number, int...), a call or index (len(x),
-# os.environ['X'], Optional[str]), a $VAR / ${VAR} / $(cmd) reference, an empty
-# string, and the operators ==, => and :=.
-#
-# Before a COLON the keyword KEY only
-# counts inside a compound (api_key, x-api-key, SECRET_KEY, apiKey), so React
-# "key: item.id", JSON "key": "user_id", "primary key: id", "monkey: banana" and
-# "hotkey: ctrl+k" stay readable. With "=" bare KEY=value is still hidden.
-#
-# Two refinements the TS engines do not have, both kept because Python tests already
-# pin them: "key" inside another word (monkey=, turkey=, donkey=) is not a name unless
-# a known qualifier leads it (apikey, secretkey) or the K is capitalised (apiKey), and
-# a name that ends in a quantity or locator (token_type, token_count, KEY_FILE,
-# SECRET_NAME) holds no secret.
-#
-# The optional opening quote is taken atomically (lookahead plus backreference):
-# when a skip rule rejects the value after the quote, the engine must not retry
-# with the quote counted as part of the value (that would redact max_tokens="4096"
-# and re-wrap a placeholder). The TS engines backtrack there.
-#
-# Cost follows the keyword hits, not the words: str.find per keyword (C speed)
-# locates candidates and the regex is tried only there.
-# ---------------------------------------------------------------------------
+# Skipped values: a placeholder, a number up to 6 digits, true/false/yes/no/on/off/null/none/nil/undefined,
+# a type name, a call or index (len(x), Optional[str]), $VAR / ${VAR} / $(cmd), "", and ==, => and :=.
+# Before ':', KEY only counts in a compound (api_key, apiKey): "key: item.id" stays; KEY=v hides.
+# Python-only (tests pin them): "key" in a word (monkey=) needs a qualifier (apikey) or capital K (apiKey);
+# locator names (KEY_FILE) hold nothing; _ASSIGN_CODE_RE skips code values that broke real restores.
+# Its &ref and snake_case branches need a code delimiter after the value: an unquoted passphrase
+# (password=correct_horse_battery) or a password starting with & must still be hidden.
+# The opening quote is taken atomically (lookahead + backreference) so a rejected value is never
+# retried with the quote as part of it (that would hide max_tokens="4096"). TS engines backtrack.
 _ASSIGN_RE = re.compile(
     r"(?P<head>(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL)(?:e?s)?(?![A-Za-z])"
     r"(?=(?P<tail>[A-Za-z0-9_.-]{0,80}))(?P=tail)[\"']?[ \t]*[=:][ \t]*(?=(?P<oq>[\"']?))(?P=oq))"
@@ -1169,19 +1152,32 @@ _ASSIGN_RE = re.compile(
     r"(?!(?:string|number|boolean|bool|str|int|float|any|unknown|object|void)(?![\w$]))"
     r"(?![A-Za-z_][\w.]*[(\[])(?!\$[{(])(?!\$[A-Z_][A-Z0-9_]*(?![\w$]))"
     r"(?:(?<=\")[^\"\n]+(?=\")|(?<=')[^'\n]+(?=')|\S+)",
-    re.I,
-)
+    re.I)
 _ASSIGN_KEYWORDS = ("key", "token", "secret", "password", "passwd", "pwd", "credential")
 _ASSIGN_KEYWORD_RE = re.compile("|".join(_ASSIGN_KEYWORDS), re.I)
 _ASSIGN_PLACEHOLDER = "[CREDENTIAL REDACTED: Secret assignment]"
-_ASSIGN_QUALIFIERS = (
-    "api", "access", "auth", "secret", "private", "public", "client", "session",
-    "refresh", "bearer", "app", "db", "user", "admin", "root", "master", "signing",
-    "encryption", "license", "ssh", "gpg", "jwt", "oauth", "service", "webhook",
-)
-_ASSIGN_LOCATOR_SUFFIX_RE = re.compile(
-    r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|len|"
-    r"ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
+_ASSIGN_QUALIFIERS = ("api", "access", "auth", "secret", "private", "public", "client", "session", "refresh",
+                      "bearer", "app", "db", "user", "admin", "root", "master", "signing", "encryption",
+                      "license", "ssh", "gpg", "jwt", "oauth", "service", "webhook")
+_ASSIGN_LOCATOR_SUFFIX_RE = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|"
+                                       r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
+_ASSIGN_FMT = r"\{(?:[A-Za-z_][\w.]*(?:![rsa])?(?::[^{}\s]*)?|\{[A-Za-z_][\w.]*\})\}(?!\})"
+_ASSIGN_CODE_RE = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
+                             r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
+                             r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
+
+# An indented line is source code, where a bare snake_case value is a variable, not a secret.
+_ASSIGN_SNAKE_EOL_RE = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
+
+
+def _assign_value_is_code(text: str, at: int) -> bool:
+    if _ASSIGN_CODE_RE.match(text, at):
+        return True
+    line_start = text.rfind("\n", 0, at) + 1
+    # '=' only: indented "KEY: value" is nested YAML (compose env blocks), where the value is the secret.
+    return (text[line_start:line_start + 1] in (" ", "\t") and text[line_start:at].rstrip(" \t\"'").endswith("=")
+            and bool(_ASSIGN_SNAKE_EOL_RE.match(text, at)))
+
 
 
 def _assign_key_before_colon_ok(text: str, start: int, head: str) -> bool:
@@ -1231,7 +1227,7 @@ def _redact_assignments(text: str) -> str:
         if m is None:
             continue
         head = m.group("head")
-        if _ASSIGN_LOCATOR_SUFFIX_RE.fullmatch(m.group("tail")):
+        if _ASSIGN_LOCATOR_SUFFIX_RE.fullmatch(m.group("tail")) or _assign_value_is_code(text, m.end("head")):
             continue
         if text[start:start + 3].lower() == "key":
             if not _assign_key_before_colon_ok(text, start, head):

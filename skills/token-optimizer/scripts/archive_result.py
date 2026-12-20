@@ -1621,10 +1621,9 @@ def archive_result(quiet: bool = False) -> None:
         if store is not None:
             store.close()
 
-    if mcp:
-        if not pointer:
-            return
-        replacement, tokens_saved = pointer
+    if mcp and pointer:
+        from refetch_guard import repeat_or  # a byte-identical repeat gets a short pointer, never a deny
+        replacement, tokens_saved = repeat_or(pointer, hook_input, tool_name, args_hash, safe_response, tool_use_id)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replacement}}))
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
         transcript = hook_input.get("transcript_path")

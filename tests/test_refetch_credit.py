@@ -1,4 +1,4 @@
-"""A blocked re-fetch is credited what it would really have put in context."""
+"""A repeated fetch is credited post-tool for what it no longer puts in context; refetch_credit math stays pinned."""
 import json
 import sqlite3
 import sys
@@ -31,12 +31,20 @@ def _setup(tmp_path, verdict="pointer", pointer_chars=1650, row=True):
 DENIAL = []
 
 
-def _blocked(tmp_path, db):
-    out = _hook("refetch_guard.py", {"hook_event_name": "PreToolUse", "session_id": SID,
-                                     "tool_name": TOOL, "tool_input": ARGS}, tmp_path)
-    decision = json.loads(out)["hookSpecificOutput"]
-    assert decision["permissionDecision"] == "deny"
-    DENIAL[:] = [int(len(decision["permissionDecisionReason"]) / 3.3)]   # what the model reads instead
+def _blocked(tmp_path, db, monkeypatch=None):
+    """Book a denial through the ledger entry point the old pre-call guard used. No live hook
+    denies any more, but rows queued by older installs still drain through this path."""
+    import importlib
+    archive = importlib.import_module("archive_result")
+    denial = "d" * 330                                  # the text the model read instead
+    DENIAL[:] = [int(len(denial) / 3.3)]
+    saved_dir, saved_db = archive.SNAPSHOT_DIR, archive.TRENDS_DB
+    archive.SNAPSHOT_DIR, archive.TRENDS_DB = db.parent, db
+    try:
+        archive._log_savings_event("tool_archive_refetch_block", 5000, session_id=SID, detail="blocked",
+                                   refetch=(KEY, _archive_dir(tmp_path) / f"{KEY}.json", len(denial)))
+    finally:
+        archive.SNAPSHOT_DIR, archive.TRENDS_DB = saved_dir, saved_db
     with sqlite3.connect(db) as conn:
         try:
             return conn.execute("SELECT tokens_saved FROM savings_events "
@@ -84,6 +92,38 @@ def test_a_preview_no_larger_than_the_denial_books_nothing(tmp_path):
     # The denial (reason and recovery command) is as large as the short preview it displaced.
     db = _setup(tmp_path, pointer_chars=120)
     assert _blocked(tmp_path, db) == [] and DENIAL[0] > int(120 / 3.3)
+
+
+def _events(db):
+    with sqlite3.connect(db) as conn:
+        return conn.execute("SELECT event_type, tokens_saved FROM savings_events ORDER BY rowid").fetchall()
+
+
+def _call(tmp_path, tid, body):
+    """The call is never denied; archive_result decides what the model reads."""
+    pre = _hook("refetch_guard.py", {"hook_event_name": "PreToolUse", "session_id": SID,
+                                     "tool_name": TOOL, "tool_input": ARGS, "tool_use_id": tid}, tmp_path)
+    assert "permissionDecision" not in json.loads(pre)["hookSpecificOutput"]
+    out = _hook("archive_result.py", {"hook_event_name": "PostToolUse", "session_id": SID, "tool_name": TOOL,
+                                      "tool_input": ARGS, "tool_use_id": tid, "tool_response": body}, tmp_path)
+    return json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out.strip() else ""
+
+
+def test_a_repeat_is_credited_on_the_post_side_with_no_denial_rows(tmp_path):
+    first, second = _call(tmp_path, "t1", "x" * 16500), _call(tmp_path, "t2", "x" * 16500)
+    assert second.startswith("[Same result as the previous identical call") and len(second) < len(first)
+    events = _events(tmp_path / "snap" / "trends.db")
+    assert [e for e, _ in events] == ["tool_archive", "tool_archive"]
+    (_, one), (_, two) = events
+    # The repeat saves what the first saved plus the preview it no longer resends, never more than the body.
+    assert 0 < one < two < int(16500 / 3.3)
+
+
+def test_a_changed_answer_earns_no_repeat_credit(tmp_path):
+    _call(tmp_path, "t1", "x" * 16500)
+    # A changed answer marks the tool live: the host's own output goes through untouched, uncredited.
+    assert _call(tmp_path, "t2", "x" * 16499 + "y") == ""
+    assert [e for e, _ in _events(tmp_path / "snap" / "trends.db")] == ["tool_archive"]
 
 
 def test_credit_is_net_of_the_denial_and_floored_at_zero(tmp_path, monkeypatch):

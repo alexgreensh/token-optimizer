@@ -138,13 +138,14 @@ def test_archive_pair_is_invalid_immediately_on_contended_clear(mcp_hooks, hook,
     cache, _, _, payload = hook
     sid = payload["session_id"]
     monkeypatch.setattr(refetch_guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
-    for tid in ("first", "second"):
-        assert "updatedMCPToolOutput" in mcp_hooks(sid=sid, tid=tid)
-    assert mcp_hooks(sid=sid, pre=True)["permissionDecision"] == "deny"
+    repeat = "[Same result as the previous identical call"
+    assert not mcp_hooks(sid=sid, tid="first")["updatedMCPToolOutput"].startswith(repeat)
+    assert mcp_hooks(sid=sid, tid="second")["updatedMCPToolOutput"].startswith(repeat)
+    assert "permissionDecision" not in mcp_hooks(sid=sid, pre=True)
     with monkeypatch.context() as patch:
         patch.setattr(context_reset_marker, "_exclusive", lambda *a, **k: nullcontext(False))
         cache.handle_clear_compacted(payload, True)
-        assert "permissionDecision" not in mcp_hooks(sid=sid, pre=True)
+        assert not mcp_hooks(sid=sid, tid="third")["updatedMCPToolOutput"].startswith(repeat)
     assert "permissionDecision" not in mcp_hooks(sid=sid, pre=True)
 
 

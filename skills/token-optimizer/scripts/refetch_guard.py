@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Token Optimizer - PreToolUse re-fetch guard (standalone entry point).
+"""Token Optimizer - repeat guard for MCP results.
 
-Allow fresh reads. Only the third or later request can be a loop, after
-two distinct recent archives agree byte for byte.
+The PreToolUse entry point never denies. A pre-call guard cannot know the next
+answer: status polling ("build running" twice, then "done") used to be denied on
+the third call although its result had changed. Repeats are now handled after
+the call has run (repeat_pointer, called by archive_result at PostToolUse): when
+the fresh result is byte-identical to the newest archived result of the same
+call inside the window, the model gets a short pointer to that archive instead
+of a second copy. Nothing is withheld, and recovery is exact.
 
-Standalone for minimal startup overhead (mirrors archive_result.py / read_cache.py).
-Fail-open by construction: any error, missing input, or unreadable manifest ->
-emit a neutral PreToolUse response and let the tool call proceed untouched. The
-guard can only ever ADD a deny for a proven exact duplicate; it never blocks a
-first-time or novel call.
+_lookup_archived (two identical archives) stays for the Hermes adapter, which
+redirects only tools the user declared immutable.
 """
 
 from __future__ import annotations
@@ -35,13 +37,13 @@ try:
         matches_archive,
         pinned_key,
         recovery_command,
+        recovery_window,
         unique_location,
-        tool_fingerprint,
     )
-    from recovery_output import is_recovery_tool
     from runtime_env import detect_runtime
 except Exception:
-    # If our own modules can't load, never block a tool call.
+    if __name__ != "__main__":
+        raise  # imported by archive_result: never exit the importer
     print(_NEUTRAL)
     sys.exit(0)
 
@@ -62,13 +64,8 @@ def _debug(msg: str) -> None:
         print(f"[refetch_guard] {msg}", file=sys.stderr)
 
 
-def _emit(permission_decision: str | None = None, reason: str | None = None) -> None:
-    payload: dict = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
-    if permission_decision:
-        payload["hookSpecificOutput"]["permissionDecision"] = permission_decision
-    if reason:
-        payload["hookSpecificOutput"]["permissionDecisionReason"] = reason
-    print(json.dumps(payload))
+def _emit() -> None:
+    print(_NEUTRAL)
 
 
 def _read_manifest_tail(manifest: Path):
@@ -145,6 +142,85 @@ def context_reset_at(session_id):
     return lookup(session_id)
 
 
+def _guarded_archive(session_id: str, tool_name: str):
+    """(runtime, sid, root, archive_dir, manifest) when a repeat of tool_name may be
+    pointed at an archive: real directories, not exempt, not live-state, not demoted."""
+    runtime = detect_runtime()
+    sid = archive_session(session_id, runtime)
+    if not sid:
+        return None
+    root = resolve_snapshot_dir()
+    archive_dir = root / "tool-archive" / sid
+    manifest = archive_dir / "manifest.jsonl"
+    if (not manifest.is_file() or manifest.is_symlink() or archive_dir.is_symlink()
+            or archive_dir.parent.is_symlink()):
+        return None
+    from _measure.mcp_archive_tripwire import demoted
+    if (is_archive_exempt(tool_name) or is_live_state_tool(tool_name, include_learned=False, refresh=True)
+            or demoted(root / "trends.db", tool_name)):
+        return None
+    return runtime, sid, root, archive_dir, manifest
+
+
+def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str):
+    """PostToolUse: the short pointer text when `response` is byte-identical to the
+    newest archived result of the same call (tool and arguments) inside the window.
+
+    The call has already run, so a changed answer is simply delivered. Any doubt (no
+    fingerprint, outside the window or before a /clear, an ambiguous, unreadable or
+    different earlier archive) returns None and the normal preview stands. The
+    command expands `current`, the archive this call just wrote and verified: the
+    same bytes as the earlier one, and the newest for retention. Never raises.
+    """
+    try:
+        found = fingerprint and _guarded_archive(session_id, tool_name)
+        if not found:
+            return None
+        runtime, sid, _root, archive_dir, manifest = found
+        now, reset_at = time.time(), context_reset_at(session_id)
+        seen = set()
+        for entry in _read_manifest_tail(manifest):
+            tool_use_id = entry.get("tool_use_id")
+            if tool_use_id == current:
+                continue
+            same = entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint
+            if tool_use_id in seen:
+                if same:
+                    return None  # one key written twice: which body is current is unknown
+                continue
+            seen.add(tool_use_id)
+            if not same:
+                continue
+            if (not isinstance(tool_use_id, str) or not _within_window(entry.get("timestamp"), now, reset_at)
+                    or _response(archive_dir, tool_use_id, entry, runtime) != response
+                    or not unique_location(archive_dir, tool_use_id)):
+                return None
+            command = recovery_command(current, sid, runtime, recovery_window(response)[0])
+            if not command:
+                return None
+            return (f"[Same result as the previous identical call ({len(response):,} chars, unchanged). "
+                    f"Call again for fresh data.\nSaved window (omit range for full):\n    {command}\n]")
+        return None
+    except Exception as exc:
+        _debug(f"repeat lookup failed ({type(exc).__name__}: {exc}); delivering the preview")
+        return None
+
+
+def repeat_or(pointer, hook_input: dict, tool_name: str, fingerprint, response: str, current: str):
+    """(text, tokens_saved) to deliver: the repeat pointer for a byte-identical repeat,
+    else `pointer` (archive_result's preview replacement) unchanged.
+
+    A repeat is credited the preview it would have shown, less the pointer, on top of
+    the preview's own saving. It stays one tool_archive event, so archive_verify
+    judges what this call actually delivered.
+    """
+    text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current)
+    if not text:
+        return pointer
+    from token_estimate import estimate_tokens
+    return text, pointer[1] + estimate_tokens(pointer[0]) - estimate_tokens(text)
+
+
 def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
     """Return (tool_use_id, tokens_est) for a prior identical (tool_name, fingerprint),
     else (None, 0).
@@ -155,20 +231,11 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
     entry agrees with it. A broken newest match invalidates the evidence.
     """
     try:
-        runtime = detect_runtime()
-        sid = archive_session(session_id, runtime)
-        if not sid:
+        found = _guarded_archive(session_id, tool_name)
+        if not found:
             return None, 0
-        root = resolve_snapshot_dir()
-        archive_dir = root / "tool-archive" / sid
-        manifest = archive_dir / "manifest.jsonl"
-        if (not manifest.is_file() or manifest.is_symlink() or archive_dir.is_symlink()
-                or archive_dir.parent.is_symlink()):
-            return None, 0
-        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, demoted, replacement_for, single_text
-        if (is_archive_exempt(tool_name) or is_live_state_tool(tool_name, include_learned=False, refresh=True)
-                or demoted(root / "trends.db", tool_name)):
-            return None, 0
+        runtime, sid, root, archive_dir, manifest = found
+        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, replacement_for, single_text
         now = time.time()
         reset_at = context_reset_at(session_id)
         newest = None
@@ -210,60 +277,10 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
         return None, 0
 
 
-def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_tokens: int,
-                       denial: str = "") -> None:
-    """Charge the denial even when the diagnostic opportunity is zero."""
-    if saved_tokens <= 0 and not denial:
-        return
-    try:
-        from archive_result import _log_savings_event
-        session_id = archive_session(session_id, detect_runtime())
-        entry = resolve_snapshot_dir() / "tool-archive" / session_id / f"{archived_id}.json"
-        _log_savings_event(
-            "tool_archive_refetch_block",
-            saved_tokens,
-            session_id=session_id or None,
-            detail=f"blocked re-fetch of {tool_name} (archived {archived_id})",
-            refetch=(archived_id, entry, len(denial)),
-        )
-    except Exception as exc:
-        _debug(f"deny logging failed ({type(exc).__name__}: {exc})")
-
-
 def refetch_guard() -> None:
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
-    if not hook_input or not isinstance(hook_input.get("tool_input"), dict):
-        _emit()
-        return
-
-    tool_name = hook_input.get("tool_name", "") or ""
-    # Only MCP tools loop this way; native tools (Read/Bash/…) are out of scope.
-    # Live-state tools (browser, screen) return new data for the same arguments,
-    # so a repeat is never a re-fetch. Checked here too, not only at archive
-    # time, so manifests written by older versions cannot block them either.
-    if "__" not in tool_name or is_recovery_tool(tool_name):
-        _emit()
-        return
-
-    fingerprint = tool_fingerprint(tool_name, hook_input["tool_input"])
-    session_id = hook_input.get("session_id", "") or ""
-    archived_id, saved_tokens = _lookup_archived(session_id, tool_name, fingerprint)
-
-    if not archived_id or not re.match(r"^[a-zA-Z0-9_-]+$", str(archived_id)):
-        _emit()  # no prior identical call — allow.
-        return
-
-    runtime = detect_runtime()
-    window = "--start 1536 --chars 1200" if pinned_key(archived_id) else "--chars 1200"
-    command = recovery_command(archived_id, archive_session(session_id, runtime), runtime, window)
-    if not command:
-        _emit()
-        return
-    reason = f"Identical results twice. Saved window (omit range for full):\n    {command}"
-    # Only the reason reaches the conversation. The avoided result is hypothetical.
-    _log_refetch_block(session_id, tool_name, archived_id, saved_tokens, reason)
-    _debug(f"denied re-fetch of {tool_name}; redirecting to expand {archived_id}")
-    _emit(permission_decision="deny", reason=reason)
+    """PreToolUse: always allow (see module doc). Drains stdin so the host never blocks on the pipe."""
+    read_stdin_hook_input(_STDIN_MAX_BYTES)
+    _emit()
 
 
 if __name__ == "__main__":

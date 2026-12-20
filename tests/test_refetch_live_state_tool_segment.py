@@ -72,6 +72,19 @@ def _guard(tmp_path, tool_name, tool_input, **extra):
     return json.loads(p.stdout.strip())["hookSpecificOutput"].get("permissionDecision")
 
 
+def _repeat(tmp_path, tool_name, tool_input, **extra):
+    """The call is never denied; report whether its identical result came back as the short pointer."""
+    assert _guard(tmp_path, tool_name, tool_input, **extra) is None
+    p = subprocess.run(
+        [sys.executable, str(SCRIPTS / "archive_result.py"), "--quiet"],
+        input=json.dumps({"hook_event_name": "PostToolUse", "session_id": SID, "tool_name": tool_name,
+                          "tool_input": tool_input, "tool_use_id": "toolu_now", "tool_response": "x" * 16500}),
+        capture_output=True, text=True, env=_env(tmp_path, **extra), timeout=60)
+    out = p.stdout.strip()
+    text = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out else ""
+    return text.startswith("[Same result as the previous identical call")
+
+
 # --- tool-segment keyword matches ------------------------------------------------
 
 @pytest.mark.parametrize("tool_name", [
@@ -178,7 +191,7 @@ def test_read_tools_are_not_live_state(tool_name):
 def test_guard_still_denies_read_tool_repeats(tmp_path, tool_name):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, tool_name, args, "toolu_guard")
-    assert _guard(tmp_path, tool_name, args) == "deny"
+    assert _repeat(tmp_path, tool_name, args)
 
 
 # --- the real writer path: live-state tools get args_hash=None -------------------
@@ -304,4 +317,4 @@ def test_bad_env_value_fails_open(monkeypatch):
 def test_unset_env_does_not_change_read_tool_guarding(tmp_path):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, "mcp__fs__read_file", args, "toolu_noenv")
-    assert _guard(tmp_path, "mcp__fs__read_file", args) == "deny"
+    assert _repeat(tmp_path, "mcp__fs__read_file", args)

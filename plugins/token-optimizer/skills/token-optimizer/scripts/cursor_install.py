@@ -125,6 +125,7 @@ _PAYLOAD_MODULES = (
     "builtin_tool_compress.py",
     "recovery_output.py",
     "refetch_fingerprint.py",
+    "refetch_guard.py",  # archive_result points byte-identical MCP repeats through it
     "reset_epoch.py",
     "token_estimate.py",
     # session_store queues contended writes through the spool and publishes

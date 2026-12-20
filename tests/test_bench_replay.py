@@ -107,21 +107,25 @@ def test_real_hooks_byte_oracle_and_denials(tmp_path):
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     expected = {}
     for i in range(1, 4):
-        pre = i == 3
-        event = dict(session_id="045b9650-e37a-42a4-8ad4-68ba4270c352", tool_name=MCP,
-                     tool_input=args, tool_use_id=f"call{i}",
-                     hook_event_name="PreToolUse" if pre else "PostToolUse")
-        if not pre:
-            event["tool_response"] = [{"type": "text", "text": raw}]
-        script = scripts / ("refetch_guard.py" if pre else "archive_result.py")
-        output = subprocess.run([sys.executable, "-B", str(script), "--quiet"], cwd=oracle, env=env,
-                                input=json.dumps(event).encode(), check=True, capture_output=True)
-        reply = json.loads(output.stdout)["hookSpecificOutput"]
-        expected[i] = (reply["permissionDecisionReason" if pre else "updatedMCPToolOutput"],)
+        for pre in (True, False):
+            event = dict(session_id="045b9650-e37a-42a4-8ad4-68ba4270c352", tool_name=MCP,
+                         tool_input=args, tool_use_id=f"call{i}",
+                         hook_event_name="PreToolUse" if pre else "PostToolUse")
+            if not pre:
+                event["tool_response"] = [{"type": "text", "text": raw}]
+            script = scripts / ("refetch_guard.py" if pre else "archive_result.py")
+            output = subprocess.run([sys.executable, "-B", str(script), "--quiet"], cwd=oracle, env=env,
+                                    input=json.dumps(event).encode(), check=True, capture_output=True)
+            reply = json.loads(output.stdout)["hookSpecificOutput"]
+            if pre:
+                assert "permissionDecision" not in reply  # the call always runs
+            else:
+                expected[i] = (reply["updatedMCPToolOutput"],)
     assert delivered == expected
+    assert [text.startswith("[Same result") for text, in expected.values()] == [False, True, True]
     row = stats.report()
-    assert (row["calls"], row["replacements"], row["identical_denials"], row["other_denials"]) == (3, 2, 1, 0)
-    assert (row["checked"], row["failed"]) == (3, 0)
+    assert (row["calls"], row["replacements"], row["identical_denials"], row["other_denials"]) == (3, 3, 0, 0)
+    assert (row["identical_repeats"], row["checked"], row["redacted"], row["failed"]) == (2, 3, 0, 0)
     tokens = sum(math.ceil(len(text) / 3.3) for text, in expected.values())
     commands = [next(s.strip() for s in text.splitlines() if " expand " in s) for text, in expected.values()]
     reserve = sum(max(96, math.ceil(len(s) / 3.3) + 16) + 192 for s in commands)
@@ -130,7 +134,7 @@ def test_real_hooks_byte_oracle_and_denials(tmp_path):
     assert row["allowance"] == reserve
     assert row["gross_saved"] == 181821 - tokens
     assert row["net_saved"] == 181821 - tokens - reserve
-    for event, n in [("PreToolUse", 2), ("PostToolUse", 1)]:
+    for event, n in [("PreToolUse", 2), ("PostToolUse", 2)]:
         times = row["latency"][event]
         assert times["cold"]["events"] == 1
         assert times["warm"]["events"] == n
@@ -307,3 +311,31 @@ if json.load(sys.stdin)["tool_use_id"] == "call2":
     host, events = replay.read_run(next(folder.iterdir()))
     stats, _ = replay.run_tree(replay.Hooks(tree, tmp_path, host), events, 1)
     assert stats.report()["other_denial_calls"] == [[1, 2]]
+
+
+def _replayed(tmp_path, calls):
+    folder = transcript(tmp_path / "logs", calls)
+    runtime, events = replay.read_run(next(folder.iterdir()))
+    home = tmp_path / "replayed"
+    home.mkdir()
+    return replay.run_tree(replay.Hooks(TREE, home, runtime), events, 1)
+
+
+def test_polling_runs_every_call_and_points_identical_repeats(tmp_path):
+    # A job polled until it finishes: two identical "running" answers, then "done".
+    running, done = heavy(30_000), heavy(30_000)[:-9] + "finished\n"
+    args = {"job": "42"}
+    stats, delivered = _replayed(tmp_path, [(MCP, args, running), (MCP, args, running), (MCP, args, done)])
+    row = stats.report()
+    assert row["other_denials"] == row["identical_denials"] == 0
+    assert row["identical_repeats"] == 1 and delivered[2][0].startswith("[Same result")
+    assert len(delivered[2][0]) < len(delivered[1][0])          # the repeat still saves tokens
+    assert delivered[3] == (done,)                              # the changed answer arrives whole
+    assert row["checked"] >= 2 and row["redacted"] == row["failed"] == 0
+
+
+def test_intended_secret_redaction_is_counted_apart_from_failures(tmp_path):
+    secret = "password = " + "hunter2" + "FAKEvalue9"            # invented, joined at runtime
+    stats, _ = _replayed(tmp_path, [(MCP, {"q": "cfg"}, heavy(20_000) + secret + "\n")])
+    row = stats.report()
+    assert (row["checked"], row["redacted"], row["failed"]) == (1, 1, 0)

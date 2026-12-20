@@ -129,32 +129,63 @@ def _guard(tmp_path, tool_name, tool_input, **extra):
     return json.loads(out)["hookSpecificOutput"].get("permissionDecision")
 
 
+REPEAT = "[Same result as the previous identical call"
+
+
+def _repeat(tmp_path, tool_name, tool_input, response="x" * 16500, tool_use_id="toolu_now", **extra):
+    """Run the call (it is never denied) and report whether the model got the short
+    repeat pointer instead of a second copy. The pre-call guard must stay neutral."""
+    assert _guard(tmp_path, tool_name, tool_input, **extra) is None
+    payload = dict(_post(tool_name, response, tool_use_id), tool_input=tool_input)  # _post swaps {} for screenshot args
+    out = _hook("archive_result.py", payload, tmp_path, **extra)
+    replacement = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"] if out else ""
+    return replacement.startswith(REPEAT)
+
+
 def test_guard_never_blocks_live_state_tools_even_with_old_manifest_entry(tmp_path):
     # Manifests written by older versions carry fingerprints for browser tools;
-    # the guard itself must still let the call through.
+    # a live-state result is always delivered, never pointed at an older copy.
     args = {"tabId": 1, "action": "screenshot"}
     _seed_manifest(tmp_path, "mcp__claude-in-chrome__computer", args, "toolu_old", age_seconds=5)
-    assert _guard(tmp_path, "mcp__claude-in-chrome__computer", args) is None
+    assert not _repeat(tmp_path, "mcp__claude-in-chrome__computer", args)
 
 
 def test_guard_still_breaks_an_immediate_loop(tmp_path):
+    # The loop is broken after the call: the identical result becomes a pointer.
     args = {"q": "big"}
     _seed_manifest(tmp_path, "mcp__somechatty__list_issues", args, "toolu_fresh", age_seconds=10)
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args) == "deny"
+    assert _repeat(tmp_path, "mcp__somechatty__list_issues", args)
+
+
+def test_polling_is_never_denied_and_a_changed_answer_is_delivered(tmp_path):
+    """Status polling: "running" twice, then "done". The third call must run and its
+    new answer must reach the model in full (the old pre-call guard denied it)."""
+    tool, args = "mcp__ci__build_status", {"id": 7}
+    running, done = "build still running\n" * 900, "build done\n" * 1700
+    outputs = []
+    for i, body in enumerate((running, running, done)):
+        assert _guard(tmp_path, tool, args) is None
+        outputs.append(_hook("archive_result.py", _post(tool, body, f"poll{i}", args), tmp_path))
+    first, second = (json.loads(o)["hookSpecificOutput"]["updatedMCPToolOutput"] for o in outputs[:2])
+    assert not first.startswith(REPEAT)
+    assert second.startswith(REPEAT) and len(second) < len(first) // 3
+    # The changed answer marks the tool live: the hook leaves the host's full result untouched.
+    assert outputs[2] == ""
 
 
 def test_guard_allows_a_later_recheck_of_live_data(tmp_path):
     # An hour later the same inbox/chat query is a deliberate re-check, not a loop.
     args = {"chat": "family", "limit": 50}
     _seed_manifest(tmp_path, "mcp__whatsapp__list_messages", args, "toolu_hour", age_seconds=3600)
-    assert _guard(tmp_path, "mcp__whatsapp__list_messages", args) is None
+    assert not _repeat(tmp_path, "mcp__whatsapp__list_messages", args)
 
 
 def test_guard_window_is_configurable(tmp_path):
     args = {"q": "big"}
     _seed_manifest(tmp_path, "mcp__somechatty__list_issues", args, "toolu_w", age_seconds=120)
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args,
-                  TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS="60") is None
+    assert not _repeat(tmp_path, "mcp__somechatty__list_issues", args,
+                       TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS="60")
+    assert _repeat(tmp_path, "mcp__somechatty__list_issues", args, tool_use_id="toolu_again")
 
 
 def test_guard_allows_entries_without_a_timestamp(tmp_path):
@@ -162,11 +193,11 @@ def test_guard_allows_entries_without_a_timestamp(tmp_path):
     args = {"q": "big"}
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True)
-    (d / "toolu_nots.json").write_text(json.dumps({"response": "body"}))
+    (d / "toolu_nots.json").write_text(json.dumps({"response": "x" * 16500}))
     (d / "manifest.jsonl").write_text(json.dumps({
         "tool_name": "mcp__somechatty__list_issues", "tool_use_id": "toolu_nots",
         ARGS_HASH_KEY: tool_fingerprint("mcp__somechatty__list_issues", args)}) + "\n")
-    assert _guard(tmp_path, "mcp__somechatty__list_issues", args) is None
+    assert not _repeat(tmp_path, "mcp__somechatty__list_issues", args)
 
 
 def test_live_state_patterns():

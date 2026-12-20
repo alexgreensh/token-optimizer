@@ -2,7 +2,7 @@
 import json
 
 from test_hermes_parity import home, plugin  # noqa: F401 - plugin uses the isolated home fixture
-from test_media_and_live_state_guards import SID, _hook, _post
+from test_media_and_live_state_guards import REPEAT, SID, _hook, _post
 
 TOOL = "mcp__hwlab__read_registers"
 ARGS = {"bank": 3}
@@ -55,21 +55,24 @@ def test_duplicate_manifest_rows_do_not_prove_a_repeat(tmp_path):
 
 def test_guard_requires_identical_archive_bodies(tmp_path):
     assert read(tmp_path, "reg1", "1")
-    assert read(tmp_path, "reg2", "1")
     # Older archives can predate live-tool learning. One differing byte
-    # anywhere in the saved result must prevent the redirect.
+    # anywhere in the saved result must prevent the pointer.
     entry, = (tmp_path / "snap/tool-archive" / SID).glob("reg1_mcp_*.json")
     saved = json.loads(entry.read_text())
     saved["response"] = saved["response"][:-1] + "2"
     entry.write_text(json.dumps(saved))
+    second = read(tmp_path, "reg2", "1")
+    assert "expand" in second and REPEAT not in second
     assert json.loads(guard(tmp_path))["hookSpecificOutput"].get("permissionDecision") is None
 
 
 def test_mcp_hardware_loop_requires_two_matching_results(tmp_path):
-    assert read(tmp_path, "reg1", "1")
+    first = read(tmp_path, "reg1", "1")
+    assert "expand" in first and REPEAT not in first
     assert "deny" not in guard(tmp_path)
-    assert read(tmp_path, "reg2", "1")
-    assert json.loads(guard(tmp_path))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # The second identical answer is delivered as a pointer; the call itself is never denied.
+    assert REPEAT in read(tmp_path, "reg2", "1")
+    assert json.loads(guard(tmp_path))["hookSpecificOutput"].get("permissionDecision") is None
 
 
 def test_mcp_hardware_live_overrides_previous_loop(tmp_path):

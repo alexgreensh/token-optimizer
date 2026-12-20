@@ -23,7 +23,7 @@ def _json(raw):
     return data
 
 
-def context(facade):
+def context(facade, *, preview=False):
     from runtime_env import _codex_plugin_env_signal, detect_runtime
     runtime = getattr(facade, 'detect_runtime', detect_runtime)()
     if _codex_plugin_env_signal():
@@ -37,12 +37,21 @@ def context(facade):
             raise ValueError('profile override is unavailable')
     if runtime != 'claude' or facade.SETTINGS_PATH.absolute() != (facade.CLAUDE_DIR / 'settings.json').absolute():
         raise ValueError('wrong runtime or settings source')
+    try:
+        settings = facade.SETTINGS_PATH.resolve(strict=True)
+    except FileNotFoundError:
+        # A new profile can have no settings yet. A dangling link is still an error.
+        if preview and not facade.SETTINGS_PATH.is_symlink():
+            return None
+        raise
     return dict(runtime=runtime, profile=str(profile), project=str(Path.cwd().resolve()),
-                settings=str(facade.SETTINGS_PATH.resolve(strict=True)))
+                settings=str(settings))
 
 
-def snapshot(facade):
-    scope = context(facade)
+def snapshot(facade, *, preview=False):
+    scope = context(facade, preview=preview)
+    if scope is None:
+        return None, None
     raw = facade.SETTINGS_PATH.read_bytes()
     return dict(scope, settings_sha256=digest(raw)), _json(raw)
 

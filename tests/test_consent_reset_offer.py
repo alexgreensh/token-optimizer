@@ -114,3 +114,60 @@ def test_pings_stay_off_after_a_reset(f):
     default_on(f)
     flag(f, KEY, False)
     assert paths(f) == (False, False) and auto.plan_item(f) is None
+
+
+def test_missing_settings_forecast_cannot_approve_a_change(f, monkeypatch, capsys):
+    from _measure import change_list, cleanup_targets, next_actions
+
+    monkeypatch.setattr(cold_guard, "plan_item", lambda facade: None)
+    said_off(f)
+    before = f.CONFIG_PATH.read_bytes()
+    assert not f.SETTINGS_PATH.exists()
+    with pytest.raises(FileNotFoundError):
+        cleanup_targets.snapshot(f)
+    plan = apply_safe.build_plan(f)
+    item, = plan["items"]
+    assert item["id"] == "keepwarm_auto:on" and item["default_selected"] is False
+    assert plan["preview_only"] and plan["token"] is None
+    report = next_actions._report({}, None, plan, {})
+    candidate, = [row for row in report["candidates"] if row[0] == "apply_safe"]
+    assert candidate[2:4] == (7.0, "upper")
+    assert change_list._plan_lines(report) is None
+    token = apply_safe.plan_token([item])
+    assert not apply_safe.validate_token(f, [item["id"]], token)
+    assert not apply_safe.apply(f, plan, [item["id"]], token)["ok"]
+    args = ["--only", item["id"]]
+    assert apply_safe.main(f, args) == 0
+    output = capsys.readouterr().out
+    assert "Preview only" in output and "Plan token" not in output
+    assert apply_safe.main(f, args + ["--yes", "--token", token]) == 1
+    assert not f.SETTINGS_PATH.exists() and f.CONFIG_PATH.read_bytes() == before
+
+
+def test_missing_settings_preview_still_checks_profile_and_config(f, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(f, "detect_runtime", lambda: "codex")
+        with pytest.raises(ValueError, match="wrong runtime"):
+            apply_safe.build_plan(f)
+    f.SETTINGS_PATH.write_text("invalid", encoding="utf-8")
+    with pytest.raises(ValueError):
+        apply_safe.build_plan(f)
+
+
+def test_first_settings_file_requires_fresh_approval(f, monkeypatch):
+    monkeypatch.setattr(cold_guard, "plan_item", lambda facade: None)
+    monkeypatch.setattr(autocompact_advice, "recommend", lambda facade: None)
+    monkeypatch.setattr(f, "measure_components", lambda: {})
+    monkeypatch.setattr(f, "_collect_management_data", lambda **kw: {})
+    monkeypatch.setattr(f, "_find_all_jsonl_files", lambda **kw: [])
+    monkeypatch.setattr(transcript_product, "from_facade", lambda *a, **kw: {"incomplete": True})
+    f._init_trends_db().close()
+    said_off(f)
+    preview = apply_safe.build_plan(f)
+    f.SETTINGS_PATH.write_text("{}", encoding="utf-8")
+    plan = apply_safe.build_plan(f)
+    item, = plan["items"]
+    assert item["default_selected"] and item["target_scope"]["settings"] == str(f.SETTINGS_PATH.resolve())
+    assert plan["total_net_usd_month"] == preview["total_net_usd_month"] == 7.0
+    assert not apply_safe.validate_token(f, [item["id"]], apply_safe.plan_token(preview["items"]))
+    assert apply_safe.validate_token(f, [item["id"]], plan["token"])

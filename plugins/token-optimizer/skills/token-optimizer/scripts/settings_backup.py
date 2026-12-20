@@ -22,6 +22,7 @@ Lives beside measure.py; standard library only, Python 3.9 grammar.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -213,11 +214,32 @@ def _meta(clean, stats, timestamp=None):
             "timestamp": timestamp or datetime.now().isoformat()}
 
 
-def read_highwater(facade):
-    """The snapshot, scrubbed again on the way in so a copy an older version
-    wrote can never feed a restore. None when there is no file."""
+def _binding(target, clean):
+    # Bind both halves so an interrupted or interleaved pair of renames fails closed.
+    return hashlib.sha256(os.fsencode(target) + b"\0" + _dump(clean).encode()).hexdigest()
+
+
+def _legacy_profile(facade, target, meta):
+    # Only the original, unaliased profile can use a pre-scrubbing backup.
+    return ("binding" not in meta and "withheld_keys" not in meta and meta.get("timestamp")
+            and target == facade.SETTINGS_PATH == facade.CLAUDE_DIR / "settings.json")
+
+
+def read_highwater(facade, target=None):
+    """Only restore a scrubbed snapshot belonging to the checked destination."""
+    target = target or facade.SETTINGS_PATH.resolve()
     raw = facade._settings_read_highwater()
-    return None if raw is None else scrub(raw)[0]
+    if raw is None:
+        return None
+    clean = scrub(raw)[0]
+    meta = read_meta(facade)
+    if meta.get("binding") == _binding(target, clean):
+        return clean
+    # Pre-scrubbing backups predate bindings. Preserve recovery only at the
+    # original plain settings path, never via a link or a relocated profile.
+    if _legacy_profile(facade, target, meta) and meta.get("key_set") == sorted(raw):
+        return clean
+    return None
 
 
 def read_meta(facade):
@@ -228,7 +250,7 @@ def read_meta(facade):
         return {}
 
 
-def update_highwater(facade, data):
+def update_highwater(facade, data, target=None):
     """Snapshot the secret-free form of ``data``. Returns it, or None if not written.
 
     Replaced when it holds more keys, or the same keys (or more) with fresher
@@ -240,15 +262,18 @@ def update_highwater(facade, data):
     heal_dir = facade._settings_heal_ensure_dir()
     if heal_dir is None:
         return None
-    existing = read_highwater(facade)
+    target = target or facade.SETTINGS_PATH.resolve()
+    existing = read_highwater(facade, target)
     if existing is not None:
         grows = len(clean) > len(existing)
         refreshes = set(clean) >= set(existing) and clean != existing
         if not (grows or refreshes):
             return None
+    meta = dict(_meta(clean, stats), binding=_binding(target, clean))
+    if not facade._settings_write_file_secure(heal_dir / "highwater.meta.json", _dump(meta)):
+        return None
     if not facade._settings_write_file_secure(heal_dir / "highwater.json", _dump(clean)):
         return None
-    facade._settings_write_file_secure(heal_dir / "highwater.meta.json", _dump(_meta(clean, stats)))
     return clean
 
 
@@ -370,7 +395,12 @@ def migrate_to_secret_free(facade):
         try:
             clean = json.loads((heal_dir / "highwater.json").read_text(encoding="utf-8"))
             old = json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}
-            facade._settings_write_file_secure(meta, _dump(_meta(clean, high_stats, old.get("timestamp"))))
+            refreshed = _meta(clean, high_stats, old.get("timestamp"))
+            if "binding" in old:
+                refreshed["binding"] = old["binding"]
+            elif _legacy_profile(facade, facade.SETTINGS_PATH.resolve(), old):
+                refreshed["binding"] = _binding(facade.SETTINGS_PATH, clean)
+            facade._settings_write_file_secure(meta, _dump(refreshed))
         except (OSError, ValueError, AttributeError):
             pass
     if changed:

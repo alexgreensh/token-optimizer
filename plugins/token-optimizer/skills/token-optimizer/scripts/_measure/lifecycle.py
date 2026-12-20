@@ -1133,7 +1133,7 @@ def _note_settings_os_error(exc):
 
 
 def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _report_refusal=None,
-                                  expect_identity=None):
+                                  expect_identity=None, expect_path=None):
     """Atomic settings.json write assuming the settings lease is ALREADY held.
 
     This is the lock-free body of ``_write_settings_atomic``, extracted so
@@ -1156,16 +1156,14 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
     _measure_facade = _compat.facade()
     _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = False
     _measure_facade._SETTINGS_WRITE_READ_STATE.os_error = False
-    # Write THROUGH a symlink and preserve the mode.
-    # os.replace onto the link path detaches it, turning a dotfiles-managed
-    # symlink into a regular file (the user's repo silently stops tracking
-    # their settings) and dropping 0644 to mkstemp's 0600. Resolve the link
-    # first so the temp file lands in the real target's directory, and copy
-    # the destination's existing mode onto it.
+    # Write through a dotfiles symlink, preserving its target and mode.
     try:
         dest = _measure_facade.SETTINGS_PATH.resolve(strict=False)
-    except (OSError, ValueError):
-        dest = _measure_facade.SETTINGS_PATH
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if expect_path is not None and dest != _measure_facade.Path(expect_path):
+        _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = True
+        return False
     # Choke point for the key-loss class. Compared against `dest` (the
     # symlink-resolved real file), which is exactly the path os.replace lands
     # on, so a relocated/symlinked settings.json is checked against the bytes
@@ -1255,14 +1253,14 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     snapshot_path, base = snapshot
     try:
         current_path = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-    except (OSError, ValueError):
-        current_path = str(_measure_facade.SETTINGS_PATH)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("cannot verify settings.json target") from exc
     if snapshot_path != current_path or not isinstance(base, dict):
         raise ValueError("settings.json target changed since the checked read")
     allowed = set(allow_removing_keys or ())
     if set(base) - set(mine) - allowed:
         return None
-    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked()
+    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked(path=_measure_facade.Path(current_path))
     if not fresh_ok or not isinstance(fresh, dict):
         raise ValueError("settings.json is no longer readable as an object")
     if not _measure_facade.SETTINGS_PATH.exists():
@@ -1275,6 +1273,8 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
     for key, value in mine.items():
         if key in base and _same(base[key], value):
             continue
+        if key == "cleanupPeriodDays" and key not in base and key in fresh and not _same(value, fresh[key]):
+            raise ValueError("cleanupPeriodDays was configured during the settings edit")
         base_env, fresh_env = base.get("env"), fresh.get("env")
         if key == "env" and isinstance(value, dict) and isinstance(base_env, dict) \
                 and isinstance(fresh_env, dict):
@@ -1363,7 +1363,7 @@ def _write_settings_atomic(settings_data, allow_removing_keys=None,
                 payload = settings_data
             if _measure_facade._write_settings_atomic_locked(payload, allow_removing_keys,
                                              _report_refusal=False,
-                                             expect_identity=identity):
+                                             expect_identity=identity, expect_path=snapshot[0] if snapshot else None):
                 return True
             state = _measure_facade._SETTINGS_WRITE_READ_STATE
             if getattr(state, "os_error", False):
@@ -2515,21 +2515,18 @@ def _read_settings_for_write(allow_missing=None):
     can still create the file.
     """
     _measure_facade = _compat.facade()
-    data, _path, ok = _measure_facade._read_settings_json_checked()
-    if not ok:
-        return {}, False
-    if not isinstance(data, dict):
-        # valid JSON that is not an object ([1,2,3], "x", 42) must be
-        # the same clean refusal as malformed JSON -- downstream callers
-        # mutate the value as a dict and would otherwise traceback.
-        return {}, False
-    if not _measure_facade.SETTINGS_PATH.exists() and not allow_missing:
-        return {}, False
+    state = _measure_facade._SETTINGS_WRITE_READ_STATE
+    state.snapshot = None
     try:
-        resolved = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
-        _measure_facade._SETTINGS_WRITE_READ_STATE.snapshot = (resolved, _measure_facade.copy.deepcopy(data))
-    except (OSError, ValueError):
-        _measure_facade._SETTINGS_WRITE_READ_STATE.snapshot = None
+        target = _measure_facade.SETTINGS_PATH.resolve(strict=False)
+        data, _, ok = _measure_facade._read_settings_json_checked(path=target)
+        if not ok or not isinstance(data, dict) or (not allow_missing and not target.exists()):
+            return {}, False
+        if _measure_facade.SETTINGS_PATH.resolve(strict=False) != target:
+            return {}, False
+        state.snapshot = (str(target), _measure_facade.copy.deepcopy(data))
+    except (OSError, RuntimeError, ValueError):
+        return {}, False
     return data, True
 
 
@@ -4251,7 +4248,7 @@ def _settings_read_highwater() -> dict | None:
     return None
 
 
-def _settings_update_highwater(data: dict) -> bool:
+def _settings_update_highwater(data: dict, target=None) -> bool:
     """Snapshot settings.json WITHOUT secrets (settings_backup.scrub) when the
     file has at least one user-authored key. env, API-key helpers, MCP env and
     headers and any credential-looking value never reach the snapshot. True if
@@ -4261,7 +4258,7 @@ def _settings_update_highwater(data: dict) -> bool:
         return False  # poisoning guard: a machine-only file is wipe residue
     try:
         import settings_backup
-        return settings_backup.update_highwater(_measure_facade, data) is not None
+        return settings_backup.update_highwater(_measure_facade, data, target) is not None
     except (OSError, TypeError):
         return False
 
@@ -4661,7 +4658,7 @@ def _maybe_self_heal_settings() -> None:
             previously_restored = _measure_facade._settings_read_restored_keys()
             _measure_facade._settings_check_tombstones(data, previously_restored)
             # Snapshot: update high-water mark if richer.
-            if _measure_facade._settings_update_highwater(data):
+            if _measure_facade._settings_update_highwater(data, target):
                 _kept = settings_backup.read_meta(_measure_facade)
                 _measure_facade._settings_heal_log(
                     "snapshot", key_count=_kept.get("key_count"), key_set=_kept.get("key_set"),
@@ -4678,7 +4675,7 @@ def _maybe_self_heal_settings() -> None:
         if not _measure_facade._settings_is_wipe_residue(data):
             return  # has unknown keys that aren't machine-written: fail open
 
-        highwater = settings_backup.read_highwater(_measure_facade)
+        highwater = settings_backup.read_highwater(_measure_facade, target)
         if not highwater:
             return  # no high-water mark: nothing to restore from
 

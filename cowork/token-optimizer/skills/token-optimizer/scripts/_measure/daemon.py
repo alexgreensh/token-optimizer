@@ -3153,12 +3153,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._json_response(500, {{"ok": False, "msg": result.stderr.strip()}})
             return
         if clean in ("api/skill/archive", "api/skill/restore", "api/mcp/disable", "api/mcp/enable"):
-            # Skill/MCP management. The dashboard POSTs here; the daemon proxies
-            # to `measure.py api-manage <endpoint> <name>` (single runtime-aware
-            # source of truth) and forwards its JSON. Previously these paths fell
-            # through to the 403 below, which the page surfaced as a misleading
-            # "Authentication failed" -- breaking skill/MCP toggles for every
-            # daemon user even though auth was fine.
+            # The backend validates the displayed MCP snapshot under the config lease.
             length = int(self.headers.get("Content-Length", 0))
             if length > 4096:
                 self._json_response(413, {{"ok": False, "msg": "payload too large"}})
@@ -3177,9 +3172,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._json_response(400, {{"ok": False, "msg": "invalid name"}})
                 return
             endpoint = clean[len("api/"):]  # e.g. "skill/archive"
+            binding = body.get("binding")
+            approval = [binding] if isinstance(binding, str) and _re.fullmatch("[0-9a-f]{{64}}", binding) else []
             try:
                 result = subprocess.run(
-                    [sys.executable, _resolve_measure_py(), "api-manage", endpoint, name],
+                    [sys.executable, _resolve_measure_py(), "api-manage", endpoint, name, *approval],
                     capture_output=True, text=True, timeout=15,
                     creationflags=_NO_WINDOW
                 )

@@ -183,7 +183,7 @@ def parse_jsonl_for_quality(filepath: str | Path, checkpoint=None) -> dict[str, 
                     task = _task_user_text(text)
                     if task:
                         topics[payload_type] = _extract_topic(task)
-                substantive = len(text.split()) > (20 if role == "assistant" else 10)
+                substantive = len(text.split(None, 20)) > (20 if role == "assistant" else 10)
                 messages.append((idx, role, len(text), substantive))
                 if re.search(r"\b(chose|decided|because|switched|going with)\b", text, re.IGNORECASE):
                     decisions.append((idx, text[:200].strip()))

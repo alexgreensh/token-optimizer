@@ -1,7 +1,6 @@
 """Warn or ask before a large Claude Code session rewrites its cold cache."""
 from __future__ import annotations
 
-import argparse
 import hashlib
 import itertools
 import json
@@ -889,6 +888,7 @@ def undo_item(facade, receipt):
 
 
 def main(facade, args):
+    import argparse
     parser = argparse.ArgumentParser(prog="measure.py cold-guard")
     subcommands = parser.add_subparsers(dest="command", required=True)
     for command in ("status", "pool"):

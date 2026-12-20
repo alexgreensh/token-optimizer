@@ -2221,8 +2221,7 @@ def _latest_codex_logged_context_window() -> tuple[int | None, str | None]:
     for path, _mtime, _project in files[:25]:
         try:
             p = _measure_facade.Path(path)
-            from . import report_work
-            parsed = report_work.cached("context", p, lambda: report_work.codex_context(p))
+            parsed = _measure_facade._report_work.cached("context", p, lambda: _measure_facade._report_work.codex_context(p))
             if parsed:
                 return parsed, p.name
         except OSError:
@@ -3928,6 +3927,8 @@ def compare_snapshots():
 def full_report():
     """Print a standalone full report."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("audit", "full_report")
     components = _measure_facade.measure_components()
     if _measure_facade.detect_runtime() == 'claude' and components.get("mcp_tools", {}).get("server_count"):
         from . import schema_cost
@@ -5196,8 +5197,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
                 except Exception:
                     parsed["turns"] = []
                 total_messages_scanned += parsed.get("message_count", 0)
-                from . import report_work
-                session_findings = report_work.detectors(jf, parsed, run_all_detectors)
+                session_findings = _measure_facade._report_work.detectors(jf, parsed, run_all_detectors)
                 all_findings.extend(session_findings)
 
         best_by_name = {}
@@ -5603,8 +5603,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         total_subagent_cost += sub_total
         all_subagent_costs.extend(sub_costs)
 
-        from . import report_work
-        prompts = report_work.cached("coach", jf, lambda: _measure_facade._extract_costly_prompts(
+        prompts = _measure_facade._report_work.cached("coach", jf, lambda: _measure_facade._extract_costly_prompts(
             str(jf), tier=tier, top_n=3), priced=True)
         all_costly_prompts.extend(prompts)
 

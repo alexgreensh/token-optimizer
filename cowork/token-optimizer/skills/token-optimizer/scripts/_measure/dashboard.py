@@ -611,6 +611,8 @@ def codex_state_report(as_json=None):
 def generate_dashboard(coord_path):
     """Generate an interactive HTML dashboard from audit results."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "generate_dashboard", coord_path)
     coord = _measure_facade.Path(coord_path)
     if not coord.exists():
         print(f"Error: coord-path does not exist: {coord_path}")
@@ -2147,7 +2149,6 @@ def _manage_skill_locked(action, name):
         print(f"  Unknown action: {action}")
         return False
 
-
 def _manage_mcp(action, name, **binding):
     """Disable or enable an MCP server by moving between mcpServers and _disabledMcpServers."""
     # Dashboard actions can arrive outside the CLI runtime guard.
@@ -2162,7 +2163,6 @@ def _manage_mcp(action, name, **binding):
         return False
     print(f"  {action.capitalize()}d MCP server: {name}")
     return True
-
 
 def _codex_memory_review_data(mem):
     """Dashboard memory card data for the Codex machine-wide memory component.
@@ -2182,7 +2182,6 @@ def _codex_memory_review_data(mem):
         "scan_partial": bool(mem.get("truncated")),
     }
 
-
 def generate_standalone_dashboard(days=None, quiet=None, force=None):
     """Generate the standalone dashboard in a report process."""
     # Skip regeneration if dashboard was updated within the last 60 seconds
@@ -2191,6 +2190,8 @@ def generate_standalone_dashboard(days=None, quiet=None, force=None):
     # version-mismatch regen path so a freshly-updated plugin always
     # wins over a recently-written stale file.
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "generate_standalone_dashboard", days, quiet, force)
     if days is None:
         days = dashboard_history.resolve_days(dashboard_history.load(_measure_facade.RUNTIME_DIR), _measure_facade.TRENDS_DB)
     if quiet and not force and _measure_facade.DASHBOARD_PATH.exists():
@@ -2691,7 +2692,6 @@ def _dispatch_dashboard(args):
     if serve and out:
         _measure_facade._serve_dashboard(out, port=serve_port, host=serve_host)
 
-
 def _collect_trends_from_db(days=None):
     """Query SQLite trends DB for aggregated usage data.
 
@@ -2699,6 +2699,8 @@ def _collect_trends_from_db(days=None):
     doesn't exist or has no data for the requested period.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_from_db", days)
     if not _measure_facade.TRENDS_DB.exists():
         return None
 
@@ -2722,7 +2724,6 @@ def _collect_trends_from_db(days=None):
     finally:
         conn.close()
 
-
 def _activity_window_predicate(conn, cutoff):
     """SQL fragment + params limiting session_log scans to rows that can hold
     activity inside the window, or ("", ()) when the activity bounds columns
@@ -2740,7 +2741,6 @@ def _activity_window_predicate(conn, cutoff):
     if "last_activity_day" not in columns:
         return "", ()
     return " AND (last_activity_day IS NULL OR last_activity_day >= ?)", (cutoff,)
-
 
 def _query_trends_db(conn, days):
     """Internal: run all queries against the trends DB. Caller handles errors."""
@@ -3117,7 +3117,6 @@ def _query_trends_db(conn, days):
         "population_metrics": population_metrics,
     }
 
-
 def _query_dashboard_population_metrics(conn, days):
     """Return explicitly labelled dashboard populations from session_log."""
     _measure_facade = _compat.facade()
@@ -3143,7 +3142,6 @@ def _query_dashboard_population_metrics(conn, days):
         "cache_ineligible_hit_rate": round(float(row["ineligible_hit"] or 0), 4),
     }
 
-
 def _collect_trends_from_jsonl(days=None):
     """Use the same dated queries without a persistent DB (read-only fallback).
 
@@ -3151,6 +3149,8 @@ def _collect_trends_from_jsonl(days=None):
     complete history before slicing, including history replayed into a new file.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_from_jsonl", days)
     if _measure_facade._is_foreign_runtime():
         return None  # its sessions come from its own adapter, never Claude transcripts
     conn = _measure_facade.sqlite3.connect(":memory:")
@@ -3222,7 +3222,6 @@ def _collect_trends_from_jsonl(days=None):
     finally:
         conn.close()
 
-
 def _collect_git_commits(days=None):
     """Scan known git repos for commits within the time window.
 
@@ -3292,13 +3291,14 @@ def _collect_git_commits(days=None):
 
     return result
 
-
 def _collect_trends_data(days=None):
     """Collect trends data, preferring SQLite DB when available.
 
     Falls back to live JSONL parsing if DB doesn't exist or is empty."""
     # Try SQLite first (faster, accumulated data)
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "_collect_trends_data", days)
     result = _measure_facade._collect_trends_from_db(days)
     if result is not None:
         from . import first_call_context; result["first_call_context"] = first_call_context.collect(_measure_facade.TRENDS_DB, _measure_facade.SNAPSHOT_DIR); result["git_commits"] = _measure_facade._collect_git_commits(days)
@@ -3315,7 +3315,6 @@ def _collect_trends_data(days=None):
     if result is not None:
         result["git_commits"] = _measure_facade._collect_git_commits(days)
     return result
-
 
 def _build_ttl_period_summary(period_days):
     """Build a compact TTL mix summary for a given period."""
@@ -3364,10 +3363,11 @@ def _build_ttl_period_summary(period_days):
         "one_hour_only_sessions": one_hour_only_sessions,
     }
 
-
 def usage_trends(days=None, as_json=None):
     """Analyze usage trends across all Claude Code sessions."""
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("dashboard", "usage_trends", days, as_json)
     trends = _measure_facade._collect_trends_data(days)
     if trends is None:
         print(f"\nNo session logs found in the last {days} days.")

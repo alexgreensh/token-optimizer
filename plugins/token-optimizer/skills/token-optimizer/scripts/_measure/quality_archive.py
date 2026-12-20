@@ -661,7 +661,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                 # User messages
                 if rec_type == "user":
                     text = _measure_facade._extract_user_text(record)
-                    is_substantive = len(text.split()) > 10
+                    is_substantive = len(text.split(None, 10)) > 10
                     if not _is_sidechain:
                         safe_pause = bool(text.strip()) and not record.get("isMeta")
                     messages.append((idx, "user", len(text), is_substantive))
@@ -897,6 +897,8 @@ def _session_stale_waste_tokens(filepath):
     parse failure or oversized file yields 0 (conservative under-count).
     """
     _measure_facade = _compat.facade()
+    if _measure_facade._report_work.cacheable("_session_stale_waste_tokens"):
+        return _measure_facade._report_work.read("_session_stale_waste_tokens", filepath)
     try:
         qd = _measure_facade._parse_jsonl_for_quality(filepath)
         if not qd:
@@ -2027,11 +2029,7 @@ def _collect_quality_for_dashboard():
         filepath = _measure_facade._find_current_session_jsonl()
         if not filepath:
             return None
-        from . import report_work
-        return report_work.cached("dashboard-quality", filepath,
-            lambda: report_work.dashboard_quality(_measure_facade, filepath),
-            extra=(_measure_facade.detect_runtime(), _measure_facade.detect_context_window()),
-            valid=bool)
+        return _measure_facade._report_work.cached_quality(_measure_facade, filepath)
     except Exception:
         return None
 
@@ -6058,6 +6056,8 @@ def compact_advice(days=None, max_sessions=None, deadline_seconds=None):
     the coach path; `truncated` says when a cap cut the scan short.
     """
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("quality_archive", "compact_advice", days, max_sessions, deadline_seconds)
     out = {
         "schema": 2,
         "days": days,
@@ -6095,9 +6095,7 @@ def compact_advice(days=None, max_sessions=None, deadline_seconds=None):
             out["truncated"] = True
             break
         try:
-            from . import report_work
-            d = report_work.cached("compact-advice", jf,
-                lambda: _measure_facade._advice_session_data(jf), valid=lambda data: not data.get("unreadable"))
+            d = _measure_facade._report_work.cached_advice(_measure_facade, jf)
         except Exception:
             out["truncated"] = True
             continue

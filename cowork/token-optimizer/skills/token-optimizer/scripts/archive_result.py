@@ -23,10 +23,8 @@ import itertools
 import json
 import os
 import re
-import shutil
 import sqlite3
 import sys
-import tempfile
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,7 +47,7 @@ from refetch_fingerprint import (
     ARGS_HASH_KEY, archive_key, archive_session, expand_command,
     is_archive_exempt as _is_archive_exempt, is_live_state_tool, pinned_key, tool_fingerprint, unique_location,
 )
-from recovery_output import is_recovery_output
+from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_RESULT_HARM_PCT, is_recovery_output
 from runtime_env import detect_runtime, settings_env_value
 from session_store import SessionStore, _sanitize_session_id as sanitize_sid
 
@@ -111,7 +109,6 @@ _AGENT_RESULT_HEAD_CHARS = 2000
 _AGENT_RESULT_TAIL_CHARS = 2000
 _AGENT_RESULT_TOOL_NAMES = frozenset({"Task", "Agent"})
 _FEATURE_AGENT_RESULT = "agent_result_skeleton"
-_AGENT_RESULT_HARM_PCT = 39.1        # from the 2026-06-11 backfill (surfaced)
 
 # Plugin-data-aware paths (env > installed_plugins.json > legacy)
 SNAPSHOT_DIR = resolve_snapshot_dir()
@@ -434,6 +431,7 @@ def _prune_session_entries(
         if not lines:
             manifest.unlink()
             return
+        import tempfile
         fd, tmp_path = tempfile.mkstemp(
             prefix=".manifest.", suffix=".tmp", dir=str(session_dir), text=True
         )
@@ -480,6 +478,7 @@ def cleanup_old_archives(
     directory never aborts the hook. The hot path reads its knobs locally to
     avoid importing measure.py. Returns the count of removed session dirs.
     """
+    import shutil
     if max_age_hours is None:
         max_age_hours = _int_env(
             "TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS",
@@ -950,6 +949,7 @@ def _ensure_private_archive_dir(archive_dir: Path) -> bool:
 
 
 def _atomic_write_json(path: Path, payload) -> None:
+    import tempfile
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive entry path")
     fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)

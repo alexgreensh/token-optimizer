@@ -123,7 +123,8 @@ def _extract_session_state(filepath, tail_lines=None):
     # shape, a database URI cut before its "@", a PEM block cut before END).
     # No redactor means no state: the caller writes nothing rather than raw text.
     try:
-        from credential_patterns import redact_credentials as _ingest_redact
+        from credential_patterns import redact_credentials
+        _ingest_redact = checkpoint_direction.reuse_redaction(redact_credentials)
     except Exception:
         return None
 
@@ -162,13 +163,11 @@ def _extract_session_state(filepath, tail_lines=None):
     if not records:
         return None
 
-    tail = records  # Already bounded by deque maxlen
-
     seen_files = set()
     recent_errors = []
     file_count = 0
 
-    for record in tail:
+    for record in records:
         if not isinstance(record, dict) or record.get("isSidechain"):
             continue
         rec_type = record.get("type")

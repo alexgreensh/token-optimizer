@@ -1,6 +1,7 @@
 """Read a process creation stamp without launching a command."""
 
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -85,7 +86,9 @@ def process_parent(pid):
     return None
 
 
-def _darwin_info(pid):
+@lru_cache(maxsize=1)
+def _darwin_api():
+    """Reuse the ABI definition across ancestors, never the PID's contents."""
     import ctypes
 
     class ProcBSDInfo(ctypes.Structure):
@@ -96,6 +99,13 @@ def _darwin_info(pid):
 
     proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
     proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    return ProcBSDInfo, proc_pidinfo
+
+
+def _darwin_info(pid):
+    import ctypes
+
+    ProcBSDInfo, proc_pidinfo = _darwin_api()
     info = ProcBSDInfo()
     size = ctypes.sizeof(info)
     if proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) == size:  # PROC_PIDTBSDINFO

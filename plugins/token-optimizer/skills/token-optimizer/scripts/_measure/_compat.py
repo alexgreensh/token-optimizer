@@ -7,6 +7,10 @@ import sys
 import threading
 from types import ModuleType
 
+# The split tooling also loads read_global directly from this file.
+if __package__:
+    from . import run_memo
+
 _LOCK = threading.RLock()
 _UNSWEPT = []  # deferred bindings a facade statement assigned; the next bind() sweeps them
 
@@ -35,8 +39,8 @@ def prepare(module):
 
     Ordinary reload creates fresh functions without changing functions already
     exported by a previous facade. Providers carry no business state. Only an
-    initialization the UserPromptSubmit runner flags (HOOK_IMPORT, consumed
-    here) loads DEFERRED_MODULES on first use; every other one is eager.
+    initialization a hook runner flags (HOOK_IMPORT, consumed here)
+    loads DEFERRED_MODULES on first use. All others are eager.
     """
     from . import DEFERRED_MODULES, DOMAIN_MODULES
     package = sys.modules[__package__]
@@ -46,6 +50,9 @@ def prepare(module):
     for key in [k for k in ('__getattr__', '__dir__') if getattr(values.get(k), '_measure_lazy', False)]:
         del values[key]  # a previous lazy initialization's lookups
     providers = Providers(n for n in DOMAIN_MODULES if hook and n in DEFERRED_MODULES)
+    if hook:
+        providers.namespace = values
+        package.install_hook_lookups(values, providers)
     for name in DOMAIN_MODULES:
         if name in providers.deferred:
             _require(name)
@@ -134,25 +141,7 @@ def _sweep():
             else:
                 del namespace[binding.attr]
                 providers.pending[binding.attr] = binding
-                if providers.namespace is None:
-                    providers.namespace = namespace
-                    namespace['__getattr__'], namespace['__dir__'] = _lookups(namespace, providers)
         _UNSWEPT[:] = waiting
-
-
-def _lookups(namespace, providers):
-    def __getattr__(name):
-        binding = providers.pending.get(name)
-        if binding is not None:
-            providers.load(binding.domain)
-            if name in namespace:
-                return namespace[name]
-        error = AttributeError(f"module {namespace.get('__name__')!r} has no attribute {name!r}"); error.name = name; raise error  # name= is 3.10+
-
-    def __dir__():
-        return sorted(set(namespace) | set(providers.pending))
-    __getattr__._measure_lazy = __dir__._measure_lazy = True
-    return __getattr__, __dir__
 
 
 def bind(value, module_name, *, defaults=None, kwdefaults=None, decorators=()):

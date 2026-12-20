@@ -77,8 +77,9 @@ def payload_key_shapes(plugin, names, skill_md):
     tomli=str(plugin/'_tomli.py')
     search=str(plugin/'bash_search_results.py')
     urls=str(plugin/'credential_url_patterns.py')
-    variants=(expected,expected-{search},expected-{urls},expected-{search,urls})
-    before_both=expected-{search,urls}
+    prior=expected-{str(plugin/'process_identity.py')}
+    variants=(expected,prior,prior-{search},prior-{urls},prior-{search,urls})
+    before_both=prior-{search,urls}
     previous=before_both-{str(plugin/'devin_hooks.py'),tomli}
     legacy=previous-{str(plugin/name) for name in ('plugin_env.py','refetch_fingerprint.py')}
     shapes=(*variants,before_both-{tomli},previous,legacy)

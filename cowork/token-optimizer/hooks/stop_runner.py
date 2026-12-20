@@ -61,7 +61,6 @@ from __future__ import annotations
 import io
 import os
 import sys
-import traceback
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -169,6 +168,7 @@ def _run_safely(name: str, fn, *args, **kwargs) -> None:
     except (Exception, SystemExit):
         try:
             sys.stderr.write(f"[Token Optimizer] {name} failed, continuing\n")
+            import traceback
             traceback.print_exc(file=sys.stderr)
             sys.stderr.flush()
         except (OSError, ValueError):
@@ -425,6 +425,7 @@ def main() -> int:
         # which is the correct behavior (it exits 0).
         try:
             sys.stderr.write("[Token Optimizer] stop_runner top-level error, exiting 0\n")
+            import traceback
             traceback.print_exc(file=sys.stderr)
             sys.stderr.flush()
         except (OSError, ValueError):

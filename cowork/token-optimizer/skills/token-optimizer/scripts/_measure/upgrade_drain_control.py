@@ -3,12 +3,15 @@ import os
 import itertools
 import re
 import sqlite3
-import tempfile
 import time
 from contextlib import contextmanager
 
-from hook_provenance import _exclusive
 from .lease_candidate_cleanup import owner_is_gone
+
+
+def _exclusive(path, timeout):
+    from hook_provenance import _exclusive as acquire
+    return acquire(path, timeout=timeout)
 
 
 def _marker(facade):
@@ -16,6 +19,7 @@ def _marker(facade):
 
 
 def _write_marker(marker, pid, exclusive=False):
+    import tempfile
     fd, name = tempfile.mkstemp(prefix="." + marker.name + "." + str(os.getpid()) + ".", dir=str(marker.parent))
     try:
         with os.fdopen(fd, "w") as handle:

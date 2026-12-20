@@ -6,7 +6,6 @@ from __future__ import annotations
 import heapq
 import itertools
 import json
-import sqlite3
 import re
 from collections import deque
 from datetime import datetime, timezone
@@ -14,8 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from runtime_env import codex_home
-
-import checkpoint_state
 
 CHARS_PER_TOKEN = 4
 MAX_PARSE_FILE_BYTES = 96 * 1024 * 1024
@@ -411,6 +408,7 @@ def parse_session_jsonl(filepath: str | Path) -> dict[str, Any] | None:
     except OSError:
         return None
     if large:
+        import sqlite3
         try:
             import codex_log_index
             records, info = codex_log_index.records(filepath)
@@ -810,7 +808,10 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     """
     question_re = re.compile(r"\?|TODO|FIXME|HACK|XXX", re.IGNORECASE)
     try:
-        from credential_patterns import redact_credentials as _ingest_redact
+        import checkpoint_state
+        from _measure import checkpoint_direction
+        from credential_patterns import redact_credentials
+        _ingest_redact = checkpoint_direction.reuse_redaction(redact_credentials)
     except Exception:
         return None
     active_files: list[tuple[str, str, str]] = []
@@ -825,17 +826,14 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     last_assistant_msg = ""
     seen_files: set[str] = set()
     recent_errors: list[str] = []
-    # Versioned task-state observations (checkpoint_state.build_task_state) —
-    # same normalized shape the Claude extractor feeds it.
+    # Same task-state shape as the Claude extractor.
     user_texts: list[tuple[str, Any]] = []
     assistant_texts: list[tuple[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
 
-    records: deque[dict[str, Any]] = deque(maxlen=tail_lines)
-    for record in _iter_json_records(filepath):
-        records.append(record)
-
+    records = checkpoint_direction.rollout_tail(
+        filepath, tail_lines, MAX_JSONL_LINE_CHARS, MAX_PARSE_FILE_BYTES, _iter_json_records)
     if not records:
         return None
 

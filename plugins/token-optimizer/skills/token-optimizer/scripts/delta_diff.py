@@ -10,7 +10,6 @@ Security:
 - Output hard-capped at MAX_DELTA_CHARS
 """
 
-import difflib
 import hashlib
 from pathlib import Path
 
@@ -77,6 +76,7 @@ def compute_delta(old_content, new_content, filename="file"):
     if len(old_lines) > MAX_DELTA_LINES or len(new_lines) > MAX_DELTA_LINES:
         return None, None
 
+    import difflib
     diff_lines = list(difflib.unified_diff(
         old_lines, new_lines,
         fromfile=f"a/{filename}",

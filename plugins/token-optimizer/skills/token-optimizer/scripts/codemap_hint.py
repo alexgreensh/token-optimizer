@@ -184,10 +184,13 @@ def _clean_old_indexes(directory: Path) -> None:
 def cleanup_old_indexes_daily() -> None:
     """Run the legacy cleanup at most once a day when the engine is enabled."""
     try:
-        import codemap_index as ci
         import fcntl
         import stat
-        if not ci.codemap_enabled() or not hasattr(os, "O_NOFOLLOW"):
+        from plugin_env import resolve_snapshot_dir
+        if not hasattr(os, "O_NOFOLLOW") or not (resolve_snapshot_dir() / "codemap").is_dir():
+            return
+        import codemap_index as ci
+        if not ci.codemap_enabled():
             return
         directory = ci.index_dir()
         fd = os.open(directory, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0))

@@ -431,7 +431,10 @@ def check(
 
         from session_store import SessionStore
         from delta_diff import content_hash
-        from archive_result import _redact_credentials
+        try:
+            from credential_patterns import redact_credentials as _redact_credentials
+        except ImportError:
+            from archive_result import _redact_credentials  # same legacy fallback
 
         normalized = _normalize_command(command)
         cmd_h = content_hash(normalized)

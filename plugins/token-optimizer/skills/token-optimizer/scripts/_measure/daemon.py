@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, connector_cache
+from . import _compat
 
 def _parse_elapsed_time(elapsed_str):
     """Parse ps elapsed time format (dd-HH:MM:SS or HH:MM:SS or MM:SS) to seconds."""
@@ -74,7 +74,7 @@ def _scan_project_jsonl_stats():
     _measure_facade._PROJECT_JSONL_STAT_CACHE_TS = _measure_facade.time.monotonic()
     return out
 
-def _find_session_version_for_pid(pid):
+def _find_session_version_for_pid(pid, started=None):
     """Try to find the Claude Code version for a running process by matching its session JSONL.
 
     We look for JSONL files whose first message timestamp is close to the
@@ -86,20 +86,18 @@ def _find_session_version_for_pid(pid):
     if not projects_base.exists():
         return None
 
-    # Get process start time for correlation
+    # Direct callers without an inventory still need a start time.
     try:
-        result = _measure_facade.subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=5,
-            # Force C locale so ps emits English lstart regardless of host
-            # locale (e.g. he_IL.UTF-8 emits Hebrew month names).
-            env={**_measure_facade.os.environ, "LC_ALL": "C", "LC_TIME": "C"}, creationflags=_measure_facade._NO_WINDOW,
-        )
-        if result.returncode != 0:
-            return None
-        lstart_str = result.stdout.strip()
-        # Parse "Fri Feb 27 10:18:43 2026"
-        proc_start = _measure_facade.datetime.strptime(lstart_str, "%a %b %d %H:%M:%S %Y")
+        if not started:
+            result = _measure_facade.subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5,
+                env={**_measure_facade.os.environ, "LC_ALL": "C", "LC_TIME": "C"}, creationflags=_measure_facade._NO_WINDOW,
+            )
+            if result.returncode != 0:
+                return None
+            started = result.stdout.strip()
+        proc_start = _measure_facade.datetime.strptime(started, "%a %b %d %H:%M:%S %Y")
         proc_start_ts = proc_start.timestamp()
     except (_measure_facade.subprocess.SubprocessError, ValueError, OSError):
         return None
@@ -1421,15 +1419,12 @@ def _collect_health_data():
         if running_sessions is None:
             return None
 
-    # Version enrichment per session. _find_session_version_for_pid relies
-    # on POSIX /proc-style discovery, so on Windows we set version=None.
-    # Future: Windows version probe via Get-Process ProductVersion.
     if system == "Windows" or runtime == "codex":
         for session in running_sessions:
             session["version"] = None
     else:
-        for session in running_sessions:
-            session["version"] = _measure_facade._find_session_version_for_pid(session["pid"])
+        from . import report_work
+        report_work.session_versions(_measure_facade, running_sessions)
 
     # Zero-subprocess fallback: if `claude --version` could not run (locked-down
     # PATH, sandbox, transient spawn failure), the running session JSONLs still
@@ -5629,6 +5624,7 @@ def cleanup(dry_run=None, this_install_only=None):
                     pass
                 for _path in _gone:
                     print(f"  Deleted: {_path}")
+    from . import connector_cache
     connector_cache.remove(_measure_facade, this_install_only, dry_run)  # derived data
     print()
 

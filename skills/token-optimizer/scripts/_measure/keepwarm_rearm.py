@@ -3,7 +3,6 @@ from contextlib import contextmanager
 import json
 import os
 import sys
-import tempfile
 import time
 
 
@@ -90,6 +89,7 @@ def verify_spend(lease):
 
 def publish_exclusive(path, content):
     """Readers see the complete record or no pathname. Never replace a claimant."""
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.keepwarm-publish-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -143,6 +143,7 @@ def publish_arm(facade, record, retry=None):
     facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     pending = None
     if 'terminal_turn' in record:
+        import tempfile
         fd, name = tempfile.mkstemp(prefix='kw2-stop-', dir=facade.SNAPSHOT_DIR)
         pending = facade.Path(name)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:

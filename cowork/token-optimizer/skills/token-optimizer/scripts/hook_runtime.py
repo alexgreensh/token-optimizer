@@ -296,15 +296,14 @@ class LeaseLock:
         self.lease_seconds = max(0.1, float(lease_seconds))
         self.reclaim_grace = max(0.0, float(reclaim_grace))
         self.cohort_throttle = bool(cohort_throttle)
+        self._reserved_until = 0.0
         # A contender with a mutation of its own (not one more member of the
         # herd the reservation exists to absorb) may take a RELEASED lease at
         # once; a lease still held is never taken early.
         self.reclaim_released = bool(reclaim_released)
         self.may_reclaim_active = may_reclaim_active
         self.durable = durable
-        import secrets  # lazy: lease paths only
-
-        self.nonce = secrets.token_hex(16)
+        self.nonce = os.urandom(16).hex()
         self._owner_path = self.path.with_name(
             f".{self.path.name}.candidate-{self.nonce}"
         )
@@ -474,10 +473,9 @@ class LeaseLock:
             # Rename to a unique name instead of unlinking the pathname: a
             # successor linked after the check above would be moved, not
             # deleted, and is put back below.
-            import secrets  # lazy: lease paths only
 
             victim = self.path.with_name(
-                f".{self.path.name}.stale-{secrets.token_hex(8)}"
+                f".{self.path.name}.stale-{os.urandom(8).hex()}"
             )
             self._lease_operation(
                 lambda: os.rename(str(self.path), str(victim)), claimed_rename=True
@@ -536,6 +534,7 @@ class LeaseLock:
                 time.sleep(interval)
 
     def _reclaim_if_expired(self):
+        self._reserved_until = 0.0
         parsed = self._read_owner()
         if parsed is None:
             # A creator killed before older releases finished their direct
@@ -585,6 +584,7 @@ class LeaseLock:
         if owner.get("released"):
             reuse = float(owner.get("reuse_wall", created))
             if owner.get("pid") != os.getpid() and now <= reuse and not self.reclaim_released:
+                self._reserved_until = reuse
                 return False
         elif self.may_reclaim_active is not None:
             if not self.may_reclaim_active(owner):
@@ -638,6 +638,10 @@ class LeaseLock:
             # can land past `stop` and hand sleep() a negative length.
             remaining = stop - time.monotonic()
             if remaining <= 0:
+                return False
+            # A released cohort reservation cannot expire within this wait.
+            # Active writers can still release early and must be polled.
+            if self._reserved_until and self._reserved_until > time.time() + remaining:
                 return False
             import random  # lazy: contention back-off only
 

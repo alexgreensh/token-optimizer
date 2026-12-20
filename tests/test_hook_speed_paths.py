@@ -181,3 +181,59 @@ def test_hook_subagent_log_and_threshold(tmp_path, sid):
                             capture_output=True, check=True, timeout=10)
     assert len(path.read_text().splitlines()) == 8, result.stderr
     assert "8 subagents" in json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_rollout_tail_keeps_valid_records_across_blocks(monkeypatch, tmp_path):
+    from _measure import checkpoint_direction as direction
+    import codex_session
+
+    monkeypatch.setattr(direction, "WINDOW_BYTES", 64)
+    monkeypatch.setattr(direction, "BLOCK_BYTES", 7)
+    path = tmp_path / "rollout.jsonl"
+    path.write_bytes(b'{"id":0}\n' + b"x" * 80 + b'\n{"id":1}\nnull\n{broken}\n{"id":2}')
+    calls = []
+
+    def stream(source):
+        calls.append(source)
+        return codex_session._iter_json_records(source)
+
+    def read(count, limit):
+        return list(direction.rollout_tail(path, count, 64, limit, stream))
+
+    expected = list(codex_session._iter_json_records(path))
+    assert read(2, 1024) == expected[-2:]
+    assert calls == []
+    assert read(3, 1024) == expected
+    assert read(2, 64) == expected[-2:]
+    assert calls == [path, path]
+
+
+def test_checkpoint_redaction_is_local_and_bounded(monkeypatch):
+    from _measure import checkpoint_direction as direction
+
+    monkeypatch.setattr(direction, "BLOCK_BYTES", 4)
+    calls = []
+
+    def redact(text):
+        calls.append(text)
+        return "redacted"
+
+    apply = direction.reuse_redaction(redact)
+    for text in ("a", "a", "b", "a", "large", "large"):
+        assert apply(text) == "redacted"
+    assert direction.reuse_redaction(redact)("a") == "redacted"
+    assert calls == ["a", "b", "a", "large", "large", "a"]
+
+
+def test_edit_defers_optional_modules_and_refuses_unredacted_storage(tmp_path):
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import read_cache
+assert 'structure_map' not in sys.modules
+assert 'credential_patterns' not in sys.modules
+sys.modules['credential_patterns'] = None
+assert read_cache._redact_for_storage('sample') is None
+"""
+    subprocess.run([sys.executable, "-S", "-c", code, str(SCRIPTS)],
+                   cwd=tmp_path, check=True, timeout=10)

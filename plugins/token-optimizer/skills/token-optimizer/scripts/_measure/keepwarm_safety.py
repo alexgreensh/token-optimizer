@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -105,6 +104,7 @@ def owner_eligible(pid):
             ancestry.add(parent)
             has_tmux = has_tmux or Path(info['command']).name.lower().startswith('tmux')
         if has_tmux:
+            import shutil
             binary = shutil.which('tmux') or next((path for path in ('/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux') if os.path.isfile(path)), None)
             if not binary:
                 return False

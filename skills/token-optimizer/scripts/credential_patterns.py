@@ -11,8 +11,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -264,9 +262,6 @@ _CUSTOM_MAX_LABEL_CHARS = 60
 # remainder get one more pass).
 _CUSTOM_PROBE_TIMEOUT_SECONDS = 2.0
 _CUSTOM_PROBE_MAX_PASSES = 3
-# Probe children must not flash a console window when the hook runs under a
-# GUI process on Windows; 0 is a no-op off Windows.
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Characters that would break the "[CREDENTIAL REDACTED: <label>]" placeholder
 # (and _PLACEHOLDER_RE, which stops at "]") or the one-line archive format.
 _LABEL_UNSAFE_RE = re.compile(r"[\]\[\x00-\x1f\x7f]")
@@ -770,14 +765,16 @@ def _probe_pass(items: list) -> Tuple[Dict[int, Optional[str]], Optional[int], b
         "patterns": [{"index": idx, "regex": regex, "ignore_case": ic}
                      for idx, _label, regex, ic, _pat in items],
     }
+    import subprocess
     try:
+        # Keep probes invisible under GUI hosts on Windows.
         proc = subprocess.run(
             [sys.executable or "python3", "-c", _PROBE_SNIPPET],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
             timeout=_CUSTOM_PROBE_TIMEOUT_SECONDS,
-            creationflags=_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         out = proc.stdout or ""
     except subprocess.TimeoutExpired as exc:
@@ -1092,7 +1089,7 @@ _PLACEHOLDER_SENTINEL_PREFIX = "\x00\x01REDACTED"
 
 def _new_placeholder_sentinel(text: str) -> str:
     while True:
-        sentinel = f"{_PLACEHOLDER_SENTINEL_PREFIX}{secrets.token_hex(8)}\x00\x01"
+        sentinel = f"{_PLACEHOLDER_SENTINEL_PREFIX}{os.urandom(8).hex()}\x00\x01"
         if sentinel not in text:
             return sentinel
 

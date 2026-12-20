@@ -38,7 +38,6 @@ def _find_all_jsonl_files(days=None):
     results.sort(key=lambda x: (x[1], x[3], str(x[0])), reverse=True)
     return [r[:3] for r in results]
 
-
 def _find_subagent_jsonl_files(session_jsonl_path):
     """Find subagent JSONL files for a given session.
 
@@ -59,7 +58,6 @@ def _find_subagent_jsonl_files(session_jsonl_path):
             continue
     return results
 
-
 def _extract_skills_and_agents_from_subagent(filepath):
     """Parse a subagent JSONL file for Skill and Task tool calls only.
 
@@ -67,8 +65,10 @@ def _extract_skills_and_agents_from_subagent(filepath):
     Model-level token attribution is handled separately in collect_sessions()
     via _parse_session_jsonl() on each subagent file (the model attribution fix).
     """
-    from . import transcript_stream
     _measure_facade = _compat.facade()
+    if _measure_facade._report_work.cacheable("_extract_skills_and_agents_from_subagent"):
+        return _measure_facade._report_work.read("_extract_skills_and_agents_from_subagent", filepath)
+    from . import transcript_stream
     skills = {}
     subagents = {}
     try:
@@ -547,7 +547,6 @@ def _aggregate_request_usage(requests):
             dbd["output"] += u["out"]
     return totals, request_days
 
-
 def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     """Parse a single JSONL session file in one streaming pass.
 
@@ -555,9 +554,11 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     is empty or unparseable. Results are memoized by (path, mtime, size)
     and inode. Report commands also reuse durable parsed facts.
     """
+    _measure_facade = _compat.facade()
+    if _measure_facade._report_work.cacheable("_parse_session_jsonl") and window_start is None and window_end is None:
+        return _measure_facade._report_work.read("_parse_session_jsonl", filepath)
     from . import transcript_stream
     # Memoization: skip re-parse if the file hasn't changed since we last saw it.
-    _measure_facade = _compat.facade()
     try:
         st = _measure_facade.os.stat(filepath)
         cache_key = (str(filepath), st.st_mtime_ns, st.st_size, st.st_ino, window_start, window_end) if st.st_size <= transcript_stream.LARGE_BYTES else None
@@ -982,7 +983,6 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
         _measure_facade._parse_session_jsonl_cache[cache_key] = result
     return result
 
-
 def parse_session_turns(filepath):
     """Parse a JSONL session file and return per-turn token data.
 
@@ -992,8 +992,10 @@ def parse_session_turns(filepath):
 
     Returns empty list if file is empty/unparseable.
     """
-    from . import transcript_stream
     _measure_facade = _compat.facade()
+    if _measure_facade._report_work.cacheable("parse_session_turns"):
+        return _measure_facade._report_work.read("parse_session_turns", filepath)
+    from . import transcript_stream
     if _measure_facade._use_codex_session_adapter(filepath):
         turns = _measure_facade.codex_session.parse_session_turns(filepath)
         for turn in turns:
@@ -1272,8 +1274,8 @@ def _load_overhead_snapshots():
 
 def _is_file_collected(conn, jsonl_path, check_mtime=None):
     """Check stored IDs; file collectors also check delegated transcript changes."""
-    from . import transcript_stream
     _measure_facade = _compat.facade()
+    from . import transcript_stream
     row = conn.execute(
         "SELECT collected_at FROM session_log WHERE jsonl_path = ?",
         (str(jsonl_path),),
@@ -1293,8 +1295,7 @@ def _is_file_collected(conn, jsonl_path, check_mtime=None):
         return False
     if not check_mtime:
         return True  # Other adapters use synthetic IDs, not filesystem paths.
-    from . import report_work
-    current = report_work.indexed(_measure_facade, conn, jsonl_path, row[0])
+    current = _measure_facade._report_work.indexed(_measure_facade, conn, jsonl_path, row[0])
     if current is not None:
         return current
     try:
@@ -4005,8 +4006,8 @@ def _upgrade_drain_after_pass(conn, backlog):
     """After a bounded collect pass: once per version, hand any re-scoring
     backlog to a detached drain. A pass with no backlog records the version as
     drained. Returns True when a drain child was started. Never raises."""
-    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
+    from . import upgrade_drain_control
     try:
         key = _measure_facade._upgrade_drain_key()
         if _measure_facade._upgrade_meta_get(conn, _measure_facade._UPGRADE_DRAIN_META) == key:
@@ -4025,8 +4026,7 @@ def _upgrade_drain_after_pass(conn, backlog):
             return False
         if not _measure_facade._upgrade_drain_claim_lock():
             return False
-        from . import report_work
-        started = report_work.request_drain(_measure_facade)
+        started = _measure_facade._report_work.request_drain(_measure_facade)
         _measure_facade._upgrade_meta_set(conn, _measure_facade._UPGRADE_DRAIN_ATTEMPTS_META, f"{key}:{attempts + 1}:{_measure_facade.time.time()}")
         if started:
             return True
@@ -4093,7 +4093,6 @@ def _upgrade_drain_days():
         pass
     return 3650
 
-
 def _run_upgrade_drain(days=None, quiet=None):
     """Drain history in resumable CPU slices under the upgrade lock."""
     from . import upgrade_drain_control
@@ -4118,15 +4117,16 @@ def _run_upgrade_drain(days=None, quiet=None):
         else:
             _measure_facade.os.environ["TOKEN_OPTIMIZER_UPGRADE_DRAIN"] = previous_flag
 
-
 def collect_sessions(days=None, quiet=None, rebuild=None):
     """Parse new JSONL files and insert into SQLite. Zero token cost.
 
     Refreshes changed files in place. Safe to run repeatedly.
     With rebuild=True, refresh only sessions covered by this runtime’s scan.
     """
-    from . import install_baseline, upgrade_drain_control, report_work
     _measure_facade = _compat.facade()
+    if not _measure_facade._report_work.active():
+        return _measure_facade._report_work.invoke("sessions", "collect_sessions", days, quiet, rebuild)
+    from . import install_baseline, upgrade_drain_control
     if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
     install_baseline.drop_leaked(_measure_facade)
     if rebuild:
@@ -4162,7 +4162,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             history_migration.nonblocking(_measure_facade._session_weight_pool_savings,
                 (_measure_facade.datetime.now() - _measure_facade.timedelta(days=30)).date().isoformat())
 
-        report_work.prepare_index(conn)
+        _measure_facade._report_work.prepare_index(conn)
         _measure_facade._SESSION_DIR_INDEX.clear()
         version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         files = _measure_facade._find_all_jsonl_files(None)
@@ -4197,7 +4197,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         parse_truncated = False
         for filepath, mtime, project_name, evidence, stamp in rows:
             if not rebuild:
-                report_work.checkpoint()
+                _measure_facade._report_work.checkpoint()
             if (not rebuild and _measure_facade._is_file_collected(conn, filepath, check_mtime=True)
                     and str(filepath) not in stale_usage_rows):
                 continue
@@ -4212,11 +4212,11 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 break
 
             if not rebuild:
-                stamp = report_work.group_stamp(_measure_facade, filepath)
+                stamp = _measure_facade._report_work.group_stamp(_measure_facade, filepath)
                 evidence = history_rebuild.scan(_measure_facade, filepath, False)
                 if not evidence:
                     continue
-            if stamp != report_work.group_stamp(_measure_facade, filepath):
+            if stamp != _measure_facade._report_work.group_stamp(_measure_facade, filepath):
                 parse_truncated = True
                 if rebuild:
                     break
@@ -4322,7 +4322,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                     conn.execute(
                         "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
                         "VALUES (?, ?, ?)", (str(filepath), session_uuid, collection_started))
-                    report_work.remember(conn, filepath, collection_started, stamp)
+                    _measure_facade._report_work.remember(conn, filepath, collection_started, stamp)
                     if not rebuild:
                         conn.commit()
                     continue
@@ -4473,7 +4473,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                         conn.rollback(); parse_truncated = True; break
                 conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))
 
-            report_work.remember(conn, filepath, collection_started, stamp)
+            _measure_facade._report_work.remember(conn, filepath, collection_started, stamp)
             new_count += 1
             if not rebuild:  # Release the writer before the next parse or cooling pause.
                 try:

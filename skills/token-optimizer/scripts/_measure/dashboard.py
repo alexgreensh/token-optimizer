@@ -2064,6 +2064,9 @@ def _manage_skill_locked(action, name):
     archive_dir = backups_dir / f"skills-archived-{today}"
 
     if action == "archive":
+        if _measure_facade._is_own_tool_skill(name):
+            print("  Optimizer skills are required for cleanup and recovery.")
+            return False
         src = skills_dir / name
         if not src.exists() and not src.is_symlink():
             print(f"  Skill '{name}' not found in {skills_dir}")
@@ -3573,31 +3576,9 @@ def _open_trends_db_readonly(timeout=None):
 
 
 def _dashboard_saved_tokens(summary):
-    """Return the dashboard token total and its measured floor."""
-    _measure_facade = _compat.facade()
-    s = summary or {}
-
-    if isinstance(s.get("action_savings"), dict) and isinstance(s.get("token_headline"), dict):
-        from . import savings_story
-        return savings_story.story_token_total(s), max(0, int(s.get("total_tokens") or 0))
-
-    def num(v):
-        _measure_facade = _compat.facade()
-        try:
-            return max(0, int(float(v or 0)))
-        except (TypeError, ValueError, OverflowError):
-            return 0
-
-    def tok(obj):
-        _measure_facade = _compat.facade()
-        try:
-            return num((obj or {}).get("tokens_saved", 0))
-        except AttributeError:
-            return 0
-
-    estimated = tok(s.get("hint_followed") or s.get("hint_followed_estimated"))
-    measured = num(s.get("total_tokens", 0))
-    return measured + estimated, measured
+    """Keep the dashboard and status bar on the same signed token totals."""
+    from . import savings_story
+    return savings_story.dashboard_tokens(summary or {})
 
 
 def _status_bar_savings_or_reason(session_id, _retried=None):

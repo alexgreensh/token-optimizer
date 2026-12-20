@@ -74,7 +74,16 @@ def smoke(payload, work):
                       'TOKEN_OPTIMIZER_SNAPSHOT_DIR': str(normal_home / 'data')}
         argv = [sys.executable, str(measure)] if name == 'direct' else [
             sys.executable, str(payload / 'hooks/run.py'), 'skills/token-optimizer/scripts/measure.py']
-        proc = subprocess.run([*argv, 'api-manage', 'mcp/disable', 'fixture'], cwd=cwd,
+        # Exercise the installed dashboard's approval path, including its settings identity.
+        preview = ('import sys; sys.path.insert(0, sys.argv[1]); import measure as m; '
+                   'rows=m._collect_management_data(components={})["mcp_servers"]["active"]; '
+                   'print(next(r["binding"] for r in rows if r["name"]=="fixture"))')
+        approval = subprocess.run([sys.executable, '-c', preview, str(measure.parent)], cwd=cwd,
+                                  env=normal_env, capture_output=True, timeout=30, check=True)
+        binding = approval.stdout.decode('ascii').strip()
+        if approval.stderr or not binding:
+            raise RuntimeError(f'installed {name} management preview failed: {approval.stderr!r}')
+        proc = subprocess.run([*argv, 'api-manage', 'mcp/disable', 'fixture', binding], cwd=cwd,
                               env=normal_env, input=b'{}', capture_output=True, timeout=30)
         if proc.returncode or proc.stderr or json.loads(proc.stdout).get('ok') is not True:
             raise RuntimeError(f'installed {name} JSON management failed: {proc.stdout!r} {proc.stderr!r}')

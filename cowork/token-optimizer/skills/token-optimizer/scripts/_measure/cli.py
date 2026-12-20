@@ -1031,11 +1031,11 @@ def main():
                     if not _measure_facade.result.get("absent"):
                         _measure_routing_default.record_injection()
     elif _measure_facade.args[0] == "check-staleness":
-        from injection import expire_stale
-        from .routing_default import managed_instruction_candidates
+        from injection import expire_stale as _measure_import_expire
+        from . import routing_default as _measure_import_routing
         _measure_facade.section = _measure_facade.args[1] if len(_measure_facade.args) > 1 else "COACH"
-        expire_stale(managed_instruction_candidates(_measure_facade), _measure_facade.section,
-                     _measure_facade.TOKEN_OPTIMIZER_VERSION)
+        _measure_import_expire(_measure_import_routing.managed_instruction_candidates(_measure_facade),
+                               _measure_facade.section, _measure_facade.TOKEN_OPTIMIZER_VERSION)
     elif _measure_facade.args[0] == "coach":
         _measure_facade._coach_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "deterministic-candidates":
@@ -2171,6 +2171,8 @@ def main():
         _measure_facade.sys.exit(poc_commands.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "plugin-cleanup":
         from . import apply_safe
+        if "--dry-run" in _measure_facade.args and len(_measure_facade.args) > 2:
+            _measure_facade.sys.exit("Use --dry-run alone to preview duplicate cleanup.")
         _measure_facade.sys.exit(apply_safe.duplicate_cleanup(_measure_facade, _measure_facade.args[1:]))
     elif _measure_facade.args[0] == "subagent-cache":
         _measure_facade._subagent_cache_cli(_measure_facade.args)
@@ -2377,8 +2379,6 @@ def main():
     elif _measure_facade.args[0] == "skill" and len(_measure_facade.args) >= 3:
         _measure_facade.action = _measure_facade.args[1]  # archive or restore
         _measure_facade.name = _measure_facade.args[2]
-        if _measure_facade.action == "archive" and _measure_facade._is_own_tool_skill(_measure_facade.name):
-            _measure_facade.sys.exit("Optimizer skills are required for cleanup and recovery.")
         if _measure_facade.action in ("archive", "restore"):
             _measure_facade.ok = _measure_facade._manage_skill(_measure_facade.action, _measure_facade.name)
             _measure_facade.sys.exit(0 if _measure_facade.ok else 1)
@@ -2418,14 +2418,9 @@ def main():
         print(f"  Unknown codex-mcp action: {_measure_facade.action}. Use 'disable' or 'enable'.")
         _measure_facade.sys.exit(1)
     elif _measure_facade.args[0] == "api-manage" and len(_measure_facade.args) >= 3:
-        # Headless skill/MCP management for the dashboard DAEMON to proxy to.
-        # The daemon is a standalone generated script and cannot call the
-        # in-process managers that `dashboard --serve` uses, so it shells out
-        # here. Mirrors that handler's runtime-aware logic and prints exactly
-        # the JSON the dashboard expects ({ok, message, manage}). Always emits
-        # one JSON object and exits 0; the daemon keys off JSON `ok`, not the
-        # exit code. Fixes the daemon-only bug where skill/MCP toggles 403'd
-        # because those endpoints were never ported from --serve to the daemon.
+        # The generated daemon proxies management here and reads JSON ok even on exit 0.
+        from config_mutation import dashboard_mcp as _measure_import_dashboard_mcp
+        _measure_facade.binding = _measure_facade.args[3] if len(_measure_facade.args) == 4 else None
         import json as _measure_import_51; _measure_facade._json = _measure_import_51; del _measure_import_51; import io as _measure_import_52; _measure_facade._io = _measure_import_52; del _measure_import_52; import contextlib as _measure_import_53; _measure_facade._ctx = _measure_import_53; del _measure_import_53
         _measure_facade.endpoint = _measure_facade.args[1]   # skill/archive | skill/restore | mcp/disable | mcp/enable
         _measure_facade.op_name = _measure_facade.args[2]
@@ -2456,11 +2451,12 @@ def main():
                     _measure_facade.ok = _measure_facade._manage_codex_skill("enable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("restore", _measure_facade.op_name)
                     _measure_facade.msg = ((f"Enabled Codex skill: {_measure_facade.op_name}" if _measure_facade.is_codex else f"Restored skill: {_measure_facade.op_name}")
                            if _measure_facade.ok else f"Failed to restore: {_measure_facade.op_name}")
-                elif _measure_facade.endpoint in ("mcp/disable", "mcp/enable"):
-                    from config_mutation import dashboard_mcp
-                    _measure_facade.ok, _measure_facade.msg = dashboard_mcp(
-                        _measure_facade, _measure_facade.endpoint.split("/")[1], _measure_facade.op_name,
-                        _measure_facade.args[3] if len(_measure_facade.args) == 4 else None)
+                elif _measure_facade.endpoint == "mcp/disable":
+                    _measure_facade.ok, _measure_facade.msg = _measure_import_dashboard_mcp(
+                        _measure_facade, "disable", _measure_facade.op_name, _measure_facade.binding)
+                elif _measure_facade.endpoint == "mcp/enable":
+                    _measure_facade.ok, _measure_facade.msg = _measure_import_dashboard_mcp(
+                        _measure_facade, "enable", _measure_facade.op_name, _measure_facade.binding)
                 else:
                     _measure_facade.known = False
                 if _measure_facade.known and _measure_facade.ok:

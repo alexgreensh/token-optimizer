@@ -1013,8 +1013,7 @@ def test_posttooluse_bash_compresses_and_archives_on_the_wire(sandbox):
 
 
 def test_reread_of_an_unchanged_file_is_answered_on_the_wire(sandbox):
-    """The PreToolUse:Read entry's claim: a second Read of an unchanged file in
-    the same session is intercepted with a PreToolUse decision the host accepts."""
+    """A confirmed Read allows a distinct, unchanged reread to be intercepted."""
     warm(sandbox, "claude")
     entries = harness_entries("claude", sandbox)
     pre = pick(entries, "PreToolUse", matcher_prefix="Read")
@@ -1022,20 +1021,20 @@ def test_reread_of_an_unchanged_file_is_answered_on_the_wire(sandbox):
     env = harness_env("claude", sandbox)
     app = sandbox.proj / "app.py"
     content = app.read_text(encoding="utf-8")
-    read_response = {"type": "text", "file": {"filePath": str(app), "content": content,
-                                              "numLines": content.count("\n"), "startLine": 1,
-                                              "totalLines": content.count("\n")}}
-    first = fire_entry(sandbox, pre, env)
-    after = fire_entry(sandbox, post, env, tool_name="Read", tool_input={"file_path": str(app)},
-                       tool_response=read_response)
-    second = fire_entry(sandbox, pre, env)
+    read_response = {"type": "text", "file": {"filePath": str(app), "content": content, "startLine": 1,
+                                              "numLines": content.count("\n"), "totalLines": content.count("\n")}}
+    first = fire_entry(sandbox, pre, env, tool_use_id="toolu_first")
+    after = fire_entry(sandbox, post, env, tool_name="Read", tool_use_id="toolu_first",
+                       tool_input={"file_path": str(app)}, tool_response=read_response)
+    second = fire_entry(sandbox, pre, env, tool_use_id="toolu_second")
     assert after.rc == 0, after
     for r in (first, second):
         assert r.rc == 0 and not stdout_problem("claude", "PreToolUse", r.out), r
+    assert (json.loads(first.out or "{}").get("hookSpecificOutput") or {}).get("permissionDecision") != "deny"
     assert second.out.strip(), f"second Read of an unchanged file was not intercepted\n{second}"
     hso = json.loads(second.out)["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
-    assert hso.get("permissionDecision") or hso.get("additionalContext") or hso.get("updatedInput"), hso
+    assert hso.get("permissionDecision") == "deny", hso
 
 
 # --------------------------------------------------------------------------- #

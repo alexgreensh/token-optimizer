@@ -77,12 +77,11 @@ EXPECTED_HOOKS = {
     "on_session_delete",
 }
 
-# Engine scripts the plugin runs from the checkout (found via measure-path).
-# They are not copied into the plugin dir, so a checkout missing one silently
-# switches that feature off; the doctor names it instead.
+# Missing checkout scripts silently disable the corresponding plugin features.
 REQUIRED_ENGINE_SCRIPTS = (
     "hermes_tool_hooks.py", "adapter_mcp.py",
     "bash_compress_hook.py",
+    "visibility_rule.py",
     "archive_result.py",
     "builtin_tool_compress.py",
     "archive_verify.py",
@@ -195,6 +194,7 @@ SKILL_INSTALL_FILES = (
     "scripts/config_mutation.py",
     "scripts/token_estimate.py",
     "scripts/context_delivery.py",
+    "scripts/visibility_rule.py",
     "scripts/reset_epoch.py",
     "scripts/session_activity.py",
     "scripts/spawn_utils.py",

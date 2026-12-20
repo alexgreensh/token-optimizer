@@ -62,6 +62,29 @@ def test_continuity_stop_does_not_claim_an_unrelated_recent_transcript(m, tmp_pa
     assert not m.list_checkpoints()
 
 
+def test_id_only_plugin_stop_requires_exact_rollout_and_project(m, tmp_path, monkeypatch):
+    import context_delivery
+    root = tmp_path / "plugin"
+    (root / ".codex-plugin").mkdir(parents=True)
+    (root / ".codex-plugin/plugin.json").write_text("{}")
+    monkeypatch.setattr(context_delivery, "__file__", str(root / "skills/token-optimizer/scripts/context_delivery.py"))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(m.codex_session, "session_roots", lambda: (sessions,))
+    path = sessions / f"rollout-current-{PRIOR_SID}.jsonl"
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+
+    def resolve(sid, project):
+        path.write_text(json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": str(project)}}))
+        return context_delivery.stop_transcript(m, PRIOR_SID, str(cwd))
+
+    assert resolve(PRIOR_SID, cwd) == path.resolve()
+    assert resolve(CUR_SID, cwd) is None
+    assert resolve(PRIOR_SID, tmp_path / "other") is None
+    assert context_delivery.stop_transcript(m, None, str(cwd)) is None
+
+
 @pytest.mark.parametrize("owner", ["/work/A", "/work/B"])
 def test_continuity_reused_id_cannot_import_foreign_direction(m, tmp_path, monkeypatch, owner):
     _save(m, owner, project_cwd=owner,

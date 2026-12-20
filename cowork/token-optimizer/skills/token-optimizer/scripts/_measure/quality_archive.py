@@ -2848,78 +2848,9 @@ def _reexpand_detail_ranges(detail, total_chars):
 
 def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
                         content_ranges=None):
-    """Record a tool_archive re-expansion as a debit (B6 integrity).
-
-    The ledger reverses credit once. The MCP tripwire pays for every
-    rendered response, including repeated ranges and navigation.
-
-    ``content_ranges`` carries the (start, end) char offsets of ``response_text``
-    that were actually returned — a bounded ``expand --lines/--chars/--match``
-    debits only those tokens, while a full expand (``None``) asks for the whole
-    response. A debit is logged only for characters no earlier expansion already
-    covered, so overlapping windows and full-then-bounded reads cannot reverse
-    more than the item once. Legacy rows without a `` chars `` spec count as full
-    coverage. The detail records the range set actually debited. Never raises.
-    """
-    _measure_facade = _compat.facade()
-    try:
-        total_chars = len(response_text or "")
-        if total_chars <= 0:
-            return
-        if content_ranges is None:
-            wanted = [(0, total_chars)]
-            requested_bounded = False
-        else:
-            wanted = []
-            for s, e in content_ranges:
-                s = max(0, min(int(s), total_chars))
-                e = max(0, min(int(e), total_chars))
-                if e > s:
-                    wanted.append((s, e))
-            requested_bounded = True
-        wanted = _measure_facade._merge_char_ranges(wanted)
-        if not wanted:
-            return
-        from visibility_rule import valid_session
-        sid = session_id if valid_session(session_id) else None
-        covered = []
-        if _measure_facade.TRENDS_DB.exists():
-            conn = _measure_facade._init_trends_db()
-            try:
-                rows = conn.execute(
-                    "SELECT detail FROM savings_events WHERE event_type='tool_archive_reexpand' "
-                    "AND (session_id = ? OR (? IS NULL AND session_id IS NULL)) "
-                    "AND (detail = ? OR substr(detail, 1, ?) = ? OR substr(detail, 1, ?) = ?)",
-                    (sid, sid, tool_use_id, len(tool_use_id) + 2, tool_use_id + " (",
-                     len(tool_use_id) + 1, tool_use_id + " "),
-                ).fetchall()
-            finally:
-                conn.close()
-            for (prior_detail,) in rows:
-                prior = _measure_facade._reexpand_detail_ranges(prior_detail, total_chars)
-                # A legacy row covers everything; bounded rows cover their ranges.
-                if prior is None:
-                    covered = [(0, total_chars)]
-                    break
-                covered.extend(prior)
-            covered = _measure_facade._merge_char_ranges(covered)
-        debited = _measure_facade._subtract_char_ranges(wanted, covered)
-        if not debited:
-            return
-        fresh_text = "".join(
-            response_text[s:e] for s, e in debited)
-        tokens = _measure_facade._estimate_tokens(fresh_text)
-        if tokens <= 0:
-            return
-        # Record media-aware tool name and debit next-request expand_round_trip if on record.
-        name = _measure_facade.re.sub(r"[^A-Za-z0-9_.:-]", "", str(tool_name or ""))[:120]
-        detail = f"{tool_use_id} ({name})" if name else tool_use_id
-        if requested_bounded or debited != wanted:
-            detail += " chars " + ",".join(f"{s}-{e}" for s, e in debited)
-        _measure_facade._log_savings_event("tool_archive_reexpand", tokens, session_id=sid, detail=detail)
-        from . import limit_units as _lu; _lu.log_expand_round_trip(_measure_facade, sid, tool_use_id, feature=name or "tool_archive")
-    except Exception:
-        pass
+    """Reverse archive credit once and charge every delivery, including overlaps."""
+    from . import limit_units
+    limit_units.delivery(_compat.facade(), session_id, tool_use_id, response_text, tool_name, content_ranges)
 
 
 def _find_archive_entry(archive_roots, tool_use_id, session_id=None, strict=None):
@@ -3192,7 +3123,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
             data = read_entry(entry_path)
             response = data["response"]
             if response:
-                from .mcp_archive_tripwire import record_rendered
+                from . import mcp_archive_tripwire
                 spec = None
                 if window_flags:
                     from archive_window import SpecError, spec_from_flags
@@ -3202,7 +3133,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                         print(f"[Error] {exc}", file=_measure_facade.sys.stderr)
                         _measure_facade.sys.exit(1)
                 if spec is None:
-                    record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, response)
+                    mcp_archive_tripwire.record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, response)
                     _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                         data.get("tool_name") or "")
                     # No added newline: expand returns the stored text as stored.
@@ -3214,7 +3145,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     return
                 out, ranges = _measure_facade._expand_bounded(data, response, tool_use_id,
                                               sd.name, spec)
-                record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, out)
+                mcp_archive_tripwire.record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, out)
                 _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                     data.get("tool_name") or "",
                                     content_ranges=ranges)
@@ -3270,8 +3201,9 @@ def expand_search(query, session_id=None, limit=None):
             roots += _measure_facade._cross_runtime_archive_roots(roots)
         store = SessionStore(sid)
         try:
-            results = store.search_tool_outputs(
-                query, limit=limit, accept=lambda row: index_matches(roots, sid, row, store=store))
+            def verified(row):
+                return index_matches(roots, sid, row, store=store)
+            results = store.search_tool_outputs(query, limit=limit, accept=verified)
         finally:
             store.close()
     except Exception as e:

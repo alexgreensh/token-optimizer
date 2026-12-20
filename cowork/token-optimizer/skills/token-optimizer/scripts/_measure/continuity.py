@@ -777,13 +777,8 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
         if filepath is None:
             return None
     elif cwd and trigger in ("stop", "end") and not _measure_facade._use_codex_session_adapter():
-        # Never put a host project on the newest transcript across all sessions.
-        if not session_id:
-            return None
-        project = _measure_facade._encode_project_dir_name(_measure_facade.Path(cwd))
-        name = _measure_facade.sanitize_session_id(session_id) + ".jsonl"
-        transcript = _measure_facade.CLAUDE_DIR / "projects" / project / name
-        filepath = _measure_facade._confine_transcript_path(transcript)
+        import context_delivery
+        filepath = context_delivery.stop_transcript(_measure_facade, session_id, cwd)
         if not filepath or not filepath.is_file():
             return None
     else:
@@ -2738,11 +2733,11 @@ def _continuity_resume_block(text, checkpoints, sid_safe, cwd):
             candidates.append((m._resume_topic_score(text, cp["path"]), cp, sidecar))
     if not candidates:
         return ""
-    score, cp, sidecar = max(candidates, key=lambda row: (row[0], row[1]["created"]))
+    score, cp, sidecar = max(candidates, key=lambda row: ((_measure_facade := _compat.facade()), (row[0], row[1]["created"]))[1])
     if score < m._RESUME_NAMED_TOPIC_BAR:
         if named_id:
             return ""
-        _, cp, sidecar = max(candidates, key=lambda row: row[1]["created"])
+        _, cp, sidecar = max(candidates, key=lambda row: ((_measure_facade := _compat.facade()), row[1]["created"])[1])
         if (m.datetime.now() - cp["created"]).total_seconds() > 60 * m._RESUME_RECENCY_CAP_MIN:
             return ""
     return context_delivery.resume(m, cp, sidecar, text, cwd, sid_safe, "conditional")
@@ -3360,7 +3355,7 @@ def _transcript_last_turn(sid_safe, *, checkpoint=None, cwd=None):
             candidates = list(projects_base.glob(f"*/{sid_safe}.jsonl"))
             if not candidates:
                 return None
-            path = max(candidates, key=lambda p: p.stat().st_mtime)
+            path = max(candidates, key=lambda p: ((_measure_facade := _compat.facade()), p.stat().st_mtime)[1])
         else:
             # An inferred resume cannot claim another directory's transcript,
             # or a newer turn than the checkpoint that was actually delivered.
@@ -3496,8 +3491,8 @@ def _log_resume_lean_savings(target_session_id, lean_block, receiver_session_id=
                 try:
                     per_mtok = _measure_facade._counted_pricing_v5.resume_lean_log_rate(
                         conn, sid_safe, model_norm, rate_key,
-                        lambda m: _measure_facade._counted_exact_card(
-                            m, tier_data, None, dated_cards.today(_measure_facade))) or per_mtok
+                        lambda m: ((_measure_facade := _compat.facade()), _measure_facade._counted_exact_card(
+                            m, tier_data, None, dated_cards.today(_measure_facade)))[1]) or per_mtok
                 finally:
                     conn.close()
             except Exception:

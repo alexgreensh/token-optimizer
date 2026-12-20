@@ -125,18 +125,21 @@ def test_coverage_is_keyed_on_evidence_not_directory(tmp_path):
 
 def test_overhead_rereads_until_compaction_and_restores_not_netted(tmp_path):
     big = '[Token Optimizer] ' + 'x' * 400
+    checkpoint = '[Token Optimizer] Post-compact recovery (auto checkpoint): ' + 'y' * 400
+    lean = '[Token Optimizer] Cold-resume lean ' + 'z' * 400
     path = _write(tmp_path / 't.jsonl', [
         _inject(big), _assistant('a'), _assistant('a'), _assistant('b'), _assistant('c'),
         _line({'type': 'system', 'subtype': 'compact_boundary'}), _assistant('d'),
-        _inject('[Token Optimizer] Post-compact recovery (auto checkpoint): ' + 'y' * 400),
+        _inject(checkpoint), _inject(lean),
         _assistant('e'),
         _inject('[Token Optimizer] WARNING: 202+ tool calls', kind='hook_system_message'),
         _assistant('f')])
     scan = se.scan_transcript(str(path))
     t = se._tokens(big)
-    assert scan['injections'] == 1 and scan['markers'] == 3
-    assert scan['days']['2026-10-05'] == [t, 2 * t, 0, 0]  # a is the first read; b, c re-read; d after compaction
-    assert scan['restore_tokens'] > 0
+    assert scan['injections'] == 2 and scan['markers'] == 4
+    restore = se._tokens(checkpoint)
+    assert scan['days']['2026-10-05'] == [t + restore, 2 * t + restore, 0, 0]
+    assert scan['restore_tokens'] == se._tokens(lean) > 0
 
 
 def test_fleet_shares_and_net_of_overhead(tmp_path):

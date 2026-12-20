@@ -25,9 +25,7 @@ on every call (nothing here is a constant):
 Net of TO's own injections: context TO adds through hook additionalContext
 (nudges, warnings, pointers, prior-session hints) is read once and then re-read
 on every later call until the next compaction. Both are subtracted for the
-"net" figures. Restore payloads (post-compact recovery, cross-session
-checkpoint, cold-resume lean) are reported separately and not netted here:
-they belong to the estimated restore and resume pools, not the counted ledger.
+"net" figures. Only cold-resume lean already pays for its own payload.
 """
 from __future__ import annotations
 
@@ -38,12 +36,10 @@ import time
 
 from . import _compat, run_memo, transcript_stream
 
-SCANNER_VERSION = 4
+SCANNER_VERSION = 5
 _MARKER = b'[Token Optimizer'
 _EVIDENCE_TYPES = ('hook_additional_context', 'hook_system_message')
-_RESTORE_PREFIXES = ('[Token Optimizer] Post-compact recovery',
-                     '[Token Optimizer] Cross-session checkpoint',
-                     '[Token Optimizer] Cold-resume lean')
+_RESTORE_PREFIXES = ('[Token Optimizer] Cold-resume lean',)
 _REQUEST_RE = re.compile(rb'"requestId"\s*:\s*"([^"]+)"')
 _MESSAGE_RE = re.compile(rb'"message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)"')
 _TS_RE = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
@@ -405,18 +401,20 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             oh['expand_tokens'] += exp
             oh['expand_reread_tokens'] += exp_rr
         session_overhead[su] = inj + rr
-    # Per session: every session with counted rows and input, sidechains included
-    # (a sub-agent session is a session); overhead nets only where scanned.
+    # A session can pay for an intervention without earning any credit.
     weighted = [0, 0]
     place = {'local': ([], []), 'cloud': ([], [])}
     local_ranked = []
-    for su, (tok, rr, _usd) in saved.items():
+    exposed = set(saved) | {su for su, overhead_tokens in session_overhead.items() if overhead_tokens}
+    for su in exposed:
+        tok, rr, _usd = saved.get(su, (0, 0, 0.0))
         inp = sessions.get(su, {}).get('input', 0)
-        if inp <= 0:
-            continue
         s = tok + rr
+        balance = s - session_overhead.get(su, 0)
+        if inp <= 0 or inp + balance <= 0:
+            continue
         gross.append(s / float(inp + s))
-        net.append((s - session_overhead.get(su, 0)) / float(inp + s))
+        net.append(balance / float(inp + balance))
         bucket = place['cloud' if su in cloud else 'local']
         bucket[0].append(gross[-1])
         bucket[1].append(net[-1])
@@ -438,6 +436,24 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
                          "(origin transcript_backfill: hooks ran elsewhere); local = logged on this machine")
     one_rate = rate[1] / rate[0] if rate[0] > 0 else 0.0
     rr_rate = rate[3] / rate[2] if rate[2] > 0 else 0.0
+    if facade and (not one_rate or not rr_rate) and oh['injected_tokens']:
+        from . import limit_units
+        known = []
+        for (raw,) in conn.execute(f'SELECT COALESCE({parent},{daily}) FROM session_log WHERE {side}=0'):
+            try:
+                usage = json.loads(raw or '{}')
+            except (ValueError, TypeError):
+                continue
+            for day, models in usage.items() if isinstance(usage, dict) else ():
+                if start_day <= day <= end_day and isinstance(models, dict):
+                    for model, bucket in models.items():
+                        if isinstance(bucket, dict):
+                            card = limit_units.model_card_ratios(facade, model, as_of=day)
+                            if card:
+                                known.append(card)
+        if known:
+            one_rate = one_rate or sum(r['input_rate_per_m'] for r in known) / len(known) / 1e6
+            rr_rate = rr_rate or sum(r['cache_read_rate_per_m'] for r in known) / len(known) / 1e6
     oh_usd = oh['injected_tokens'] * one_rate + oh['reread_tokens'] * rr_rate
     fleet_oh_usd = fleet['overhead_tokens'] * one_rate + fleet['overhead_reread_tokens'] * rr_rate
     fleet_oh = fleet['overhead_tokens'] + fleet['overhead_reread_tokens']
@@ -479,10 +495,10 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             'actual_usd': round(fleet['actual_usd'], 4) if have_cost else None,
             'token_share': _share(fleet['saved_tokens'], fleet['traffic_tokens'] + fleet['saved_tokens']),
             'token_share_net': _share(fleet['saved_tokens'] - fleet_oh,
-                                      fleet['traffic_tokens'] + fleet['saved_tokens']),
+                                      fleet['traffic_tokens'] + fleet['saved_tokens'] - fleet_oh),
             'cost_share': _share(fleet['saved_usd'], fleet['actual_usd'] + fleet['saved_usd']) if have_cost else None,
             'cost_share_net': _share(fleet['saved_usd'] - fleet_oh_usd,
-                                     fleet['actual_usd'] + fleet['saved_usd']) if have_cost else None,
+                                     fleet['actual_usd'] + fleet['saved_usd'] - fleet_oh_usd) if have_cost else None,
             'ledger_token_share': _share(ledger_saved, ledger_traffic + ledger_saved),
             'ledger_token_share_session_input': _share(weighted[0], weighted[1]),
             'token_tier': 'measured', 'cost_tier': 'estimated',
@@ -491,24 +507,25 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         },
         'overhead': {
             'injections': oh['injections'], 'injected_tokens': oh['injected_tokens'],
-            'reread_tokens': oh['reread_tokens'], 'usd': round(oh_usd, 4),
+            'reread_tokens': oh['reread_tokens'], 'usd': round(oh_usd, 6),
+            'unpriced_tokens': (0 if one_rate else oh['injected_tokens']) + (0 if rr_rate else oh['reread_tokens']),
             'expand_tokens': oh['expand_tokens'], 'expand_reread_tokens': oh['expand_reread_tokens'],
             'expand_usd': round(oh['expand_tokens'] * one_rate + oh['expand_reread_tokens'] * rr_rate, 6),
             'restore_tokens_not_netted': oh['restore_tokens'],
             'sessions_scanned': oh['sessions_scanned'], 'tier': 'estimated',
             'basis': 'hook additionalContext starting with "[Token Optimizer", priced at the counted '
-                     "ledger's own average one-shot and reread rates",
+                     "ledger's average one-shot and reread rates or observed model cards",
         },
     }
 
 
-def summary(days):
+def summary(days, since=None):
     """Facade entry: the window ending now, priced on the exact model cards."""
     facade = _compat.facade()
     if facade.detect_runtime() != 'claude' or not facade.TRENDS_DB.exists():
         return {'available': False, 'reason': 'counted ledger is Claude Code only'}
     now = facade.datetime.now()
-    start = (now - facade.timedelta(days=max(1, int(days or 30)))).isoformat()
+    start = since or (now - facade.timedelta(days=max(1, int(days or 30)))).isoformat()
     try:
         budget = float(os.environ.get('TOKEN_OPTIMIZER_EFFECT_SCAN_BUDGET_S', DEFAULT_SCAN_BUDGET_S))
     except ValueError:

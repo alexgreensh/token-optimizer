@@ -406,8 +406,8 @@ def _counted_candidate_events(conn):
         "SELECT 'ce:'||id, session_uuid, timestamp, "
         "  original_tokens - compressed_tokens, NULL, model "
         "FROM " + _measure_facade._counted_table(conn, "compression_events") + " "
-        "WHERE (tier IS NULL OR tier = 'measured') AND verified = 1 "
-        "  AND original_tokens > compressed_tokens "
+        "WHERE (tier IS NULL OR tier = 'measured') AND (verified = 1 OR original_tokens < compressed_tokens) "
+        "  AND original_tokens != compressed_tokens "
         "  AND feature NOT IN (" + ce_excl + ") AND timestamp >= ?",
         (*_measure_facade._COUNTED_SE_EVENT_TYPES, _measure_facade._COUNTED_LEDGER_ERA_START,
          *_measure_facade._COUNTED_CE_EXCLUDED_FEATURES, _measure_facade._COUNTED_LEDGER_ERA_START),
@@ -616,6 +616,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
     _measure_facade = _compat.facade()
     from . import first_read_revive, mod_compaction_booking
     first_read_revive.reconcile(conn, _measure_facade.SNAPSHOT_DIR)
+    limit_units.reconcile_pending(_measure_facade, conn)
     stats = {"sessions_walked": 0, "rows_written": 0, "pending_sessions": 0, "unmeasured_events": 0, **_compat.facade()._counted_subagents.collect_stats()}
     try:
         started = _measure_facade.time.monotonic()
@@ -1264,7 +1265,7 @@ def _net_realized_savings(rows, reprice_deltas):
         by_category[event_type] = {
             "events": cnt,
             "tokens_saved": tok or 0,
-            "cost_saved_usd": round(cost or 0.0, 4),
+            "cost_saved_usd": cost or 0.0,
         }
         total_tokens += tok or 0
         total_cost += cost or 0.0
@@ -1280,8 +1281,7 @@ def _net_realized_savings(rows, reprice_deltas):
         _entry = by_category.get(_event_type)
         if not _entry:
             continue
-        _entry["cost_saved_usd"] = round(
-            float(_entry.get("cost_saved_usd", 0.0) or 0.0) + _delta, 4)
+        _entry["cost_saved_usd"] += _delta
         total_cost += _delta
         repriced_to_session_mix = True
 
@@ -1299,7 +1299,7 @@ def _net_realized_savings(rows, reprice_deltas):
     popped = {}
     #   codemap_lookup: a lookup answered instead of a Read; the avoided read is
     #     a counterfactual (file not read within the follow-up window).
-    for name in ("setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
+    for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
                  "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed"):
         entry = popped[name] = by_category.pop(name, None)
@@ -1307,6 +1307,14 @@ def _net_realized_savings(rows, reprice_deltas):
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
             total_cost -= float(entry.get("cost_saved_usd", 0.0) or 0.0)
             total_events -= int(entry.get("events", 0) or 0)
+
+    # The window summary attributes these to features below. Status buckets
+    # consume this signed total directly.
+    trip = popped["expand_round_trip"] = by_category.pop("expand_round_trip", None)
+    if trip:
+        total_tokens -= 2 * trip["tokens_saved"]
+        total_cost -= 2 * trip["cost_saved_usd"]
+        total_events -= trip["events"]
 
     # Bash archive expansions reverse Bash output savings, not MCP replacements.
     bash = by_category.get("bash_archive_reexpand")
@@ -1330,8 +1338,10 @@ def _net_realized_savings(rows, reprice_deltas):
         total_cost += adj_cost
         total_events += adj_events
 
-    return (by_category, total_tokens, total_cost, total_events, popped,
-            repriced_to_session_mix)
+    # Reverse debits at full precision. Rounding first can flip a small charge.
+    for row in by_category.values():
+        row["cost_saved_usd"] = round(row["cost_saved_usd"], 4)
+    return (by_category, total_tokens, total_cost, total_events, popped, repriced_to_session_mix)
 
 
 def _get_savings_summary(days=None, since=None):
@@ -1343,14 +1353,18 @@ def _get_savings_summary(days=None, since=None):
     boundary (e.g. the subscription limit reset). When *since* is None / empty,
     the rolling cutoff is computed from *days* as before.
     """
-    _measure_facade = _compat.facade(); from . import keepwarm_economics, mod_fresh_booking, mod_compaction_booking, nudge_followthrough, autocompact_advice; autocompact_advice.refresh_if_allowed(_measure_facade)
+    _measure_facade = _compat.facade()
+    from . import keepwarm_economics, mod_fresh_booking, mod_compaction_booking, nudge_followthrough, autocompact_advice, limit_units
+    autocompact_advice.refresh_if_allowed(_measure_facade)
     try:
         conn = _measure_facade._init_trends_db()
         try:
             import sqlite3; nudge_followthrough.resolve(_measure_facade, conn) if isinstance(conn, sqlite3.Connection) else None; cutoff = since
             if not since: cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).isoformat()
+            limit_units.reconcile_pending(_measure_facade, conn)
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
+            trips = limit_units.trip_rows(conn, table, cutoff) if event_expr != "event_type" else []
             rows = conn.execute(
                 "SELECT " + event_expr + ", "
                 "SUM(CASE WHEN event_type = 'checkpoint_restore' AND COALESCE(tokens_saved, 0) <= 0 THEN 0 ELSE 1 END) as cnt, "
@@ -1428,8 +1442,8 @@ def _get_savings_summary(days=None, since=None):
                 "basis": "session_log.model_usage_json token-weighted mix",
             },
         }
-        from . import limit_units as _lu
-        _lu.apply_round_trip_and_feature_net(_summary_out, labels=_measure_facade._SAVINGS_CATEGORY_LABELS, conn=None, cutoff=cutoff)
+        limit_units.apply_round_trip_and_feature_net(_summary_out, labels=_measure_facade._SAVINGS_CATEGORY_LABELS, trips=trips)
+        _summary_out["refetch_opportunity"] = popped["tool_archive_refetch_block"]
         return _summary_out
     except Exception:
         return {
@@ -2186,8 +2200,8 @@ def _runway_saved_tokens(conn, cutoff, include_estimated=None):
     This is the counted floor behind the window card's "measured token floor":
     the same events the savings report keeps in its measured total, so the
     estimated tiers (setup trim, MCP cap, followed hints, lean resumes,
-    checkpoint restores, verbosity steering) are left out. Archive re-expansions are subtracted from
-    the archive credit (never below zero) and are not savings of their own. A
+    checkpoint restores, verbosity steering) are left out. Re-expansions can
+    outweigh the original saving. A
     compression feature that savings_events also logs (delta_read,
     structure_map) is counted once, from savings_events. With
     ``include_estimated`` the estimated tiers are kept, for the context
@@ -2204,7 +2218,9 @@ def _runway_saved_tokens(conn, cutoff, include_estimated=None):
         if include_estimated or event_type not in _measure_facade._RUNWAY_ESTIMATED_EVENT_TYPES}
     reexpanded = by_event.pop("tool_archive_reexpand", 0)
     delta_reread = by_event.pop("delta_read_reread", 0)
-    if "bash_archive_reexpand" in by_event: by_event["bash_archive_reexpand"] *= -1
+    for debit in ("bash_archive_reexpand", "expand_round_trip"):
+        if debit in by_event:
+            by_event[debit] *= -1
     if reexpanded:
         by_event["tool_archive"] = by_event.get("tool_archive", 0) - reexpanded
     if delta_reread:
@@ -2289,16 +2305,19 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         if consumed <= 0 and not weekly_full:
             return None
         try:
-            if token_headline is None:
-                token_source = _measure_facade._get_merged_savings(days=days)
-                token_source["counted_period"] = _measure_facade._counted_cumulative_summary(days=days)
-                token_headline = _compat.facade()._headline.token_headline(token_source)
-            token_parts = token_headline
+            token_source = _measure_facade._get_merged_savings(days=days)
+            counted = _measure_facade._counted_cumulative_summary(days=days)
         except Exception:
-            token_parts = _compat.facade()._headline.token_headline({})
-        from . import runway_all_in, limit_units as _lu; conn = _measure_facade._init_trends_db()
-        try: direct_pct = runway_all_in.safe_extra_work(_measure_facade, conn, days); _lu_plan = _lu.plan_limits_summary(_measure_facade, conn, days, summary=locals().get("token_source"))
-        finally: conn.close()
+            token_source, counted = {}, {"available": False}
+        token_source["counted_period"] = counted
+        token_parts = token_headline or headline.token_headline(token_source)
+        from . import runway_all_in
+        conn = _measure_facade._init_trends_db()
+        try:
+            direct_pct = runway_all_in.safe_extra_work(_measure_facade, conn, days, token_source)
+            _lu_plan = limit_units.plan_limits_summary(_measure_facade, conn, days, token_source, counted)
+        finally:
+            conn.close()
         context_saved = token_parts["total_tokens"]
         context_mult = (consumed + context_saved) / consumed if consumed > 0 else 1.0
 
@@ -2308,9 +2327,8 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         routing_state = routing.get("state")
         routing_mult = routing.get("factor")
 
-        mult = context_mult * max(1.0, routing_mult if routing_mult is not None else 1.0)
-        # Hide immaterial changes unless weekly savings are available.
-        if mult + (direct_pct or 0) / 100 < 1.02 and not weekly_signal:
+        mult = context_mult * (routing_mult if routing_mult is not None else 1.0)
+        if 1 <= mult + (direct_pct or 0) / 100 < 1.02 and not weekly_signal:
             return None
 
         # --- USD-per-window: API-credit OVERAGE over each window's OWN real span ---
@@ -2380,11 +2398,11 @@ def runway_snapshot(days=None, now=None, token_headline=None):
                 counted_window = False
                 try:
                     wm = _measure_facade._get_merged_savings(days=wdays, since=since_iso)
-                    merged_ctx = float(wm.get("total_cost_usd", 0.0) or 0.0)
-                    rt = float((wm.get("model_routing") or {}).get("realized_cost_usd", 0.0) or 0.0)
+                    components = _measure_facade._action_savings_components(wm)
+                    merged_ctx = components["logged_usd"]
+                    rt = components["routing_usd"]
                     repriced = bool(wm.get("repriced_to_session_mix"))
-                    est_add = (max(0.0, float((wm.get("resume_lean_verified") or {}).get("cost_saved_usd") or 0.0))
-                               + float((wm.get("cold_guard_estimated") or {}).get("cost_saved_usd") or 0.0))
+                    est_add = components["estimated_usd"]
                 except Exception:
                     pass
                 try:
@@ -2409,6 +2427,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
                         # Keep setup, output, unmatched events and other logged
                         # savings. Their initial removals are already in merged_ctx.
                         ctx = merged_ctx + float(counted.get("reread_usd", 0.0) or 0.0)
+                        ctx += _measure_facade._counted_pricing_v5.class_premium_usd(counted)
                         counted_window = True
                 except Exception:
                     # Older databases without counted_reread retain the legacy
@@ -2419,12 +2438,6 @@ def runway_snapshot(days=None, now=None, token_headline=None):
                 # A signed adjustment makes the window total an estimate.
                 ctx += est_add
                 est_added = est_add != 0.0
-                # The full-workload figure replaces the metered sum only when it
-                # is larger: a flat or negative workload month must never hide
-                # savings that were actually measured this week.
-                if wdays == 7 and weekly_full and float(weekly_full.get("saved_usd") or 0.0) > ctx + rt:
-                    ctx, rt = float(weekly_full["saved_usd"]), 0.0
-                    est_added = True
                 _overage_cache[cache_key] = (ctx, rt, repriced, counted_window, est_added)
             ctx, rt, repriced, counted_window, est_added = _overage_cache[cache_key]
             total = ctx + rt
@@ -2434,7 +2447,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
             # headroom bars. Below _MIN_OVERAGE_USD_SHOWN the window carries no
             # dollar line (returns None, like a sub-day window) and shows only
             # its bars; the figure reappears once real usage accrues in-window.
-            if total < _measure_facade._MIN_OVERAGE_USD_SHOWN:
+            if 0 <= total < _measure_facade._MIN_OVERAGE_USD_SHOWN:
                 return None, None
             # Measured-vs-estimated boundary: context $ is metered from actual
             # tokens_saved, EXCEPT where the model-mix repair moved a rate --
@@ -2442,7 +2455,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
             # allocation, not a measurement. Routing $ is an estimated
             # counterfactual. Estimated wins the label whenever routing
             # contributes OR the reprice fired.
-            tier = "estimated" if (rt > 0 or repriced or est_added) else "measured"
+            tier = "estimated" if (rt or repriced or est_added) else "measured"
             return round(total, 2), tier
 
         windows = []
@@ -2484,19 +2497,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
                 "saved_usd_tier": window_usd_tier,
                 "full_value": weekly_full if key == "seven_day" else None,
             })
-        # REGRESSION FIX (the "Your plan goes further" card vanished after a quiet
-        # week): the per-window guard above drops the 5h window once the meter is
-        # >5h old and the 7d window once it is >7d old, so a keep-warm meter that
-        # has not refreshed for over a week empties `windows`. The old
-        # `if not windows: return None` then dropped the ENTIRE card -- yet the
-        # throughput multiplier (extra_work_pct) and the weekly savings do NOT
-        # depend on the live meter; they come from the 30d/7d savings ledger. Keep
-        # the card alive with empty windows (last_known_windows carries the stored
-        # reading). Populate the weekly $ spine directly since the 7d window that
-        # normally fills _overage_cache[...] may have been dropped above.
-        #
-        # Compute the aligned weekly cache key (same logic as _window_overage_usd)
-        # so the fallback and spine read use the same entry.
+        # A stale meter can hide the bars without invalidating the weekly ledger.
         _wk_since = None
         if _sd_resets is not None:
             _wk_start = float(_sd_resets) - (7 * 24 * 3600)
@@ -2523,7 +2524,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         # card shows no "$X in API credits" line -- only the headroom bars. Right
         # after a limit reset the aligned window is worth a few cents, and that
         # reads as noise beside the bars.
-        if (_wk_ctx + _wk_rt) < _measure_facade._MIN_OVERAGE_USD_SHOWN:
+        if 0 <= (_wk_ctx + _wk_rt) < _measure_facade._MIN_OVERAGE_USD_SHOWN:
             _wk_ctx = _wk_rt = 0.0
         saved_context_usd = _wk_ctx
         saved_routing_usd = _wk_rt
@@ -2532,8 +2533,8 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         # at all when there is no dollar to label (suppressed or genuinely zero),
         # so a repriced-but-immaterial window never advertises a tier for $0.
         saved_usd_tier = (
-            None if (saved_context_usd <= 0 and saved_routing_usd <= 0)
-            else ("estimated" if (saved_routing_usd > 0 or _wk_repriced or _wk_est) else "measured"))
+            None if not (saved_context_usd or saved_routing_usd)
+            else ("estimated" if (saved_routing_usd or _wk_repriced or _wk_est) else "measured"))
 
         return {
             "available": True,
@@ -5895,7 +5896,8 @@ def _merge_v5_compression(by_category, by_feature, fallback_cost_per_mtok):
     for feature, fdata in by_feature.items():
         if feature not in _measure_facade._V5_COMPRESSION_CATEGORIES:
             continue  # only merge known v5 features; experimental keys stay out
-        if feature in by_category:
+        recovery = by_category.get(feature, {})
+        if feature in by_category and not recovery.get("recovery_only"):
             continue  # dedup: savings_events already owns this key
         tokens_saved = int(fdata.get("tokens_saved", 0) or 0)
         events = int(fdata.get("events", 0) or 0)
@@ -5911,8 +5913,8 @@ def _merge_v5_compression(by_category, by_feature, fallback_cost_per_mtok):
         unpriced_debit = fdata.get("unpriced_debit_tokens", max(0, -tokens_saved) if unpriced_default else 0)
         by_category[feature] = {
             "events": events,
-            "tokens_saved": tokens_saved,
-            "cost_saved_usd": cost_saved,
+            "tokens_saved": tokens_saved + recovery.get("tokens_saved", 0),
+            "cost_saved_usd": cost_saved + recovery.get("cost_saved_usd", 0),
             "unpriced_tokens": fdata.get("unpriced_tokens", unpriced_credit + unpriced_debit),
             "unpriced_credit_tokens": unpriced_credit,
             "unpriced_debit_tokens": unpriced_debit,
@@ -5973,8 +5975,6 @@ def _action_savings_display(logged, routing_measured, routing_estimated, repeat_
         "estimate:" + key for key in estimates]
     values = [logged, class_premium or 0.0, routing_measured, routing_estimated, repeat_reads, *estimates.values()]
     parts, total_cents = _measure_facade._allocate_cents(values)
-    if total_clamped:
-        total_cents = 0
     by_name = dict(zip(names, parts))
     return {
         "total_cents": total_cents,
@@ -5995,6 +5995,8 @@ def _action_savings_components(summary, reread=None):
     """
     from . import mod_fresh_booking, savings_story
     _measure_facade = _compat.facade()
+    if reread is None:
+        reread = summary.get("counted_period")
     estimates = {
         key: (0.0 if key in ("verbosity_steer", "verbosity_output_estimated", "resume_lean_estimated", "checkpoint_restore_estimated") else float((((summary.get("structural_detail") or {}).get("estimated") if key == "structural_estimated" else summary.get(key)) or {}).get("cost_saved_usd", 0) or 0))
         for key in (
@@ -6008,13 +6010,16 @@ def _action_savings_components(summary, reread=None):
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
     estimates["expand_overhead"] = -max(0.0, float(overhead.get("expand_usd") or 0))
+    extra = float(overhead.get("usd") or 0) + estimates["expand_overhead"]
+    if extra > 0:
+        estimates["injected_context"] = -extra
     hints = summary.get("hint_followed") or {}
     avoided_source = "hint_followed" if int(hints.get("events") or 0) > 0 else "retrieval_serve"
     estimates[avoided_source] = float(
         (summary.get(avoided_source) or {}).get("cost_saved_usd", 0) or 0)
     logged = float(summary.get("total_cost_usd", 0) or 0) - savings_story.verbosity_logged(summary)
     routing_data = summary.get("model_routing") or {}
-    routing = float(routing_data.get("realized_cost_usd", 0) or 0)
+    routing = savings_story.routing_value(routing_data)
     routing_measured = routing if routing_data.get("evidence", "measured") == "measured" else 0.0
     reread_available = bool((reread or {}).get("available"))
     repeat_reads = float(reread.get("reread_usd", 0) or 0) if reread_available else 0.0
@@ -6038,11 +6043,12 @@ def _action_savings_components(summary, reread=None):
         "estimated_usd": estimated,
         "avoided_search_source": avoided_source,
         "net_total_usd": net_total,
-        "total_usd": max(0.0, net_total),
-        "total_clamped": net_total < 0,
+        "total_usd": net_total,
+        "total_clamped": False,
+        "pricing_complete": savings_story.pricing_complete(summary, reread),
         "display": _measure_facade._action_savings_display(
             logged, 0.0, 0.0, repeat_reads, estimates,
-            total_clamped=net_total < 0, class_premium=premium),
+            class_premium=premium),
     }
 
 
@@ -6056,10 +6062,7 @@ def _get_merged_savings(days=None, since=None):
     limit reset). When *since* is None / empty, the rolling *days* cutoff is
     used as before.
 
-    Dedup rule: legacy categories stay authoritative in savings_events.
-    v5 categories (delta_read, quality_nudge, loop_prevention, bash_compress_*)
-    come from compression_events. If a key somehow appears in both, savings_events
-    wins — compression_events rows are skipped for that key.
+    Prefer savings_events for mirrored categories. Recovery charges always apply.
     """
     from . import cold_guard
     _measure_facade = _compat.facade()
@@ -6113,6 +6116,8 @@ def _get_merged_savings(days=None, since=None):
     retrieval_serve = _measure_facade._estimate_retrieval_serve_savings(days=days)
     model_routing = _measure_facade._compute_model_routing_savings(days=days, since=since)
     model_routing["baseline_provenance"] = baseline_provenance.routing(_measure_facade, model_routing)
+    if routing_credit.window_net(model_routing) is not None:
+        model_routing["realized_cost_usd"] = savings_story.routing_value(model_routing)
     output_waste = _measure_facade._estimate_output_waste(days=days)
     import large_transcripts
     cache_drop = {**_measure_facade._estimate_cache_drop_savings(days=days), **large_transcripts.count(_measure_facade.CLAUDE_DIR, days)}
@@ -6135,9 +6140,19 @@ def _get_merged_savings(days=None, since=None):
         if isinstance(_v, dict):
             _v.setdefault("label", _measure_facade._SAVINGS_CATEGORY_LABELS.get(_k, _k))
     from . import limit_units as _lu
-    _fnet = _lu.apply_round_trip_and_feature_net({"by_category": dict(by_category), "total_tokens": total_tokens, "total_cost_usd": total_cost, "total_events": total_events}, labels=_measure_facade._SAVINGS_CATEGORY_LABELS)
+    _fnet = _lu.apply_round_trip_and_feature_net({"by_category": by_category}, labels=_measure_facade._SAVINGS_CATEGORY_LABELS)
+    for key, row in (savings.get("feature_net") or {}).items():
+        if row.get("round_trip_tokens"):
+            merged = _fnet["feature_net"][key]
+            for unit in ("tokens", "usd"):
+                charge = row["round_trip_" + unit]
+                merged["round_trip_" + unit] = charge
+                merged["first_write_" + unit] += charge
     return {
         "resume_lean_verified": verified_lean,
+        "session_effect": _measure_facade._headline.effect(days, since),
+        "round_trip_cache_tokens": savings.get("round_trip_cache_tokens", 0),
+        "round_trip_unpriced_tokens": savings.get("round_trip_unpriced_tokens", 0),
         "feature_net": _fnet["feature_net"], "round_trip_unknown": savings.get("round_trip_unknown", 0), "expand_round_trip_tokens": savings.get("expand_round_trip_tokens", 0), "expand_round_trip_usd": savings.get("expand_round_trip_usd", 0.0),
         "total_tokens": total_tokens,
         "total_cost_usd": round(total_cost, 4),
@@ -6243,44 +6258,25 @@ def _savings_since_install():
         days = (_measure_facade.datetime.now() - _measure_facade.datetime.fromisoformat(d)).days + 1
         days = max(1, min(days, 3650))
         full = savings_story.since_install_summary(_measure_facade._get_merged_savings, days, since=d)
-        try:
-            from . import session_effect
-            full["session_effect"] = session_effect.summary(days)
-        except Exception:
-            full["session_effect"] = {}
-        # Measured = logged runtime + realized structural; routing is separate.
-        measured = float(full.get("total_cost_usd", 0) or 0) - savings_story.verbosity_logged(full)
+        if "session_effect" not in full:
+            full["session_effect"] = _measure_facade._headline.effect(days, d)
         full_routing = full.get("model_routing") or {}
-        # A usable baseline supplies a separate estimated routing contribution.
         routing_source = savings_story.routing_baseline_kind(full_routing, _measure_facade.detect_runtime())
         stated = routing_source is not None
-        stated_routing = max(0.0, float(full_routing.get("realized_cost_usd") or 0)) if stated else 0.0
-        # Estimated = genuine TO-realized counterfactuals only — the same
-        # categories the dashboard's estimated tier (estItems) sums, so the two
-        # cards agree about what "estimated" contains. cache_drop and
-        # output_waste are OPPORTUNITY (avoidable waste TO does not yet prevent),
-        # so they are excluded here, along with the unsupported MCP-cap estimate.
-        from . import mod_fresh_booking
-        estimated = sum(
-            float((full.get(k) or {}).get("cost_saved_usd", 0) or 0)
-            for k in (
-                "behavioral_estimate", "uncaptured_runtime", "contamination_exit",
-                "handover_rerun", "resume_lean_verified", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed", "cold_guard_estimated",
-            )
-        ) + mod_fresh_booking.additive(full.get("mod_fresh_estimated"), full.get("handover_rerun"))
-        # Avoided-search: prefer hint_followed once any hint has fired, else retrieval_serve.
-        hf = full.get("hint_followed") or {}
-        rs = full.get("retrieval_serve") or {}
-        avoided = hf if int(hf.get("events") or 0) > 0 else rs
-        estimated += float(avoided.get("cost_saved_usd", 0) or 0) + float(((full.get("structural_detail") or {}).get("estimated") or {}).get("cost_saved_usd") or 0) - max(0.0, float(((full.get("session_effect") or {}).get("overhead") or {}).get("expand_usd") or 0))
-        # The all-in since install uses the monthly headline's own recipe
-        # (logged + repeat reads + estimates); routing stays out of both.
-        all_in = None
+        stated_routing = savings_story.routing_value(full_routing) if stated else 0.0
         try:
             counted = _measure_facade._counted_cumulative_summary(days=days)
             _measure_facade._apply_counted_oneshot_pricing(full, counted)
-            components = _measure_facade._action_savings_components(full, counted)
-            display_parts = dict(components["display"]["components_usd"], routing_estimated=round(stated_routing, 2))
+        except Exception:
+            counted = {"available": False}
+        components = _measure_facade._action_savings_components(full, counted)
+        display = _measure_facade._action_savings_display(
+            components["logged_usd"], 0, stated_routing, components["reread_usd"],
+            components["estimates_usd"], class_premium=components["class_premium_usd"])
+        display_parts = display["components_usd"]
+        measured = sum(display_parts[k] for k in ("logged", "class_premium", "reread"))
+        estimated = sum(display["estimates_usd"].values())
+        try:
             majority_period = None
             if stated_routing > 0:
                 try:
@@ -6292,10 +6288,10 @@ def _savings_since_install():
                 except Exception:
                     pass
             all_in = {
-                "total_usd": round(components["display"]["total_usd"] + stated_routing, 2),
+                "total_usd": display["total_usd"], "pricing_complete": components["pricing_complete"],
                 "components_usd": display_parts, "routing_majority_period": majority_period,
-                "estimated_usd": round(sum(components["display"]["estimates_usd"].values()), 2),
-                "routing_usd": round(float(components.get("routing_usd", 0) or 0), 2),
+                "estimated_usd": round(estimated, 2),
+                "routing_usd": display_parts["routing_estimated"],
                 "routing_baseline_opus_share": full_routing.get("baseline_opus_share"), "routing_baseline_source": routing_source,
                 "routing_baseline_basis": full_routing.get("baseline_source"), "routing_baseline_provenance": full_routing.get("baseline_provenance"),
                 "routing_measured_baseline_opus_share": full_routing.get("measured_baseline_opus_share"), "routing_measured_baseline_realized_cost_usd": full_routing.get("measured_baseline_realized_cost_usd"),
@@ -6313,7 +6309,7 @@ def _savings_since_install():
             "excluded_usd": dict(savings_story.excluded_since_install(full), routing=None) if stated else savings_story.excluded_since_install(full),
             "measured_usd": round(measured, 2),
             "estimated_usd": round(estimated, 2),
-            "total_usd": all_in["total_usd"] if all_in is not None else round(measured + estimated, 2),
+            "total_usd": display["total_usd"], "pricing_complete": components["pricing_complete"],
             "all_in": all_in,
             # measured_usd is no longer a pure event-time meter once the
             # model-mix repair has moved a rate (see _session_model_reprice), so
@@ -6679,7 +6675,7 @@ def savings_report(days=None, as_json=None):
     # When the table covers the same span as the monthly line, its total is the
     # logged share of ALL IN, so both lines print the same cents.
     table_total = summary.get("total_cost_usd", 0.0)
-    if _mo(1.0) == 1.0 and not summary["action_savings"]["total_clamped"]:
+    if _mo(1.0) == 1.0:
         table_total = _cents["logged"] / 100
     row_cents, table_total_cents = _measure_facade._allocate_cents(
         [cat_data.get("cost_saved_usd", 0.0) for _label, cat_data in table_rows],
@@ -6857,10 +6853,10 @@ def savings_report(days=None, as_json=None):
         print("  i  ALL IN leaves out model routing; the assumption stays separate.")
     if summary["action_savings"].get("reread_pricing_complete") is False:
         print("  i  ALL IN is a priced subtotal; unpriced repeat-read credits and debits are not included.")
-    if summary["action_savings"]["total_clamped"]:
-        net_total = _mo(summary["action_savings"]["net_total_usd"])
-        print(f"  i  signed adjustments give a net total of ~${net_total:.2f}{per}; "
-              "the headline has a $0 floor")
+    if _act["routing_usd"]:
+        print(f"  Net including routing at API rates: ~${_mo(_act['net_total_usd'] + _act['routing_usd']):.2f}{per}")
+    if not _act["pricing_complete"]:
+        print("  Priced subtotal only. Some costs or recovery requests are unknown.")
     # Informational (not summed): one-time first-trim + progressive disclosure.
     one_time = summary.get("one_time_setup") or {}
     if int(one_time.get("tokens_saved", 0) or 0) > 0:

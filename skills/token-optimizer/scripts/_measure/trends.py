@@ -559,10 +559,12 @@ def _counted_view_statements():
         f"WHERE NOT {_measure_facade._fixture_session_sql('e.session_id')} AND NOT {_measure_facade._fixture_session_sql('e.session_uuid')} AND {fixture_context.excluded_session_sql('e')}"
         f" AND NOT COALESCE({counted_cap.contradicted('e')}, 0) AND NOT (e.event_type IN ({media_types}) AND e.detail IS NOT NULL AND ({media}))"
         f" AND NOT (e.event_type = 'tool_archive_reexpand' AND COALESCE(e.session_id, '') != '' AND {media_pair})"
-        f" AND NOT (e.tokens_saved > 0 AND COALESCE(e.session_id, '') != '' AND {se_twin})",
+        " AND e.event_type != 'tool_archive_refetch_block'"
+        f" AND NOT (e.tokens_saved > 0 AND e.event_type != 'expand_round_trip' AND COALESCE(e.session_id, '') != '' AND {se_twin})",
         "CREATE TEMP VIEW IF NOT EXISTS counted_compression_events AS "
         "SELECT c.* FROM main.compression_events c "
         f"WHERE NOT {_measure_facade._fixture_session_sql('c.session_id')} AND NOT {_measure_facade._fixture_session_sql('c.session_uuid')} AND {fixture_context.excluded_session_sql('c')}"
+        " AND (c.verified=1 OR c.original_tokens<=c.compressed_tokens OR c.tier IN ('estimated','opportunity'))"
         f" AND NOT (c.original_tokens > c.compressed_tokens AND COALESCE(c.session_id, '') != '' AND {ce_twin})",
     )
 
@@ -584,12 +586,7 @@ def _counted_media_candidate_statement():
 
 
 def _ensure_counted_views(conn):
-    """Create the per-connection counted views (idempotent, TEMP, read-only).
-
-    counted_savings_events and counted_compression_events have the same
-    columns as the tables they read. Safe to call on any trends.db connection;
-    returns False (and callers fall back to the raw table) only if the tables
-    are missing or the SQLite build lacks window functions."""
+    """Create the TEMP views. Return False on unsupported schemas."""
     _measure_facade = _compat.facade()
     try:
         conn.create_function('to_transcript_has_usage', 1, fixture_context.has_usage)
@@ -601,12 +598,13 @@ def _ensure_counted_views(conn):
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_void_evidence_v2'").fetchone():
             conn.create_function('archive_proof_current', 5, archive_void_evidence.proof_current)
             statements[0] += " AND NOT EXISTS (SELECT 1 FROM main.archive_void_evidence_v2 v WHERE v.event_id=e.id AND archive_proof_current(v.path,v.size,v.mtime_ns,v.parent,v.fingerprint)=1)"
-        try:
-            import archive_verify
-        except ImportError:
-            archive_verify = None
-        if archive_verify and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone():
-            statements[0] += " AND " + archive_verify.view_filter("e")
+        import archive_verify
+        proof = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone()
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)")}
+        evidence = archive_verify.view_filter("e", bool(proof))
+        if {"backfill_key", "origin"} <= columns:
+            evidence = f"({evidence} OR (e.origin='transcript_backfill' AND e.backfill_key IS NOT NULL))"
+        statements[0] += " AND " + evidence
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
         for statement in statements:

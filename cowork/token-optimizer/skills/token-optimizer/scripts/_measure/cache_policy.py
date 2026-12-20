@@ -3259,16 +3259,12 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
             model = rec.get("model")
             if warm:
                 from . import savings_story
+                rec = dict(rec, cache_read=turn.get("resume_cache_read", turn.get("cache_read", 0)))
                 net = savings_story.keepwarm_pause_net(_measure_facade, rec, now, _measure_facade._keepwarm_load_ledger_rows())
                 if net is None:
                     out["skipped"] += 1
                     continue
-                # Marker FIRST: a stranded ledger marker with no
-                # savings row only UNDER-counts = safe; the reverse (savings row,
-                # no marker) is what double-books. The DB INSERT OR IGNORE on
-                # pause_key is the real dedup authority, so even a duplicate
-                # marker+INSERT pair is a DB no-op. We credit in-memory counters
-                # ONLY when the INSERT actually wrote a new row.
+                # The pause_key insert, not the marker, authorizes credit.
                 _measure_facade._keepwarm_ledger_append({
                     "session_id": str(sid),
                     "ts": float(now),
@@ -3278,7 +3274,7 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
                     "prefix_proxy": int(prefix or 0),
                     "pings": n_pings,
                     "realized_usd": round(savings_story.keepwarm_reload_value(_measure_facade, rec), 6),
-                    "cache_read": int(turn.get("cache_read", 0) or 0),
+                    "cache_read": int(rec["cache_read"] or 0), "credit_capped": True,
                     "cache_creation": int(turn.get("cache_creation", 0) or 0),
                 })
                 inserted = _measure_facade._keepwarm_log_realized_savings(
@@ -3421,6 +3417,8 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
                     continue
                 seen_realized_keys.add(key)
             v = float(r.get("realized_usd", 0.0) or 0.0)
+            if not r.get("credit_capped") and r.get("prefix_proxy"):
+                v *= min(1.0, max(0, int(r.get("cache_read") or 0)) / int(r["prefix_proxy"]))
             realized += v
             realized_count += 1
             ps = per_session.setdefault(sid, {"realized_usd": 0.0, "spend_usd": 0.0, "pings": 0})

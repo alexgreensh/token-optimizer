@@ -186,7 +186,10 @@ def _recorded_costs(facade, conn, since, now):
         AND timestamp >= ? AND cost_saved_usd < 0""", (since,)).fetchone()[0]
     start = facade._keepwarm_iso_to_epoch(since)
     warm = facade.keepwarm_spend_summary(days=max(0, now - start) / 86400, now=now)["spend_usd"]
-    return {"keepwarm": warm, "autocompact": compaction}
+    recovery = conn.execute(f"""SELECT COALESCE(SUM(ABS(cost_saved_usd)),0) FROM {table}
+        WHERE event_type IN ('tool_archive_reexpand','expand_round_trip','refetch_denial','read_retry_cost')
+        AND timestamp >= ?""", (since,)).fetchone()[0]
+    return {"keepwarm": warm, "autocompact": compaction, "recovery": recovery}
 
 
 def _historical_sources(facade, conn, since, seen, *, recheck):
@@ -265,7 +268,10 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
             _write_correction(conn, "overall", day, stamp, previous, after_debit,
                               ("net_debit", "New recorded costs reduced since-install savings."))
             previous = after_debit
-        if missing_sources or any(day >= since for day in missing):
+        if current < 0 and current < previous:
+            _write_correction(conn, "overall", day, stamp, previous, current,
+                              ("net_debit", "Recorded costs exceeded since-install savings."))
+        elif missing_sources or any(day >= since for day in missing):
             # Aging out of the source window is not evidence for a restatement.
             current = max(previous, current)
             version = old_version

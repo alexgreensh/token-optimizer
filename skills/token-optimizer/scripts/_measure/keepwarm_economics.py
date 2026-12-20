@@ -114,12 +114,15 @@ def gate_reason(facade):
 
 
 def verified_summary(facade, days, now):
-    conn = facade._open_trends_db_readonly(timeout=0.15)
     try:
-        keys = {row[0] for row in conn.execute(
-            "SELECT pause_key FROM savings_events WHERE event_type = 'keepwarm_estimated' AND pause_key IS NOT NULL")}
-    finally:
-        conn.close()
+        conn = facade._open_trends_db_readonly(timeout=0.15)
+        try:
+            keys = {row[0] for row in conn.execute(
+                "SELECT pause_key FROM savings_events WHERE event_type = 'keepwarm_estimated' AND pause_key IS NOT NULL")}
+        finally:
+            conn.close()
+    except Exception:
+        keys = set()  # Missing proof denies credit but cannot erase paid pings.
     rows = [row for row in facade._keepwarm_load_ledger_rows()
             if row.get('status') != 'realized' or row.get('pause_key') in keys]
     return facade.keepwarm_spend_summary(days=days, now=now, rows=rows)
@@ -147,8 +150,11 @@ def headline_pool(facade, cutoff):
     try:
         if hasattr(facade, "keepwarm_detect_realized"):
             facade.keepwarm_detect_realized(now=now)
-        summary = verified_summary(facade, max(0, now - start) / 86400, now)
     except Exception:
+        pass
+    try:
+        summary = verified_summary(facade, max(0, now - start) / 86400, now)
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
     if not summary['pings'] and not summary['realized_count']:
         return None

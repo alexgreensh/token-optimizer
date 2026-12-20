@@ -26,6 +26,13 @@ def compute(savings):
     if not isinstance(savings, dict) or not savings:
         return None
     from . import pilot_report
+    action = savings.get("action_savings") or {}
+    since = savings.get("since_install") or {}
+    if (action.get("pricing_complete") is False or since.get("pricing_complete") is False
+            or float(since.get("total_usd") or 0) < 0
+            or (savings.get("before_after") or {}).get("transformation_state") == "net_negative"
+            or (pilot_report._window_split(savings).get("net_usd") or 0) < 0):
+        return None
     days = _window_days(savings)
     pct, basis = pilot_report._capacity(savings.get("before_after"))
     alt = pilot_report._capacity_alt(savings, days)
@@ -51,4 +58,6 @@ def attach(savings):
         gain = None
     if gain is not None:
         savings["capacity_gain"] = gain
+    else:
+        savings.pop("capacity_gain", None)
     return savings

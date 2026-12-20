@@ -6,7 +6,7 @@ session transcript: the tool_result there is either the pointer or the full
 output. Some host versions ignored the replacement for months while the
 ledger kept claiming the saving, and nothing warned.
 
-``record`` notes each replacement as pending. ``verify`` runs on a later hook
+``record`` notes each replacement as pending. A worker runs ``verify`` after a later hook
 call in the same session, reads back the tool_result for pending calls from
 the transcript tail, and stores a verdict: ``pointer`` (the saving is real) or
 ``full`` (it is not; the counted view leaves that ledger row out). ``health``
@@ -24,7 +24,7 @@ from pathlib import Path
 TABLE = "archive_verifications"
 MIN_STREAK = 3
 TAIL_BYTES = 16 * 1024 * 1024
-INLINE_BYTES = 32 * 1024
+EXPIRE_SECONDS = 86400
 MARKER = "Full result archived"
 _SCHEMA = ("CREATE TABLE IF NOT EXISTS " + TABLE + " (tool_use_id TEXT, session_id TEXT, event_id INTEGER, "
            "tool_name TEXT, original_chars INTEGER, pointer_chars INTEGER, transcript_path TEXT, "
@@ -59,7 +59,7 @@ def record(trends_db, session_id, tool_use_id, tool_name, original_chars, pointe
             conn.close()
 
 
-def _tail_results(path, wanted, inline=False):
+def _tail_results(path, wanted):
     """{tool_use_id: result text length, has pointer marker} from the transcript tail."""
     found = {}
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -68,19 +68,19 @@ def _tail_results(path, wanted, inline=False):
         if not stat.S_ISREG(info.st_mode):
             return found
         size = info.st_size
-        if inline and size > INLINE_BYTES:
-            return None
         if size > TAIL_BYTES:
             stream.seek(size - TAIL_BYTES)
             stream.readline()
-        for line in stream.read(INLINE_BYTES).splitlines() if inline else stream:
-            if b'"tool_result"' not in line or not any(t.encode() in line for t in wanted):
+        ids = [t.encode() for t in wanted]
+        for line in stream:
+            if b'"tool_result"' not in line or not any(t in line for t in ids):
                 continue
             try:
                 record = json.loads(line)
             except ValueError:
                 continue
-            content = (record.get("message") or {}).get("content") if isinstance(record, dict) else None
+            msg = record.get("message") if isinstance(record, dict) else None
+            content = msg.get("content") if isinstance(msg, dict) else None
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict) or block.get("type") != "tool_result" or block.get("tool_use_id") not in wanted:
                     continue
@@ -93,34 +93,61 @@ def _tail_results(path, wanted, inline=False):
 
 
 def verdict_for(length, has_marker, original_chars, pointer_chars):
-    if has_marker or abs(length - pointer_chars) <= max(100, pointer_chars * 0.1):
+    if not original_chars or not pointer_chars or not length:
+        return None
+    if length >= original_chars:
+        return "full"
+    if length == pointer_chars:
         return "pointer"
     if length >= 0.9 * original_chars:
         return "full"
+    if has_marker:
+        return "pointer"
     return None
 
 
-def _judge(conn, session_id, limit, inline=False):
-    rows = conn.execute("SELECT tool_use_id, original_chars, pointer_chars, transcript_path FROM " + TABLE +
-                        " WHERE session_id=? AND verdict IS NULL ORDER BY logged_at LIMIT ?", (session_id, limit)).fetchall()
+def _judge(conn, session_id, limit):
+    # Reserve part of every batch for the least recently attempted rows.
+    # A missing file must rotate too, even if the session changed paths.
+    query = ("SELECT tool_use_id, original_chars, pointer_chars, transcript_path, logged_at "
+             "FROM archive_verifications WHERE session_id=? AND verdict IS NULL ORDER BY ")
+    rows = conn.execute(query + "checked_at, logged_at DESC, rowid DESC LIMIT ?",
+                        (session_id, limit)).fetchall()
     if not rows:
         return 0
-    path = rows[0][3]
-    if inline and os.stat(path).st_size > INLINE_BYTES:
-        return None
-    found = _tail_results(path, {r[0] for r in rows if r[3] == path}, inline=inline)
-    if found is None:
-        return None
-    now = datetime.now().isoformat()
+    if len(rows) == limit and limit > 1:
+        oldest = conn.execute(query + "COALESCE(checked_at,logged_at), rowid LIMIT ?",
+                              (session_id, limit // 2)).fetchall()
+        rows = list(dict.fromkeys(oldest + rows))[:limit]
+    paths = {}
+    for key, _, _, path, _ in rows:
+        paths.setdefault(path, set()).add(key)
+    now = datetime.now()
+    updates = []
+    for path, wanted in paths.items():
+        try:
+            found = _tail_results(path, wanted)
+        except (OSError, TypeError, ValueError, AttributeError):
+            found = {}
+        for key, original, pointer, source, logged in rows:
+            if source != path:
+                continue
+            verdict = verdict_for(*found[key], original, pointer) if key in found else None
+            if not verdict:
+                try:
+                    expired = now.timestamp() - datetime.fromisoformat(logged).timestamp() >= EXPIRE_SECONDS
+                except (TypeError, ValueError, OverflowError):
+                    expired = True
+                if expired:
+                    verdict = "unknown"
+            updates.append((verdict, now.isoformat(), session_id, key))
+    # Read all transcripts before taking a write lock.
     judged = 0
-    for tool_use_id, original, pointer, source in rows:
-        if source != path or tool_use_id not in found:
-            continue
-        verdict = verdict_for(*found[tool_use_id], original, pointer)
-        if verdict:
-            judged += conn.execute("UPDATE " + TABLE + " SET verdict=?, checked_at=? "
-                                   "WHERE session_id=? AND tool_use_id=? AND verdict IS NULL",
-                                   (verdict, now, session_id, tool_use_id)).rowcount
+    for update in updates:
+        changed = conn.execute("UPDATE archive_verifications SET verdict=?, checked_at=? "
+                               "WHERE session_id=? AND tool_use_id=? AND verdict IS NULL", update).rowcount
+        if update[0] in ("pointer", "full"):
+            judged += changed
     return judged
 
 
@@ -131,10 +158,8 @@ def track_mcp(conn, event_id, session_id, archive_id, host_id, tool, original, p
                  "tool_use_id TEXT, PRIMARY KEY(session_id, archive_id))")
     conn.execute("CREATE INDEX IF NOT EXISTS archive_pending ON archive_verifications "
                  "(session_id, logged_at) WHERE verdict IS NULL")
-    try:
-        deferred = _judge(conn, session_id, 8, inline=True) is None
-    except (OSError, TypeError, ValueError):
-        deferred = False
+    deferred = conn.execute("SELECT 1 FROM archive_verifications WHERE session_id=? "
+                            "AND verdict IS NULL LIMIT 1", (session_id,)).fetchone() is not None
     inserted = conn.execute("INSERT OR IGNORE INTO " + TABLE + " (tool_use_id,session_id,event_id,tool_name,"
                             "original_chars,pointer_chars,transcript_path,logged_at) VALUES (?,?,?,?,?,?,?,?)",
                             (host_id, session_id, event_id, tool, original, pointer,
@@ -146,7 +171,7 @@ def track_mcp(conn, event_id, session_id, archive_id, host_id, tool, original, p
 
 
 def defer(trends_db, session_id):
-    """A large transcript belongs outside the runner's buffered stdout path."""
+    """Verify off the runner's buffered stdout path, regardless of transcript size."""
     import subprocess
     import sys
     from spawn_utils import spawn_detached
@@ -154,7 +179,7 @@ def defer(trends_db, session_id):
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def verify(trends_db, session_id, limit=50):
+def verify(trends_db, session_id, limit=50, *, worker=False):
     """Judge pending replacements of this session from its transcript. Never raises."""
     if not session_id:
         return 0
@@ -162,6 +187,11 @@ def verify(trends_db, session_id, limit=50):
     judged = 0
     try:
         conn = _connect(trends_db)
+        if not worker and os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+            if conn.execute("SELECT 1 FROM archive_verifications WHERE session_id=? "
+                            "AND verdict IS NULL LIMIT 1", (session_id,)).fetchone():
+                defer(trends_db, session_id)
+            return 0
         judged = _judge(conn, session_id, limit)
         conn.commit()
     except Exception:
@@ -172,12 +202,27 @@ def verify(trends_db, session_id, limit=50):
     return judged
 
 
+def reconcile(conn):
+    """Catch up after ingestion, including the last result in a session."""
+    if conn.in_transaction:
+        return
+    try:
+        sessions = conn.execute(
+            "SELECT session_id FROM archive_verifications WHERE verdict IS NULL "
+            "GROUP BY session_id ORDER BY min(COALESCE(checked_at, logged_at)) LIMIT 8").fetchall()
+        for (session,) in sessions:
+            with conn:
+                _judge(conn, session, 50)
+    except sqlite3.Error:
+        return
+
+
 def health(conn, min_streak=MIN_STREAK):
     """{'status': ok|warning|unknown, ...} from the newest verdicts."""
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
             return {"status": "unknown", "verified": 0, "full": 0, "full_streak": 0}
-        rows = conn.execute("SELECT verdict, checked_at FROM " + TABLE + " WHERE verdict IS NOT NULL "
+        rows = conn.execute("SELECT verdict, checked_at FROM " + TABLE + " WHERE verdict IN ('pointer','full') "
                             "ORDER BY checked_at DESC, rowid DESC LIMIT 200").fetchall()
     except sqlite3.Error:
         return {"status": "unknown", "verified": 0, "full": 0, "full_streak": 0}
@@ -196,10 +241,14 @@ def health(conn, min_streak=MIN_STREAK):
     return out
 
 
-def view_filter(alias):
-    """SQL clause leaving out archive rows whose transcript kept the full result."""
-    return ("NOT EXISTS (SELECT 1 FROM main." + TABLE + " w WHERE w.event_id=" + alias
-            + ".id AND w.verdict='full')")
+def view_filter(alias, have_proof=True):
+    """Only confirmed replacements earn credit. Older non-replacement ledgers have no proof table."""
+    if not have_proof:
+        return (f"({alias}.tokens_saved <= 0 OR ({alias}.event_type NOT IN ('builtin_grep','builtin_glob') "
+                f"AND NOT ({alias}.event_type='tool_archive' AND COALESCE({alias}.detail,'') GLOB 'replaced *__*')))")
+    return (f"({alias}.event_type NOT IN ('tool_archive','builtin_grep','builtin_glob') OR "
+            f"{alias}.tokens_saved <= 0 OR ({alias}.id,{alias}.session_id) IN "
+            f"(SELECT event_id,session_id FROM main.{TABLE} WHERE verdict='pointer'))")
 
 
 def replacement_check(trends_db):
@@ -216,4 +265,4 @@ def replacement_check(trends_db):
 
 if __name__ == "__main__":
     import sys
-    verify(*sys.argv[1:3])
+    verify(*sys.argv[1:3], worker=True)

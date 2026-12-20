@@ -7,11 +7,15 @@ row deduplication / row-timestamp windowing.
 """
 from __future__ import annotations
 
+import bisect
+import hashlib
 import json
 import math
 import os
+import re
+import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from . import own_price_card
@@ -144,8 +148,9 @@ def limit_units(row, facade=None, tier=None, per_request=False):
     if cw1 is not None or cw5 is not None:
         w1 = int(cw1 or 0)
         w5 = int(cw5 or 0)
-        unsplit = max(0, cw_total - w1 - w5)
-        w5 += unsplit
+        if cw_total and (w1 + w5 == 0 or cw_total * (w1 + w5) > 0):
+            if abs(cw_total) > abs(w1 + w5):
+                w5 += cw_total - w1 - w5
     else:
         w1 = 0
         w5 = cw_total
@@ -162,8 +167,8 @@ def limit_units(row, facade=None, tier=None, per_request=False):
         }
     by_class = {
         "input": float(inp) * 1.0,
-        "cache_write_5m": float(w5) * 1.25,
-        "cache_write_1h": float(w1) * 2.0,
+        "cache_write_5m": float(w5) * ratios["cache_write_5m"],
+        "cache_write_1h": float(w1) * ratios["cache_write_1h"],
         "cache_read": float(cr) * ratios["cache_read"],
         "output": float(out) * ratios["output"],
     }
@@ -177,96 +182,194 @@ def limit_units(row, facade=None, tier=None, per_request=False):
     }
 
 
-def _find_next_request_cache_read(facade, session_id, expand_ts=None):
-    """Find the next transcript request's (cache_read_tokens, model) after expand_ts."""
-    if not session_id or not facade.TRENDS_DB.exists():
-        return None
-    try:
-        conn = facade._init_trends_db()
-        try:
-            row = conn.execute(
-                "SELECT jsonl_path FROM session_log WHERE session_id = ? AND jsonl_path IS NOT NULL LIMIT 1",
-                (session_id,),
-            ).fetchone()
-        finally:
-            conn.close()
-    except Exception:
-        return None
-    if not row or not row[0]:
-        return None
-    path = Path(row[0])
-    if not path.is_file():
-        return None
-    seen_ids = set()
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                ts = obj.get("timestamp") or ""
-                if expand_ts and ts and ts <= expand_ts:
-                    continue
-                msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
-                usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else obj.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                mid = msg.get("id") or obj.get("requestId")
-                if mid:
-                    if mid in seen_ids:
-                        continue
-                    seen_ids.add(mid)
-                cr = int(usage.get("cache_read_input_tokens") or usage.get("cache_read") or 0)
-                model = msg.get("model") or obj.get("model") or ""
-                if cr > 0 and model:
-                    return (cr, model)
-    except OSError:
-        return None
-    return None
-
-
 def log_expand_round_trip(facade, session_id, tool_use_id, feature="tool_archive",
                           expand_ts=None, next_request=None):
-    """Debit the next request's cache-read round trip when an expand occurs.
+    """Record a pending occurrence. Its causal request usually does not exist yet."""
+    detail = f"{tool_use_id} ({feature})"
+    unknown = {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": None}
+    if next_request is None:
+        if expand_ts:
+            detail += " after=" + str(expand_ts)
+        facade._log_savings_event("expand_round_trip", 0, session_id=session_id,
+                                  detail=detail + " round_trip_unknown", cost_per_mtok=0)
+        return unknown
+    count, model = next_request
+    rates = model_card_ratios(facade, model, as_of=expand_ts or time.time())
+    rate = rates["cache_read_rate_per_m"] if rates else None
+    facade._log_savings_event("expand_round_trip", count, session_id=session_id, model=model,
+                              detail=detail + (" cache" if rates or not count else " unpriced"),
+                              cost_per_mtok=rate or 0)
+    return {"logged": True, "round_trip_unknown": rate is None and bool(count), "tokens": count,
+            "cost_usd": round(count * rate / 1e6, 6) if rate is not None else None, "model": model}
 
-    Logged as event_type='expand_round_trip' (Measured, bookkeeping only).
-    If no next request is on record, debits nothing and logs a 0-token marker
-    detail='round_trip_unknown' so summaries can report round_trip_unknown.
-    """
+
+def delivery(facade, session, key, text, tool=None, ranges=None):
+    """Keep the archive range ledger for attribution. Charge overlaps as delivery only."""
+    from visibility_rule import valid_session
+    sid = session if valid_session(session) else None
+    name = re.sub(r"[^A-Za-z0-9_.:-]", "", str(tool or ""))[:120]
+    feature = {"Grep": "builtin_grep", "Glob": "builtin_glob",
+               "Bash": "bash_compress_pipeline"}.get(name, "tool_archive")
     try:
-        req = next_request if next_request is not None else _find_next_request_cache_read(
-            facade, session_id, expand_ts=expand_ts)
-        if not req:
-            facade._log_savings_event(
-                "expand_round_trip", 0, session_id=session_id,
-                detail=f"{tool_use_id} ({feature}) round_trip_unknown",
-            )
-            return {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": 0.0}
-        cr_tokens, model = int(req[0] or 0), str(req[1] or "")
-        if cr_tokens <= 0:
-            return {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": 0.0}
-        ratios = model_card_ratios(facade, model, as_of=expand_ts or time.time())
-        cost_usd = 0.0
-        if ratios is not None:
-            cost_usd = cr_tokens * ratios["cache_read_rate_per_m"] / 1e6
-        detail = f"{tool_use_id} ({feature}) model={model}"
-        facade._log_savings_event(
-            "expand_round_trip", cr_tokens, session_id=session_id,
-            detail=detail, cost_saved_usd=round(cost_usd, 6),
-        )
-        return {"logged": True, "round_trip_unknown": False, "tokens": cr_tokens,
-                "cost_usd": round(cost_usd, 6), "model": model}
-    except Exception:
-        return {"logged": False, "round_trip_unknown": True, "tokens": 0, "cost_usd": 0.0}
+        length = len(text)
+        spans = [(0, length)] if ranges is None else ranges
+        wanted = [(max(0, a), min(length, b)) for a, b in spans if min(length, b) > max(0, a)]
+        payload = facade._estimate_tokens("".join(text[a:b] for a, b in wanted))
+        covered = []
+        if payload and facade.TRENDS_DB.exists():
+            conn = facade._init_trends_db()
+            try:
+                rows = conn.execute(
+                    "SELECT detail FROM savings_events WHERE event_type='tool_archive_reexpand' "
+                    "AND session_id IS ? AND (detail=? OR substr(detail,1,?)=?)",
+                    (sid, key, len(key) + 1, key + " "))
+                for (detail,) in rows:
+                    prior = facade._reexpand_detail_ranges(detail, length)
+                    if prior is None:
+                        covered = [(0, length)]
+                        break
+                    covered.extend(prior)
+            finally:
+                conn.close()
+        fresh = facade._subtract_char_ranges(wanted, covered)
+        tokens = facade._estimate_tokens("".join(text[a:b] for a, b in fresh)) if fresh else 0
+        if tokens:
+            detail = f"{key} ({name})" if name else key
+            if ranges is not None or fresh != wanted:
+                detail += " chars " + ",".join(f"{a}-{b}" for a, b in fresh)
+            facade._log_savings_event("tool_archive_reexpand", tokens, session_id=sid, detail=detail)
+        if payload > tokens:
+            facade._log_savings_event("expand_round_trip", payload - tokens, session_id=sid,
+                                      detail=f"{key} ({feature}) repeat")
+        log_expand_round_trip(facade, sid, key, feature)
+    except (OSError, TypeError, ValueError, sqlite3.Error):
+        # Accounting must never prevent delivery of the archived result.
+        return
 
 
-def apply_round_trip_and_feature_net(summary, counted=None, labels=None, conn=None, cutoff=None):
+def _epoch(stamp):
+    try:
+        if isinstance(stamp, (float, int)) or str(stamp).replace(".", "", 1).isdigit():
+            return float(stamp)
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _requests(paths):
+    """Deduplicate streaming chunks and resumed copies before applying the time boundary."""
+    seen = {}
+    for path in paths:
+        try:
+            if not Path(path).is_file():
+                continue
+            with open(path, encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("type") not in (None, "assistant"):
+                        continue
+                    msg = row.get("message") or {}
+                    if not isinstance(msg, dict):
+                        continue
+                    key = row.get("requestId") or msg.get("id")
+                    ts = _epoch(row.get("timestamp"))
+                    if not isinstance(key, str) or ts is None:
+                        continue
+                    usage = msg.get("usage") or row.get("usage")
+                    entry = seen.setdefault(key, [ts, None, ""])
+                    entry[0] = min(entry[0], ts)
+                    if not isinstance(usage, dict):
+                        continue
+                    model = msg.get("model") or row.get("model")
+                    if isinstance(model, str) and model:
+                        entry[2] = model
+                    count = usage.get("cache_read_input_tokens", usage.get("cache_read"))
+                    if isinstance(count, int) and count >= 0:
+                        entry[1] = max(entry[1] or 0, count)
+        except OSError:
+            continue
+    return sorted((ts, key, count, model) for key, (ts, count, model) in seen.items())
+
+
+def reconcile(facade, conn):
+    """Resolve pending rows in place only after ingestion. A shared request is paid once."""
+    if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") or conn.in_transaction:
+        return
+    from . import refetch_credit
+    refetch_credit.drain(conn)
+    pending = {}
+    for row in conn.execute(
+            "SELECT id, COALESCE(session_uuid,session_id), timestamp, detail, event_type FROM savings_events "
+            "WHERE (event_type='expand_round_trip' AND detail LIKE '% round_trip_unknown') "
+            "OR (event_type='refetch_denial' AND detail LIKE '% unpriced') ORDER BY id"):
+        pending.setdefault(row[1], []).append(row)
+    if not pending:
+        return
+    updates, reasons = [], []
+    for session, rows in pending.items():
+        paths = [p for (p,) in conn.execute("SELECT DISTINCT jsonl_path FROM session_log "
+                                            "WHERE session_uuid=? AND jsonl_path IS NOT NULL", (session,))]
+        requests = _requests(paths)
+        times = [r[0] for r in requests]
+        for event_id, _, timestamp, detail, kind in rows:
+            start = _epoch(detail.split(" after=")[1].split()[0] if " after=" in detail else timestamp)
+            if start is None:
+                continue
+            i = bisect.bisect_right(times, start)
+            if i == len(times):
+                continue
+            stamp, request, count, model = requests[i]
+            rates = model_card_ratios(facade, model, as_of=stamp)
+            if kind == "refetch_denial":
+                if rates:
+                    reasons.append((rates["input_rate_per_m"], model, detail[:-9], event_id, detail))
+                continue
+            if count is None:
+                continue
+            rate = rates["cache_read_rate_per_m"] if rates else None
+            tag = hashlib.sha256(request.encode()).hexdigest()
+            updates.append((event_id, detail, tag, model, count, rate))
+    if not updates and not reasons:
+        return
+    # Acquire the lock only after reading transcripts. Recheck the pending marker
+    # inside the transaction so a concurrent refresh cannot book a second charge.
+    with conn:
+        conn.executemany("UPDATE savings_events SET cost_saved_usd=tokens_saved*?/1000000.0, model=?, detail=? "
+                         "WHERE id=? AND detail=?", reasons)
+        for event_id, detail, tag, model, count, rate in updates:
+            suffix = " request=" + tag
+            base = detail.rsplit(" round_trip_unknown", 1)[0]
+            conn.execute(
+                "UPDATE savings_events SET tokens_saved=?, cost_saved_usd=?, model=?, detail=? "
+                "WHERE id=? AND detail=? AND NOT EXISTS (SELECT 1 FROM savings_events "
+                "WHERE event_type='expand_round_trip' AND detail LIKE ?)",
+                (count, count * (rate or 0) / 1e6, model,
+                 base + (" unpriced" if rate is None and count else " cache") + suffix,
+                 event_id, detail, "%" + suffix))
+            conn.execute("UPDATE savings_events SET detail=? WHERE id=? AND detail=?",
+                         (base + " shared" + suffix, event_id, detail))
+
+
+def reconcile_pending(facade, conn):
+    if not isinstance(conn, sqlite3.Connection) or os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+        return
+    import archive_verify
+    try:
+        reconcile(facade, conn)
+    except (sqlite3.Error, OSError, ValueError):
+        pass  # An old or read-only store keeps the pending markers.
+    archive_verify.reconcile(conn)
+
+
+def trip_rows(conn, table, cutoff):
+    return conn.execute("SELECT detail, tokens_saved, cost_saved_usd FROM " + table +
+                        " WHERE event_type='expand_round_trip' AND timestamp>=?", (cutoff,)).fetchall()
+
+
+def apply_round_trip_and_feature_net(summary, counted=None, labels=None, conn=None, cutoff=None, trips=None):
     """Pop expand_round_trip bookkeeping from by_category and attach per-feature net.
 
     net = first_write + repeat_reads - reexpand - round_trip (signed, no floor at 0).
@@ -282,26 +385,24 @@ def apply_round_trip_and_feature_net(summary, counted=None, labels=None, conn=No
     rt_entry = by_cat.pop("expand_round_trip", None)
     rt_unknown = 0
     rt_by_feature = {}
-    if conn is not None and cutoff is not None:
-        try:
-            rows = conn.execute(
-                "SELECT detail, tokens_saved, cost_saved_usd FROM savings_events "
-                "WHERE event_type = 'expand_round_trip' AND timestamp >= ?",
-                (cutoff,),
-            ).fetchall()
-            for detail, tok, cost in rows:
-                d = str(detail or "")
-                if "round_trip_unknown" in d or int(tok or 0) == 0:
-                    rt_unknown += 1
-                    continue
-                feat = "tool_archive"
-                if "(" in d and ")" in d:
-                    feat = d.split("(", 1)[1].split(")", 1)[0].strip() or "tool_archive"
-                slot = rt_by_feature.setdefault(feat, [0, 0.0])
-                slot[0] += int(tok or 0)
-                slot[1] += float(cost or 0.0)
-        except Exception:
-            pass
+    if trips is None and conn is not None and cutoff is not None:
+        trips = trip_rows(conn, "savings_events", cutoff)
+    cache_tokens = unpriced = 0
+    if trips is not None:
+        for detail, tok, cost in trips:
+            d = str(detail or "")
+            if "round_trip_unknown" in d or " unpriced" in d:
+                rt_unknown += 1
+            if " unpriced" in d:
+                unpriced += int(tok or 0)
+            if " cache" in d or " unpriced" in d:
+                cache_tokens += int(tok or 0)
+            if not tok:
+                continue
+            feat = d.partition("(")[2].partition(")")[0].strip() or "tool_archive"
+            slot = rt_by_feature.setdefault(feat, [0, 0.0])
+            slot[0] += int(tok)
+            slot[1] += float(cost or 0.0)
     elif rt_entry:
         rt_tok = int(rt_entry.get("tokens_saved") or 0)
         rt_cost = float(rt_entry.get("cost_saved_usd") or 0.0)
@@ -335,7 +436,8 @@ def apply_round_trip_and_feature_net(summary, counted=None, labels=None, conn=No
         fw_usd = float(entry.get("cost_saved_usd") or 0.0)
         rr_tok, rr_usd = reread_by_cat.get(feat, (0, 0.0))
         rt_tok, rt_usd = rt_by_feature.get(feat, (0, 0.0))
-        if rt_tok and feat in by_cat:
+        if rt_tok:
+            entry = by_cat.setdefault(feat, {"events": 0, "recovery_only": True})
             entry["tokens_saved"] = fw_tok - rt_tok
             entry["cost_saved_usd"] = round(fw_usd - rt_usd, 4)
         net_tok = fw_tok + rr_tok - rt_tok
@@ -353,6 +455,8 @@ def apply_round_trip_and_feature_net(summary, counted=None, labels=None, conn=No
         }
     summary["feature_net"] = feature_net
     summary["round_trip_unknown"] = rt_unknown
+    summary["round_trip_cache_tokens"] = cache_tokens
+    summary["round_trip_unpriced_tokens"] = unpriced
     summary["expand_round_trip_tokens"] = sum(v[0] for v in rt_by_feature.values())
     summary["expand_round_trip_usd"] = round(sum(v[1] for v in rt_by_feature.values()), 4)
     return summary
@@ -409,8 +513,10 @@ def plan_limits_summary(facade, conn, days, summary=None, counted=None, default_
 
     saved_units = 0.0
     if summary and ref_model:
-        fw_tok = int(summary.get("total_tokens") or 0)
-        rr_tok = int((counted or {}).get("reread_tokens") or 0)
+        overhead = (summary.get("session_effect") or {}).get("overhead") or {}
+        cache_cost = int(summary.get("round_trip_cache_tokens") or 0)
+        fw_tok = int(summary.get("total_tokens") or 0) + cache_cost - int(overhead.get("injected_tokens") or 0)
+        rr_tok = int((counted or {}).get("reread_tokens") or 0) - cache_cost - int(overhead.get("reread_tokens") or 0)
         # First-write removals save cache_write (5m conservative) or input;
         # repeat reads save cache_read. Both go through limit_units().
         saved_row = {

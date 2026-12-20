@@ -521,6 +521,10 @@ def test_measured_features_appear_in_savings_json_labels_limits_and_dashboard(tm
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (now_iso, "builtin_glob", 900, 0.0027, "replaced Glob (7,000 chars -> 4,030 chars)", "real-sess-1", "claude-sonnet-4-6"),
         )
+        import archive_verify
+        conn.execute(archive_verify._SCHEMA)
+        conn.execute("INSERT INTO archive_verifications(tool_use_id,session_id,event_id,verdict) "
+                     "SELECT event_type,session_id,id,'pointer' FROM savings_events WHERE session_id='real-sess-1'")
         conn.commit()
 
         # Plan-limits capacity floor (_runway_saved_tokens) includes both measured features.

@@ -68,7 +68,7 @@ def test_invalid_realized_routing_uses_the_dashboard_fallback():
 def test_explicit_nonpositive_routing_does_not_use_a_stale_fallback(routing):
     s = _summary(usd_action=55.0, routing=100.0)
     s["model_routing"]["realized_cost_usd"] = routing
-    assert savings_headline.build(s)["usd_30d"] == 55.0
+    assert savings_headline.build(s)["usd_30d"] == 55.0 + routing
     assert savings_headline.build(s)["display"] is None
 
 
@@ -77,13 +77,15 @@ def test_routing_can_make_the_30d_display_visible():
     assert h["display"]["short"] == "Saved $62 in the last 30 days"
 
 
-@pytest.mark.parametrize(("action_net", "expected"), [(-30.0, 70.0), (-130.0, 0.0)])
-def test_routing_offsets_action_costs_before_the_headline_floor(action_net, expected):
+@pytest.mark.parametrize(("action_net", "expected"), [(-30.0, 70.0), (-130.0, -30.0)])
+def test_routing_offsets_action_costs_without_a_floor(action_net, expected):
     s = _summary(routing=100.0)
     s["action_savings"]["net_total_usd"] = action_net
     h = savings_headline.build(s)
     assert h["usd_30d"] == expected
-    assert (h["display"] is not None) == (expected >= 60)
+    assert h["display"] is not None
+    if expected < 0:
+        assert h["display"]["short"] == "Extra cost $30.00 in the last 30 days"
 
 
 def test_missing_inputs_read_as_zero_and_hide_display():

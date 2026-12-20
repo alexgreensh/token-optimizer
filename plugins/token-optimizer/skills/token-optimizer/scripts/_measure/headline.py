@@ -14,7 +14,8 @@ def token_headline(summary):
     pools = ('hint_followed', 'resume_lean_verified')
     verbosity = sum(max(0, _number(v.get('tokens_saved'))) for k, v in (s.get('by_category') or {}).items()
                     if str(k).startswith('verbosity') and isinstance(v, dict))
-    removed = max(0, _number(s.get('total_tokens')) - verbosity)
+    overhead = (s.get('session_effect') or {}).get('overhead') or {}
+    removed = _number(s.get('total_tokens')) - verbosity - _number(overhead.get('injected_tokens'))
     parts = {}
     for name in pools:
         pool = s.get(name) or s.get(name + '_estimated') or {}
@@ -25,13 +26,13 @@ def token_headline(summary):
     reload_avoided = parts.get('resume_lean_verified', 0)
     counted = s.get('counted_period') or {}
     available = bool(counted.get('available'))
-    reread = _number(counted.get('reread_tokens')) if available else 0
+    reread = (_number(counted.get('reread_tokens')) if available else 0) - _number(overhead.get('reread_tokens'))
     return {
         'removed_tokens': removed, 'reread_tokens': reread,
-        'context_removed_tokens': max(0, removed - output - reload_avoided),
-        'output_not_generated_tokens': min(output, removed),
-        'reload_avoided_tokens': min(reload_avoided, max(0, removed - output)),
-        'total_tokens': max(0, removed + reread), 'reread_available': available,
+        'context_removed_tokens': removed - output - reload_avoided,
+        'output_not_generated_tokens': output,
+        'reload_avoided_tokens': reload_avoided,
+        'total_tokens': removed + reread, 'reread_available': available,
         'removed_priced_tokens': _number(counted.get('removed_tokens')) if available else 0,
         'removed_usd': counted.get('oneshot_usd') if available else None,
         'reread_usd': counted.get('reread_usd') if available else None,
@@ -74,14 +75,22 @@ def input_traffic(conn, start, end):
             'missing_rows': missing, 'combined_rows': combined}
 
 
-def attach(summary, days):
-    """Token headline plus the typical-session effect, coverage and fleet share."""
-    summary['token_headline'] = token_headline(summary)
+def effect(days, since=None):
+    import os
+    if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+        return {'available': False, 'reason': 'deferred'}
     try:
         from . import session_effect
-        summary['session_effect'] = session_effect.summary(days)
+        return session_effect.summary(days, since=since) if since else session_effect.summary(days)
     except Exception as err:  # never break the savings payload
-        summary['session_effect'] = {'available': False, 'reason': type(err).__name__}
+        return {'available': False, 'reason': type(err).__name__}
+
+
+def attach(summary, days):
+    """Token headline plus the typical-session effect, coverage and fleet share."""
+    if 'session_effect' not in summary:
+        summary['session_effect'] = effect(days)
+    summary['token_headline'] = token_headline(summary)
     return summary
 
 
@@ -91,6 +100,8 @@ def cli_headline(h, days, effect=None):
     text = '  ~{:,} tokens kept out of context ({} days) · ~{:,} context removed · ~{:,} output not generated · ~{:,} reload avoided · {}'.format(
         h['total_tokens'], days, h.get('context_removed_tokens', h['removed_tokens']),
         h.get('output_not_generated_tokens', 0), h.get('reload_avoided_tokens', 0), cached)
+    if h['total_tokens'] < 0:
+        text = '  ~{:,} extra tokens used ({} days) · {}'.format(-h['total_tokens'], days, cached)
     if effect:
         from . import session_effect
         text += ''.join('\n' + line for line in session_effect.cli_lines(effect))

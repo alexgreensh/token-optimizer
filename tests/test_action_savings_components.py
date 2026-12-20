@@ -52,7 +52,7 @@ def test_attested_realized_setup_is_included_once_in_action_total(measure):
     (0, 32, 23, 662),
     (2, 0, 23, 150),
     (2, 32, -23, 136),
-    (2, 32, -500, 0),
+    (2, 32, -500, -341),
 ])
 def test_same_snapshot_cli_json_dashboard(
     measure, monkeypatch, capsys, hint_events, hint_cost, reread, expected,
@@ -77,8 +77,8 @@ def test_same_snapshot_cli_json_dashboard(
         assert f"+ est. avoided search ({label})" in cli
     if reread < 0:
         assert f"+ repeat reads avoided: ~${reread:.2f}/mo" in cli
-    if expected == 0:
-        assert "net total of ~$-341.00/mo; the headline has a $0 floor" in cli
+    if expected < 0:
+        assert "Net including routing at API rates: ~$-334.00/mo" in cli
 
     measure.savings_report(as_json=True)
     payload = json.loads(capsys.readouterr().out)
@@ -95,15 +95,16 @@ def test_same_snapshot_cli_json_dashboard(
     estimated = 27 + (hint_cost if hint_events else 512)
     assert components["estimated_usd"] == estimated
     assert components["net_total_usd"] == 100 + reread + estimated
-    assert components["total_clamped"] is (expected == 0)
+    assert components["total_clamped"] is False
     assert payload["total_cost_usd"] == dashboard["total_cost_usd"] == 100
     assert dashboard["counted_cumulative"] == counted
     actions = render(dashboard).split('savings-actions')[1].split('savings-history')[0]
-    amount = f"{expected:.2f}"
-    assert f'"savings-amount">${amount}<' in actions
+    amount = f"-${-expected:.2f}" if expected < 0 else f"${expected:.2f}"
+    assert f'"savings-amount">{amount}<' in actions
     assert f'Other estimates <strong>~${estimated}' in actions
-    if expected == 0:
-        assert 'net total of $-341.00; the headline has a $0 floor' in actions
+    if expected < 0:
+        assert 'headline has a $0 floor' not in actions
+        assert components["display"]["total_cents"] == -34100
 
 
 def test_component_helper_is_pure_and_counts_only_rereads(measure):

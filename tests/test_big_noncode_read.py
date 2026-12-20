@@ -451,6 +451,8 @@ def test_big_read_preview_shows_up_in_savings_summary_with_human_label(isolated_
     monkeypatch.setattr(measure, "TRENDS_DB", db)
 
     sid = "22222222-3333-4444-5555-666666666666"
+    # This fixture asserts a dollar value. Unknown models have no priced credit.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SESSION_MODEL", "claude-sonnet-4-6")
     # Write both a savings_events row (primary) and a mirror compression_events row
     read_cache._log_savings_event("big_read_preview", 12500, sid, "package-lock.json:lockfile:archive=abc123")
     compression_log.log_compression_event(

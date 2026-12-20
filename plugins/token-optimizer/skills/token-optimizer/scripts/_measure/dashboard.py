@@ -346,20 +346,9 @@ def _serve_dashboard(filepath, port=None, host=None):
                 else:
                     ok = _measure_facade._manage_skill("restore", name)
                     msg = f"Restored skill: {name}" if ok else f"Failed to restore: {name}"
-            elif path == "/api/mcp/disable":
-                if _measure_facade.detect_runtime() == "codex":
-                    ok = _measure_facade._manage_codex_mcp("disable", name)
-                    msg = f"Disabled Codex MCP server: {name}" if ok else f"Failed to disable Codex MCP: {name}"
-                else:
-                    ok = _measure_facade._manage_mcp("disable", name)
-                    msg = f"Disabled MCP server: {name}" if ok else f"Failed to disable: {name}"
-            elif path == "/api/mcp/enable":
-                if _measure_facade.detect_runtime() == "codex":
-                    ok = _measure_facade._manage_codex_mcp("enable", name)
-                    msg = f"Enabled Codex MCP server: {name}" if ok else f"Failed to enable Codex MCP: {name}"
-                else:
-                    ok = _measure_facade._manage_mcp("enable", name)
-                    msg = f"Enabled MCP server: {name}" if ok else f"Failed to enable: {name}"
+            elif path in ("/api/mcp/disable", "/api/mcp/enable"):
+                from config_mutation import dashboard_mcp
+                ok, msg = dashboard_mcp(_measure_facade, path.rsplit("/", 1)[1], name, body.get("binding"))
             elif path == "/api/v5/toggle":
                 # v5 feature toggle: body has {"name": "feature_name", "enabled": true/false}
                 enabled = bool(body.get("enabled", False))
@@ -1645,7 +1634,7 @@ def _toml_table_header_variants(prefix: str, name: str) -> list[str]:
     return [f"[{prefix}.{_measure_facade._toml_string(name)}]"]
 
 
-def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool) -> bool:
+def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool, *, approval=None) -> bool:
     from config_mutation import mutate_config
     _measure_facade = _compat.facade()
 
@@ -1653,17 +1642,18 @@ def _set_codex_named_table_enabled(prefix: str, name: str, enabled: bool) -> boo
         return _measure_facade.codex_io.toggle_named_table(
             data, text, _measure_facade.tomllib.loads, prefix, name, enabled)
 
-    return mutate_config(_measure_facade, "codex", edit)
+    return mutate_config(_measure_facade, "codex", edit, approval=approval)
 
 
-def _manage_codex_mcp(action: str, name: str) -> bool:
+def _manage_codex_mcp(action: str, name: str, *, approval=None) -> bool:
     if action not in ("enable", "disable"):
         return False
-    return _compat.facade()._set_codex_named_table_enabled("mcp_servers", name, action == "enable")
+    return _compat.facade()._set_codex_named_table_enabled("mcp_servers", name, action == "enable", approval=approval)
 
 
 def _collect_management_data(components=None, trends=None):
     """Collect data for the Manage tab: active/archived skills, MCP servers."""
+    from config_mutation import dashboard_snapshot
     _measure_facade = _compat.facade()
     if components is None:
         components = _measure_facade.measure_components()
@@ -1673,9 +1663,11 @@ def _collect_management_data(components=None, trends=None):
         project = _measure_facade.Path.cwd().resolve(strict=False)
         project_arg = _measure_facade.shlex.quote(str(project))
         base = f"{_measure_facade._runtime_cli('codex')} codex-install --project {project_arg}"
-        cfg = _measure_facade._read_codex_config()
+        cfg, bind = dashboard_snapshot(_measure_facade, "codex")
         codex_skills = _measure_facade._collect_codex_skill_inventory(cfg, project=project)
         codex_mcp = _measure_facade._collect_codex_mcp_inventory(cfg)
+        for row in codex_mcp:
+            row["binding"] = bind("disable" if row["enabled"] else "enable", row["name"])
         codex_mcp_active = [item for item in codex_mcp if item.get("enabled", True)]
         codex_mcp_disabled = [item for item in codex_mcp if not item.get("enabled", True)]
         codex_plugins = _measure_facade._collect_codex_plugin_inventory(cfg)
@@ -1792,7 +1784,7 @@ def _collect_management_data(components=None, trends=None):
                 })
 
     # MCP servers (local settings.json)
-    settings, _ = _measure_facade._read_settings_json()
+    settings, bind = dashboard_snapshot(_measure_facade, "claude")
     mcp_servers_config = settings.get("mcpServers", {})
     disabled_config = settings.get("_disabledMcpServers", {})
 
@@ -1802,6 +1794,7 @@ def _collect_management_data(components=None, trends=None):
         tool_count = len(cfg.get("tools", []))
         active_mcps.append({
             "name": name,
+            "binding": bind("disable", name),
             "source": "local",
             "tool_count": tool_count,
             "command": cfg.get("command", ""),
@@ -1812,6 +1805,7 @@ def _collect_management_data(components=None, trends=None):
     for name in sorted(disabled_config.keys()):
         disabled_mcps.append({
             "name": name,
+            "binding": bind("enable", name),
             "source": "local",
             "enable_cmd": f"{_measure_facade.hint_python()} {mp_cmd} mcp enable {_measure_facade.shlex.quote(name)}",
         })

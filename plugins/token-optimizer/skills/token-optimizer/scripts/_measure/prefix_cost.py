@@ -23,7 +23,7 @@ def _proposed_fix(comp: dict[str, Any]) -> str | None:
     kind = str(comp.get("kind") or "")
     name = str(comp.get("name") or "")
     if kind == "mcp_server":
-        return f"approve-to-apply: measure.py api-manage mcp/disable {name}"
+        return f"Review mcp/disable {name} in Dashboard > Manage and confirm the displayed server."
     if kind == "skill":
         return f"manual: add `disable-model-invocation: true` to skill {name}"
     if kind == "rule":

@@ -543,7 +543,8 @@ def _undo_locked(facade, receipt_id):
             raise ValueError('changed backup')
         original = targets._json(raw)
         has_servers = any(i.get('undo_action') == 'enable' for i in receipt['items'])
-        if has_servers:
+        legacy_unbound = 'mcp_binding' not in receipt and not (receipt.get('context') or {}).get('settings')
+        if has_servers and not legacy_unbound:
             settings = facade.SETTINGS_PATH.resolve(strict=True)
             binding = _mcp_binding(settings, raw)
             if receipt.get('mcp_binding') != binding:
@@ -558,6 +559,10 @@ def _undo_locked(facade, receipt_id):
         if not _may_undo(facade, item) or item['id'] in already_restored:
             continue
         ident, action = item['id'], item.get('undo_action')
+        if action == 'enable' and legacy_unbound:
+            results.append({'id': ident, 'ok': False,
+                            'error': 'This older receipt cannot verify the MCP settings path. Review it manually.'})
+            continue
         name = ident.split(':', 1)[1] if ':' in ident else ''
         ok = False
         try:
@@ -594,7 +599,7 @@ def _undo_locked(facade, receipt_id):
     try:
         complete = bool(already_restored or results) and all(row['ok'] for row in results)
         format_ok = complete
-        if complete and has_servers:
+        if complete and has_servers and not legacy_unbound:
             format_ok = _restore_settings_format(facade, backup, settings, binding)
         result = {'receipt_id': uuid.uuid4().hex, 'undo_of': receipt_id, 'ts': datetime.now().isoformat(),
                   'items': results, 'ok': all(row['ok'] for row in results) and format_ok}

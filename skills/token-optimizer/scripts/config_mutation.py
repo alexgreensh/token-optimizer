@@ -43,7 +43,39 @@ def _identity(path):
     return (info.st_mtime_ns, info.st_size, info.st_ino, info.st_dev, info.st_mode, info.st_ctime_ns)
 
 
-def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=None,
+def _dashboard_binding(runtime, path, digest, action, name):
+    payload = json.dumps([runtime, str(path), digest, action, name])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def dashboard_snapshot(facade, runtime):
+    """Render rows and opaque approvals from the same bytes, bypassing mtime caches."""
+    codex = runtime == "codex"
+    source = facade._codex_config_path() if codex else facade.SETTINGS_PATH
+    try:
+        path = source.resolve(strict=True)
+        if not path.is_file():
+            raise ValueError("expected a regular file")
+        raw = path.read_bytes()
+        data = (facade.tomllib.loads(raw.decode()) if codex else
+                json.loads(raw, object_pairs_hook=_unique_object))
+        if not isinstance(data, dict) or source.resolve(strict=True) != path:
+            raise ValueError("cannot bind dashboard inventory")
+    except (OSError, ValueError, RuntimeError, AttributeError):
+        return {}, lambda action, name: ""
+    digest = hashlib.sha256(raw).hexdigest()
+    return data, lambda action, name: _dashboard_binding(runtime, path, digest, action, name)
+
+
+def dashboard_mcp(facade, action, name, binding):
+    manager = facade._manage_codex_mcp if facade.detect_runtime() == "codex" else facade._manage_mcp
+    ok = manager(action, name, approval=(action, name, binding))
+    message = f"{action.capitalize()}d MCP server: {name}" if ok else (
+        f"Could not {action} {name}. Refresh the dashboard and review the current server.")
+    return ok, message
+
+
+def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=None, approval=None,
                   allow_missing=False, allow_removing_keys=(), user_initiated=True):
     """Call edit(data, text) under the runtime lease, returning verified success.
 
@@ -74,6 +106,10 @@ def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=
             if info is None and (not codex or not allow_missing or expected_sha256 is not None):
                 return False
             raw = path.read_bytes() if info is not None else b""
+            if approval is not None:
+                action, name, binding = approval
+                if binding != _dashboard_binding(runtime, dest, hashlib.sha256(raw).hexdigest(), action, name):
+                    return False
             if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
                 return False
 
@@ -97,6 +133,8 @@ def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=
                     return False
                 if not unchanged():
                     return False
+                if info is None and result == text:
+                    return True  # Enabling an implicit skill needs no config file.
                 if result != text:
                     facade.codex_io.atomic_write(
                         path, result, mode=stat.S_IMODE(info[4]) if info else 0o600,
@@ -108,7 +146,7 @@ def mutate_config(facade, runtime, edit, *, expected_path=None, expected_sha256=
                 if not unchanged():
                     return False
                 if not facade._write_settings_atomic_locked(
-                        data, allow_removing_keys, _report_refusal=False, expect_identity=info[:3]):
+                        data, allow_removing_keys, _report_refusal=False, expect_identity=info[:3], expect_path=dest):
                     return False
             if path.resolve(strict=False) != dest or (codex and path.is_symlink()):
                 return False
@@ -145,15 +183,15 @@ def merge_server_edits(base, mine, fresh, merged):
 
 
 def move_mcp(facade, action, name, *, expected_path=None, expected_sha256=None,
-             expected_server=None):
+             expected_server=None, approval=None):
     """Move exactly one Claude entry. Never replace a destination, even on undo."""
     if action not in ("enable", "disable") or not isinstance(name, str) or not name:
         return False
     active, disabled = "mcpServers", "_disabledMcpServers"
     src, dst = (active, disabled) if action == "disable" else (disabled, active)
     if expected_server is None:
-        # Direct dashboard/CLI actions have no plan. Pin the chosen entry now,
-        # allowing unrelated siblings to change while waiting for the lease.
+        # CLI actions pin the chosen entry now. Dashboard edits also check the
+        # displayed snapshot under the lease.
         try:
             target = facade.SETTINGS_PATH.resolve(strict=True)
             if expected_path is not None and target != Path(expected_path):
@@ -181,6 +219,6 @@ def move_mcp(facade, action, name, *, expected_path=None, expected_sha256=None,
             del data[src]
         return True
 
-    return mutate_config(facade, "claude", move, expected_path=expected_path,
+    return mutate_config(facade, "claude", move, expected_path=expected_path, approval=approval,
                          expected_sha256=expected_sha256,
                          allow_removing_keys={disabled} if src == disabled else ())

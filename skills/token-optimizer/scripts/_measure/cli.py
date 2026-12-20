@@ -1000,10 +1000,7 @@ def main():
                                                 and _measure_facade.args[0] == "inject-routing")
             if _measure_facade._routing_uninstall:
                 from . import routing_default as _measure_routing_default
-                _measure_facade._rr = _measure_routing_default.uninstall_routing()
-                for _measure_facade._p in _measure_facade._rr["files"]:
-                    print(f"  Removed MODEL_ROUTING block from {_measure_facade._p}")
-                print("  Routing guidance uninstalled.")
+                _measure_routing_default.uninstall_cli()
                 return
 
             _measure_facade.block = _measure_facade.gen_fn()
@@ -2459,12 +2456,11 @@ def main():
                     _measure_facade.ok = _measure_facade._manage_codex_skill("enable", raw_path=_measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_skill("restore", _measure_facade.op_name)
                     _measure_facade.msg = ((f"Enabled Codex skill: {_measure_facade.op_name}" if _measure_facade.is_codex else f"Restored skill: {_measure_facade.op_name}")
                            if _measure_facade.ok else f"Failed to restore: {_measure_facade.op_name}")
-                elif _measure_facade.endpoint == "mcp/disable":
-                    _measure_facade.ok = _measure_facade._manage_codex_mcp("disable", _measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_mcp("disable", _measure_facade.op_name)
-                    _measure_facade.msg = f"Disabled MCP server: {_measure_facade.op_name}" if _measure_facade.ok else f"Failed to disable: {_measure_facade.op_name}"
-                elif _measure_facade.endpoint == "mcp/enable":
-                    _measure_facade.ok = _measure_facade._manage_codex_mcp("enable", _measure_facade.op_name) if _measure_facade.is_codex else _measure_facade._manage_mcp("enable", _measure_facade.op_name)
-                    _measure_facade.msg = f"Enabled MCP server: {_measure_facade.op_name}" if _measure_facade.ok else f"Failed to enable: {_measure_facade.op_name}"
+                elif _measure_facade.endpoint in ("mcp/disable", "mcp/enable"):
+                    from config_mutation import dashboard_mcp
+                    _measure_facade.ok, _measure_facade.msg = dashboard_mcp(
+                        _measure_facade, _measure_facade.endpoint.split("/")[1], _measure_facade.op_name,
+                        _measure_facade.args[3] if len(_measure_facade.args) == 4 else None)
                 else:
                     _measure_facade.known = False
                 if _measure_facade.known and _measure_facade.ok:

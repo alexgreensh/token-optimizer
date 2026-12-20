@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import codex_io
@@ -195,6 +197,19 @@ def configured_prompt_state(config_text: str, prompt_path: Path) -> str:
     return "none"
 
 
+def _stock_prompt(path):
+    return (not path.is_symlink() and path.is_file()
+            and path.read_bytes() == COMPACT_PROMPT.encode("utf-8"))
+
+
+def _check_prompt(path):
+    if not path.is_symlink() and not path.exists():
+        return False
+    if not _stock_prompt(path):
+        raise ValueError(f"Preserving custom compact prompt at {path}. Move it before installing.")
+    return True
+
+
 def plan_install(force: bool = False) -> dict[str, str | bool]:
     """Validate a compact-prompt install without writing files."""
     prompt_path = _prompt_path()
@@ -203,6 +218,7 @@ def plan_install(force: bool = False) -> dict[str, str | bool]:
     codex_io.validate_codex_path(config_path, codex_home())
 
     config_text, _ = codex_io.read_install_config(config_path)
+    _check_prompt(prompt_path)
 
     if INLINE_COMPACT_RE.search(config_text) and not force:
         raise ValueError("config.toml already has compact_prompt; rerun with --force after reviewing precedence")
@@ -229,10 +245,24 @@ def install(force: bool = False) -> str:
 
     def prepare():
         path = codex_io.ensure_codex_child(home, "token-optimizer", PROMPT_FILENAME)
-        if path.is_symlink():
-            raise ValueError("Compact prompt must not be a symlink")
-        if not path.exists() or path.read_bytes() != COMPACT_PROMPT.encode():
-            codex_io.atomic_write(path, COMPACT_PROMPT, replace_symlink=True)
+        if _check_prompt(path):
+            return None
+        # --force applies to the TOML option only. Never replace an existing
+        # file, even one that appeared after the preflight.
+        fd, staged = tempfile.mkstemp(dir=path.parent, prefix=".compact-")
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(COMPACT_PROMPT.encode("utf-8"))
+                created = os.fstat(output.fileno())
+            os.link(staged, path)
+        finally:
+            os.unlink(staged)
+
+        def rollback():
+            if _stock_prompt(path) and os.path.samestat(created, path.lstat()):
+                path.unlink()
+
+        return rollback
 
     return codex_io.edit_install_config(home, edit, {"experimental_compact_prompt_file": str(prompt_path)},
                                         prepare=prepare)
@@ -250,6 +280,33 @@ def _restore_commented_settings(config_text: str) -> tuple[str, int]:
     return new, n
 
 
+def _removal(text, path):
+    stripped, marked = _strip_managed_block(text)
+    if not marked:
+        return text, 0, False
+    updated, restored = _restore_commented_settings(stripped)
+    # A restored or profile-specific setting can still point at this file.
+    owned = (_managed_block(path).rstrip("\n") in text and _stock_prompt(path)
+             and not _references_prompt(codex_io._parse_config(updated), path))
+    return updated, restored, owned
+
+
+def _references_prompt(value, path):
+    if isinstance(value, list):
+        return any(_references_prompt(item, path) for item in value)
+    if not isinstance(value, dict):
+        return False
+    key = "experimental_compact_prompt_file"
+    if key in value:
+        # Relative paths can resolve differently for each project.
+        if not isinstance(value[key], str):
+            return True
+        reference = Path(value[key]).expanduser()
+        if not reference.is_absolute() or reference.resolve() == path.resolve():
+            return True
+    return any(_references_prompt(item, path) for item in value.values())
+
+
 def plan_uninstall() -> dict[str, str | bool]:
     """Validate a compact-prompt uninstall without writing files."""
     prompt_path = _prompt_path()
@@ -257,16 +314,17 @@ def plan_uninstall() -> dict[str, str | bool]:
     codex_io.validate_codex_path(prompt_path, codex_home())
     codex_io.validate_codex_path(config_path, codex_home())
     try:
-        config_text = config_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        config_text = ""
-    _, block_removed = _strip_managed_block(config_text)
-    _, restored = _restore_commented_settings(config_text)
+        config_text, _ = codex_io.read_install_config(config_path)
+        updated, restored, owned = _removal(config_text, prompt_path)
+    except (OSError, ValueError):
+        config_text = updated = ""
+        restored, owned = 0, False
+    block_removed = updated != config_text
     return {
-        "action": "removed" if (block_removed or prompt_path.exists()) else "noop",
+        "action": "removed" if block_removed else "noop",
         "prompt_path": str(prompt_path),
         "config_path": str(config_path),
-        "would_remove_prompt": prompt_path.exists(),
+        "would_remove_prompt": owned,
         "would_remove_config_block": block_removed,
         "would_restore_commented": restored,
     }
@@ -284,18 +342,22 @@ def uninstall() -> str:
     home = codex_home()
     prompt_path = home / "token-optimizer" / PROMPT_FILENAME
 
+    owned = None
+
     def remove(text):
-        updated, _ = _strip_managed_block(text)
-        updated, _ = _restore_commented_settings(updated)
+        nonlocal owned
+        codex_io.validate_codex_path(prompt_path, home)
+        updated, _, stock = _removal(text, prompt_path)
+        if stock:
+            owned = prompt_path.lstat()
         return updated, "removed" if updated != text else "noop"
 
     def cleanup():
         codex_io.validate_codex_path(prompt_path, home)
-        try:
+        if owned and _stock_prompt(prompt_path) and os.path.samestat(owned, prompt_path.lstat()):
             prompt_path.unlink()
             return True
-        except FileNotFoundError:
-            return False
+        return False
 
     return codex_io.edit_install_config(home, remove, {"experimental_compact_prompt_file": str(prompt_path)},
                                         cleanup=cleanup, uninstall=True)

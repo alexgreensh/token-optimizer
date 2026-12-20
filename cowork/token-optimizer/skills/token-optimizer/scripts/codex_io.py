@@ -146,13 +146,18 @@ def edit_install_config(home, edit, expected, *, prepare=None, cleanup=None, uni
         check_managed_edit(text, updated, expected, uninstall)
         if not unchanged():
             raise ValueError("config.toml changed during the edit")
-        if prepare:
-            prepare()
-        if updated != text:
-            atomic_write(path, updated, mode=stat.S_IMODE(info[4]) if info else 0o600,
-                         crlf=crlf, replace_symlink=True, before_replace=unchanged)
-        if path.is_symlink() or path.resolve(strict=False) != target or read_install_config(path)[0] != updated:
-            raise ValueError("Could not verify config.toml")
+        rollback = prepare() if prepare else None
+        try:
+            if updated != text:
+                atomic_write(path, updated, mode=stat.S_IMODE(info[4]) if info else 0o600,
+                             crlf=crlf, replace_symlink=True, before_replace=unchanged)
+            if path.is_symlink() or path.resolve(strict=False) != target or read_install_config(path)[0] != updated:
+                raise ValueError("Could not verify config.toml")
+        except (OSError, ValueError):
+            # A competing config edit might already reference the new file.
+            if rollback and unchanged() and "experimental_compact_prompt_file" not in text:
+                rollback()
+            raise
         if cleanup and cleanup():
             return "removed"
         return action
@@ -209,10 +214,10 @@ def toggle_named_table(data, text, loads, prefix, name, enabled):
 
 
 def toggle_skill(data, text, loads, target, enabled):
-    skills = data.setdefault("skills", {})
+    skills = data.get("skills", {})
     if not isinstance(skills, dict):
         return False
-    entries = skills.setdefault("config", [])
+    entries = skills.get("config", [])
     if not isinstance(entries, list):
         return False
     spans = list(_table_spans(text, loads, {"skills": {"config": [{}]}}))
@@ -231,6 +236,9 @@ def toggle_skill(data, text, loads, target, enabled):
         return False
     if matches:
         return _toggle(text, *matches[0], enabled)
+    if enabled:
+        return text  # The absence of an override already means enabled.
+    data.setdefault("skills", {})["config"] = entries
     entries.append({"path": str(target), "enabled": enabled})
     eol = "\r\n" if "\r\n" in text else "\n"
     suffix = "" if not text or text.endswith("\n") else eol

@@ -6167,12 +6167,12 @@ var DB = (function() {
       if (codexMcp.length === 0) html += '<p style="color:var(--c-text-dim)">No MCP servers configured in Codex.</p>';
       else codexMcp.forEach(function(server) {
         html += '<div class="hook-row" style="padding:8px 0;border-bottom:1px solid var(--c-border);">' +
-          '<label class="hook-toggle"><input type="checkbox" checked data-manage-cmd="' + esc(server.disable_cmd || '') + '" data-manage-name="' + esc(server.name) + '" data-manage-type="mcp-off"><span class="hook-slider"></span></label>' +
+          '<label class="hook-toggle"><input type="checkbox" checked data-manage-cmd="' + esc(server.disable_cmd || '') + '" data-manage-name="' + esc(server.name) + '" data-binding="' + esc(server.binding || '') + '" data-manage-type="mcp-off"><span class="hook-slider"></span></label>' +
           '<div class="hook-info"><div class="hook-label" style="font-size:14px;font-family:var(--font-mono);">' + esc(server.name) + '</div><div style="color:var(--c-text-dim);font-size:12px;">' + esc(server.transport || '') + ' · ' + esc(server.command || '') + '</div></div></div>';
       });
       codexDisabledMcp.forEach(function(server) {
         html += '<div class="hook-row" style="padding:8px 0;border-bottom:1px solid var(--c-border);">' +
-          '<label class="hook-toggle"><input type="checkbox" data-manage-cmd="' + esc(server.enable_cmd || '') + '" data-manage-name="' + esc(server.name) + '" data-manage-type="mcp-on"><span class="hook-slider"></span></label>' +
+          '<label class="hook-toggle"><input type="checkbox" data-manage-cmd="' + esc(server.enable_cmd || '') + '" data-manage-name="' + esc(server.name) + '" data-binding="' + esc(server.binding || '') + '" data-manage-type="mcp-on"><span class="hook-slider"></span></label>' +
           '<div class="hook-info"><div class="hook-label" style="font-size:14px;font-family:var(--font-mono);">' + esc(server.name) + ' <span style="color:var(--c-text-dim);font-size:12px;">disabled</span></div><div style="color:var(--c-text-dim);font-size:12px;">' + esc(server.transport || '') + ' · ' + esc(server.command || '') + '</div></div></div>';
       });
       html += '</div><div><h3 style="margin-top:0">Enabled Plugins</h3>';
@@ -6294,7 +6294,7 @@ var DB = (function() {
       activeMcps.forEach(function(srv) {
         html += '<div class="hook-row" style="padding:8px var(--s-3);">' +
           '<label class="hook-toggle">' +
-          '<input type="checkbox" checked data-manage-cmd="' + esc(srv.disable_cmd) + '" data-manage-name="' + esc(srv.name) + '" data-manage-type="mcp-off">' +
+          '<input type="checkbox" checked data-manage-cmd="' + esc(srv.disable_cmd) + '" data-manage-name="' + esc(srv.name) + '" data-binding="' + esc(srv.binding || '') + '" data-manage-type="mcp-off">' +
           '<span class="hook-slider"></span></label>' +
           '<div class="hook-info">' +
           '<div class="hook-label" style="font-size:14px;font-family:var(--font-mono);">' + esc(srv.name) + '</div>' +
@@ -6313,7 +6313,7 @@ var DB = (function() {
       disabledMcps.forEach(function(srv) {
         html += '<div class="hook-row" style="padding:8px var(--s-3);opacity:0.7;">' +
           '<label class="hook-toggle">' +
-          '<input type="checkbox" data-manage-cmd="' + esc(srv.enable_cmd) + '" data-manage-name="' + esc(srv.name) + '" data-manage-type="mcp-on">' +
+          '<input type="checkbox" data-manage-cmd="' + esc(srv.enable_cmd) + '" data-manage-name="' + esc(srv.name) + '" data-binding="' + esc(srv.binding || '') + '" data-manage-type="mcp-on">' +
           '<span class="hook-slider"></span></label>' +
           '<div class="hook-info">' +
           '<div class="hook-label" style="font-size:14px;font-family:var(--font-mono);">' + esc(srv.name) + '</div>' +
@@ -6435,7 +6435,6 @@ var DB = (function() {
         var row = e.target.closest('.hook-row');
 
         if (isServed) {
-          // Live mode: call API, then re-render
           var endpoint = '';
           if (mType === 'skill-off') endpoint = '/api/skill/archive';
           else if (mType === 'skill-on') endpoint = '/api/skill/restore';
@@ -6444,7 +6443,7 @@ var DB = (function() {
 
           if (row) row.style.opacity = '0.4';
 
-          window.__TOKEN_API_POST(endpoint, { name: mName })
+          window.__TOKEN_API_POST(endpoint, { name: mName, binding: e.target.dataset.binding })
           .then(function(r) { return r.json(); })
           .then(function(resp) {
             if (resp.ok && resp.manage) {

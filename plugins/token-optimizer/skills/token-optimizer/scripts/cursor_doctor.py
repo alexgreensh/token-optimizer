@@ -596,6 +596,10 @@ def run_probe() -> list:
                 continue
             row = _run_probe_command(command, payload, probe_home)
             row["event"] = event
+            ledger = probe_home / "token-optimizer" / "observed-events.jsonl"
+            row["delivered"] = any(e.get("event") == event for e in _read_observed(ledger))
+            if row["status"] == "ok" and not row["delivered"]:
+                row.update(status="incomplete", detail="bridge exited without recording the event")
             results.append(row)
     finally:
         shutil.rmtree(probe_home, ignore_errors=True)
@@ -626,36 +630,38 @@ def _print_probe(results: list) -> None:
         status = r.get("status", "?")
         if status == "ok":
             print(f"  [OK]   {event}: exit 0" + (f" — {r['stdout']}" if r.get("stdout") else ""))
-        elif status == "skip":
-            print(f"  [SKIP] {event}: {r.get('detail', '')}")
+        elif status in ("skip", "incomplete"):
+            print(f"  [INCOMPLETE] {event}: {r.get('detail', '')}")
         else:
             print(f"  [FAIL] {event}: {r.get('detail') or r.get('returncode')}")
             if r.get("stderr"):
                 print(f"         stderr: {r['stderr']}")
     ran = [r for r in results if r.get("status") == "ok"]
     print()
-    print(f"  {len(ran)}/{len(results)} wired events fired (exit 0)")
+    print(f"  {len(ran)}/{len(results)} wired events delivered")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="Probe and require delivery of every wired event")
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if args.probe:
+    if args.probe or args.strict:
         results = run_probe()
+        complete = (len(results) == len(_WIRED_EVENTS)
+                    and all(r.get("status") == "ok" and r.get("delivered") for r in results))
+        for row in results:
+            row["coverage"] = "complete" if complete else "incomplete"
         if args.json:
             print(json.dumps(results, indent=1))
         else:
             _print_probe(results)
-        ran = [r for r in results if r.get("status") == "ok"]
-        failed = [r for r in results if r.get("status") == "fail"]
-        # Skips are informational (event not installed), not failures.
-        return 1 if failed else 0
+        return int(any(r["status"] == "fail" for r in results) or (args.strict and not complete))
 
     checks = run_checks()
     if args.json:

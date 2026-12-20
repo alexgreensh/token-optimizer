@@ -8,6 +8,7 @@ export function audit(branch: Entry[], summary: Rollup): Audit {
   for (const e of branch) {
     if (e.type !== 'message' || !e.message) continue;
     const msg = e.message as unknown as { role: string; content?: { type?: string; name?: string; arguments?: unknown; text?: string }[] };
+    let resultTokens = 0;
     for (const part of msg.content ?? []) {
       if (msg.role === 'assistant' && part.type === 'toolCall') {
         toolCalls++;
@@ -16,11 +17,11 @@ export function audit(branch: Entry[], summary: Rollup): Audit {
         lastCall = signature;
       }
       if (msg.role === 'toolResult' && part.type === 'text') {
-        const n = estimateTokens(part.text ?? '');
-        toolResultTokensEstimate += n;
-        if (n > 3000) largeToolResults++;
+        resultTokens += estimateTokens(part.text ?? '');
       }
     }
+    toolResultTokensEstimate += resultTokens;
+    if (resultTokens > 3000) largeToolResults++;
   }
   const advice = [];
   if (repeatedToolCalls) advice.push(`${repeatedToolCalls} repeated adjacent tool calls; check whether the same result was read again`);

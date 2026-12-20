@@ -956,11 +956,9 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
 
     - read_file: the Claude Code read cache. An unchanged re-read is answered
       with a structure map, a re-read after an edit with only the diff.
-    - mcp__*: two identical recent results can redirect a third call.
-    - delegate_task: checkpoint once before the first subagent fan-out.
+    - Only explicitly immutable MCP tools can redirect after two identical results.
 
-    Returns {"action": "block", "message": ...} to answer from cache, else
-    None. Fails OPEN: any problem returns None and the tool runs normally.
+    Returns a block message for cache hits. On error the tool runs normally.
     """
     try:
         tool_name = str(kwargs.get("tool_name") or "")

@@ -31,7 +31,8 @@ def test_mcp_hardware_learns_live_across_sessions(tmp_path):
     assert json.loads(guard(tmp_path))["hookSpecificOutput"].get("permissionDecision") is None
 
 
-def test_hermes_missing_args_are_distinct_from_empty_args(plugin):
+def test_hermes_missing_args_are_distinct_from_empty_args(plugin, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS", TOOL)
     call = dict(tool_name=TOOL, session_id=SID, task_id="t")
     result = "register data\n" * 1000
     # Missing input can be archived, but cannot supply evidence of a repeat.

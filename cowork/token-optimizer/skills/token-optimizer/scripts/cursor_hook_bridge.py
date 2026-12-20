@@ -42,7 +42,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -128,7 +127,7 @@ _ACTIVE_WORKSPACE_SECS = 600        # skip restore when a sibling tally is live
 _NUDGE_TOOL_CALLS = (30, 80)        # context-growth nudge thresholds (turn proxy)
 
 # Snapshot at import: the installed payload is static for the process lifetime.
-_COMPRESS_PATH = _SCRIPT_DIR / "bash_compress.py"
+_COMPRESS_PATH = _SCRIPT_DIR / "adapter_bash_compress.py"
 _COMPRESS_AVAILABLE = _COMPRESS_PATH.exists()
 
 
@@ -618,16 +617,9 @@ def handle_pre_tool_use(payload):
             # The rewrite is emitted with permission "allow", so it is limited
             # to commands that cannot write, delete or run other programs.
             if _bash_hook._is_auto_approvable(command):
-                try:
-                    original_tokens = shlex.split(command)
-                except ValueError:
-                    original_tokens = None
-                if original_tokens:
-                    rewritten = (
-                        shlex.quote(sys.executable)
-                        + " " + shlex.quote(str(_COMPRESS_PATH))
-                        + " " + " ".join(shlex.quote(t) for t in original_tokens)
-                    )
+                from adapter_bash_compress import build_command
+                rewritten = build_command("cursor", command, fields["conversation_id"])
+                if rewritten:
                     # Echo every original field and replace only `command` so
                     # working_directory and any future fields survive the
                     # whole-tool_input replacement contract.

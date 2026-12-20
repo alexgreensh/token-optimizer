@@ -359,9 +359,9 @@ class Sandbox:
                 "permission_mode": "default", "hook_event_name": event}
         m = matcher if isinstance(matcher, str) else ""
         if event == "PreToolUse":
-            if m.startswith("Read"):
+            if m.startswith("Read") or m == "^(Read)$":
                 base.update(tool_name="Read", tool_input={"file_path": str(self.proj / "app.py")})
-            elif m.startswith("Agent"):
+            elif m.startswith("Agent") or m == "^(Agent|Task)$":
                 base.update(tool_name="Agent", tool_input={"description": "scan", "prompt": "scan repo",
                                                            "subagent_type": "general-purpose"})
             elif m.startswith("mcp"):
@@ -369,6 +369,9 @@ class Sandbox:
             else:
                 base.update(tool_name="Bash", tool_input={"command": "find . -name '*.py'",
                                                           "description": "list files"})
+        elif event == "PostToolUse" and m == "^mcp__.*":
+            base.update(tool_name="mcp__docs__search", tool_input={"query": "hooks"},
+                        tool_use_id="wire_docs", tool_response="versioned document\n" * 700)
         elif event in ("PostToolUse", "PostToolUseFailure"):
             listing = "\n".join(f"./src/pkg{i % 9}/module_{i}.py" for i in range(700))
             base.update(tool_name="Bash", tool_input={"command": "find . -name '*.py'"})
@@ -460,11 +463,11 @@ def harness_env(harness, sb: Sandbox, **kw):
     if harness == "claude":
         return sb.env(plugin_root=REPO, **kw)
     if harness == "codex-plugin":
-        # What Codex gives a plugin hook: CLAUDE_PLUGIN_ROOT, no CODEX_HOME,
-        # no runtime hint (tests/test_codex_sessionstart_json_contract.py).
+        # Codex supplies CLAUDE_PLUGIN_ROOT without CODEX_HOME or a runtime hint.
         return sb.env(plugin_root=CODEX_PLUGIN_ROOT, **kw)
     if harness == "cowork":
         extra = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_CONTAINER_ID": "wire-container",
+                 "TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS": "mcp__docs__search",
                  **(kw.pop("extra", None) or {})}
         return sb.env(plugin_root=COWORK_ROOT, extra=extra, **kw)
     if harness == "cloud-kit":
@@ -648,10 +651,7 @@ def scheduler_shim_dirs():
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "cowork"])
 def test_plugin_manifest_without_plugin_root_exits_clean(harness, sandbox):
-    """A plugin manifest cannot locate itself without CLAUDE_PLUGIN_ROOT (cloud
-    VMs leave it unset). It must then do nothing at all: exit 0, no stdout the
-    host would parse, no stderr a host would surface. The cloud route is the
-    kit (next test)."""
+    """Without CLAUDE_PLUGIN_ROOT the plugin must exit 0 with no output."""
     failures = []
     for e in harness_entries(harness, sandbox):
         env = harness_env(harness, sandbox)
@@ -687,16 +687,13 @@ def test_settings_level_hooks_run_without_plugin_root(harness, sandbox):
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "cowork", "cloud-kit", "codex-global"])
 def test_hooks_run_when_path_has_no_bash(harness, sandbox):
-    """#80: the hook runner's PATH can be stripped. `/bin/sh: bash: No such file`
-    exit 127 then fired on nearly every tool call. With a PATH holding nothing
-    but the scheduler shims the hook must still find bash and Python by
-    absolute path and run its handler."""
+    """#80: a PATH with only scheduler shims must still run bash and Python."""
     warm(sandbox, harness)
     path = scheduler_shim_dirs()
     entries = harness_entries(harness, sandbox)
     failures = []
     # Codex global exposes Bash-only PreToolUse; plugin manifests expose Read.
-    pre_matcher = "Bash" if harness == "codex-global" else "Read"
+    pre_matcher = {"codex-global": "Bash", "cowork": "^(Read)$"}.get(harness, "Read")
     required = [("UserPromptSubmit", None), ("PreToolUse", pre_matcher), ("PostToolUse", None)]
     for event, mp in required:
         e = pick(entries, event, matcher_prefix=mp)

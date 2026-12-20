@@ -92,8 +92,7 @@ CREATE TABLE IF NOT EXISTS agent_dispatches (
 `;
 
 const FILL_CHARS_KEY = "fill_chars";
-// Roles whose text lands in the model's context. "assistant" rows are excluded:
-// the tool hook writes them as a mirror of the tool result's size.
+// Legacy "assistant" rows mirrored the tool result's size.
 const FILL_ROLES = ["user", "tool_result"];
 const FILL_ROLES_SQL = FILL_ROLES.map((r) => `'${r}'`).join(", ");
 
@@ -275,7 +274,7 @@ export class SessionStore {
    * Characters this session has added to the context since the last compaction:
    * user text and tool results. Kept as a running total so row-cap pruning of
    * the messages table cannot shrink it; resetSignalAccumulators clears it.
-   * "assistant" rows only mirror a tool result's size, so they are excluded.
+   * Legacy "assistant" rows duplicate tool output and are excluded.
    * Sessions that predate the counter fall back to summing the table.
    */
   getFillChars(): number {

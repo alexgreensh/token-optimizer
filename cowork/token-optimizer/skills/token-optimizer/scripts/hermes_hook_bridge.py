@@ -211,9 +211,8 @@ def run_rollup(
 ) -> None:
     """Write a session rollup to TO's trends.db.
 
-    Shells to: python3 measure.py hermes-rollup --session <id> [--reason <r>]
-    Launched fire-and-forget (start_new_session=True) so it never blocks the
-    Hermes terminal.  stdout/stderr are discarded (--quiet suppresses output).
+    Detach once. The dashboard must wait for collection or its own database
+    writes can cause the collector to defer the final skill counts.
 
     Never raises; errors are logged at DEBUG level only.
     """
@@ -232,7 +231,7 @@ def run_rollup(
                 file=sys.stderr,
             )
         return
-    cmd = [sys.executable, str(measure_py), "hermes-rollup", "--quiet",
+    cmd = [sys.executable, str(Path(__file__).resolve()), "hermes-rollup",
            "--session", session_id]
     if platform:
         cmd += ["--platform", platform]
@@ -257,9 +256,25 @@ def run_rollup(
         return
     if _proc is None:
         logger.warning("[hermes_hook_bridge] run_rollup spawn_detached returned None")
-    # Parity Gap 2: also refresh the dashboard on session-end so a Hermes user
-    # sees current data without a manual open. Detached + INTERACTIVE=1 so it runs
-    # UNBOUNDED off the hot path (never blocks, never truncates on the hook budget).
+
+
+def _finish_rollup(args: list[str]) -> None:
+    """Run only in the detached worker. A busy database returns exit 0."""
+    measure_py = _locate_measure_py()
+    if measure_py is None:
+        return
+    deadline = time.monotonic() + 60
+    for delay in (0, 0.1, 0.4):
+        if delay:
+            time.sleep(delay)
+        remaining = int(deadline - time.monotonic())
+        if remaining < 1:
+            return
+        output = _run_measure(args, timeout=remaining)
+        if "History is busy. Collection deferred." not in output:
+            break
+    else:
+        return
     try:
         spawn_detached(
             [sys.executable, str(measure_py), "dashboard", "--quiet"],
@@ -473,6 +488,10 @@ def to_claude_payload(
     One Hermes call can map to several (a multi-file patch), so a list is
     returned. Tool output, when given, goes in ``tool_response``.
     """
+    if tool_name.startswith("mcp__"):
+        from adapter_mcp import immutable
+        if not immutable(tool_name):
+            return []
     try:
         from hermes_session import hermes_tool_to_claude
     except Exception:
@@ -739,6 +758,9 @@ def counted_hook(name: str, callback: Any) -> Any:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["hermes-rollup"]:
+        _finish_rollup(sys.argv[1:])
+        sys.exit(0)
     try:
         from utf8_io import enforce_utf8_io
         enforce_utf8_io()

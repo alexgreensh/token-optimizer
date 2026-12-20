@@ -443,11 +443,10 @@ def test_terminal_session_falls_back_to_task_id(plugin):
 MCP_RESULT = json.dumps({"rows": [{"id": i, "name": f"row{i}", "v": "z" * 20} for i in range(300)]})
 
 
-def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin):
+def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_IMMUTABLE_MCP_TOOLS", "mcp__docs__fetch")
     call = dict(tool_name="mcp__docs__fetch", args={"query": "all rows"},
                 task_id="t", session_id="sess_mcp_01")
-    # The second call must run to check for fresh data. Only two identical
-    # archived results justify redirecting the third call to the saved copy.
     for call_id in ("call_mcp_1", "call_mcp_2"):
         assert plugin.on_pre_tool_call(**call, tool_call_id=call_id) is None
         out = plugin.on_transform_tool_result(**call, tool_call_id=call_id, result=MCP_RESULT, status="ok")

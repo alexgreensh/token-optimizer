@@ -101,7 +101,7 @@ def eligible(command):
     # The shared Claude list also contains builds, tests and write-capable
     # subcommands. Codex 'allow' must only rewrite inspection commands.
     if args[0] == 'git':
-        return len(args) > 1 and args[1] in ('status', 'log') and not any(
+        return is_whitelisted(command) and len(args) > 1 and args[1] in ('status', 'log') and not any(
             a.startswith(('--output', '--ext-diff', '--textconv')) for a in args[2:])
     if args[0] in ('rg', 'grep', 'ls', 'tree', 'wc', 'tail'):
         # is_auto_approvable is the gate every host shares; it is what refuses
@@ -275,6 +275,14 @@ def rewrite(payload):
     shell = _default_shell()
     if not eligible(command) or not shell:
         return None
+    # The replacement only carries a command. Let the host manage its own
+    # deadlines, background jobs, and streams that need incremental delivery.
+    from adapter_bash_compress import wrapper_args
+    if not wrapper_args(command) or any(
+        field in source for source in (payload, tool_input)
+        for field in ('timeout', 'timeout_ms', 'timeoutMs', 'deadline', 'yield_time_ms', 'run_in_background')
+    ):
+        return None
     if not _confined(command, Path.cwd().resolve()):
         # Provably-safe reads only. Anything else passes through untouched so
         # Codex's consent sees the literal command (e.g. `head ~/.ssh/id_rsa`
@@ -302,7 +310,8 @@ def run(plan):
     # Revalidate at execution time: never turn a trusted wrapper into a generic
     # command launcher. Ineligible or non-confined commands are not executed by
     # this wrapper -- a forged plan cannot exceed the inspection envelope.
-    if not eligible(command) or not _confined(command, Path.cwd().resolve()):
+    from adapter_bash_compress import wrapper_args
+    if not eligible(command) or not wrapper_args(command) or not _confined(command, Path.cwd().resolve()):
         print('Token Optimizer: command is not eligible', file=sys.stderr)
         return 2
     # The plan pins the rewrite-time working directory. Confinement was proven
@@ -337,7 +346,6 @@ def run(plan):
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         try:
             result = subprocess.run(argv, stdout=output, stderr=errors, env=child_env,
-                                    timeout=6,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             # Stream whatever was captured before the timeout, then exit.
@@ -381,21 +389,14 @@ def run(plan):
                 archive = resolve_snapshot_dir() / 'codex-command-output'
                 archive.mkdir(parents=True, exist_ok=True)
                 target = archive / (uuid.uuid4().hex + '.txt')
-                try:
-                    with target.open('xb') as handle:
+                short += f'\n[Token Optimizer: full command output saved to {target}]\n'
+                if estimate_tokens(short) <= .90 * estimate_tokens(raw):
+                    # Private from creation. Disk-full, short writes and
+                    # unreadable archives all take the raw fallback below.
+                    with open(target, 'xb', opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
                         handle.write(raw_bytes)
-                    # Restrict to owner-only read: the archive may hold command
-                    # output that touched sensitive in-cwd files. Mirrors
-                    # archive_result._chmod_private_file on the tool-archive path.
-                    try:
-                        os.chmod(target, 0o600)
-                    except OSError:
-                        pass
-                except OSError:
-                    target = None  # disk full or permission denied; skip archive
-                if target:
-                    short += f'\n[Token Optimizer: full command output saved to {target}]\n'
-                if estimate_tokens(short) < estimate_tokens(raw):
+                    if target.read_bytes() != raw_bytes:
+                        raise OSError("archive verification failed")
                     sys.stdout.buffer.write(short.encode('utf-8'))
                     sys.stdout.buffer.flush()
                     try:

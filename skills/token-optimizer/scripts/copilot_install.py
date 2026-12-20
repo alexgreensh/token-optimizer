@@ -48,6 +48,9 @@ _PAYLOAD_MODULES = (
     "copilot_vscode.py",
     "bash_hook.py",
     "bash_compress.py",
+    "adapter_bash_compress.py",
+    "devin_hooks.py",
+    "refetch_fingerprint.py",
     "post_run_classify.py",
     "preserved_reinject.py",
     "bash_search_results.py",
@@ -325,14 +328,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "uninstall"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--home", type=Path)
     return parser
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.home is not None and (not args.home.is_absolute() or args.home.is_symlink()):
+        parser.error("--home must name an absolute, non-symlink directory")
     try:
         if args.action == "install":
-            result = install(dry_run=args.dry_run)
+            result = install(dry_run=args.dry_run, home=args.home)
             verb = "Would install" if args.dry_run else "Installed"
             print(f"{verb} Token Optimizer for GitHub Copilot CLI.")
             print(f"  Hook config: {result['hook_file']}")
@@ -340,7 +347,7 @@ def main(argv=None) -> int:
                   + (f", {len(result['skipped'])} missing: {result['skipped']}" if result["skipped"] else ""))
             print(_hint("  Run `python3 measure.py copilot-doctor` to verify readiness."))
         else:
-            result = uninstall(dry_run=args.dry_run)
+            result = uninstall(dry_run=args.dry_run, home=args.home)
             verb = "Would remove" if args.dry_run else "Removed"
             for item in result["removed"] or ["(nothing installed)"]:
                 print(f"{verb}: {item}")

@@ -101,8 +101,17 @@ def _apply_safe_used(monkeypatch):
     monkeypatch.setattr(apply_safe.prefix_cost, "_ledger_activity", lambda *a: {})
     monkeypatch.setattr(measure, "measure_components", lambda *a, **k: {})
     monkeypatch.setattr(measure, "_collect_management_data", lambda *a, **k: {})
-    with pytest.raises(Stop):
+    # A real cleanup plan refuses adapter profiles before reading any rows.
+    # Exercise that refusal separately, then isolate the ledger read from
+    # settings discovery just as we isolate it from live usage above.
+    measure.CLAUDE_DIR.mkdir(exist_ok=True)
+    with pytest.raises(ValueError):
         apply_safe.build_plan(measure)
+    with monkeypatch.context() as config:
+        config.setattr(apply_safe.targets, "snapshot", lambda facade: ({}, {}))
+        with pytest.raises(Stop):
+            apply_safe.build_plan(measure)
+    assert seen == {"used": ["used-here"], "tools": ["mcp__used-here__x"]}
     return seen
 
 

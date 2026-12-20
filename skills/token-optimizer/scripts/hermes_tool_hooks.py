@@ -54,7 +54,6 @@ if str(_SCRIPT_DIR) not in sys.path:
 _STDIN_MAX_BYTES = 5_242_880 + 262_144
 
 # Matchers copied from hooks/posttooluse_runner.py (searched, not anchored).
-_MATCH_BASH_COMPRESS = re.compile("Bash")
 _MATCH_ARCHIVE = re.compile("Bash|PowerShell|Read|Glob|Grep|Agent|mcp__.*")
 _MATCH_CONTEXT_INTEL = re.compile(
     "Bash|PowerShell|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|mcp__.*"
@@ -166,9 +165,13 @@ def run_post_tool(payload: dict) -> dict:
     tool_name = str(payload.get("tool_name") or "")
     if not tool_name or not payload.get("session_id"):
         return result
+    if tool_name.startswith("mcp__"):
+        from adapter_mcp import eligible
+        if not eligible(tool_name):
+            return result
     _share_payload(payload)
 
-    if _MATCH_BASH_COMPRESS.search(tool_name):
+    if tool_name == "Bash":
         import bash_compress_hook
 
         if not _bash_compress_enabled():
@@ -190,7 +193,7 @@ def run_post_tool(payload: dict) -> dict:
 
         _rebind(context_intel)
         _capture(context_intel.handle_post_tool_use)
-    if _MATCH_READ_INVALIDATE.search(tool_name):
+    if _MATCH_READ_INVALIDATE.fullmatch(tool_name):
         import read_cache
 
         _capture(read_cache.handle_invalidate, dict(payload), True)
@@ -215,10 +218,8 @@ def run_pre_tool(payload: dict) -> dict:
         finally:
             sys.argv = saved_argv
     elif tool_name.startswith("mcp__"):
-        import refetch_guard
-
-        _rebind(refetch_guard)
-        _collect(_json_objects(_capture(refetch_guard.refetch_guard)), result)
+        from adapter_mcp import hermes_recovery
+        result["block"] = hermes_recovery(payload)
     return result
 
 
@@ -287,6 +288,12 @@ def main(argv: list[str] | None = None) -> int:
     if not payload and args[0] not in _NO_PAYLOAD:
         return 0
     try:
+        if str(payload.get("tool_name", "")).startswith("mcp__"):
+            from hook_io import _experiment_active
+            if _experiment_active():
+                from holdout import bypass_hook
+                if bypass_hook(payload):
+                    return 0
         out = _HANDLERS[args[0]](payload)
     except Exception:
         return 0

@@ -41,6 +41,7 @@ REQUIRED_PLUGIN_FILES = (
     "plugin.yaml",
     "__init__.py",
     "hermes_hook_bridge.py",
+    "adapter_mcp.py",
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
@@ -80,7 +81,7 @@ EXPECTED_HOOKS = {
 # They are not copied into the plugin dir, so a checkout missing one silently
 # switches that feature off; the doctor names it instead.
 REQUIRED_ENGINE_SCRIPTS = (
-    "hermes_tool_hooks.py",
+    "hermes_tool_hooks.py", "adapter_mcp.py",
     "bash_compress_hook.py",
     "archive_result.py",
     "builtin_tool_compress.py",
@@ -124,7 +125,7 @@ REQUIRED_ENGINE_SCRIPTS = (
 # Copied into the plugin dir by hermes_install; a copy older than the checkout
 # means the plugin runs stale code until the installer is re-run.
 _COPIED_RUNTIME_MODULES = (
-    "hermes_hook_bridge.py",
+    "hermes_hook_bridge.py", "adapter_mcp.py",
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",

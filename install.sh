@@ -27,14 +27,11 @@ SPARSE_CONE_DIRS="skills/ hooks/ devin/ .claude-plugin/ .codex-plugin/ .codex/" 
 CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 INSTALL_DIR="${CLAUDE_HOME}/token-optimizer"
 SKILL_DIR="${CLAUDE_HOME}/skills"
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/token-optimizer.XXXXXX")"
-CHECKSUM_FILE="${TMP_DIR}/CHECKSUMS.sha256"
 RELEASE_TAG=""
 CHECKSUM_ASSET_URL=""
 INSTALL_OLD_HEAD=""
 INSTALL_UPDATED=0
 VERIFIED_RELEASE_HEAD=""
-trap 'rm -rf "$TMP_DIR"' EXIT
 # ── Colors ────────────────────────────────────────────────────
 if [ -t 1 ]; then
     GREEN='\033[0;32m'
@@ -58,6 +55,7 @@ _materialize_from_pin() {
     local script_dir="$1" check_file="$2"; shift 2
     local pin_sha
     pin_sha="$(git -C "$script_dir" rev-parse HEAD 2>/dev/null || true)"
+    [ "${preview:-0}" = 0 ] || fail "Preview requires a checkout containing $check_file."
     git -C "$script_dir" sparse-checkout add "$@" 2>/dev/null || true
     [ -n "$pin_sha" ] || return 0
     git -C "$script_dir" checkout "$pin_sha" -- "$@" 2>/dev/null || true
@@ -343,25 +341,14 @@ install_hermes() {
     local extra=()
     for a in "$@"; do [ "$a" = "--hermes" ] || extra+=("$a"); done
 
-    # WSL-root wrong-home warning (generalized): if running as root
-    # under WSL without HERMES_HOME, the plugin lands in /root/.hermes which the
-    # Windows Hermes CLI never reads.
-    #
-    # Hermes stays WARN-ONLY here (no env recovery) on purpose: hermes-install
-    # (measure.py) resolves its install dir via runtime_env.hermes_home() →
-    # _safe_home_from_env, which confines HERMES_HOME under $HOME and REJECTS a
-    # /mnt/c/... path under WSL root (unlike copilot-home's WSL-aware /mnt/
-    # exception). Recovering HERMES_HOME would only SUPPRESS this warning while
-    # the install still wrote to /root/.hermes — strictly worse than warning.
-    # End-to-end Hermes recovery needs a runtime_env.hermes_home() /mnt/ exception
-    # (a measure.py change); tracked as a follow-up. Copilot and OpenCode DO
-    # recover because their install dirs honor /mnt/ paths.
+    # Warn only. Hermes rejects recovered /mnt paths outside $HOME.
     _wsl_root_wrong_home_warning "Hermes" ".hermes" "HERMES_HOME" "--hermes"
 
     info "Installing Token Optimizer into Hermes (~/.hermes/plugins/token-optimizer/)..."
     if ! python3 "$measure_py" hermes-install "${extra[@]+"${extra[@]}"}"; then
         fail "Hermes install failed."
     fi
+    if [ "$remove" = 1 ] || [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     printf "${BOLD}${GREEN}Token Optimizer for Hermes installed (beta)!${NC}\n"
@@ -469,6 +456,7 @@ install_antigravity() {
         if ! TOKEN_OPTIMIZER_RUNTIME=antigravity "$python_bin" "$measure_py" antigravity-uninstall "${ag_args[@]+"${ag_args[@]}"}"; then
             fail "Antigravity uninstall failed."
         fi
+        if [ "$preview" = 1 ]; then exit 0; fi
         echo ""
         printf "${BOLD}${GREEN}Token Optimizer for Google Antigravity removed.${NC}\n"
         echo "  (Conversation data under ~/.gemini/ and session rows in trends.db are left in place by design.)"
@@ -480,6 +468,7 @@ install_antigravity() {
     if ! TOKEN_OPTIMIZER_RUNTIME=antigravity "$python_bin" "$measure_py" antigravity-install "${ag_args[@]+"${ag_args[@]}"}"; then
         fail "Antigravity install failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     printf "${BOLD}${GREEN}Token Optimizer for Google Antigravity installed (beta)!${NC}\n"
@@ -508,22 +497,7 @@ install_grok() {
 
     if [ ! -f "$measure_py" ] && [ -d "${script_dir}/.git" ]; then
         warn "skills/ not in this checkout. Materializing it from the pinned commit..."
-        # Supply-chain pin (same rule as the Cursor path): materialize skills/
-        # from the commit this checkout is AT, never from a moving branch. A
-        # `git pull` here would let a moved/compromised upstream deliver
-        # arbitrary code into the plugin dir, executed on every hook. Network
-        # is touched only if the local objects are missing (shallow clone),
-        # and then only to fetch that exact SHA.
-        local pin_sha
-        pin_sha="$(git -C "$script_dir" rev-parse HEAD 2>/dev/null || true)"
-        git -C "$script_dir" sparse-checkout add skills/ grok/ 2>/dev/null || true
-        if [ -n "$pin_sha" ]; then
-            git -C "$script_dir" checkout "$pin_sha" -- skills/ grok/ 2>/dev/null || true
-            if [ ! -f "$measure_py" ]; then
-                git -C "$script_dir" fetch --depth 1 origin "$pin_sha" 2>/dev/null || true
-                git -C "$script_dir" checkout "$pin_sha" -- skills/ grok/ 2>/dev/null || true
-            fi
-        fi
+        _materialize_from_pin "$script_dir" "$measure_py" skills/ grok/
     fi
     [ -f "$measure_py" ] || fail "$(printf 'Run install.sh from inside a token-optimizer checkout, not on its own. From any folder:\n    git clone --depth 1 %s\n    cd token-optimizer\n    bash install.sh --grok' "$REPO_HTTPS")"
 
@@ -564,12 +538,13 @@ install_grok() {
     # ~/.grok both exist by the time grok-install writes the hooks file. The
     # resolved path is either already confined-to-$HOME by grok-home's guard or
     # is the ~/.grok default, so this mkdir never escapes the safe-home bound.
-    mkdir -p "$resolved_grok_home"
+    if [ "$preview" = 0 ]; then mkdir -p "$resolved_grok_home"; fi
 
     info "Installing Token Optimizer into Grok Build (${resolved_grok_home})..."
     if ! TOKEN_OPTIMIZER_RUNTIME=grok python3 "$measure_py" grok-install --home "$resolved_grok_home" "${extra[@]+"${extra[@]}"}"; then
         fail "Grok Build install failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     printf "${BOLD}${GREEN}Token Optimizer for Grok Build installed (beta)!${NC}\n"
@@ -868,7 +843,9 @@ _recover_home_from_windows_env() {
     return 0
 }
 
-install_copilot() {
+install_copilot() { copilot_action install "$@"; }
+uninstall_copilot() { copilot_action uninstall "$@"; }
+copilot_action() {
     command -v python3 &>/dev/null || fail "python3 not found. Token Optimizer for GitHub Copilot needs Python 3."
 
     local script_dir measure_py
@@ -889,49 +866,25 @@ install_copilot() {
         warn "Not a git checkout — cannot verify source provenance."
     fi
 
-    # Forward only recognized flags after --copilot (an unknown flag like
-    # --hermes would otherwise reach argparse and fail the install with a
-    # confusing "invalid choice" error).
     local extra=()
-    for a in "$@"; do
-        case "$a" in
-            --dry-run) extra+=("$a") ;;
-        esac
-    done
-
-    # WSL-root wrong-home recovery + warning. COPILOT_HOME is GitHub
-    # Copilot CLI's OWN variable — setting it to a WSL /mnt path breaks Copilot's
-    # own logging — so Token Optimizer uses its own TOKEN_OPTIMIZER_COPILOT_HOME
-    # and never exports COPILOT_HOME. Recovery order:
-    #   1. TOKEN_OPTIMIZER_COPILOT_HOME from the Windows env, plus single-profile
-    #      autodetect under /mnt/c/Users/ (the common WSL-root case just works).
-    #   2. Legacy COPILOT_HOME from the Windows env (back-compat), but EXPORTED as
-    #      TOKEN_OPTIMIZER_COPILOT_HOME so we never re-set Copilot's own var.
-    # If recovery succeeds, TOKEN_OPTIMIZER_COPILOT_HOME is exported and the warning
-    # self-suppresses. If not (multi-profile, nothing set), warn so the user can
-    # re-run with TOKEN_OPTIMIZER_COPILOT_HOME set inline.
+    if [ "$preview" = 1 ]; then extra=(--dry-run); fi
+    # Set only TO's override. Exporting COPILOT_HOME breaks native CLI logging.
     _recover_home_from_windows_env TOKEN_OPTIMIZER_COPILOT_HOME ".copilot"
     _recover_home_from_windows_env COPILOT_HOME "" TOKEN_OPTIMIZER_COPILOT_HOME
     _wsl_root_wrong_home_warning "Copilot" ".copilot" "TOKEN_OPTIMIZER_COPILOT_HOME" "--copilot"
 
-    # Resolve the Copilot home via measure.py so the banner shows the TRUE
-    # hook destination. measure.py copilot-home resolves TOKEN_OPTIMIZER_COPILOT_HOME
-    # (exported just above), then auto-detects the WSL-root Windows profile under
-    # /mnt/c/Users/<you>/.copilot: under WSL root $HOME=/root, so the
-    # strict runtime_env._is_safe_home_dir guard rejects a /mnt/... path — the
-    # WSL-aware resolver accepts it as a deliberate cross-filesystem opt-in. We
-    # forward the resolved path to copilot-install via --home so the install and
-    # the banner agree (otherwise the install would still write to /root/.copilot
-    # while the banner showed the /mnt/c/... path). Falls back to ~/.copilot if
-    # the query fails.
+    # Use the same WSL-aware destination for install and removal.
     local resolved_copilot_home
-    resolved_copilot_home="$(TOKEN_OPTIMIZER_RUNTIME=copilot python3 "$measure_py" copilot-home 2>/dev/null || true)"
-    [ -n "$resolved_copilot_home" ] || resolved_copilot_home="${HOME}/.copilot"
-
-    info "Installing Token Optimizer into GitHub Copilot CLI (${resolved_copilot_home})..."
+    resolved_copilot_home="$(TOKEN_OPTIMIZER_RUNTIME=copilot python3 "$measure_py" copilot-home)" || fail "Cannot resolve Copilot home."
+    [ -n "$resolved_copilot_home" ] || fail "Empty Copilot home."
+    if [ "$1" = uninstall ]; then
+        TOKEN_OPTIMIZER_RUNTIME=copilot python3 "$measure_py" copilot-uninstall --home "$resolved_copilot_home" "${extra[@]+"${extra[@]}"}"
+        exit $?
+    fi
     if ! TOKEN_OPTIMIZER_RUNTIME=copilot python3 "$measure_py" copilot-install --home "$resolved_copilot_home" "${extra[@]+"${extra[@]}"}"; then
         fail "Copilot install failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     printf "${BOLD}${GREEN}Token Optimizer for GitHub Copilot installed (beta)!${NC}\n"
@@ -986,6 +939,7 @@ install_cursor() {
     if ! TOKEN_OPTIMIZER_RUNTIME=cursor python3 "$measure_py" cursor-install --home "$resolved_cursor_home" "${_CURSOR_FLAGS[@]+"${_CURSOR_FLAGS[@]}"}"; then
         fail "Cursor install failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     printf "${BOLD}${GREEN}Token Optimizer for Cursor installed (beta)!${NC}\n"
@@ -1014,6 +968,7 @@ uninstall_cursor() {
     if ! TOKEN_OPTIMIZER_RUNTIME=cursor python3 "$measure_py" cursor-uninstall --home "$resolved_cursor_home" "${_CURSOR_FLAGS[@]+"${_CURSOR_FLAGS[@]}"}"; then
         fail "Cursor uninstall failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     echo "Token Optimizer removed from Cursor. Session data (if any) remains at:"
@@ -1046,6 +1001,7 @@ uninstall_grok() {
     if ! TOKEN_OPTIMIZER_RUNTIME=grok python3 "$measure_py" grok-uninstall --home "$resolved_grok_home" "${extra[@]+"${extra[@]}"}"; then
         fail "Grok uninstall failed."
     fi
+    if [ "$preview" = 1 ]; then exit 0; fi
 
     echo ""
     echo "Token Optimizer removed from Grok Build. Session data (if any) remains at:"
@@ -1082,46 +1038,66 @@ install_devin() {
     TOKEN_OPTIMIZER_RUNTIME=devin python3 -I "$script_dir/skills/token-optimizer/scripts/devin_install.py" "$action" ${extra[@]+"${extra[@]}"}
 }
 
-# Allow tests to source this script for function unit-testing (e.g.
-# _copilot_wsl_root_warning) without triggering the install flow or
-# prerequisite checks. Set _TO_INSTALL_SH_TEST_MODE=1 before sourcing.
+# Validate the entire invocation before creating scratch space or changing a checkout.
+dispatch_adapter() {
+    local target="" preview=0 remove=0 mode="" purge=0 install_only=0
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --devin|--opencode|--hermes|--copilot|--cursor|--antigravity|--cowork|--grok)
+                [ -z "$target" ] || fail "Specify exactly one adapter."
+                target="$arg" ;;
+        esac
+    done
+    [ -n "$target" ] || fail "Unsupported installer arguments."
+    local args=("$@")
+    while [ "$#" -gt 0 ]; do
+        case "$target/$1" in
+            "$target/$target") ;;
+            "$target/--dry-run") preview=1 ;;
+            --cowork/--uninstall) fail "Cowork does not support --uninstall." ;;
+            "$target/--uninstall") remove=1 ;;
+            --cursor/--home|--cowork/--out)
+                [ "$#" -ge 2 ] || fail "$1 requires a directory."
+                case "$2" in ""|-*) fail "$1 requires a directory." ;; esac
+                shift ;;
+            --cursor/--home=-*|--cowork/--out=-*) fail "Invalid directory." ;;
+            --cursor/--home=?*|--cowork/--out=?*|--hermes/--json|--cowork/--json|--cowork/--no-zip) ;;
+            --hermes/--enable|--hermes/--desktop-bar) install_only=1 ;;
+            --devin/--purge) purge=1 ;;
+            --devin/--auto|--devin/--manual|--cowork/--plugin-only|--cowork/--probe-only|--cowork/--emit-committed)
+                [ -z "$mode" ] || fail "Incompatible modes $mode and $1."
+                mode="$1"; install_only=1 ;;
+            *) fail "Unsupported $target option $1" ;;
+        esac
+        shift
+    done
+    [ "$remove" = 1 ] || [ "$purge" = 0 ] || fail "--purge requires --uninstall."
+    [ "$remove" = 0 ] || [ "$install_only" = 0 ] || fail "Install options cannot be used with --uninstall."
+    if [ "$target" = --opencode ] && [ "$remove" = 0 ] && [ "$preview" = 1 ]; then
+        _recover_home_from_windows_env OPENCODE_CONFIG_DIR ".config/opencode"
+        info "Would build and install ${OPENCODE_CONFIG_DIR:-${HOME}/.config/opencode}/plugins/token-optimizer.js"
+        return 0
+    fi
+    case "$target/$remove" in
+        --opencode/1) uninstall_opencode "${args[@]}" ;;
+        --copilot/1) uninstall_copilot "${args[@]}" ;;
+        --cursor/1) uninstall_cursor "${args[@]}" ;;
+        --grok/1) uninstall_grok "${args[@]}" ;;
+        *) "install_${target#--}" "${args[@]}" ;;
+    esac
+}
+
 if [ "${_TO_INSTALL_SH_TEST_MODE:-0}" = "1" ]; then
     return 0 2>/dev/null || exit 0
 fi
-
-for arg in "$@"; do
-    case "$arg" in
-        --devin)
-            install_devin "$@"
-            exit $?
-            ;;
-        --opencode)
-            # Route --opencode --uninstall to the uninstaller; otherwise install.
-            for a in "$@"; do
-                [ "$a" = "--uninstall" ] && uninstall_opencode "$@"
-            done
-            install_opencode
-            ;;
-        --hermes) install_hermes "$@" ;;
-        --copilot) install_copilot "$@" ;;
-        --cursor)
-            # Route --cursor --uninstall to the uninstaller; otherwise install.
-            for a in "$@"; do
-                [ "$a" = "--uninstall" ] && uninstall_cursor "$@"
-            done
-            install_cursor "$@"
-            ;;
-        --antigravity) install_antigravity "$@" ;;
-        --cowork) install_cowork "$@" ;;
-        --grok)
-            # Route --grok --uninstall to the uninstaller; otherwise install.
-            for a in "$@"; do
-                [ "$a" = "--uninstall" ] && uninstall_grok "$@"
-            done
-            install_grok "$@"
-            ;;
-    esac
-done
+if [ "$#" -gt 0 ]; then
+    dispatch_adapter "$@"
+    exit $?
+fi
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/token-optimizer.XXXXXX")"
+CHECKSUM_FILE="${TMP_DIR}/CHECKSUMS.sha256"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 # ── Prerequisites ─────────────────────────────────────────────
 

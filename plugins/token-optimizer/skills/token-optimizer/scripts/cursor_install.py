@@ -49,6 +49,8 @@ _PAYLOAD_MODULES = (
     "structure_map.py",
     "structure_map_ts.py",
     "read_cache.py",
+    "read_delivery.py",
+    "read_savings.py",
     "big_noncode_read.py",
     "delta_serve.py",
     "path_privacy.py",  # read_cache, delta_serve, session_store import it at module load
@@ -59,6 +61,8 @@ _PAYLOAD_MODULES = (
     "cursor_quality.py",
     "bash_hook.py",
     "bash_compress.py",
+    "adapter_bash_compress.py",
+    "devin_hooks.py",
     "post_run_classify.py",
     "preserved_reinject.py",
     "bash_search_results.py",

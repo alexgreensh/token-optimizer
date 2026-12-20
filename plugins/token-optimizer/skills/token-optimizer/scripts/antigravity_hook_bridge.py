@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -603,28 +602,15 @@ def handle_pre_tool_use(payload: dict) -> dict:
     except Exception:
         return {}
 
-    if _bash_hook._has_dangerous_chars(command):
+    if len(command) > 16000 or _bash_hook._has_dangerous_chars(command):
         return {}
     if not _bash_hook._is_whitelisted(command):
         return {}
 
-    compress_path = _SCRIPT_DIR / "bash_compress.py"
-    try:
-        if not compress_path.is_file():
-            return {}
-        original_tokens = shlex.split(command)
-        if not original_tokens:
-            return {}
-    except ValueError:
+    from adapter_bash_compress import build_command
+    rewritten = build_command("antigravity", command, payload.get("sessionId"))
+    if not rewritten:
         return {}
-
-    rewritten = (
-        shlex.quote(sys.executable)
-        + " -E -s "
-        + shlex.quote(str(compress_path))
-        + " "
-        + " ".join(shlex.quote(t) for t in original_tokens)
-    )
     # decision "ask" defers to the user's permission mode + "always allow" cache
     # (R13); we never emit allow/permissionOverrides or forward model fields.
     return {"decision": "ask", "overwrite": {"CommandLine": rewritten}}

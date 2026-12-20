@@ -135,7 +135,7 @@ class TestPendingRewriteSecretFree:
         """The rewritten command text never touches disk: a whitelisted
         command can still embed a credential in its arguments."""
         _stage_rewrite(home, monkeypatch, "convpendsec", "tool-use-secret-1",
-                       "git status # S3CR3T-MARKER-9f8e7d")
+                       "git status -- 'file # S3CR3T-MARKER-9f8e7d'")
         d = home / "token-optimizer" / "pending-rewrites"
         staged = list(d.glob("*.json"))
         assert len(staged) == 1

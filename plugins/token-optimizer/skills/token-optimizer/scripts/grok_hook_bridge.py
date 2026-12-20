@@ -49,7 +49,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -107,7 +106,7 @@ _STALE_LOCK_SECS = 7 * 24 * 3600    # sessionStart lock sweep threshold
 _NUDGE_TOOL_CALLS = (30, 80)        # context-growth nudge thresholds (tool proxy)
 
 # Snapshot at import: the installed payload is static for the process lifetime.
-_COMPRESS_PATH = _SCRIPT_DIR / "bash_compress.py"
+_COMPRESS_PATH = _SCRIPT_DIR / "adapter_bash_compress.py"
 _COMPRESS_AVAILABLE = _COMPRESS_PATH.exists()
 
 _SESSION_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -595,6 +594,8 @@ def handle_user_prompt_submit(payload):
 def handle_pre_tool_use(payload):
     """Bash output compression via updatedInput, gated and fail-closed."""
     fields = decode_payload(payload)
+    if os.environ.get("TOKEN_OPTIMIZER_PROBE") == "1":
+        _record_observed("PreToolUse", tool_name=fields["tool_name"])
     if not load_capabilities().get(CAP_UPDATED_INPUT):
         return
     # grok's bash tool is ``run_terminal_command`` (alias ``Bash``); the
@@ -607,7 +608,7 @@ def handle_pre_tool_use(payload):
     command = fields["tool_args"].get("command")
     if not isinstance(command, str) or not command:
         return
-    if _bash_hook._has_dangerous_chars(command):
+    if len(command) > 16000 or _bash_hook._has_dangerous_chars(command):
         return
     if not _bash_hook._is_whitelisted(command):
         return
@@ -615,17 +616,10 @@ def handle_pre_tool_use(payload):
     # to commands that cannot write, delete or run other programs.
     if not _bash_hook._is_auto_approvable(command):
         return
-    try:
-        original_tokens = shlex.split(command)
-    except ValueError:
+    from adapter_bash_compress import build_command
+    rewritten = build_command("grok", command, fields["session_id"])
+    if not rewritten:
         return
-    if not original_tokens:
-        return
-    rewritten = (
-        shlex.quote(sys.executable)
-        + " " + shlex.quote(str(_COMPRESS_PATH))
-        + " " + " ".join(shlex.quote(t) for t in original_tokens)
-    )
     # Echo every original field and replace only ``command`` so any future
     # fields survive the whole-toolInput replacement contract.
     updated = dict(fields["tool_args"])

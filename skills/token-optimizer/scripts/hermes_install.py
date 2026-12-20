@@ -53,6 +53,7 @@ _HERMES_PLUGIN_DIR_NAME = "plugins"
 # layout beyond "the installer lives next to the modules it ships".
 _RUNTIME_MODULES = (
     "hermes_hook_bridge.py",
+    "adapter_mcp.py",
     "hermes_state.py",
     "hermes_session.py",
     "runtime_env.py",
@@ -68,6 +69,7 @@ _RUNTIME_MODULES = (
 # with that feature silently off.
 _ENGINE_SCRIPTS = (
     "hermes_tool_hooks.py",
+    "adapter_mcp.py",
     "bash_compress_hook.py",
     "command_compress_extra.py",
     "visibility_rule.py",

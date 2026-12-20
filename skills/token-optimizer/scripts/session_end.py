@@ -53,13 +53,15 @@ def _mark(hook_input) -> None:
 
 
 def _spawn(hook_input):
+    from _measure import keepwarm_safety
     from runtime_env import detect_runtime
     from spawn_utils import spawn_detached
     env = {**os.environ, "TOKEN_OPTIMIZER_RUNTIME": detect_runtime(),
            PAYLOAD_SHAPE_ENV: payload_shape(hook_input)}
     measure = Path(__file__).resolve().with_name("measure.py")
+    args = keepwarm_safety.capture_args(FLUSH_ARGS, hook_input)
     return spawn_detached(
-        [detached_python(), str(measure), "session-end-flush-worker", *FLUSH_ARGS],
+        [detached_python(), str(measure), "session-end-flush-worker", *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         cwd=os.getcwd(), env=env, close_fds=True)
 

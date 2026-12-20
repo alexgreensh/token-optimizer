@@ -1,6 +1,7 @@
 """Bounded recovery of recent user direction and checkpoint constraints."""
 import json
 import re
+from pathlib import Path
 
 WINDOW_BYTES = 8 * 1024 * 1024
 BLOCK_BYTES = 64 * 1024
@@ -80,17 +81,20 @@ def scan(path, user_text, redact, checkpoint_state, max_line):
     return None, list(reversed(recent)), merge_constraints(list(reversed(constraints)), [])
 
 
-def previous_state(directory, session_id):
-    """Read the latest bounded sidecar belonging to this session only."""
+def previous_state(directory, session_id, cwd=None):
+    """Carry constraints only across saves with the same session and project."""
     if not session_id or session_id == 'unknown':
         return {}
     try:
         paths = sorted(directory.glob(session_id + '-*.json'), key=lambda p: p.stat().st_mtime_ns, reverse=True)
         for path in paths:
-            if path.stat().st_size > 512 * 1024:
+            if path.is_symlink() or path.stat().st_size > 512 * 1024:
                 continue
             data = json.loads(path.read_text(encoding='utf-8'))
             if data.get('session_id') == session_id and isinstance(data.get('task_state'), dict):
+                owner = data.get('project_cwd')
+                if bool(owner) != bool(cwd) or (owner and Path(owner) != Path(cwd)):
+                    return {}
                 return data['task_state']
     except (OSError, ValueError, TypeError, AttributeError):
         pass

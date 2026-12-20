@@ -101,15 +101,18 @@ def test_resume_prices_only_the_selected_project_and_turn(m, tmp_path, monkeypat
     monkeypatch.setattr(m, "_counted_exact_card", lambda model, *a: (
         {"cache_read": 0.30} if model == "claude-sonnet-4-5" else None))
     block = "Continue the retry loop"
-    for cwd, offset in ((tmp_path / "garden", -60), (project, 60), (project, -60)):
+    cutoff = checkpoint["created"].timestamp()
+    for cwd, offset, turn_offset in ((tmp_path / "garden", -60, -60), (project, 60, -60),
+                                     (project, -60, 60), (project, -60, -60)):
         path.write_text(json.dumps({
-            "type": "assistant", "cwd": str(cwd), "timestamp": datetime.now(timezone.utc).isoformat(),
+            "type": "assistant", "cwd": str(cwd),
+            "timestamp": datetime.fromtimestamp(cutoff + turn_offset, timezone.utc).isoformat(),
             "message": {"model": "claude-sonnet-4-5", "usage": {"input_tokens": 100000}},
         }))
-        stamp = checkpoint["created"].timestamp() + offset
+        stamp = cutoff + offset
         os.utime(path, (stamp, stamp))
         m._log_resume_lean_savings(PRIOR_SID, block, CUR_SID, checkpoint=checkpoint, cwd=str(project))
-        if cwd != project or offset > 0:
+        if cwd != project or offset > 0 or turn_offset > 0:
             assert not events
     assert len(events) == 1
     args, kwargs = events[0]

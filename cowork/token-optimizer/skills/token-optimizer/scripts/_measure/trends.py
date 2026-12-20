@@ -1447,22 +1447,12 @@ def _log_spawn_failure(msg):
 
 
 def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, model=None,
-                       cost_per_mtok=None):
+                       cost_per_mtok=None, *, nonblocking=False):
     """Log a savings event to the trends database.
 
-    Cost is calculated at the session's actual model rate. Resolution order:
-    explicit `model` arg → session JSONL (via session_id) → CLAUDE_MODEL env →
-    trends DB dominant → Sonnet fallback. See `_resolve_session_model`.
-
-    `cost_per_mtok` overrides the default input-rate pricing for event classes
-    whose avoided token is NOT an input-class token (e.g. resume_lean prices at
-    the cache-read / 1h cache-write rate of the avoided reload). When given, the
-    stored cost is tokens_saved * cost_per_mtok / 1e6 at the caller's rate.
-
-    Also writes session_uuid (the Claude UUID = JSONL stem) so aggregation
-    joins directly on session_log.session_uuid rather than LIKE-scanning
-    jsonl_path. Agent_ids that cannot be joined are flagged unjoinable=1 so
-    the reprice logic skips them instead of silently attributing them to Sonnet.
+    cost_per_mtok overrides default pricing (e.g. a cache read on resume).
+    Hook callers supply their own model evidence and use an existing schema
+    only. Never run migrations or wait on another writer during delivery.
     """
     _measure_facade = _compat.facade()
     try:
@@ -1477,7 +1467,9 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
         # Output-class events (a measured verbosity reduction) avoid output tokens,
         # so they are priced at the output rate rather than the input rate.
         output_class = _measure_facade._EVENT_RATE_CLASS.get(event_type) == "output"
-        if _measure_facade.detect_runtime() == 'codex':
+        if nonblocking and not model:
+            normalized = None  # Resolving a model can scan history and open the writable DB.
+        elif _measure_facade.detect_runtime() == 'codex':
             normalized = model or _measure_facade._resolve_session_model(session_id)
             rates = _measure_facade._input_and_cached_read_rates(normalized, dated_cards.today(_measure_facade))
             if cost_per_mtok is None:
@@ -1490,14 +1482,18 @@ def _log_savings_event(event_type, tokens_saved, session_id=None, detail=None, m
             normalized = _measure_facade._claude_price_key(model, tier_data["claude_models"]) or "sonnet"
         else:
             normalized = _measure_facade._resolve_session_model(session_id)
-        if _measure_facade.detect_runtime() != 'codex':
+        if (not nonblocking or normalized) and _measure_facade.detect_runtime() != 'codex':
             rates = tier_data["claude_models"].get(normalized, tier_data["claude_models"].get("sonnet", {}))
             if cost_per_mtok is None:
                 cost_per_mtok = (rates.get("output", 15.0) if output_class
                                  else rates.get("input", 3.0))
         cost_saved = tokens_saved * cost_per_mtok / 1e6 if cost_per_mtok is not None else None
 
-        conn = _measure_facade._init_trends_db()
+        if nonblocking:
+            uri = _measure_facade.TRENDS_DB.resolve(strict=True).as_uri() + "?mode=rw"
+            conn = _measure_facade.sqlite3.connect(uri, uri=True, timeout=0)
+        else:
+            conn = _measure_facade._init_trends_db()
         try:
             o_col, o_mark, o_val = _measure_facade._origin_insert_parts(conn, "savings_events")
             conn.execute(

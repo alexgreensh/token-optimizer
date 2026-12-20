@@ -494,15 +494,10 @@ def _load_compact_cursor(store: Any) -> tuple:
 
 
 def _scan_for_compaction(store: Any, transcript_path: Any, *, reset=None) -> Optional[bool]:
-    """Advance this session's cursor for ``transcript_path``; True when a
-    compaction boundary not acted on before appeared in that file.
+    """Scan for new boundaries within _COMPACT_SCAN_MAX_SECONDS.
 
-    Line-aligned: the cursor only moves past complete lines, so a row being
-    written while we read is seen whole on the next Read. Bounded by
-    _COMPACT_SCAN_MAX_SECONDS; an unfinished scan resumes next time. Each
-    transcript keeps its own offset (subagent hooks alternate paths); a
-    transcript that shrank restarts from 0, and a boundary seen before never
-    counts again. A live scan returns None when the ledger is unsafe to use.
+    Each transcript resumes at a complete line, restarting on shrink.
+    A live scan returns None when the ledger is unsafe to use.
     """
     if store is None or not transcript_path:
         return False
@@ -549,6 +544,12 @@ def _scan_for_compaction(store: Any, transcript_path: Any, *, reset=None) -> Opt
                 pos += len(complete)
                 if time.monotonic() - start > _COMPACT_SCAN_MAX_SECONDS:
                     break
+        # EOF can finish a JSON object before the newline arrives. Keep the
+        # cursor at its start so partial objects are always retried.
+        if carry and pos + len(carry) == size:
+            bid = _compact_boundary_id(carry, "%s@%d" % (path, pos))
+            if bid and _should_invalidate_for_id(bid, seen, new_ids, cm_wm):
+                found = True
         # Losing a cursor update merely repeats the reset. Reversing this
         # order could lose the only evidence of eviction on a busy store.
         if found and reset is not None:
@@ -857,8 +858,6 @@ def _ensure_savings_columns(conn: sqlite3.Connection) -> None:
         # written before the column existed.
         if "origin" not in cols:
             conn.execute("ALTER TABLE savings_events ADD COLUMN origin TEXT")
-        # All columns now exist (present already or just ALTER'd, which
-        # auto-commits), so future introspection in this process is redundant.
         _savings_columns_verified = True
     except Exception:
         pass
@@ -870,7 +869,7 @@ def _ensure_savings_model_column(conn: sqlite3.Connection) -> None:
 
 
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str, detail: str,
-                       *, compression=None, extra_rows=()) -> bool:
+                       *, compression=None, extra_rows=(), receipt=None, transaction=None) -> bool:
     """Record tokens now. Session repricing runs off the tool path."""
     if not tokens_saved:
         return False
@@ -887,9 +886,10 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str, deta
             "timestamp": datetime.now().isoformat(), "session": sid,
             "uuid": session_uuid, "unjoinable": int(unjoinable),
             "origin": run_origin(), "model": _resolve_model(None),
-            "rows": [row, *extra_rows],
+            "rows": [row, *extra_rows], "receipt": receipt,
         }
-        return read_savings.publish(TRENDS_DB, _SAVINGS_SCHEMA, _ensure_savings_columns, event)
+        return read_savings.publish(TRENDS_DB, _SAVINGS_SCHEMA, _ensure_savings_columns,
+                                    event, transaction=transaction)
     except Exception:
         return False
 
@@ -1449,7 +1449,6 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     if _scan_for_compaction(store, hook_input.get("transcript_path"), reset=reset) is None:
         return
 
-    # Snapshot after compaction so guarded writes respect the reset epoch.
     reset_epoch = snapshot_reset_epoch(store)
     if reset_epoch == "unavailable":
         return
@@ -1462,7 +1461,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     # Duplicate hook invocations for one tool use must not deny the first read.
     current_tool_use_id = str(hook_input.get("tool_use_id", "") or "")
 
-    from read_delivery import pending, snapshot
+    from read_delivery import pending, snapshot, track_attempt
     if entry is None:
         funnel.row["exit_reason"] = "first_read"
         try:
@@ -1610,7 +1609,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             reason = "post_delta_reread" if entry.get("delta_debit_tokens") else "full_retry"
         else:
             reason = "file_modified" if not (mtime_match and size_match) else "new_range"
-        entry["pending_read"] = ticket
+        entry["pending_read"] = track_attempt(entry, ticket)
         if not (mtime_match and size_match) or (digest and not identical):
             entry.update(ranges_seen=[], content_hash=None, tokens_est=0)
             store.delete_cached_content(file_path)

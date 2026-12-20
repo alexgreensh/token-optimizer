@@ -52,9 +52,7 @@ def _reset_replacement_state(entry: dict[str, Any]) -> None:
 class ResetEpochMixin:
     """SessionStore methods that read or honor the reset epoch.
 
-    Requires ``self._connect()`` and ``self.get_meta()`` from SessionStore.
-    Public signatures are unchanged (``upsert_file_entry`` gains the optional
-    ``expected_reset_epoch``).
+    Requires SessionStore's connection, metadata and content cache.
     """
 
     def defer_context_reset(self, strict=False):
@@ -80,6 +78,7 @@ class ResetEpochMixin:
                 path.unlink(missing_ok=True)
         # Keep this directory. Removing it can strand a concurrent publisher
         # between mkdir and touch, losing a reset.
+        return bool(markers)
 
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
@@ -94,6 +93,8 @@ class ResetEpochMixin:
         file_path: str,
         entry: dict[str, Any],
         expected_reset_epoch: Optional[int] = None,
+        *,
+        delta_content: Optional[str] = None,
     ) -> bool:
         """Record a file read; returns False when the write was dropped.
 
@@ -148,9 +149,23 @@ class ResetEpochMixin:
                             (not previous or previous[1] != entry["_expected_pending"]))):
                     conn.rollback()
                     return False
+            if delta_content is not None:
+                # Reserve the new baseline and uncovered ledger row together.
+                # This leaves the other existing transaction for confirmation.
+                digest = entry["content_hash"]
+                self.upsert_cached_content(file_path, delta_content, digest, commit=False)
+                cached = self.get_cached_content(file_path)
+                if not cached or cached.get("content_hash") != digest:
+                    conn.rollback()
+                    return False
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
-            return True
+            # A clear that lost to BEGIN IMMEDIATE can publish a marker while
+            # we hold the writer. Check after releasing it, including resets
+            # already drained by another connection.
+            if self.apply_deferred_resets(guarded_write=True):
+                return False
+            return self.get_reset_epoch() == expected
         except Exception:
             try:
                 conn.rollback()
@@ -161,6 +176,11 @@ class ResetEpochMixin:
     def _insert_file_entry(self, conn, file_path: str, entry: dict[str, Any]) -> None:
         ranges_json = json.dumps(entry.get("ranges_seen", []))
         revision = os.urandom(16).hex()
+        # One receipt per substitution, even when an edit invalidates all
+        # outstanding attempts. Older pending rows use their current revision.
+        recovery_id = ""
+        if entry.get("recovery") or entry.get("delta_debit_tokens"):
+            recovery_id = entry.get("recovery_id") or entry.get("revision") or revision
         conn.execute(
             """INSERT INTO file_reads
                (file_path, mtime_ns, size_bytes, ranges_seen, tokens_est,
@@ -168,8 +188,8 @@ class ResetEpochMixin:
                 last_replacement_fingerprint, last_replacement_type,
                 repeat_replacement_count, last_structure_reason,
                 last_structure_confidence, last_tool_use_id, delta_debit_tokens,
-                consecutive_denials, pending_read, recovery, revision)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                consecutive_denials, pending_read, recovery, recovery_id, revision)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(file_path) DO UPDATE SET
                  mtime_ns=excluded.mtime_ns,
                  size_bytes=excluded.size_bytes,
@@ -188,6 +208,7 @@ class ResetEpochMixin:
                  consecutive_denials=excluded.consecutive_denials,
                  pending_read=excluded.pending_read,
                  recovery=excluded.recovery,
+                 recovery_id=excluded.recovery_id,
                  revision=excluded.revision
             """,
             (
@@ -209,11 +230,13 @@ class ResetEpochMixin:
                 int(entry.get("consecutive_denials", 0) or 0),
                 entry.get("pending_read", ""),
                 entry.get("recovery", ""),
+                recovery_id,
                 revision,
             ),
         )
         # A first-read preview makes a second guarded write on the same entry.
         entry["revision"] = revision
+        entry["recovery_id"] = recovery_id
 
 
 def refresh_message(file_path: str, written: Any) -> str:

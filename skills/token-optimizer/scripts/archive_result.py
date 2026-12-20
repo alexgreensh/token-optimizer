@@ -1063,8 +1063,7 @@ def archive_original(content: str, session_id: str | None, key: str,
             return None
         session_lock = LeaseLock(
             _session_lock_path(archive_dir.parent, session_id or "unknown"),
-            acquire_timeout=0.075,
-            cohort_throttle=False,
+            acquire_timeout=0, cohort_throttle=False, durable=False,
         )
         if not session_lock.acquire():
             return None
@@ -1528,8 +1527,7 @@ def archive_result(quiet: bool = False) -> None:
 
     session_lock = LeaseLock(
         _session_lock_path(archive_dir.parent, session_id),
-        acquire_timeout=0 if mcp else 0.075,
-        cohort_throttle=False, durable=not mcp,
+        acquire_timeout=0, cohort_throttle=False, durable=False,
     )
     if not session_lock.acquire():
         if not quiet:
@@ -1606,7 +1604,7 @@ def archive_result(quiet: bool = False) -> None:
                 lineage_language = detect_structure_language(lineage_source_file)
             except Exception:
                 lineage_language = None
-        store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0 if mcp else None)
+        store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
         store.insert_tool_output(
             tool_use_id=tool_use_id,
             tool_name=tool_name,

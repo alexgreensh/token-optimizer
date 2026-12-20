@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS file_reads (
     last_structure_confidence REAL DEFAULT 0.0,
     last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0,
     consecutive_denials INTEGER NOT NULL DEFAULT 0,
-    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT '', revision TEXT NOT NULL DEFAULT ''
+    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT '', recovery_id TEXT DEFAULT '',
+    revision TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -312,7 +313,7 @@ class SessionStore(ResetEpochMixin):
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
             return
-        columns = dict.fromkeys(("last_tool_use_id", "recovery"), "TEXT DEFAULT ''")
+        columns = dict.fromkeys(("last_tool_use_id", "recovery", "recovery_id"), "TEXT DEFAULT ''")
         # Pre-upgrade rows may describe failed attempts. Confirm once before reuse.
         columns["pending_read"] = "TEXT DEFAULT 'legacy'"
         columns["revision"] = "TEXT NOT NULL DEFAULT ''"
@@ -592,7 +593,7 @@ class SessionStore(ResetEpochMixin):
         return dict(row) if row else None
 
     def upsert_cached_content(
-        self, file_path: str, content: str, content_hash: str,
+        self, file_path: str, content: str, content_hash: str, *, commit: bool = True,
     ) -> None:
         if self._is_over_size_cap():
             return
@@ -607,7 +608,8 @@ class SessionStore(ResetEpochMixin):
             """,
             (file_path, content, content_hash, time.time()),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
 
     def delete_cached_content(self, file_path: str) -> None:
         conn = self._connect()
@@ -978,7 +980,8 @@ def context_reset_at(session_id: str, snapshot_dir: Optional[Path] = None) -> fl
         marker = _context_reset_marker(session_id, snapshot_dir)
         if marker is None:
             return 0.0
-        return float(marker.read_text(encoding="utf-8").strip())
+        from _measure.context_reset_marker import latest
+        return latest(marker)
     except (OSError, ValueError):
         return 0.0
 

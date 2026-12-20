@@ -2027,18 +2027,11 @@ def _collect_quality_for_dashboard():
         filepath = _measure_facade._find_current_session_jsonl()
         if not filepath:
             return None
-        quality_data = _measure_facade._parse_jsonl_for_quality(filepath)
-        if not quality_data:
-            return None
-        result = _measure_facade.compute_quality_score(quality_data)
-        result["total_messages"] = len(quality_data["messages"])
-        result["decisions_found"] = len(quality_data["decisions"])
-        result["runtime"] = _measure_facade.detect_runtime()
-        result["runtime_label"] = _measure_facade.runtime_name_for_humans()
-        result["session_file"] = _measure_facade.Path(filepath).name
-        if quality_data.get("estimated"):
-            result["estimated"] = True
-        return result
+        from . import report_work
+        return report_work.cached("dashboard-quality", filepath,
+            lambda: report_work.dashboard_quality(_measure_facade, filepath),
+            extra=(_measure_facade.detect_runtime(), _measure_facade.detect_context_window()),
+            valid=bool)
     except Exception:
         return None
 
@@ -6102,7 +6095,9 @@ def compact_advice(days=None, max_sessions=None, deadline_seconds=None):
             out["truncated"] = True
             break
         try:
-            d = _measure_facade._advice_session_data(jf)
+            from . import report_work
+            d = report_work.cached("compact-advice", jf,
+                lambda: _measure_facade._advice_session_data(jf), valid=lambda data: not data.get("unreadable"))
         except Exception:
             out["truncated"] = True
             continue

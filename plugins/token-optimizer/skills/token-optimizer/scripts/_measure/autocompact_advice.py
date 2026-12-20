@@ -192,7 +192,8 @@ def refresh_bookings(facade):
             if not session_uuid or unjoinable:
                 continue
             try:
-                boundaries = _automatic_boundaries(path)
+                from . import report_work
+                boundaries = report_work.cached("auto-compact", path, lambda: _automatic_boundaries(path))
             except OSError:
                 continue
             for event in boundaries:

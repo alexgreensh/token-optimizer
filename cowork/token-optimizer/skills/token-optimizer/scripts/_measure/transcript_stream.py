@@ -242,9 +242,14 @@ def _indexed_lines(values):
 
 @contextmanager
 def _raw_lines(handle, coverage=None):
+    from . import report_work
     with handle:
         def lines():
+            since_check = 0
             while True:
+                if since_check >= CHUNK_BYTES:
+                    report_work.checkpoint()
+                    since_check = 0
                 line = handle.readline(LINE_BYTES + 1)
                 if not line:
                     break
@@ -254,6 +259,7 @@ def _raw_lines(handle, coverage=None):
                     while line and not line.endswith(b'\n'):
                         line = handle.readline(65536)
                     continue
+                since_check += len(line)
                 yield line.decode('utf-8', errors='replace')
         yield lines()
 

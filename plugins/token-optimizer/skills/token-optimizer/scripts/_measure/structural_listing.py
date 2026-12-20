@@ -24,6 +24,11 @@ CACHE_FILE = "structural_listing_checks.json"
 
 
 def first_listing_chars(path):
+    from . import report_work
+    return report_work.cached("listing", path, lambda: _read_listing(path))
+
+
+def _read_listing(path):
     """Characters of the first initial skill_listing attachment, or None."""
     try:
         with open(path, "rb") as fh:

@@ -2,6 +2,7 @@
 from bisect import bisect_right
 import hashlib
 import json
+from . import report_work
 
 
 def feature_settings():
@@ -87,6 +88,11 @@ def load_history(facade, supplied, records):
     """Read local main-session transcripts only when an active tick needs them."""
     if supplied is not None or not records:
         return supplied
+    return _history(facade)
+
+
+@report_work.guarded
+def _history(facade):
     sessions = []
     try:
         paths = facade._find_all_jsonl_files(30)

@@ -1211,21 +1211,8 @@ def get_session_baselines(limit=None):
     for jf in jsonl_files[:limit]:
         try:
             mtime = _measure_facade.os.path.getmtime(jf)
-            first_usage = None
-            with open(jf, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        data = _measure_facade.json.loads(line)
-                        if "message" in data and isinstance(data["message"], dict):
-                            msg = data["message"]
-                            if "usage" in msg:
-                                # Context size, not the advisor-summed bill (#287).
-                                first_usage = _measure_facade._context_token_count(
-                                    _measure_facade._context_usage(msg["usage"]))
-                                break
-                    except (_measure_facade.json.JSONDecodeError, KeyError, TypeError):
-                        continue
-
+            from . import report_work
+            first_usage = report_work.cached("baseline", jf, lambda: report_work.first_usage(_measure_facade, jf))
             if first_usage:
                 baselines.append({
                     "date": _measure_facade.datetime.fromtimestamp(mtime).isoformat(),

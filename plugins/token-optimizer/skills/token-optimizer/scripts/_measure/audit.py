@@ -2221,31 +2221,10 @@ def _latest_codex_logged_context_window() -> tuple[int | None, str | None]:
     for path, _mtime, _project in files[:25]:
         try:
             p = _measure_facade.Path(path)
-            with p.open("rb") as handle:
-                try:
-                    size = handle.seek(0, _measure_facade.os.SEEK_END)
-                    handle.seek(max(0, size - 1_000_000))
-                except OSError:
-                    handle.seek(0)
-                raw = handle.read()
-            for line in reversed(raw.decode("utf-8", errors="replace").splitlines()[-2000:]):
-                try:
-                    record = _measure_facade.json.loads(line)
-                except _measure_facade.json.JSONDecodeError:
-                    continue
-                payload = record.get("payload")
-                if not isinstance(payload, dict) or payload.get("type") != "token_count":
-                    continue
-                info = payload.get("info")
-                if not isinstance(info, dict):
-                    continue
-                value = info.get("model_context_window")
-                try:
-                    parsed = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if parsed > 0:
-                    return parsed, p.name
+            from . import report_work
+            parsed = report_work.cached("context", p, lambda: report_work.codex_context(p))
+            if parsed:
+                return parsed, p.name
         except OSError:
             continue
     return None, None
@@ -5217,7 +5196,8 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
                 except Exception:
                     parsed["turns"] = []
                 total_messages_scanned += parsed.get("message_count", 0)
-                session_findings = run_all_detectors(parsed)
+                from . import report_work
+                session_findings = report_work.detectors(jf, parsed, run_all_detectors)
                 all_findings.extend(session_findings)
 
         best_by_name = {}
@@ -5623,7 +5603,9 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         total_subagent_cost += sub_total
         all_subagent_costs.extend(sub_costs)
 
-        prompts = _measure_facade._extract_costly_prompts(str(jf), tier=tier, top_n=3)
+        from . import report_work
+        prompts = report_work.cached("coach", jf, lambda: _measure_facade._extract_costly_prompts(
+            str(jf), tier=tier, top_n=3), priced=True)
         all_costly_prompts.extend(prompts)
 
     all_subagent_costs.sort(key=lambda x: ((_measure_facade := _compat.facade()), x["cost_usd"])[1], reverse=True)

@@ -92,7 +92,9 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
     for sid, path, start in _session_rows(conn):
         sessions[path], starts[path] = sid, start
     out = {'scanned': 0, 'matches': 0, 'pending': 0, 'unavailable': 0}
+    from . import report_work
     for path, receiver in sessions.items():
+        report_work.checkpoint()
         try:
             st = Path(path).stat()
         except OSError:

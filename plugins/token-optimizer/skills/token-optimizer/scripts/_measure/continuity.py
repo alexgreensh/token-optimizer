@@ -1023,7 +1023,7 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
 
     # Cleanup old checkpoints and rotate retention-controlled artifacts
     _measure_facade._cleanup_checkpoints()
-    _measure_facade._cleanup_quality_cache()
+    # The report worker ages session markers off the checkpoint path.
     _measure_facade._rotate_checkpoint_events()
 
     # Every successful checkpoint write is recorded here, at the single choke
@@ -4228,30 +4228,8 @@ def _cleanup_quality_cache():
     """Remove quality-cache-*.json files older than the configured retention window.
     No-op when _QUALITY_CACHE_RETENTION_DAYS is explicitly set to 0."""
     _measure_facade = _compat.facade()
-    if _measure_facade._QUALITY_CACHE_RETENTION_DAYS <= 0:
-        return
-    try:
-        # Follow the unified state base. On desktop QUALITY_CACHE_DIR
-        # == RUNTIME_DIR/token-optimizer (unchanged); in Cowork it is the resolved
-        # plugin-data base where fix routes quality-cache-*.json / once-*.json, so the
-        # retention sweep must target it or those files never age out (slow accumulation).
-        cache_dir = _measure_facade.QUALITY_CACHE_DIR
-        if not cache_dir.is_dir():
-            return
-        cutoff = _measure_facade.time.time() - (_measure_facade._QUALITY_CACHE_RETENTION_DAYS * 86400)
-        # `once-*.json` are the per-session run-once guard markers:
-        # three per session, never otherwise cleaned, so age them out here on the
-        # same retention window as the quality-cache snapshots.
-        # `resumable-*.json` are the per-session resumable flags (one per session).
-        for pattern in ("quality-cache-*.json", "once-*.json", "resumable-*.json"):
-            for f in cache_dir.glob(pattern):
-                try:
-                    if f.stat().st_mtime < cutoff:
-                        f.unlink()
-                except OSError:
-                    pass
-    except Exception:
-        pass
+    from . import report_work
+    return report_work.prune(_measure_facade.QUALITY_CACHE_DIR, _measure_facade._QUALITY_CACHE_RETENTION_DAYS)
 
 
 def _rotate_checkpoint_events():

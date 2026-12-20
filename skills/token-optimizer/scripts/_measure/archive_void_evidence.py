@@ -19,6 +19,8 @@ def full_result_ids(path, rows, allow_sidechain=False):
             continue
         if match and '__' in match.group(1):
             expected.append((ident, stamp, match.group(1), int(match.group(2).replace(',', ''))))
+    if not expected:
+        return set()
     uses, results = {}, []
     try:
         with path.open(encoding='utf-8') as stream:
@@ -98,7 +100,9 @@ def collect(conn, max_sessions=8, deadline_seconds=None):
             groups.setdefault(sid, []).append((ident, stamp, detail))
     out = {'scanned': 0, 'proven': 0, 'pending': 0}
     rollouts = None
+    from . import report_work
     for sid, events in groups.items():
+        report_work.checkpoint()
         row = conn.execute('SELECT jsonl_path FROM session_log WHERE session_uuid=? AND jsonl_path IS NOT NULL ORDER BY id DESC LIMIT 1', (sid,)).fetchone()
         codex = None
         if not row:

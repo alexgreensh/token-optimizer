@@ -76,7 +76,7 @@ def summary(f, filepath, parse_fn, runtime, tier_data, candidate_floor):
     """The file's window-independent facts, or None when it has no turns."""
     try:
         st = os.stat(filepath)
-        key = (str(filepath), st.st_mtime_ns, st.st_size, runtime, id(tier_data), candidate_floor,
+        key = (str(filepath), st.st_mtime_ns, st.st_size, st.st_ino, runtime, id(tier_data), candidate_floor,
                id(parse_fn), id(f._resolve_cache_profile), id(f._detect_explicit_ttl),
                id(f._detect_automatic_collapse), id(f._dominant_turn_model))
     except OSError:

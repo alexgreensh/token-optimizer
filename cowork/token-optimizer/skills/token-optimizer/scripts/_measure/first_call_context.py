@@ -199,16 +199,14 @@ def _collect_uncached(db_path, data_dir):
                 files.append((str(path), path.stat()))
             except (OSError, ValueError, TypeError):
                 missing += 1
-        from . import evidence_parallel
-        if len(files) >= 256 and evidence_parallel.safe_entrypoint():
-            batches = evidence_parallel.batches(files, None, 8 * 1024 * 1024, evidence_parallel.first_call)
-        else:
-            batches = ([((path, stat), evidence_parallel.first_call(path))] for path, stat in files)
-        for batch in batches:
-            for _, (item, failed) in batch:
-                missing += int(failed)
-                if item:
-                    observations.append(item)
+        from . import evidence_parallel, report_work
+        for path, _ in files:
+            item, failed = report_work.cached(
+                "first-call", path, lambda: evidence_parallel.first_call(path),
+                valid=lambda result: not result[1])
+            missing += int(failed)
+            if item:
+                observations.append(item)
         dates = sorted({str(t.get("ts"))[:10] for t in structural_ledger.load_trims(data_dir)
                         if t.get("ts") and int(t.get("tokens") or 0) > 0})
         return {"months": summarize(observations), "trim_dates": dates, "missing": missing}

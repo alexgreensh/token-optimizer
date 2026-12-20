@@ -161,7 +161,7 @@ if __name__ in ("__main__",):
     from runtime_env import consume_runtime_flag as _consume_runtime_flag_early
     sys.argv[:] = _consume_runtime_flag_early(sys.argv, os.environ)
 
-from _measure import install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat, counted_pricing_v5 as _counted_pricing_v5, transcript_backfill as _transcript_backfill, counted_subagents as _counted_subagents, headline as _headline, structural_report as _structural_report
+from _measure import report_work as _report_work, install_baseline as _install_baseline, routing_credit as _routing_credit, _compat as _measure_compat, counted_pricing_v5 as _counted_pricing_v5, transcript_backfill as _transcript_backfill, counted_subagents as _counted_subagents, headline as _headline, structural_report as _structural_report
 _measure_providers = _measure_compat.prepare(sys.modules[__name__]); _measure_providers.update(routing_credit=_routing_credit, install_baseline=_install_baseline)
 from _measure import counted_cap as _counted_cap, output_reread as _output_reread, transcript_product as _transcript_product  # noqa: E402
 from hook_io import read_stdin_hook_input as _read_stdin_hook_input_shared
@@ -1457,7 +1457,7 @@ print_snapshot_summary = _measure_compat.bind(_measure_providers['audit'].print_
 compare_snapshots = _measure_compat.bind(_measure_providers['audit'].compare_snapshots, __name__)
 
 
-full_report = _measure_compat.bind(_measure_providers['audit'].full_report, __name__)
+full_report = _measure_compat.bind(_measure_providers['audit'].full_report, __name__, decorators=(_report_work.guarded,))
 
 
 _daemon_is_running = _measure_compat.bind(_measure_providers['dashboard']._daemon_is_running, __name__)
@@ -1484,7 +1484,7 @@ _codex_state_summary = _measure_compat.bind(_measure_providers['dashboard']._cod
 codex_state_report = _measure_compat.bind(_measure_providers['dashboard'].codex_state_report, __name__, defaults=(False,))
 
 
-generate_dashboard = _measure_compat.bind(_measure_providers['dashboard'].generate_dashboard, __name__)
+generate_dashboard = _measure_compat.bind(_measure_providers['dashboard'].generate_dashboard, __name__, decorators=(_report_work.guarded,))
 
 
 _shell_script_path = _measure_compat.bind(_measure_providers['dashboard']._shell_script_path, __name__)
@@ -1604,7 +1604,7 @@ _manage_mcp = _measure_compat.bind(_measure_providers['dashboard']._manage_mcp, 
 _codex_memory_review_data = _measure_compat.bind(_measure_providers['dashboard']._codex_memory_review_data, __name__)
 
 
-generate_standalone_dashboard = _measure_compat.bind(_measure_providers['dashboard'].generate_standalone_dashboard, __name__, defaults=(None, False, False,))
+generate_standalone_dashboard = _measure_compat.bind(_measure_providers['dashboard'].generate_standalone_dashboard, __name__, defaults=(None, False, False,), decorators=(_report_work.guarded,))
 
 
 _acquire_session_end_flush_lock = _measure_compat.bind(_measure_providers['lifecycle']._acquire_session_end_flush_lock, __name__, defaults=(120,))
@@ -1631,7 +1631,7 @@ _record_hook_status = _measure_compat.bind(_measure_providers['lifecycle']._reco
 _flush_capture_checkpoint = _measure_compat.bind(_measure_providers['lifecycle']._flush_capture_checkpoint, __name__)
 
 
-_run_session_end_flush_worker = _measure_compat.bind(_measure_providers['lifecycle']._run_session_end_flush_worker, __name__, defaults=(20,))
+_run_session_end_flush_worker = _measure_compat.bind(_measure_providers['lifecycle']._run_session_end_flush_worker, __name__, defaults=(20,), decorators=(_report_work.guarded,))
 
 
 _run_post_flush_extensions = _measure_compat.bind(_measure_providers['lifecycle']._run_post_flush_extensions, __name__, defaults=(None, "unknown",))
@@ -1747,7 +1747,7 @@ _find_all_jsonl_files = _measure_compat.bind(_measure_providers['sessions']._fin
 _find_subagent_jsonl_files = _measure_compat.bind(_measure_providers['sessions']._find_subagent_jsonl_files, __name__)
 
 
-_extract_skills_and_agents_from_subagent = _measure_compat.bind(_measure_providers['sessions']._extract_skills_and_agents_from_subagent, __name__)
+_extract_skills_and_agents_from_subagent = _measure_compat.bind(_measure_providers['sessions']._extract_skills_and_agents_from_subagent, __name__, decorators=(_report_work.session_reader,))
 
 
 _extract_agent_type = _measure_compat.bind(_measure_providers['sessions']._extract_agent_type, __name__)
@@ -1766,7 +1766,7 @@ _extract_topic = _measure_compat.bind(_measure_providers['sessions']._extract_to
 
 
 _parse_session_jsonl_cache = {}
-_PARSE_CACHE_MAX = 2000
+_PARSE_CACHE_MAX = 32
 
 
 # A slash-command invocation is written into the user turn as
@@ -1805,10 +1805,10 @@ _net_request_is_empty = _measure_compat.bind(_measure_providers['sessions']._net
 _aggregate_request_usage = _measure_compat.bind(_measure_providers['sessions']._aggregate_request_usage, __name__)
 
 
-_parse_session_jsonl = _measure_compat.bind(_measure_providers['sessions']._parse_session_jsonl, __name__, defaults=(None, None,))
+_parse_session_jsonl = _measure_compat.bind(_measure_providers['sessions']._parse_session_jsonl, __name__, defaults=(None, None,), decorators=(_report_work.session_reader,))
 
 
-parse_session_turns = _measure_compat.bind(_measure_providers['sessions'].parse_session_turns, __name__)
+parse_session_turns = _measure_compat.bind(_measure_providers['sessions'].parse_session_turns, __name__, decorators=(_report_work.session_reader,))
 
 
 score_session_quality = _measure_compat.bind(_measure_providers['sessions'].score_session_quality, __name__)
@@ -2015,10 +2015,10 @@ _classify_jsonl_is_sidechain = _measure_compat.bind(_measure_providers['trends']
 _scan_jsonl_is_sidechain = _measure_compat.bind(_measure_providers['trends']._scan_jsonl_is_sidechain, __name__, defaults=(200,))
 
 
-_backfill_is_sidechain = _measure_compat.bind(_measure_providers['trends']._backfill_is_sidechain, __name__, defaults=(500,))
+_backfill_is_sidechain = _measure_compat.bind(_measure_providers['trends']._backfill_is_sidechain, __name__, defaults=(500,), decorators=(_report_work.guarded,))
 
 
-_backfill_reported_token_usage = _measure_compat.bind(_measure_providers['trends']._backfill_reported_token_usage, __name__, defaults=(500,))
+_backfill_reported_token_usage = _measure_compat.bind(_measure_providers['trends']._backfill_reported_token_usage, __name__, defaults=(500,), decorators=(_report_work.guarded,))
 
 
 _backfill_outsourcerer_sidechain = _measure_compat.bind(_measure_providers['trends']._backfill_outsourcerer_sidechain, __name__)
@@ -2027,7 +2027,7 @@ _backfill_outsourcerer_sidechain = _measure_compat.bind(_measure_providers['tren
 _repair_osrc_sidechain_misflag = _measure_compat.bind(_measure_providers['trends']._repair_osrc_sidechain_misflag, __name__)
 
 
-_recompute_session_tokens = _measure_compat.bind(_measure_providers['trends']._recompute_session_tokens, __name__, defaults=(0.1, None,))
+_recompute_session_tokens = _measure_compat.bind(_measure_providers['trends']._recompute_session_tokens, __name__, defaults=(0.1, None,), decorators=(_report_work.guarded,))
 
 
 _log_migration_error = _measure_compat.bind(_measure_providers['trends']._log_migration_error, __name__)
@@ -2164,10 +2164,10 @@ _make_session_key = _measure_compat.bind(_measure_providers['trends']._make_sess
 _retry_db_operation = _measure_compat.bind(_measure_providers['trends']._retry_db_operation, __name__, defaults=(3, 0.1,))
 
 
-_backfill_session_metrics = _measure_compat.bind(_measure_providers['trends']._backfill_session_metrics, __name__, defaults=(30, 50,))
+_backfill_session_metrics = _measure_compat.bind(_measure_providers['trends']._backfill_session_metrics, __name__, defaults=(30, 50,), decorators=(_report_work.guarded,))
 
 
-_backfill_daily_usage = _measure_compat.bind(_measure_providers['trends']._backfill_daily_usage, __name__, defaults=(30, 20.0,))
+_backfill_daily_usage = _measure_compat.bind(_measure_providers['trends']._backfill_daily_usage, __name__, defaults=(30, 20.0,), decorators=(_report_work.guarded,))
 
 
 _extract_session_uuid = _measure_compat.bind(_measure_providers['trends']._extract_session_uuid, __name__)
@@ -2405,7 +2405,7 @@ _input_and_cached_read_rates = _measure_compat.bind(_measure_providers['cache_po
 _claude_rates_for_model = _measure_compat.bind(_measure_providers['cache_policy']._claude_rates_for_model, __name__)
 
 
-_get_cache_ttl_waste = _measure_compat.bind(_measure_providers['cache_policy']._get_cache_ttl_waste, __name__, defaults=(30, False,))
+_get_cache_ttl_waste = _measure_compat.bind(_measure_providers['cache_policy']._get_cache_ttl_waste, __name__, defaults=(30, False,), decorators=(_report_work.guarded,))
 
 
 # Sidecar result cache for the cache-health scan. The scan walks every JSONL /
@@ -2889,7 +2889,7 @@ _keepwarm_replay_history_stats = _measure_compat.bind(_measure_providers['cache_
 _keepwarm_index_active = _measure_compat.bind(_measure_providers['cache_policy']._keepwarm_index_active, __name__, defaults=(None,))
 
 
-keepwarm_backfill = _measure_compat.bind(_measure_providers['cache_policy'].keepwarm_backfill, __name__, defaults=(30, None, None, None,))
+keepwarm_backfill = _measure_compat.bind(_measure_providers['cache_policy'].keepwarm_backfill, __name__, defaults=(30, None, None, None,), decorators=(_report_work.guarded,))
 
 
 # --- Promotion fence sidecar (0600). The tick EXTENDS this file with the rolling
@@ -2921,7 +2921,7 @@ _keepwarm_write_promotion_sidecar = _measure_compat.bind(_measure_providers['cac
 keepwarm_backfill_run = _measure_compat.bind(_measure_providers['cache_policy'].keepwarm_backfill_run, __name__, defaults=(30, None, True, None, None,))
 
 
-keepwarm_forecast = _measure_compat.bind(_measure_providers['cache_policy'].keepwarm_forecast, __name__, defaults=(30, None, None, None,))
+keepwarm_forecast = _measure_compat.bind(_measure_providers['cache_policy'].keepwarm_forecast, __name__, defaults=(30, None, None, None,), decorators=(_report_work.guarded,))
 
 
 # ========== Keep-warm accounting + tripwire + report ==========
@@ -3646,7 +3646,7 @@ _counted_score_detail = _measure_compat.bind(_measure_providers['savings']._coun
 _counted_score_event = _measure_compat.bind(_measure_providers['savings']._counted_score_event, __name__)
 
 
-_counted_window_summary = _measure_compat.bind(_measure_providers['savings']._counted_window_summary, __name__)
+_counted_window_summary = _measure_compat.bind(_measure_providers['savings']._counted_window_summary, __name__, decorators=(_report_work.guarded,))
 
 
 _counted_candidate_events = _measure_compat.bind(_measure_providers['savings']._counted_candidate_events, __name__)
@@ -3684,16 +3684,16 @@ _counted_store_score = _measure_compat.bind(_measure_providers['savings']._count
 _counted_stored_rows = _measure_compat.bind(_measure_providers['savings']._counted_stored_rows, __name__)
 
 
-_update_counted_cumulative = _measure_compat.bind(_measure_providers['savings']._update_counted_cumulative, __name__, defaults=(_COUNTED_MAX_SESSIONS_PER_PASS, _COUNTED_PASS_DEADLINE_SECONDS, True,))
+_update_counted_cumulative = _measure_compat.bind(_measure_providers['savings']._update_counted_cumulative, __name__, defaults=(_COUNTED_MAX_SESSIONS_PER_PASS, _COUNTED_PASS_DEADLINE_SECONDS, True,), decorators=(_report_work.guarded,))
 
 
-_counted_marker_backfill = _measure_compat.bind(_measure_providers['savings']._counted_marker_backfill, __name__, defaults=(_COUNTED_MARKER_FILES_PER_PASS, _COUNTED_PASS_DEADLINE_SECONDS, True,))
+_counted_marker_backfill = _measure_compat.bind(_measure_providers['savings']._counted_marker_backfill, __name__, defaults=(_COUNTED_MARKER_FILES_PER_PASS, _COUNTED_PASS_DEADLINE_SECONDS, True,), decorators=(_report_work.guarded,))
 
 
 _purge_counted_without_transcripts = _measure_compat.bind(_measure_providers['savings']._purge_counted_without_transcripts, __name__)
 
 
-_counted_backfill_all = _measure_compat.bind(_measure_providers['savings']._counted_backfill_all, __name__, defaults=(True,))
+_counted_backfill_all = _measure_compat.bind(_measure_providers['savings']._counted_backfill_all, __name__, defaults=(True,), decorators=(_report_work.guarded,))
 
 
 _counted_session_cache_mix = _measure_compat.bind(_measure_providers['savings']._counted_session_cache_mix, __name__, defaults=("cache_read", None))
@@ -3708,7 +3708,7 @@ _counted_row_awaits_rescore = _measure_compat.bind(_measure_providers['savings']
 _counted_cumulative_summary = _measure_compat.bind(_measure_providers['savings']._counted_cumulative_summary, __name__, defaults=(None, None,))
 
 
-_dashboard_savings_data = _measure_compat.bind(_measure_providers['savings']._dashboard_savings_data, __name__, defaults=(30, False, False,))
+_dashboard_savings_data = _measure_compat.bind(_measure_providers['savings']._dashboard_savings_data, __name__, defaults=(30, False, False,), decorators=(_report_work.guarded,))
 
 
 _net_realized_savings = _measure_compat.bind(_measure_providers['savings']._net_realized_savings, __name__)
@@ -3955,7 +3955,7 @@ _dedupe_session_rows = _measure_compat.bind(_measure_providers['sessions']._dedu
 #   None     hook path: the per-pass caps every flush has always used.
 #   "inline" a user-run collect (dashboard skill, terminal): no session-count
 #            caps, each stage stopped by a wall-clock budget instead.
-#   "full"   the detached upgrade drain: no caps at all, commits often so
+#   "full"   the detached upgrade drain: paced CPU slices, commits often so
 #            hook collects running at the same time are never locked out.
 _COLLECT_DRAIN_BUDGETS = {
     None: {"count_capped": True, "parse_seconds": None, "commit_batch": None,
@@ -4008,7 +4008,7 @@ _upgrade_drain_days = _measure_compat.bind(_measure_providers['sessions']._upgra
 _run_upgrade_drain = _measure_compat.bind(_measure_providers['sessions']._run_upgrade_drain, __name__, defaults=(None, True,))
 
 
-collect_sessions = _measure_compat.bind(_measure_providers['sessions'].collect_sessions, __name__, defaults=(90, False, False,))
+collect_sessions = _measure_compat.bind(_measure_providers['sessions'].collect_sessions, __name__, defaults=(90, False, False,), decorators=(_report_work.guarded,))
 
 
 conn_total_sessions = _measure_compat.bind(_measure_providers['sessions'].conn_total_sessions, __name__)
@@ -4101,7 +4101,7 @@ _print_session_cost_entry = _measure_compat.bind(_measure_providers['savings']._
 session_cost_main = _measure_compat.bind(_measure_providers['savings'].session_cost_main, __name__)
 
 
-_collect_trends_from_db = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_from_db, __name__, defaults=(30,))
+_collect_trends_from_db = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_from_db, __name__, defaults=(30,), decorators=(_report_work.guarded,))
 
 
 _activity_window_predicate = _measure_compat.bind(_measure_providers['dashboard']._activity_window_predicate, __name__)
@@ -4113,19 +4113,19 @@ _query_trends_db = _measure_compat.bind(_measure_providers['dashboard']._query_t
 _query_dashboard_population_metrics = _measure_compat.bind(_measure_providers['dashboard']._query_dashboard_population_metrics, __name__)
 
 
-_collect_trends_from_jsonl = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_from_jsonl, __name__, defaults=(30,))
+_collect_trends_from_jsonl = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_from_jsonl, __name__, defaults=(30,), decorators=(_report_work.guarded,))
 
 
 _collect_git_commits = _measure_compat.bind(_measure_providers['dashboard']._collect_git_commits, __name__, defaults=(30,))
 
 
-_collect_trends_data = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_data, __name__, defaults=(30,))
+_collect_trends_data = _measure_compat.bind(_measure_providers['dashboard']._collect_trends_data, __name__, defaults=(30,), decorators=(_report_work.guarded,))
 
 
 _build_ttl_period_summary = _measure_compat.bind(_measure_providers['dashboard']._build_ttl_period_summary, __name__)
 
 
-usage_trends = _measure_compat.bind(_measure_providers['dashboard'].usage_trends, __name__, defaults=(30, False,))
+usage_trends = _measure_compat.bind(_measure_providers['dashboard'].usage_trends, __name__, defaults=(30, False,), decorators=(_report_work.guarded,))
 
 
 _parse_elapsed_time = _measure_compat.bind(_measure_providers['daemon']._parse_elapsed_time, __name__)
@@ -5225,7 +5225,7 @@ _STALE_READ_DISTANCE_THRESHOLD = 120  # ~20-30 turns in record space
 detect_stale_reads = _measure_compat.bind(_measure_providers['quality_archive'].detect_stale_reads, __name__)
 
 
-_session_stale_waste_tokens = _measure_compat.bind(_measure_providers['quality_archive']._session_stale_waste_tokens, __name__)
+_session_stale_waste_tokens = _measure_compat.bind(_measure_providers['quality_archive']._session_stale_waste_tokens, __name__, decorators=(_report_work.session_reader,))
 
 
 detect_reread_loops = _measure_compat.bind(_measure_providers['quality_archive'].detect_reread_loops, __name__)
@@ -7430,7 +7430,7 @@ _action_savings_display = _measure_compat.bind(_measure_providers['savings']._ac
 _action_savings_components = _measure_compat.bind(_measure_providers['savings']._action_savings_components, __name__, defaults=(None,))
 
 
-_get_merged_savings = _measure_compat.bind(_measure_providers['savings']._get_merged_savings, __name__, defaults=(30, None,))
+_get_merged_savings = _measure_compat.bind(_measure_providers['savings']._get_merged_savings, __name__, defaults=(30, None,), decorators=(_report_work.guarded,))
 
 
 # ---------------------------------------------------------------------------
@@ -7692,7 +7692,7 @@ _advice_billing_mode = _measure_compat.bind(_measure_providers['quality_archive'
 _advice_round_pct = _measure_compat.bind(_measure_providers['quality_archive']._advice_round_pct, __name__)
 
 
-compact_advice = _measure_compat.bind(_measure_providers['quality_archive'].compact_advice, __name__, defaults=(30, None, None,))
+compact_advice = _measure_compat.bind(_measure_providers['quality_archive'].compact_advice, __name__, defaults=(30, None, None,), decorators=(_report_work.guarded,))
 
 
 _advice_cache_path = _measure_compat.bind(_measure_providers['quality_archive']._advice_cache_path, __name__)
@@ -7716,7 +7716,7 @@ _install_date = _measure_compat.bind(_measure_providers['savings']._install_date
 _savings_since_install = _measure_compat.bind(_measure_providers['savings']._savings_since_install, __name__)
 
 
-_live_savings_payload = _measure_compat.bind(_measure_providers['savings']._live_savings_payload, __name__, defaults=(30,))
+_live_savings_payload = _measure_compat.bind(_measure_providers['savings']._live_savings_payload, __name__, defaults=(30,), decorators=(_report_work.guarded,))
 
 
 _HEADLINE_HISTORY_FILE = "headline_history.json"
@@ -7728,7 +7728,7 @@ _headline_tripwire = _measure_compat.bind(_measure_providers['savings']._headlin
 _reread_savings_for_window = _measure_compat.bind(_measure_providers['savings']._reread_savings_for_window, __name__)
 
 
-savings_report = _measure_compat.bind(_measure_providers['savings'].savings_report, __name__, defaults=(30, False,))
+savings_report = _measure_compat.bind(_measure_providers['savings'].savings_report, __name__, defaults=(30, False,), decorators=(_report_work.guarded,))
 
 
 validate_impact = _measure_compat.bind(_measure_providers['savings'].validate_impact, __name__, defaults=("auto", 30, False,))

@@ -553,15 +553,14 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
 
     Returns a dict with extracted session metrics, or None if the file
     is empty or unparseable. Results are memoized by (path, mtime, size)
-    so a single process invocation never re-parses the same unchanged file
-    (e.g. backfill + collect both touching the same transcript).
+    and inode. Report commands also reuse durable parsed facts.
     """
     from . import transcript_stream
     # Memoization: skip re-parse if the file hasn't changed since we last saw it.
     _measure_facade = _compat.facade()
     try:
         st = _measure_facade.os.stat(filepath)
-        cache_key = (str(filepath), st.st_mtime_ns, st.st_size, window_start, window_end) if st.st_size <= transcript_stream.LARGE_BYTES else None
+        cache_key = (str(filepath), st.st_mtime_ns, st.st_size, st.st_ino, window_start, window_end) if st.st_size <= transcript_stream.LARGE_BYTES else None
         if cache_key in _measure_facade._parse_session_jsonl_cache and not transcript_stream.needs_resume(filepath):
             return _measure_facade._parse_session_jsonl_cache[cache_key]
     except OSError:
@@ -1294,6 +1293,10 @@ def _is_file_collected(conn, jsonl_path, check_mtime=None):
         return False
     if not check_mtime:
         return True  # Other adapters use synthetic IDs, not filesystem paths.
+    from . import report_work
+    current = report_work.indexed(_measure_facade, conn, jsonl_path, row[0])
+    if current is not None:
+        return current
     try:
         collected = _measure_facade.datetime.fromisoformat(row[0]).timestamp()
         path = _measure_facade.Path(jsonl_path)
@@ -4022,7 +4025,8 @@ def _upgrade_drain_after_pass(conn, backlog):
             return False
         if not _measure_facade._upgrade_drain_claim_lock():
             return False
-        started = _measure_facade._spawn_upgrade_drain()
+        from . import report_work
+        started = report_work.request_drain(_measure_facade)
         _measure_facade._upgrade_meta_set(conn, _measure_facade._UPGRADE_DRAIN_ATTEMPTS_META, f"{key}:{attempts + 1}:{_measure_facade.time.time()}")
         if started:
             return True
@@ -4091,8 +4095,7 @@ def _upgrade_drain_days():
 
 
 def _run_upgrade_drain(days=None, quiet=None):
-    """Body of `measure.py upgrade-drain`: one uncapped collect (usage re-parse,
-    per-day usage, counted ledger and markers), then release the lock."""
+    """Drain history in resumable CPU slices under the upgrade lock."""
     from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     # Scoped to this run: the CLI exits right after, but an in-process caller (a test, an embedding host)
@@ -4122,7 +4125,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     Refreshes changed files in place. Safe to run repeatedly.
     With rebuild=True, refresh only sessions covered by this runtime’s scan.
     """
-    from . import install_baseline, upgrade_drain_control
+    from . import install_baseline, upgrade_drain_control, report_work
     _measure_facade = _compat.facade()
     if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
     install_baseline.drop_leaked(_measure_facade)
@@ -4154,12 +4157,13 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         _session_log_has_usage_version = "usage_parser_version" in _session_log_columns
         _session_log_has_messages_version = "messages_version" in _session_log_columns
 
-        # Capture the existing comparison before refreshing historical session rows.
-        # The user's baseline must not move as collection catches up.
+        # Freeze the baseline before refreshing history.
         if not rebuild and not (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").exists():
             history_migration.nonblocking(_measure_facade._session_weight_pool_savings,
                 (_measure_facade.datetime.now() - _measure_facade.timedelta(days=30)).date().isoformat())
 
+        report_work.prepare_index(conn)
+        _measure_facade._SESSION_DIR_INDEX.clear()
         version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
         files = _measure_facade._find_all_jsonl_files(None)
         if not files:
@@ -4182,7 +4186,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             except _measure_facade.sqlite3.Error:
                 pass
             stale_usage_rows = _measure_facade._stale_usage_row_paths(conn)
-            rows = ((*file, None) for file in files)
+            rows = ((*file, None, None) for file in files)
 
         new_count = 0
         live_owners = None
@@ -4190,19 +4194,15 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         budgets = _measure_facade._COLLECT_DRAIN_BUDGETS.get(drain, _measure_facade._COLLECT_DRAIN_BUDGETS[None])
         parse_deadline = (_measure_facade.time.monotonic() + budgets["parse_seconds"]
                           if budgets["parse_seconds"] is not None else None)
-        commit_batch = budgets["commit_batch"] or _measure_facade._COLLECT_COMMIT_BATCH
         parse_truncated = False
-        for filepath, mtime, project_name, evidence in rows:
+        for filepath, mtime, project_name, evidence, stamp in rows:
+            if not rebuild:
+                report_work.checkpoint()
             if (not rebuild and _measure_facade._is_file_collected(conn, filepath, check_mtime=True)
                     and str(filepath) not in stale_usage_rows):
                 continue
 
-            # Bounded per-run collection: never parse more than _COLLECT_MAX_PER_RUN new
-            # sessions in one flush. `files` is newest-first, so recent sessions are always
-            # collected and any large backlog drains over subsequent flushes rather than
-            # blocking turn-end. (rebuild re-collects everything, so it opts out.)
-            # A drain run (see _collect_drain_mode) has no count cap; an inline drain
-            # stops at its wall-clock budget instead.
+            # Keep existing count and elapsed limits on top of CPU pacing.
             if (budgets["count_capped"] and _measure_facade._COLLECT_MAX_PER_RUN and not rebuild
                     and new_count >= _measure_facade._COLLECT_MAX_PER_RUN):
                 parse_truncated = True
@@ -4212,9 +4212,15 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 break
 
             if not rebuild:
+                stamp = report_work.group_stamp(_measure_facade, filepath)
                 evidence = history_rebuild.scan(_measure_facade, filepath, False)
                 if not evidence:
                     continue
+            if stamp != report_work.group_stamp(_measure_facade, filepath):
+                parse_truncated = True
+                if rebuild:
+                    break
+                continue
             (collection_started, parsed, session_daily_metrics, all_model_usage, merged,
              daily_usage, has_related, stale_waste) = evidence
             owner_id = _measure_facade._usage_owner_id(filepath)
@@ -4316,6 +4322,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                     conn.execute(
                         "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
                         "VALUES (?, ?, ?)", (str(filepath), session_uuid, collection_started))
+                    report_work.remember(conn, filepath, collection_started, stamp)
+                    if not rebuild:
+                        conn.commit()
                     continue
             else:
                 other = []
@@ -4464,12 +4473,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                         conn.rollback(); parse_truncated = True; break
                 conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))
 
+            report_work.remember(conn, filepath, collection_started, stamp)
             new_count += 1
-            # Bank progress every batch so an interrupted deep backfill (a hook timeout
-            # mid-parse) persists what it already collected instead of rolling back the
-            # whole transaction. _is_file_collected skips banked files on the next run, so
-            # the backfill converges over a few cycles rather than looping forever.
-            if not rebuild and new_count % commit_batch == 0:
+            if not rebuild:  # Release the writer before the next parse or cooling pause.
                 try:
                     conn.commit()
                 except _measure_facade.sqlite3.Error:
@@ -4486,11 +4492,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 print(f"[Token Optimizer] Rebuilt {new_count} sessions.")
             return new_count
 
-        # Bounded backfill of derived metrics for previously-collected sessions that
-        # are missing columns added by a later upgrade (e.g. quality_score, call gaps).
-        # Called ONCE after the collection loop with a small cap (50) so a new column
-        # never re-triggers a full-history re-parse storm. The rolling window converges
-        # over a few flushes instead of blocking turn-end for minutes.
+        # Release the writer before pacing the independent backfills.
+        conn.commit()
         try:
             _measure_facade._backfill_session_metrics(conn, days=days, limit=50)
         except Exception:
@@ -4508,10 +4511,6 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         except Exception:
             pass
 
-        # Keep the counted-cumulative ledger fresh in the SAME bounded
-        # collect pass (never at dashboard-regen time). Both helpers carry their
-        # own per-pass caps + soft deadline and are fail-open, so a slow transcript
-        # can never hold the flush; the backlog converges over passes.
         counted_pending = 1
         try:
             # Sessions where Token Optimizer ran elsewhere (cloud) and logged nothing

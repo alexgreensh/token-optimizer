@@ -616,6 +616,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
     _measure_facade = _compat.facade()
     from . import first_read_revive, mod_compaction_booking
     first_read_revive.reconcile(conn, _measure_facade.SNAPSHOT_DIR)
+    from . import report_work
     limit_units.reconcile_pending(_measure_facade, conn)
     stats = {"sessions_walked": 0, "rows_written": 0, "pending_sessions": 0, "unmeasured_events": 0, **_compat.facade()._counted_subagents.collect_stats()}
     try:
@@ -644,7 +645,6 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 continue
             try:
                 mtime = path.stat().st_mtime
-                source_stamp = [path.stat().st_mtime_ns, path.stat().st_size]
             except OSError:
                 continue
             def fresh_event(key):
@@ -666,6 +666,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
         todo.sort(reverse=True)  # freshest first: the active session updates every pass
 
         for mtime, uuid, path, evs in todo[:max_sessions]:
+            report_work.checkpoint()
             if deadline_seconds is not None and _measure_facade.time.monotonic() - started > deadline_seconds:
                 break
             proof = None
@@ -717,7 +718,9 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 score = dict(_measure_facade._counted_score_detail(ev_turns, ev_compacts, ev_dt, int(tok or 0), tier_data,
                     oneshot_floor_only=key.startswith("md:")), scope=ev_scope, resolved_agent=event_path.name if key in orphan_paths and ev_scope == "subagent" else None); score = mod_compaction_booking.adjust_score(_measure_facade, *mod_features[key], ev_turns, ev_dt, int(tok or 0), tier_data, score) if key in mod_features else score
                 old_size = (_measure_facade._counted_pricing_detail(stored[key].get("pricing_detail")).get("file_size", 0) or 0) if key in stored else 0; proof_key = (event_path, old_size, before_walk.st_mtime_ns, before_walk.st_size)
-                if proof_key not in event_proofs: event_proofs[proof_key] = _measure_facade._counted_file_proof(event_path, [old_size])
+                if proof_key not in event_proofs:
+                    event_proofs[proof_key] = (proof if event_path == path and (not old_size or old_size in proof["prefixes"])
+                                               else _measure_facade._counted_file_proof(event_path, [old_size]))
                 event_proof = event_proofs[proof_key]; event_stat = event_path.stat(); event_mtime = event_stat.st_mtime
                 if transcript_stream.needs_resume(event_path) or (before_walk.st_mtime_ns, before_walk.st_size) != (event_proof["mtime_ns"], event_proof["file_size"]) or (event_stat.st_mtime_ns, event_stat.st_size) != (event_proof["mtime_ns"], event_proof["file_size"]):
                     stats["unmeasured_events"] += 1; continue
@@ -814,7 +817,9 @@ def _counted_marker_backfill(conn, max_files=None,
         tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
         processed_any = False
         last = cursor
+        from . import report_work
         for sp in paths:
+            report_work.checkpoint()
             if processed_any and _measure_facade._collect_drain_mode() == "full":
                 upgrade_drain_control.commit_marker_cursor(conn, _measure_facade._COUNTED_META_MARKER_CURSOR, last)
                 processed_any = False
@@ -917,13 +922,12 @@ def _counted_marker_backfill(conn, max_files=None,
 
 
 def _purge_counted_without_transcripts(conn):
-    """Compatibility no-op: quarantine unverifiable prices without erasing history."""
-    _measure_facade = _compat.facade()
+    """Quarantine unverifiable prices without erasing stored history."""
     return 0
 
 
 def _counted_backfill_all(conn, quiet=None):
-    """Finish refresh attempts; unverifiable history stays quarantined."""
+    """Finish refresh attempts, retaining quarantined history."""
     return upgrade_drain_control.counted_backfill_all(_compat.facade(), conn, quiet)
 
 
@@ -959,14 +963,8 @@ def _counted_session_cache_mix(conn, session_uuid, tier_data, memo, rate_key=Non
 
 
 def _counted_rollup_rows(rows, conn=None, mix_memo=None, *, for_close=False):
-    """Only per-row verified prices are eligible; retain all stored token evidence.
-
-    A stored row without a current per-turn price keeps its signed repeat-read
-    token count. With `conn`, that count is priced at the cache-read rate of the
-    models its session recorded (token-weighted, exact cards only) and reported
-    separately from per-turn prices; its initial removal is priced at the same
-    models' input rate, the disclosed floor used when the billed class is not
-    known. Any share without a rate stays unpriced."""
+    """Only verified prices count. Show session mix estimates separately.
+    Keep signed token totals even where no priced share is available."""
     _measure_facade = _compat.facade()
     out = dict.fromkeys(_measure_facade._COUNTED_COVERAGE_KEYS, 0)
     out.update(events=0, removed_tokens=0, reread_tokens=0, oneshot_usd=0.0,

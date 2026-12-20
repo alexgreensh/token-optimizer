@@ -3,7 +3,7 @@ import json
 import sqlite3
 import tempfile
 
-from . import transcript_stream
+from . import transcript_stream, report_work
 
 
 def begin(conn, version):
@@ -278,9 +278,11 @@ def stage_transcripts(m, files):
     spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, dir=m.SNAPSHOT_DIR)
     try:
         for index, (filepath, _, _) in enumerate(files):
+            report_work.checkpoint()
+            stamp = report_work.group_stamp(m, filepath)
             evidence = scan(m, filepath, True)
             if evidence is not None:
-                spool.write(json.dumps([index, evidence], separators=(",", ":")).encode("utf-8") + b"\n")
+                spool.write(json.dumps([index, evidence, stamp], separators=(",", ":")).encode("utf-8") + b"\n")
         if not spool.tell():
             spool.close()
             return None
@@ -293,5 +295,5 @@ def stage_transcripts(m, files):
 
 def staged_transcripts(files, spool):
     for line in spool:
-        index, evidence = json.loads(line)
-        yield (*files[index], evidence)
+        index, evidence, stamp = json.loads(line)
+        yield (*files[index], evidence, stamp)

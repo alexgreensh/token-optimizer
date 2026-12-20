@@ -178,22 +178,18 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
     old_budget = _measure_facade._install_hook_budget(budget_seconds)
     _flush_result = "error: stopped early"
     try:
+        from . import report_work
+        if report_work.explicit_hook():
+            # No refresh took place, so leave the next worker's throttle untouched.
+            _measure_facade._flush_capture_checkpoint(args)
+            _flush_result = "ran checkpoint only"
+            return
         if not _measure_facade._session_refresh_due():
             _flush_result = "skipped: last refresh and checkpoint were under 2 minutes ago"
         else:
             _flush_result = "ran"
         if _flush_result.startswith("ran"):
             try:
-                # First-ever collection: DEEP backfill of all history still on disk
-                # (not just the rolling 90-day window), so a long-time user's baseline
-                # freezes from their REAL earliest sessions immediately -- we never make
-                # someone with existing history wait for a fresh 30-day window. Claude
-                # Code purges old transcripts over time, so we grab everything still
-                # present the first chance we get; collect is incremental + zero-token
-                # (it skips files already collected). Subsequent flushes use the rolling
-                # 90-day window. The marker also re-triggers once after an upgrade to this
-                # version, so existing users (e.g. installs that only started collecting
-                # recently) get the deep backfill applied retroactively.
                 _backfill_marker = _measure_facade.SNAPSHOT_DIR / ".initial-backfill-done"
                 _attempts_marker = _measure_facade.SNAPSHOT_DIR / ".initial-backfill-attempts"
                 _deep = not _backfill_marker.exists()
@@ -485,6 +481,7 @@ def _defer_session_end_flush(args):
         ]
         env = _measure_facade.os.environ.copy()
         env["TOKEN_OPTIMIZER_RUNTIME"] = _measure_facade.detect_runtime()
+        env.pop("TOKEN_OPTIMIZER_HOOK", None)
         _proc = _measure_facade.spawn_detached(
             cmd,
             stdin=_measure_facade.subprocess.DEVNULL,
@@ -514,17 +511,12 @@ def _dispatch_session_end_flush(args, budget_seconds=None):
         _measure_facade._run_session_end_flush_worker(args)
         return "inline"
     if _measure_facade._remote_lean_profile():
-        # Claude Code cloud: a detached worker can be cut off when the VM is
-        # reclaimed right after the session ends, losing the session's rows.
-        # Run the flush in this process instead, bounded by what is left of the
-        # hook's own deadline (Stop 13 s, SessionEnd 58 s) so it never runs past
-        # the hook timeout. A flush that does not fit resumes on the next Stop.
-        # The Stop runner shares ONE deadline across its subcommands and passes
-        # this one's fair share (``budget_seconds``); taking the whole remainder
-        # instead let the flush overrun into keepwarm-arm's slice, the shared
-        # HookDeadline then fired os._exit(0) and the runner's buffered stdout
-        # was lost (review #9).
-        _measure_facade._run_session_end_flush_worker(args, budget_seconds=_measure_facade._inline_flush_budget_seconds(cap=budget_seconds))
+        # The VM may go away at exit. Capture the checkpoint here but leave
+        # historical work to a report process.
+        from . import report_work
+        with report_work.hook_only():
+            _measure_facade._run_session_end_flush_worker(
+                args, budget_seconds=_measure_facade._inline_flush_budget_seconds(cap=budget_seconds))
         return "inline-remote"
     _measure_facade._defer_session_end_flush(args)
     return "deferred"
@@ -5345,21 +5337,8 @@ def run_ensure_health():
                 pass
     except OSError:
         pass
-    # Prune old quality-cache and decisions files (older than 7 days)
+    # Marker retention is enforced off-hook by the report worker.
     _prune_cutoff = _measure_facade.time.time() - 7 * 86400
-    try:
-        cache_files = sorted(
-            _measure_facade.QUALITY_CACHE_DIR.glob("quality-cache-*.json"),
-            key=lambda f: ((_measure_facade := _compat.facade()), f.stat().st_mtime)[1], reverse=True
-        )
-        for f in cache_files[10:]:  # Keep 10 most recent regardless of age
-            try:
-                if f.stat().st_mtime < _prune_cutoff:
-                    f.unlink()
-            except OSError:
-                pass
-    except (OSError, ValueError):
-        pass
     try:
         decisions_dir = _measure_facade.SNAPSHOT_DIR / "read-cache" / "decisions"
         if decisions_dir.is_dir():

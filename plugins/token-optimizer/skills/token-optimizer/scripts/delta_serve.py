@@ -110,22 +110,26 @@ def serve_delta(
     entry["mtime_ns"] = current_stat.st_mtime_ns
     entry["size_bytes"] = current_stat.st_size
     entry["content_hash"] = new_hash
-    entry["delta_debit_tokens"] = net_saved if gate else 0
-    entry["recovery"] = json.dumps(["delta_read", net_saved, delta_tokens]) if gate else ""
     entry["read_count"] = int(entry.get("read_count", 0) or 0) + 1
     entry["tokens_est"] = old_tokens
     entry["last_access"] = time.time()
     reset_fn(entry)
     entry["last_replacement_type"] = DELTA_SERVED
     entry["consecutive_denials"] = 1
-    entry["ranges_seen"] = [] if gate else [[0, 0]]
-    store.upsert_cached_content(file_path, safe_new_content, new_hash)
-    cached = store.get_cached_content(file_path)
-    if not cached or cached.get("content_hash") != new_hash:
-        return False
-    if not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch):
+    # Persist an uncovered version first. A broken pipe (or process death)
+    # must leave the next Read free to fetch the changed bytes.
+    entry.update(ranges_seen=[], delta_debit_tokens=0, recovery="")
+    if not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch,
+                                   delta_content=safe_new_content):
         return False
     emit_fn("deny", reason, delta_text)
+    if gate:
+        entry["delta_debit_tokens"] = net_saved
+        entry["recovery"] = json.dumps(["delta_read", net_saved, delta_tokens])
+    else:
+        entry["ranges_seen"] = [[0, 0]]
+    if not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch):
+        return True  # Already emitted. A newer Read or reset owns the row.
     log_decision_fn(
         "block",
         file_path,

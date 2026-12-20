@@ -441,11 +441,29 @@ def test_archive_roundtrip_and_measured_savings_logged(isolated_env, tmp_path, c
     assert orig_t > comp_t > 0
 
 
+def test_big_read_preview_without_model_preserves_unpriced_tokens(isolated_env, monkeypatch):
+    import measure
+
+    monkeypatch.delenv("TOKEN_OPTIMIZER_SESSION_MODEL", raising=False)
+    monkeypatch.setattr(measure, "SNAPSHOT_DIR", isolated_env)
+    monkeypatch.setattr(measure, "TRENDS_DB", isolated_env / "trends.db")
+    sid = "22222222-3333-4444-5555-666666666666"
+    assert read_cache._log_savings_event("big_read_preview", 12500, sid, "package-lock.json")
+    summary = measure._get_merged_savings(days=30)
+    entry = summary["by_category"]["big_read_preview"]
+    assert entry["events"] == 1
+    assert entry["tokens_saved"] == 12500
+    assert entry["cost_saved_usd"] == 0
+    assert summary["reprice_detail"]["unpriced_tokens"] == 12500
+
+
 def test_big_read_preview_shows_up_in_savings_summary_with_human_label(isolated_env, monkeypatch):
     """Addendum requirement: big_read_preview appears in savings summary JSON with a human label,
     flows into counted removals / limits / dashboard, and never double-counts."""
     import measure
 
+    # The positive-dollar assertion requires a model with a rate card.
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SESSION_MODEL", "claude-sonnet-4-5")
     db = isolated_env / "trends.db"
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", isolated_env)
     monkeypatch.setattr(measure, "TRENDS_DB", db)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import time
 
@@ -35,6 +36,27 @@ def pending(tool_id, offset, limit, info):
     return json.dumps([tool_id, offset, limit, version(info)], separators=(",", ":"))
 
 
+def _attempts(entry):
+    """Read both single tickets and overlapping attempts at one recovery."""
+    raw = entry.get("pending_read")
+    if raw and raw.startswith("{"):
+        return json.loads(raw)["tickets"]
+    return [raw] if raw and raw != "legacy" else []
+
+
+def track_attempt(entry, ticket):
+    if not (entry.get("recovery") or entry.get("delta_debit_tokens")):
+        return ticket
+    # A slice cannot discharge a full retry or replace its evidence.
+    current = json.loads(ticket)[3]
+    keep = []
+    for other in _attempts(entry):
+        tool_id, offset, limit, issued = json.loads(other)
+        if tool_id and not offset and not limit and issued == current and other != ticket:
+            keep.append(other)
+    return json.dumps({"tickets": keep + [ticket]}, separators=(",", ":")) if keep else ticket
+
+
 def _failed(response):
     return response.get("success") is False or any(response.get(k) for k in (
         "error", "is_error", "isError", "truncated", "isTruncated", "interrupted"
@@ -64,6 +86,10 @@ def _delivered(text, output, offset, limit):
     # The host can omit the final newline or render Read's line-number gutter.
     if output == text or (text.endswith("\n") and output == text[:-1]):
         return True
+    if "\r\n" in text:
+        normalized = text.replace("\r\n", "\n")
+        if output == normalized or (normalized.endswith("\n") and output == normalized[:-1]):
+            return True
     rendered = output.splitlines()
     lines = text.splitlines()
     if len(rendered) != len(lines):
@@ -107,7 +133,8 @@ def _confirm(store, payload, sid, output, args):
     tool_id = str(payload.get("tool_use_id") or "")
     info = os.stat(path)
     ticket = pending(tool_id, offset, limit, info)
-    if entry["pending_read"] != ticket:
+    attempts = _attempts(entry)
+    if ticket not in attempts:
         return
     full = not offset and not limit
     recovery = entry.get("recovery") if full else None
@@ -131,22 +158,34 @@ def _confirm(store, payload, sid, output, args):
     if full and not recovery and entry.get("delta_debit_tokens"):
         # Old ledgers only recorded the avoided amount, not message cost.
         recovery = json.dumps(["delta_read", entry["delta_debit_tokens"], 0])
+    if recovery:
+        # Delivery is proven now. The session DB can be busy or reset before
+        # coverage commits. Publish (or queue) the debit independently, using
+        # the same receipt for concurrent confirmations and later retries.
+        import delta_serve
+        from functools import partial
+        from read_cache import _log_savings_event
+        receipt = entry.get("recovery_id") or entry["revision"]
+        delta_serve.reconcile(recovery, path, sid, partial(_log_savings_event, receipt=receipt))
+    remaining = ""
     if full:
         _reset_replacement_state(entry)
         entry.update(delta_debit_tokens=0, recovery="")
+    elif len(attempts) > 1:
+        attempts.remove(ticket)
+        remaining = json.dumps({"tickets": attempts}, separators=(",", ":"))
     entry.update(
-        _expected_pending=ticket, pending_read="", ranges_seen=ranges,
+        _expected_pending=entry["pending_read"], pending_read=remaining, ranges_seen=ranges,
         content_hash=digest, size_bytes=info.st_size, mtime_ns=info.st_mtime_ns,
         tokens_est=(estimate_tokens_from_bytes(info.st_size) if info.st_size > MAX_SNAPSHOT
                     else estimate_tokens(text if [0, 0] in ranges else output)),
         last_access=time.time(),
     )
-    if not store.upsert_file_entry(path, entry, expected_reset_epoch=epoch):
-        return
-    if recovery:
-        import delta_serve
-        from read_cache import _log_savings_event
-        delta_serve.reconcile(recovery, path, sid, _log_savings_event)
+    try:
+        if not store.upsert_file_entry(path, entry, expected_reset_epoch=epoch):
+            return
+    except sqlite3.OperationalError:
+        return  # No new coverage. A later full Read can safely confirm again.
     # The file row's digest binds a cached snapshot to the delivered version.
     # A crash or competing write between the two can only cause a cache miss.
     cached = store.get_cached_content(path)

@@ -45,6 +45,8 @@ def _valid(event):
         return False
     if "uuid" not in event or (event["uuid"] is not None and not _text(event["uuid"])):
         return False
+    if event.get("receipt") is not None and not _text(event["receipt"]):
+        return False
     if not _integer(event.get("unjoinable")) or event["unjoinable"] not in (0, 1):
         return False
     if not isinstance(event.get("rows"), list) or not event["rows"]:
@@ -95,6 +97,14 @@ def _pending(directory):
 
 def _insert(conn, event):
     from compression_log import _COMPRESSION_SCHEMA
+    # Independent PostToolUse calls may confirm the same recovery, including
+    # after a session-store lock. Claim once alongside all its signed rows.
+    if event.get("receipt"):
+        conn.execute("CREATE TABLE IF NOT EXISTS read_savings_receipts (ticket TEXT PRIMARY KEY)")
+        claimed = conn.execute("INSERT OR IGNORE INTO read_savings_receipts VALUES (?)",
+                               ("retry:" + event["receipt"],))
+        if not claimed.rowcount:
+            return
     for row in event["rows"]:
         kind, tokens, detail = row[:3]
         # Keep the existing fallback until session-model repricing can join
@@ -130,8 +140,14 @@ def _insert(conn, event):
         )
 
 
-def publish(db, schema, ensure_columns, event=None):
+def publish(db, schema, ensure_columns, event=None, *, transaction=None):
     """Replay on the next Read, even when that Read produces no new savings."""
+    if transaction is not None:
+        # The code-map resolver owns the transaction and its retry evidence.
+        transaction.execute(schema)
+        ensure_columns(transaction)
+        _insert(transaction, event)
+        return True
     db = Path(db)
     directory = db.parent / "read-savings-pending"
     batch = _pending(directory)

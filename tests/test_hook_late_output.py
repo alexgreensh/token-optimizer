@@ -71,14 +71,15 @@ def test_session_start_says_once_what_it_marked_as_said(tmp_path, host):
     first = hook.run()
     hook.restore()
     again = hook.run(session_id=SID.replace("c0de", "beef"))
-    # Token Optimizer has just edited the user's instruction file and says so
-    # once; the edit is done either way, so this process is the only chance.
-    said = "Added model-routing guidance"
-    assert "hook budget exceeded" in first.stderr and said not in again.stdout
+    # SessionStart queues the protected write. Only the worker knows it succeeded.
+    said = "Queued model-routing guidance"
+    assert "hook budget exceeded" in first.stderr
+    assert "model-routing guidance" not in again.stdout
     assert any("Model & Effort Routing" in f.read_text(errors="replace")
                for f in hook.m.path(hook.h.state_root).glob("*.md"))
     doc = json.loads(first.stdout)
-    assert said in doc["systemMessage"]
+    assert doc["systemMessage"].count(said) == 1
+    assert "Added model-routing guidance" not in first.stdout
 
 
 def test_prompt_hook_keeps_the_nudge_it_used_up(tmp_path):

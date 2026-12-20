@@ -3,6 +3,34 @@ import re
 from pathlib import Path
 
 
+def stop_transcript(m, session_id, cwd):
+    """Resolve an ID-only Stop inside the host project, without a newest-file guess."""
+    if not session_id or m.sanitize_session_id(session_id) != session_id or session_id == "unknown":
+        return None
+    # A standalone marketplace plugin can receive only CLAUDE_PLUGIN_ROOT.
+    # Select its transcript format without changing the runtime's storage root.
+    plugin = Path(__file__).resolve().parents[3]
+    if (plugin / ".codex-plugin/plugin.json").is_file() and not (plugin / ".claude-plugin/plugin.json").exists():
+        path = m.codex_session.find_session_jsonl_exact(session_id)
+        if not path:
+            return None
+        path = m._confine_transcript_path(path)
+        if path:
+            import json
+            try:
+                with path.open("rb") as stream:
+                    first = json.loads(stream.readline(65536))
+                meta = first.get("payload") or {}
+                if (first.get("type") == "session_meta" and meta.get("id") == session_id
+                        and meta.get("cwd") and Path(meta["cwd"]).resolve() == Path(cwd).resolve()):
+                    return path
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                pass
+        return None
+    project = m._encode_project_dir_name(Path(cwd))
+    return m._confine_transcript_path(m.CLAUDE_DIR / "projects" / project / (session_id + ".jsonl"))
+
+
 def hook_directory(m, cwd, session_id=None):
     """Old CLI dispatchers inferred cwd from transcript storage. Only trust host data."""
     payload = vars(m).get("hook_input")

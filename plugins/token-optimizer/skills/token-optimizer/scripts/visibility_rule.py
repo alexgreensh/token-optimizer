@@ -583,26 +583,22 @@ def valid_session(sid):
             and bool(_ID.fullmatch(sid)))
 
 
-FALLBACK_RUNTIMES = ("claude", "codex", "hermes", "copilot", "cursor",
-                     "opencode", "antigravity", "grok", "devin")
-
-
 def may_cross_runtimes():
     import os
     return not (os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip()
                 or os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip())
 
 
-def cross_runtime_archive_roots(exclude, runtimes=FALLBACK_RUNTIMES):
+def cross_runtime_archive_roots(exclude, runtimes=None):
     """Keep bare expand and delivery in agreement across runtime homes."""
     roots = []
     seen = set(exclude)
     try:
-        from runtime_env import runtime_home_for
+        from runtime_env import ARCHIVE_FALLBACK_RUNTIMES, runtime_home_for
         from plugin_env import snapshot_roots_for_home
     except Exception:
         return roots
-    for runtime in runtimes:
+    for runtime in ARCHIVE_FALLBACK_RUNTIMES if runtimes is None else runtimes:
         try:
             for snapshot in snapshot_roots_for_home(runtime_home_for(runtime)):
                 root = snapshot / "tool-archive"

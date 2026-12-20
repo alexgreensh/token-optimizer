@@ -182,6 +182,7 @@ from plugin_env import (
 )
 from utf8_io import enforce_utf8_io, reexec_in_utf8_mode
 from runtime_env import (
+    ARCHIVE_FALLBACK_RUNTIMES as _EXPAND_FALLBACK_RUNTIMES,
     _safe_home, claude_home, consume_runtime_flag, detect_runtime, hint_python, is_cowork,
     is_claude_code_cloud, project_config_value, run_origin,
     runtime_home, runtime_name_for_humans, shell_path, _windows_hints,
@@ -5466,16 +5467,10 @@ _subtract_char_ranges = _measure_compat.bind(_measure_providers['quality_archive
 _reexpand_detail_ranges = _measure_compat.bind(_measure_providers['quality_archive']._reexpand_detail_ranges, __name__)
 
 
-def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name="", content_ranges=None):
-    from _measure import limit_units
-    limit_units.delivery(sys.modules[__name__], session_id, tool_use_id, response_text, tool_name, content_ranges)
+_log_reexpand_debit = _measure_compat.bind(_measure_providers['quality_archive']._log_reexpand_debit, __name__, defaults=("", None,))
 
 
 _find_archive_entry = _measure_compat.bind(_measure_providers['quality_archive']._find_archive_entry, __name__, defaults=(None, False,))
-
-
-# Every runtime whose archive an unpinned expand may fall back to, in lookup order.
-from visibility_rule import FALLBACK_RUNTIMES as _EXPAND_FALLBACK_RUNTIMES
 
 
 _expand_may_cross_runtimes = _measure_compat.bind(_measure_providers['quality_archive']._expand_may_cross_runtimes, __name__)
@@ -7564,9 +7559,7 @@ _realized_savings_buckets = _measure_compat.bind(_measure_providers['dashboard']
 _open_trends_db_readonly = _measure_compat.bind(_measure_providers['dashboard']._open_trends_db_readonly, __name__, defaults=(2.0,))
 
 
-def _dashboard_saved_tokens(summary):
-    from _measure import savings_story
-    return savings_story.dashboard_tokens(summary or {})
+_dashboard_saved_tokens = _measure_compat.bind(_measure_providers['dashboard']._dashboard_saved_tokens, __name__)
 
 
 _status_bar_savings_or_reason = _measure_compat.bind(_measure_providers['dashboard']._status_bar_savings_or_reason, __name__, defaults=(False,))

@@ -173,19 +173,12 @@ _RUNTIME_CURSOR = "cursor"
 _RUNTIME_ANTIGRAVITY = "antigravity"
 _RUNTIME_GROK = "grok"
 _RUNTIME_DEVIN = "devin"
-_VALID_RUNTIMES = frozenset(
-    {
-        _RUNTIME_CLAUDE,
-        _RUNTIME_CODEX,
-        _RUNTIME_HERMES,
-        _RUNTIME_OPENCODE,
-        _RUNTIME_COPILOT,
-        _RUNTIME_CURSOR,
-        _RUNTIME_ANTIGRAVITY,
-        _RUNTIME_GROK,
-        _RUNTIME_DEVIN,
-    }
+# Unpinned expand and preview verification must search the same homes in order.
+ARCHIVE_FALLBACK_RUNTIMES = (
+    _RUNTIME_CLAUDE, _RUNTIME_CODEX, _RUNTIME_HERMES, _RUNTIME_COPILOT, _RUNTIME_CURSOR,
+    _RUNTIME_OPENCODE, _RUNTIME_ANTIGRAVITY, _RUNTIME_GROK, _RUNTIME_DEVIN,
 )
+_VALID_RUNTIMES = frozenset(ARCHIVE_FALLBACK_RUNTIMES)
 # Unrecognised TOKEN_OPTIMIZER_RUNTIME values already reported by this process.
 _WARNED_BAD_OVERRIDES: set = set()
 

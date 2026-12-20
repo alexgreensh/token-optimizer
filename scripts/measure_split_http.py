@@ -5,6 +5,7 @@ import email.message
 import http.server
 import inspect
 import io
+import json
 from pathlib import Path
 import sys
 import textwrap
@@ -45,6 +46,12 @@ def response(measure, kind, case):
         'unauthorized': ('POST', '/api/mcp/disable', b'{"name":"fixture"}', False),
         'malformed': ('POST', '/api/mcp/disable', b'{broken', True),
     }[case]
+    if case in ('authorized', 'unauthorized'):
+        # Both requests carry the dashboard's current approval. Only the
+        # request token differs, so the unauthorized case still tests auth.
+        rows = measure._collect_management_data(components={})['mcp_servers']['active']
+        fixture = next(row for row in rows if row['name'] == 'fixture')
+        body = json.dumps({'name': fixture['name'], 'binding': fixture['binding']}).encode()
     request = object.__new__(handler)
     request.path = path
     request.request_version = 'HTTP/1.1'

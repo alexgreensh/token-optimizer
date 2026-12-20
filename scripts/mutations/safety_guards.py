@@ -20,13 +20,18 @@ MUTATIONS += [
       DATA_ID + "::test_refetch_guard_empty_response_is_not_renderable",
       DATA_ID + "::test_refetch_guard_corrupt_json_not_renderable"],
      REFETCH,
-     [("response = tool_use_id and _response(archive_dir, tool_use_id)",
-       "response = tool_use_id and (_response(archive_dir, tool_use_id) or \"unrenderable\")")]),
+     # Skipping a broken newest entry lets two stale copies deny a fresh call.
+     [("if not response or len(response) < MCP_MIN_CHARS:\n                    return None, 0",
+       "if not response or len(response) < MCP_MIN_CHARS:\n                    continue")]),
     ("refetch guard counts an empty archived response as expandable",
      [DATA_ID + "::test_refetch_guard_empty_response_is_not_renderable"],
      REFETCH,
-     [("if not response:\n                    continue",
-       "if response is None:\n                    continue")]),
+     # An empty pair must survive both identity and preview checks to cause a denial.
+     [("if not matches_archive(payload, tool_use_id, archive_dir.name, runtime or detect_runtime()):",
+       "if payload.get('response') != '' and not matches_archive(payload, tool_use_id, archive_dir.name, runtime or detect_runtime()):"),
+      ("if not response or len(response) < MCP_MIN_CHARS:",
+       "if response is None or (response and len(response) < MCP_MIN_CHARS):"),
+      ("                    if legacy:\n", "                    if legacy and response:\n")]),
 ]
 
 EXT = "tests/test_post_flush_extensions.py"
@@ -69,14 +74,15 @@ MUTATIONS += [
     ('search recovery 334 hook emits unarchived lossy previews',
      ['tests/test_posttooluse_bash_compress_hook.py::TestSearchRecovery334'],
      'skills/token-optimizer/scripts/bash_compress_hook.py',
-     [('        if _archive_key is None:\n            compressed = stdout\n', ''),
-      ('                    tool_name="Bash", command=command, exit_code=exit_code,\n                    require_expand=True,\n',
-       '                    tool_name="Bash", command=command, exit_code=exit_code,\n                    require_expand=False,\n')]),
+     [('        compressed = archived_preview(command, stdout, compressed, feature=_log_feature,\n'
+       '                                      exit_code=exit_code, nudge=_nudge)\n', '')]),
     ('search recovery 334 CLI emits unarchived lossy previews',
      ['tests/test_posttooluse_bash_compress_hook.py::TestSearchRecovery334::test_cli_search_without_archive_keeps_original'],
      'skills/token-optimizer/scripts/bash_compress.py',
-     [('        if _archive_key is None and compressed != raw_output:\n            compressed = raw_output\n', ''),
-      ('                        require_expand=True,\n', '                        require_expand=False,\n')]),
+     [('                    compressed = archived_preview(\n'
+       '                        command_str, raw_output, preview,\n'
+       '                        feature="bash_compress_pipeline", exit_code=result.returncode,\n'
+       '                    ) or stdout', '                    compressed = preview')]),
     ('search recovery 334 banner hides per-file cap',
      ['tests/test_posttooluse_bash_compress_hook.py::TestSearchRecovery334::test_search_banner_names_both_caps'],
      'skills/token-optimizer/scripts/bash_search_results.py',

@@ -74,7 +74,7 @@ def _scan_project_jsonl_stats():
     _measure_facade._PROJECT_JSONL_STAT_CACHE_TS = _measure_facade.time.monotonic()
     return out
 
-def _find_session_version_for_pid(pid, started=None):
+def _find_session_version_for_pid(pid):
     """Try to find the Claude Code version for a running process by matching its session JSONL.
 
     We look for JSONL files whose first message timestamp is close to the
@@ -87,6 +87,8 @@ def _find_session_version_for_pid(pid, started=None):
         return None
 
     # Direct callers without an inventory still need a start time.
+    from . import report_work
+    started = report_work.inventory_start(pid)
     try:
         if not started:
             result = _measure_facade.subprocess.run(

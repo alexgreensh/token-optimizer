@@ -25,6 +25,7 @@ INPUT_VERSION = 1
 _active = ContextVar("report_work", default=None)
 _reading = ContextVar("report_reader", default=None)
 _hook = ContextVar("report_hook", default=False)
+_process = ContextVar("report_process", default=(None, None))
 _MARKER = re.compile(
     r"(?:once-(?:ensure-health|compact-restore-new-session|quality-cache-force)"
     r"|prompt-cache|resumable|quality-cache)-[a-zA-Z0-9_-]{1,160}\.json"
@@ -191,6 +192,12 @@ def active():
     return _active.get() is not None
 
 
+def inventory_start(pid):
+    """Reuse the inventory for this lookup only, including nested report calls."""
+    current, started = _process.get()
+    return started if current == pid else None
+
+
 def session_versions(m, sessions):
     """Share version matches across dashboard opens, never PID reuse."""
     work = _active.get()
@@ -223,7 +230,11 @@ def session_versions(m, sessions):
                 and (isinstance(entry[1], str) or
                      (entry[1] is None and isinstance(entry[2], (int, float))
                       and 0 <= now - entry[2] < m._PROJECT_JSONL_STAT_TTL))):
-            entry = [started, m._find_session_version_for_pid(pid, started), now]
+            token = _process.set((pid, started))
+            try:
+                entry = [started, m._find_session_version_for_pid(pid), now]
+            finally:
+                _process.reset(token)
         session["version"] = entry[1]
         current[key] = entry
     m._session_versions = {source: current}

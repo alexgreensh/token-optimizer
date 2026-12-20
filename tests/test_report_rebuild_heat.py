@@ -227,8 +227,9 @@ def test_version_cache_reuses_inventory_and_expires_misses(tmp_path, monkeypatch
     now = [0]
     monkeypatch.setattr(report_work.time, "time", lambda: now[0])
 
-    def lookup(pid, started):
-        calls.append((pid, started))
+    def lookup(pid):
+        calls.append((pid, report_work.inventory_start(pid)))
+        assert report_work.inventory_start(-1) is None
         return "2.1.0" if pid == 1 else None
 
     def read(started):
@@ -242,6 +243,7 @@ def test_version_cache_reuses_inventory_and_expires_misses(tmp_path, monkeypatch
         try:
             report_work.session_versions(m, sessions)
             assert [s["version"] for s in sessions] == ["2.1.0", None]
+            assert report_work.inventory_start(2) is None
         finally:
             report_work._active.reset(token)
             work.db.close()

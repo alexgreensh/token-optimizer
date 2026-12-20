@@ -363,6 +363,10 @@ def _check_consent(plugin_root: Path | None = None) -> bool:
         # explicit opt-out (`consent --reset`); backfilling over it would
         # silently re-enable a user who opted out.
         if config.get("v5_welcome_shown") and "enterprise_consent_shown" not in config:
+            # Keep the comparison arms on the same settings. The legacy
+            # consent backfill can wait for a normal session.
+            if _sampling():
+                return True
             config["enterprise_consent_shown"] = True
             # Atomic write (tempfile + os.replace)
             import tempfile
@@ -583,6 +587,15 @@ def _cowork_copy_should_stand_down() -> bool:
         return False
 
 
+def _sampling():
+    if os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB"):
+        return True
+    try:
+        return 0 < float(os.environ.get("TOKEN_OPTIMIZER_HOLDOUT", "0")) <= 1
+    except ValueError:
+        return False
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         return 0
@@ -684,6 +697,10 @@ def main() -> int:
     if script_rel in ("hooks/userpromptsubmit_runner.py",
                       "hooks/sessionstart_runner.py"):
         is_exempt = True
+    # The passive recorder runs before either bootstrap runner, so it
+    # must observe an existing opt-out even on those two exempt entries.
+    if is_exempt and script_path.stem in ("sessionstart_runner", "userpromptsubmit_runner") and _sampling():
+        is_exempt = False
     if not is_exempt and not _check_consent(root_resolved):
         return 0
 

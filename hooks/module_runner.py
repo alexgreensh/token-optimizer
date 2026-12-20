@@ -443,6 +443,16 @@ def main() -> int:
     if os.path.isdir(_plugin_scripts) and _plugin_scripts not in sys.path:
         sys.path.append(_plugin_scripts)
 
+    # The common Claude Code / Codex boundary, before SessionEnd, warmup,
+    # prompt injection, tool replacement and permission decisions.
+    try:
+        from hook_io import prepare_holdout
+        if prepare_holdout(module_name):
+            return 0
+    except Exception:
+        if os.environ.get("TOKEN_OPTIMIZER_HOLDOUT") or os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB"):
+            return 0
+
     # SessionEnd first: the host gives it about 1.5 s, less than a cold compile.
     if module_name == "stop_runner":
         try:

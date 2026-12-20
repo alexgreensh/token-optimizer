@@ -1450,13 +1450,6 @@ def archive_result(quiet: bool = False) -> None:
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
     token_est = int(char_count / CODE_CHARS_PER_TOKEN)
 
-    archive_dir = _archive_dir_for_session(session_id)
-    # The PostToolUse ledger and quota are bound to the original snapshot.
-    if archive_dir.parent.parent != SNAPSHOT_DIR or not _ensure_private_archive_dir(archive_dir):
-        if not quiet:
-            print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
-        return
-
     meta = {
         "tool_name": tool_name,
         "tool_use_id": tool_use_id,
@@ -1517,15 +1510,21 @@ def archive_result(quiet: bool = False) -> None:
         except Exception:
             meta["tool_use_id_raw"] = "<untrusted>"
 
-    session_lock = LeaseLock(
-        _session_lock_path(archive_dir.parent, session_id),
-        acquire_timeout=0, cohort_throttle=False, durable=False,
-    )
+    archive_dir = _archive_dir_for_session(session_id)
+    if archive_dir.parent.is_symlink():  # The lease creates .locks under this root.
+        return
+    session_lock = LeaseLock(_session_lock_path(archive_dir.parent, session_id),
+                             acquire_timeout=0, cohort_throttle=False, durable=False)
     if not session_lock.acquire():
         if not quiet:
             print(f"[Tool Archive] Archive busy for {tool_name}; leaving output unchanged.", file=sys.stderr)
         return
     try:
+        # Only the lease owner may prepare a session directory for the bound ledger and quota.
+        if archive_dir.parent.parent != SNAPSHOT_DIR or not _ensure_private_archive_dir(archive_dir):
+            if not quiet:
+                print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
+            return
         entry_path = archive_dir / f"{tool_use_id}.json"
         manifest_path = archive_dir / "manifest.jsonl"
         serialized = json.dumps({**meta, "response": safe_response})

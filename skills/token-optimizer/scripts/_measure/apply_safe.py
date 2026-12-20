@@ -78,10 +78,11 @@ def build_plan(facade):
     """Build an advisory plan using only locally recorded evidence."""
     now = datetime.now()
     items = []
-    scope, data = targets.snapshot(facade, preview=True)
-    if scope is None:
+    try:
+        scope, data = targets.snapshot(facade)
+    except targets.MissingSettings:
         # Config-only forecasts still work before the host creates settings.json.
-        return _finish_plan(facade, now, items, scope,
+        return _finish_plan(facade, now, items, None,
                             'Preview only. Run again after settings.json exists to approve changes.')
     components = facade.measure_components()
     management = facade._collect_management_data(components=components)

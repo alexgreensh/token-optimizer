@@ -23,7 +23,11 @@ def _json(raw):
     return data
 
 
-def context(facade, *, preview=False):
+class MissingSettings(FileNotFoundError):
+    """A validated profile has no settings file yet."""
+
+
+def context(facade):
     from runtime_env import _codex_plugin_env_signal, detect_runtime
     runtime = getattr(facade, 'detect_runtime', detect_runtime)()
     if _codex_plugin_env_signal():
@@ -39,19 +43,17 @@ def context(facade, *, preview=False):
         raise ValueError('wrong runtime or settings source')
     try:
         settings = facade.SETTINGS_PATH.resolve(strict=True)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         # A new profile can have no settings yet. A dangling link is still an error.
-        if preview and not facade.SETTINGS_PATH.is_symlink():
-            return None
-        raise
+        if facade.SETTINGS_PATH.is_symlink():
+            raise
+        raise MissingSettings(exc.errno, exc.strerror, exc.filename) from exc
     return dict(runtime=runtime, profile=str(profile), project=str(Path.cwd().resolve()),
                 settings=str(settings))
 
 
-def snapshot(facade, *, preview=False):
-    scope = context(facade, preview=preview)
-    if scope is None:
-        return None, None
+def snapshot(facade):
+    scope = context(facade)
     raw = facade.SETTINGS_PATH.read_bytes()
     return dict(scope, settings_sha256=digest(raw)), _json(raw)
 

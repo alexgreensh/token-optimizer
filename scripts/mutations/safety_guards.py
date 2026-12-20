@@ -20,13 +20,13 @@ MUTATIONS += [
       DATA_ID + "::test_refetch_guard_empty_response_is_not_renderable",
       DATA_ID + "::test_refetch_guard_corrupt_json_not_renderable"],
      REFETCH,
-     [("if tool_use_id and _entry_is_renderable(archive_dir, tool_use_id):",
-       "if tool_use_id:")]),
+     [("response = tool_use_id and _response(archive_dir, tool_use_id)",
+       "response = tool_use_id and (_response(archive_dir, tool_use_id) or \"unrenderable\")")]),
     ("refetch guard counts an empty archived response as expandable",
      [DATA_ID + "::test_refetch_guard_empty_response_is_not_renderable"],
      REFETCH,
-     [("return isinstance(payload.get(\"response\"), str) and bool(payload[\"response\"])",
-       "return isinstance(payload.get(\"response\"), str)")]),
+     [("if not response:\n                    continue",
+       "if response is None:\n                    continue")]),
 ]
 
 EXT = "tests/test_post_flush_extensions.py"

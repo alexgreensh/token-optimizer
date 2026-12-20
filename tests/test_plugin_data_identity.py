@@ -569,23 +569,23 @@ def test_refetch_guard_empty_response_is_not_renderable(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rg, "resolve_snapshot_dir", lambda: snapshot_dir)
 
-    # Write manifest with one entry.
+    # Two identical calls, both archived with an empty response. A loop deny needs two
+    # matching results, so one entry would pass whether or not empties are skipped.
     manifest = archive_dir / "manifest.jsonl"
     manifest.write_text(
-        json.dumps({
+        "".join(json.dumps({
             "tool_name": "mcp__test__query",
             "args_hash": "abc123",
-            "tool_use_id": "empty-response",
+            "tool_use_id": tid,
             # In the window, or the lookup returns None before the renderable check.
             "timestamp": _now_iso(),
             "tokens_est": 500,
-        }) + "\n",
+        }) + "\n" for tid in ("empty-response-1", "empty-response")),
         encoding="utf-8",
     )
 
-    # Write entry with empty response.
-    entry = archive_dir / "empty-response.json"
-    entry.write_text(json.dumps({"response": ""}), encoding="utf-8")
+    for tid in ("empty-response-1", "empty-response"):
+        (archive_dir / f"{tid}.json").write_text(json.dumps({"response": ""}), encoding="utf-8")
 
     tool_use_id, tokens = rg._lookup_archived(
         "session-1", "mcp__test__query", "abc123"

@@ -1263,9 +1263,7 @@ def _antigravity_signal() -> bool:
 
 
 def _codex_plugin_env_signal() -> bool:
-    """True when CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA point inside Codex's
-    plugins dir (``<codex home>/plugins/``): a hook Codex loaded from the
-    plugin's hooks.json. Never raises."""
+    """Recognize plugin paths supplied by Codex even without CODEX_HOME."""
     try:
         base = (codex_home() / "plugins").resolve(strict=False)
         for var in _CLAUDE_PLUGIN_ENVS:
@@ -1322,19 +1320,7 @@ def detect_runtime() -> str:
            implies Antigravity (weak tier, below CLAUDECODE)
       12. Default to Claude Code for backward compatibility
 
-    Why step 2 is ahead of the Claude env check (KTD-3): on a host
-    with BOTH Claude Code and OpenCode installed, a stray CLAUDE_PLUGIN_* env var
-    would otherwise resolve a genuine OpenCode session to Claude and let the
-    skill scan/mutate ~/.claude. An opencode ancestor process is ground truth
-    for what's actually running, so it wins. It cannot steal a genuine Claude,
-    Codex, or Hermes session: those have no opencode ancestor, so the scan
-    returns False and resolution falls through unchanged. The OPENCODE_* env
-    signal (step 4) sits AFTER the Claude env check so an exported OPENCODE_*
-    var alone never overrides a real Claude session, but BEFORE Codex/Hermes
-    so a leftover CODEX_HOME/HERMES_HOME can't shadow a genuine OpenCode
-    session. The config-dir signal (step 7) is the weakest tier — it only
-    fires when no Claude/Codex/Hermes/Copilot env is set and no real Claude
-    Code home (settings.json or projects/) exists.
+    Process identity outranks inherited plugin hints on a multi-runtime host.
     """
     override = os.environ.get(_RUNTIME_OVERRIDE, "").strip().lower()
     if override in _VALID_RUNTIMES:
@@ -1925,3 +1911,7 @@ def runtime_name_for_humans() -> str:
         if host == REMOTE_HOST_CLOUD:
             return "Claude Code (cloud)"
     return "Claude Code"
+
+
+if __name__ == "__main__":
+    print(detect_runtime())

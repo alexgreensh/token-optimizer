@@ -32,22 +32,20 @@ route data-gathering agents to a lighter model, batch requests.
 ## Backup
 
 ```bash
-BACKUP_DIR="$HOME/.claude/_backups/token-optimizer-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-cp ~/.claude/CLAUDE.md "$BACKUP_DIR/" 2>/dev/null || true
-cp ~/.claude/settings.json "$BACKUP_DIR/" 2>/dev/null || true
-cp -r ~/.claude/commands "$BACKUP_DIR/" 2>/dev/null || true
-for memfile in ~/.claude/projects/*/memory/MEMORY.md; do
-  if [ -f "$memfile" ]; then
-    projname=$(basename "$(dirname "$(dirname "$memfile")")")
-    cp "$memfile" "$BACKUP_DIR/MEMORY-${projname}.md" 2>/dev/null || true
-  fi
+PROFILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+[ "$("$PY" "${MEASURE_PY%/*}/runtime_env.py")" = claude ] || exit 1
+case "$PROFILE" in /*) ;; *) exit 1 ;; esac
+[ -d "$PROFILE" ] && [ ! -L "$PROFILE" ] && [ ! -L "$PROFILE/_backups" ] || exit 1
+mkdir -p "$PROFILE/_backups" || exit 1
+BACKUP_DIR=$(mktemp -d "$PROFILE/_backups/token-optimizer-XXXXXXXX") || exit 1
+for source in "$PROFILE/CLAUDE.md" "$PROFILE/settings.json" "$PROFILE/commands" "$PROFILE"/projects/*/memory/MEMORY.md; do
+  [ ! -L "$source" ] || exit 1
+  [ -e "$source" ] || continue
+  copy="$BACKUP_DIR/${source#"$PROFILE"/}"
+  mkdir -p "$(dirname "$copy")" && cp -Rp "$source" "$copy" && diff -r "$source" "$copy" || exit 1
 done
-
-if [ -z "$(ls -A "$BACKUP_DIR" 2>/dev/null)" ]; then
-  echo "[Warning] Backup directory is empty. No files were backed up."
-fi
+[ -n "$(ls -A "$BACKUP_DIR")" ] || exit 1
+printf 'PROFILE=%q BACKUP_DIR=%q\n' "$PROFILE" "$BACKUP_DIR" >&2
 ```
 
 ## Coordination Folder
@@ -78,7 +76,7 @@ it needs to save a small log after each Claude Code session.
 What this does:
 - When you close a Claude Code session, it automatically saves usage stats
 - Takes ~2 seconds, runs silently in the background, then stops
-- All data stays on your machine (stored in ~/.claude/_backups/token-optimizer/)
+- All data stays on your machine (stored under the resolved profile)
 - Powers the Trends and Health tabs in your dashboard
 
 Remove anytime: "$PY" "$MEASURE_PY" setup-hook --uninstall

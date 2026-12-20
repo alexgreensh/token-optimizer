@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, project_md_walk
+from . import _compat
 
 
 def _read_codex_config() -> dict:
@@ -208,6 +208,7 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
     cwd = _measure_facade.Path.cwd() if cwd is None else _measure_facade.Path(cwd)
 
     seen_names = set()
+    declared, ambiguous = set(), set()
     server_names = []
     server_scopes = {}   # name -> "user" | "project" | "plugin"
     server_sources = {}  # name -> "<file>:<key>" that first declared it
@@ -219,6 +220,10 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
 
     def _add(name, scope, source):
         _measure_facade = _compat.facade()
+        key = _measure_facade.re.sub(r'[^A-Za-z0-9_-]', '_', name)
+        if key in declared:
+            ambiguous.add(key)
+        declared.add(key)
         if name in seen_names:
             return
         seen_names.add(name)
@@ -410,31 +415,21 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
 
     server_count = len(server_names)
 
-    # Count tools using known-server table, fall back to average for unknown
-    tool_count_estimate = 0
-    for name in server_names:
-        tool_count_estimate += _measure_facade._KNOWN_SERVER_TOOL_COUNTS.get(name, _measure_facade.AVG_TOOLS_PER_SERVER)
-
-    # Detect deferred (lazy) vs eager loading
-    # Modern Claude Code (2.0+) uses deferred loading by default.
-    # Deferred: ~15 tokens/tool (just name in ToolSearch menu)
-    # Eager: ~150 tokens/tool (full JSON schema in system prompt)
-    deferred = True
-    if _measure_facade.os.environ.get("CLAUDE_CODE_DISABLE_MCP_DEFERRED") == "1":
-        deferred = False
-
-    if deferred:
-        tokens_per_tool = _measure_facade.TOKENS_PER_DEFERRED_TOOL
-        loading_mode = "deferred"
-    else:
-        tokens_per_tool = _measure_facade.TOKENS_PER_EAGER_TOOL
-        loading_mode = "eager"
-
+    # Static compatibility estimate only. Never feed this into a savings claim.
+    tool_count_estimate = sum(_measure_facade._KNOWN_SERVER_TOOL_COUNTS.get(
+        n, _measure_facade.AVG_TOOLS_PER_SERVER) for n in server_names)
+    env = _measure_facade.os.environ
+    deferred = (env.get("CLAUDE_CODE_DISABLE_MCP_DEFERRED") != "1"
+                and env.get("ENABLE_TOOL_SEARCH", "").lower() != "false")
+    loading_mode = "deferred" if deferred else "eager"
+    tokens_per_tool = (_measure_facade.TOKENS_PER_DEFERRED_TOOL if deferred
+                       else _measure_facade.TOKENS_PER_EAGER_TOOL)
     tokens = tool_count_estimate * tokens_per_tool
 
     return {
         "server_count": server_count,
         "server_names": server_names,
+        "ambiguous_servers": sorted(ambiguous),
         "server_scopes": server_scopes,
         "server_sources": server_sources,
         "disabled_for_project": disabled_for_project,
@@ -455,7 +450,7 @@ def count_mcp_tools_and_servers(home=None, claude_dir=None, cwd=None):
         "tokens": tokens,
         "loading_mode": loading_mode,
         "note": (
-            f"~{tokens_per_tool} tokens/tool ({loading_mode} loading), tool surface only; "
+            f"Static fallback, {loading_mode} tool surface only; no measured schemas. "
             "server instructions and account connectors NOT MEASURED; local config only"
         ),
     }
@@ -710,6 +705,7 @@ def measure_components():
         }
 
     # Project CLAUDE.md files in cwd and parents: <project>/CLAUDE.md and <project>/.claude/CLAUDE.md
+    from . import project_md_walk
     cwd, homes = _measure_facade.Path.cwd(), project_md_walk.homes(_measure_facade)
     for parent in [cwd] + list(cwd.parents)[:3]:
         if project_md_walk.is_home(_measure_facade, parent, homes):
@@ -959,22 +955,7 @@ def measure_components():
 
     # MCP servers and deferred tools
     mcp = _measure_facade.count_mcp_tools_and_servers()
-    components["mcp_tools"] = {
-        "server_count": mcp["server_count"],
-        "server_names": mcp["server_names"],
-        "server_scopes": mcp["server_scopes"],
-        "server_sources": mcp["server_sources"],
-        "disabled_for_project": mcp["disabled_for_project"],
-        "pending_project_approval": mcp["pending_project_approval"],
-        "sources_read": mcp["sources_read"],
-        "sources_skipped": mcp["sources_skipped"],
-        "account_connectors": mcp["account_connectors"],
-        "server_instructions": mcp["server_instructions"],
-        "tool_count_estimate": mcp["tool_count_estimate"],
-        "tokens": mcp["tokens"],
-        "loading_mode": mcp["loading_mode"],
-        "note": mcp["note"],
-    }
+    components["mcp_tools"] = dict(mcp)
 
     # File exclusion rules (permissions.deny with Read() patterns)
     def _extract_deny_read_rules(settings_obj):
@@ -2518,7 +2499,7 @@ def _auto_snapshot(components, totals, ctx_window):
             "fixed_tokens": totals["fixed_tokens"],
             "skill_count": components.get("skills", {}).get("count", 0),
             "skill_tokens": components.get("skills", {}).get("tokens", 0),
-            "mcp_server_count": components.get("mcp_tools", {}).get("count", 0),
+            "mcp_server_count": components.get("mcp_tools", {}).get("server_count", 0),
             "mcp_tokens": components.get("mcp_tools", {}).get("tokens", 0),
             "claude_md_tokens": sum(
                 components[k].get("tokens", 0)
@@ -2545,7 +2526,9 @@ def _auto_snapshot(components, totals, ctx_window):
 def quick_scan(as_json=None):
     """Fast overview: overhead, degradation risk, top offenders, coaching insight."""
     _measure_facade = _compat.facade()
-    components = _measure_facade.measure_components()
+    from . import schema_cost
+    product_check = _measure_facade._transcript_product.from_facade(_measure_facade) if _measure_facade.detect_runtime() == 'claude' else None
+    components = schema_cost.observed_components(_measure_facade.measure_components(), product_check)
     totals = _measure_facade.calculate_totals(components)
     ctx_window, ctx_source = _measure_facade.detect_context_window()
     ctx_window = max(int(ctx_window or 0), 1)  # every division below needs >0
@@ -2598,9 +2581,7 @@ def quick_scan(as_json=None):
         offenders.append(("skills", skills.get("count", 0), skills.get("tokens", 0),
                          f"{skills.get('count', 0)} skill metadata entries"))
     mcp = components.get("mcp_tools", {})
-    mcp_count = mcp.get("count", 0)
-    if _measure_facade.detect_runtime() == "codex":
-        mcp_count = mcp.get("server_count", 0)
+    mcp_count = mcp.get("server_count", mcp.get("count", 0))
     if mcp_count > 0:
         eager = mcp.get("eager_tool_count", 0)
         detail = f"{mcp_count} MCP servers"
@@ -2652,7 +2633,7 @@ def quick_scan(as_json=None):
     offenders.sort(key=lambda x: ((_measure_facade := _compat.facade()), -x[2])[1])
     top_offenders = offenders[:3]
 
-    product_check = _measure_facade._transcript_product.from_facade(_measure_facade) if _rt == 'claude' else None
+
     quick_win = _measure_facade._transcript_product.quick_win(_measure_facade, components, skills, product_check) if product_check else None
 
     # If no trends-based win, suggest instruction-file trimming
@@ -2770,6 +2751,8 @@ def quick_scan(as_json=None):
     if product_check:
         print("  " + _measure_facade._transcript_product.listing_message(product_check))
         print("  " + _measure_facade._transcript_product.connector_message(product_check))
+        if mcp_count:
+            print("  " + schema_cost.advice(mcp, product_check, _measure_facade))
 
     print("\n  DEGRADATION RISK")
     print(f"    Current startup fill:  {fill_pct * 100:.0f}% ({overhead:,}) -- {band_name}")
@@ -3380,7 +3363,7 @@ def drift_check(as_json=None):
         "total_overhead": totals["estimated_total"],
         "skill_count": components.get("skills", {}).get("count", 0),
         "skill_tokens": components.get("skills", {}).get("tokens", 0),
-        "mcp_server_count": components.get("mcp_tools", {}).get("count", 0),
+        "mcp_server_count": components.get("mcp_tools", {}).get("server_count", 0),
         "mcp_tokens": components.get("mcp_tools", {}).get("tokens", 0),
         "claude_md_tokens": sum(
             components[k].get("tokens", 0)
@@ -3661,6 +3644,8 @@ def print_snapshot_summary(snapshot):
     pending_appr = mcp.get("pending_project_approval") or []
     pending_suffix = f", {len(pending_appr)} pending approval" if pending_appr else ""
     print(f"  {mcp_label:<35s} {mcp_tokens:>6,} tokens  [{srv_count} servers, ~{tool_est} tools{disabled_suffix}{pending_suffix}]")
+    if mcp.get("unknown_servers"):
+        print(f"    {mcp['unknown_servers']} servers without attributable samples excluded.")
     connectors = mcp.get("account_connectors") or {}
     if connectors.get("status") == "NOT MEASURED":
         print(f"    {'+ Account connectors':<33s} {'NOT MEASURED':>12s}  [server-side at claude.ai, no local config]")
@@ -3965,6 +3950,9 @@ def full_report():
     """Print a standalone full report."""
     _measure_facade = _compat.facade()
     components = _measure_facade.measure_components()
+    if _measure_facade.detect_runtime() == 'claude' and components.get("mcp_tools", {}).get("server_count"):
+        from . import schema_cost
+        components = schema_cost.observed_components(components, _measure_facade._transcript_product.from_facade(_measure_facade))
     baselines = _measure_facade.get_session_baselines(10)
     totals = _measure_facade.calculate_totals(components)
 
@@ -4561,21 +4549,9 @@ def generate_auto_recommendations(components, trends=None, days=None):
             "(~2 seconds, no background process)."
         )
 
-    # --- Rule 9: Broken skill symlinks ---
-    skills_dir = _measure_facade.CLAUDE_DIR / "skills"
-    broken_links = []
-    if skills_dir.exists():
-        for item in skills_dir.iterdir():
-            if item.is_symlink() and not item.exists():
-                broken_links.append(item.name)
-    if broken_links:
-        quick.append(
-            f"**Remove {len(broken_links)} broken skill symlinks**: "
-            f"These skill directories are broken symlinks pointing to deleted targets: "
-            f"{', '.join(broken_links)}. "
-            f"Claude Code still tries to parse them at startup, generating errors. "
-            f"Safe to delete: rm {' '.join(str(skills_dir / b) for b in broken_links)}"
-        )
+    if _runtime == 'claude':
+        from . import cleanup_targets
+        quick.extend(cleanup_targets.link_advice(_measure_facade))
 
     # --- Rule 9b: Duplicate plugin skills (worktrees / node_modules) ---
     plugin_dupes = components.get("plugin_skills", {}).get("duplicate_skills", {})
@@ -4655,21 +4631,9 @@ def generate_auto_recommendations(components, trends=None, days=None):
             f"~{imports_tokens:,} tokens recoverable."
         )
 
-    # --- Rule 12: Large number of MCP tools ---
-    mcp = components.get("mcp_tools", {})
-    mcp_tokens = mcp.get("tokens", 0)
-    mcp_servers = mcp.get("server_count", 0)
-    if mcp_tokens > 2000:
-        medium.append(
-            f"**Review MCP server overhead ({mcp_servers} servers, ~{mcp_tokens:,} tokens)**: "
-            f"MCP tools add up. Each deferred tool costs ~15 tokens in the Tool Search menu, "
-            f"plus server instructions.\n"
-            f"  Review your MCP servers in settings.json. Disable servers you rarely use "
-            f"(you can re-enable anytime). Check for duplicate tools across servers. "
-            f"Note: ask yourself which servers you actually use in conversation before disabling. "
-            f"Some servers are used interactively even if they have no code references. "
-            f"~{mcp_tokens:,} tokens recoverable."
-        )
+    if _runtime == 'claude' and components.get("mcp_tools", {}).get("server_count"):
+        from . import schema_cost
+        medium.append(schema_cost.advice(components["mcp_tools"], _product, _measure_facade))
 
     # --- Rule 14: Git instructions in system prompt ---
     settings_local = components.get("settings_local", {})
@@ -4776,6 +4740,7 @@ def _deterministic_candidates_data(days=None, budget_s=None,
         runtime = _measure_facade.detect_runtime()
         if runtime not in ("claude", "codex"):
             return _measure_facade.deterministic_candidates.run(runtime, [], lambda *a: ((_measure_facade := _compat.facade()), 0.0)[1], days=days)
+        from . import dated_cards
         tier = _measure_facade._load_pricing_tier()
 
         def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m, when=None):
@@ -5046,11 +5011,11 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         })
         score -= 3
 
-    # Check MCP servers
-    mcp = components.get("mcp_tools", {})
+    from . import schema_cost
+    mcp = schema_cost.observed_components(components, product_check).get("mcp_tools", {})
     mcp_servers = mcp.get("server_count", 0)
     mcp_tokens = mcp.get("tokens", 0)
-    # MCP servers: with Tool Search, deferred tools cost ~15 tokens each.
+
     # Only flag when token overhead is genuinely significant (>3% of context).
     mcp_pct = mcp_tokens / context_window * 100 if context_window else 0
     if mcp_servers > 20 and mcp_pct > 3:
@@ -5058,10 +5023,8 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
             "name": "MCP Sprawl",
             "severity": "medium",
             "detail": f"{mcp_servers} MCP servers ({mcp_tokens:,} tokens, {mcp_pct:.1f}% of context)",
-            "fix": ("Disable unused servers in ~/.codex/config.toml ([mcp_servers] sections)"
-                    if is_codex else
-                    "Disable unused servers in settings.json"),
-            "savings": "~50-100 tokens per disabled server",
+            "fix": ("Review unused Codex MCP servers" if is_codex else "Review observed schemas and lookups"),
+            "savings": "Requires an observed before/after change",
         })
         score -= 5
     elif mcp_servers > 0:

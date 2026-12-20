@@ -112,11 +112,13 @@ def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds):
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "archived body"}))
+    prior = tool_use_id + "_prior"
+    (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
     entry = {"tool_name": tool_name, "tool_use_id": tool_use_id, "tokens_est": 5000,
              ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), "timestamp": ts}
     with (d / "manifest.jsonl").open("a") as fh:
-        fh.write(json.dumps(entry) + "\n")
+        fh.write(json.dumps(dict(entry, tool_use_id=prior)) + "\n" + json.dumps(entry) + "\n")
 
 
 def _guard(tmp_path, tool_name, tool_input, **extra):

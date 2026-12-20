@@ -482,10 +482,13 @@ def to_claude_payload(
         payload: dict = {
             "hook_event_name": "PostToolUse" if result is not None else "PreToolUse",
             "tool_name": cc_name,
-            "tool_input": cc_input,
             "session_id": session_id,
             "tool_use_id": tool_call_id,
         }
+        # The transcript mapper defaults missing arguments to {}. Only a
+        # supplied dict can establish that two MCP calls had the same input.
+        if not cc_name.startswith("mcp__") or isinstance(args, dict):
+            payload["tool_input"] = cc_input
         if cwd:
             payload["cwd"] = cwd
         if result is not None:

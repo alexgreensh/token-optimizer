@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, transcript_stream, quality_continuity, quality_checkpoint, lease_candidate_cleanup, connector_cache, codex_quality
+from . import _compat
 
 
 def _int_env(key: str, default: int) -> int:
@@ -465,12 +465,8 @@ def _rec_track_tool_result(rec, block, idx, ts):
 
 
 def _parse_jsonl_for_quality(filepath, checkpoint=None):
-    """Parse a JSONL session file and extract quality-relevant data.
-
-    Returns a dict with chronological lists of reads, writes, tool results,
-    system reminders, messages, and compaction markers. Returns None if
-    the file is empty or unparseable.
-    """
+    """Extract quality signals and compaction markers from a JSONL session."""
+    from . import quality_checkpoint, transcript_stream
     _measure_facade = _compat.facade()
     if _measure_facade._use_codex_session_adapter(filepath):
         try:
@@ -1150,11 +1146,11 @@ def compute_quality_score(quality_data, session_id=None):
     session_id, when provided, gates the global live-fill.json sidecar so a
     session is never scored against another concurrent session's context fill.
 
-    Each signal is scored 0-100, then weighted per _QUALITY_WEIGHTS.
-    Higher = better quality (less waste).
+    Higher scores mean less waste. Each signal uses its weight in _QUALITY_WEIGHTS.
     7 signals: context fill degradation, stale reads, bloated results,
     duplicates, compaction depth, decision density, agent efficiency.
     """
+    from . import quality_continuity
     _measure_facade = _compat.facade()
     total_messages = len(quality_data["messages"])
 
@@ -1836,6 +1832,7 @@ def _session_id_prefix_matches(prefix):
     if not prefix:
         return []
     if _measure_facade._use_codex_session_adapter():
+        from . import codex_quality
         return list(codex_quality.session_prefix_matches(prefix).values())
     if _measure_facade._use_hermes_session_adapter() or _measure_facade._use_antigravity_session_adapter():
         return []
@@ -3456,14 +3453,14 @@ def archive_cleanup(session_id=None):
 def _purge_all_data(confirm=None, force=None):
     """Delete all Token Optimizer local data across all supported platforms.
 
-    Enterprise compliance helper: one command removes every file Token Optimizer
-    owns.  Transcripts, settings.json, and hook registrations are never touched.
+    Preserves transcripts, settings.json, and hook registrations.
 
     Dry-run by default; pass confirm=True to actually delete.
     Pass force=True to stop a running dashboard daemon automatically.
     """
     _measure_facade = _compat.facade()
     import shutil
+    from . import connector_cache
     from runtime_env import (
         claude_home as _ch,
         codex_home as _codex,
@@ -3936,6 +3933,7 @@ def maybe_sweep_stale_leases(directory=None):
     try:
         if not _measure_facade._qlease_sweep_due():
             return 0
+        from . import lease_candidate_cleanup
         target = _measure_facade.Path(directory) if directory is not None else _measure_facade.QUALITY_CACHE_DIR
         removed = _measure_facade._sweep_stale_leases(target) + lease_candidate_cleanup.sweep(_measure_facade.SNAPSHOT_DIR)
         # Stamp AFTER a successful run so a mid-sweep crash retries next session.
@@ -5671,7 +5669,7 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
         if not _measure_facade._quality_scores_comparable(prev_result, result):
             result.pop("_nudge_previous_score", None)
 
-        # Reuse cumulative telemetry and scan only appended records.
+        from . import quality_checkpoint
         telemetry = quality_checkpoint.status_telemetry(filepath, prev_result.get("_status_telemetry"))
         result["_status_telemetry"] = telemetry
         result["session_start_ts"] = telemetry.get("started")

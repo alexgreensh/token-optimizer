@@ -538,6 +538,9 @@ def test_refetch_guard_renderable_check(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
+    prior = dict(json.loads(manifest.read_text().splitlines()[0]), tool_use_id="prior")
+    manifest.write_text(json.dumps(prior) + "\n" + manifest.read_text())
+    (archive_dir / "prior.json").write_text(json.dumps({"response": "valid content"}))
     # Write the good entry file.
     good_entry = archive_dir / "good-entry.json"
     good_entry.write_text(json.dumps({"response": "valid content"}), encoding="utf-8")

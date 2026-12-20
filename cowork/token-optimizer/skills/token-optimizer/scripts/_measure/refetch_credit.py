@@ -45,4 +45,5 @@ def credit(trends_db, session_id, tool_use_id, entry_path, full_tokens, chars_pe
     else:
         chars = row[0] if row and row[0] else _rebuilt_chars(entry_path, tool_use_id)
         kept = min(full_tokens, int(chars / chars_per_token))
-    return max(0, kept - int(denial_chars / chars_per_token))
+    from .mcp_archive_tripwire import RECOVERY_TOKENS
+    return max(0, kept - int(denial_chars / chars_per_token) - RECOVERY_TOKENS)

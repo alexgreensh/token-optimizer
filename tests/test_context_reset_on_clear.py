@@ -232,7 +232,8 @@ def _seed_mcp_archive(root: Path, session: str, tool: str, tool_input: dict) -> 
             ARGS_HASH_KEY: tool_fingerprint(tool, tool_input),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 5))}
     (archive / "toolu_arch1.json").write_text(json.dumps({**meta, "response": "big result"}), encoding="utf-8")
-    (archive / "manifest.jsonl").write_text(json.dumps(meta) + "\n", encoding="utf-8")
+    (archive / "toolu_prior.json").write_text(json.dumps({"response": "big result"}))
+    (archive / "manifest.jsonl").write_text(json.dumps(dict(meta, tool_use_id="toolu_prior")) + "\n" + json.dumps(meta) + "\n", encoding="utf-8")
 
 
 def _refetch(root: Path, tool: str, tool_input: dict) -> str:

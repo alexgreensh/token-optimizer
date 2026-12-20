@@ -105,6 +105,9 @@ def test_hook_shadow_and_active_modes(tmp_path):
     def run():
         return subprocess.run([sys.executable, str(scripts / 'archive_result.py')], input=json.dumps(payload),
                               env=env, text=True, capture_output=True, check=True).stdout
+    env.pop('TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE', None)
+    assert run() == ''
+    env['TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE'] = 'shadow'
     out = json.loads(run())['hookSpecificOutput']['updatedMCPToolOutput']
     assert 'head' in out and 'tail' in out and 'expand toolu_1' in out
     for _ in range(2):

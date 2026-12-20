@@ -1030,26 +1030,14 @@ def derive_archive_key(session_id: str | None, file_path: str, mtime_ns: int) ->
 
 
 def _expand_instruction(key: str, tool_name: str | None = None) -> str:
-    """The actionable retrieval line for an archive footer.
-
-    The prior footer said only "Retrieve with: expand <id>", but `expand` is a
-    measure.py subcommand, not a callable tool — the model had no way to act on it
-    and re-fetched instead. Emit the exact runnable Bash command (shared with the
-    re-fetch guard via expand_command, so the two can never diverge) plus an
-    explicit anti-re-fetch instruction so the correct path is unambiguous.
-    """
-    if tool_name and is_live_state_tool(tool_name):
-        # A browser/screen read is a snapshot; calling again is how you get the
-        # CURRENT state, so don't tell the model not to.
-        return (
-            "This is a snapshot of that moment; call the tool again for current state. "
-            f"To re-read this snapshot, run in Bash:\n    {expand_command(key)}"
-        )
-    dont = f"Do NOT call {tool_name} again" if tool_name else "Do NOT re-run the original tool"
-    return (
-        f"{dont} to get this data — read the saved copy by running this in Bash:\n"
-        f"    {expand_command(key)}"
-    )
+    """Distinguish retrieving the saved snapshot from a fresh call."""
+    if tool_name:
+        hint = ("For fresh data, call the tool again for current state." if is_live_state_tool(tool_name)
+                else "Calling the tool again returns fresh data.")
+        return (f"{hint} "
+                f"To read the saved result, run in Bash:\n    {expand_command(key)}")
+    return ("Do NOT re-run the original tool to get this data — read the saved copy by running this in Bash:\n"
+            f"    {expand_command(key)}")
 
 
 def archive_entry_exists(session_id: str | None, key: str) -> bool:
@@ -1436,7 +1424,7 @@ def archive_result(quiet: bool = False) -> None:
     suppresses the original output before it enters context.
     """
     hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
-    if not hook_input:
+    if not hook_input or "tool_response" not in hook_input:
         return
 
     tool_name = hook_input.get("tool_name", "")
@@ -1453,8 +1441,20 @@ def archive_result(quiet: bool = False) -> None:
     tool_response = _tool_response_to_text(raw_response)
     session_id = hook_input.get("session_id", "")
 
-    if not tool_response:
-        return
+    args_hash = None
+    if "__" in tool_name and not _is_archive_exempt(tool_name):
+        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, decide
+        from refetch_fingerprint import learned, observe
+        if learned(SNAPSHOT_DIR, tool_name):
+            return
+        # Omitted arguments cannot prove two calls were identical. An explicit {} can.
+        tool_input = hook_input.get("tool_input")
+        if isinstance(tool_input, dict) and not is_live_state_tool(tool_name, include_learned=False):
+            args_hash = tool_fingerprint(tool_name, tool_input)
+            if observe(SNAPSHOT_DIR, tool_name, args_hash, raw_response):
+                return
+        if len(tool_response) < MCP_MIN_CHARS:
+            return
 
     original_char_count = len(tool_response)
     _maybe_log_mcp_cap_savings(tool_name, original_char_count, session_id)
@@ -1468,8 +1468,8 @@ def archive_result(quiet: bool = False) -> None:
         return
 
     if '__' in tool_name and not _is_archive_exempt(tool_name):
-        from _measure.mcp_archive_tripwire import decide
-        if decide(TRENDS_DB, tool_name, active=os.environ.get('TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE') == 'active'):
+        mode = os.environ.get("TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE", "active")
+        if decide(TRENDS_DB, tool_name, active=mode.lower() == "active"):
             return
     raw_tool_use_id = tool_use_id
     tool_use_id = _safe_archive_key(tool_use_id)
@@ -1487,16 +1487,6 @@ def archive_result(quiet: bool = False) -> None:
         if not quiet:
             print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
         return
-
-    # Fingerprint the call (name + args) so the PreToolUse re-fetch guard can
-    # detect an identical re-fetch of this result (self-healing).
-    # ONLY for MCP tools whose result we actually replace with a preview. Exempt
-    # allowlisted tools serve their full fresh result (see below), so the guard
-    # must NOT block a re-call of them — record args_hash=None so it never matches.
-    if "__" in tool_name and not _is_archive_exempt(tool_name) and not is_live_state_tool(tool_name):
-        args_hash = tool_fingerprint(tool_name, hook_input.get("tool_input", {}))
-    else:
-        args_hash = None
 
     meta = {
         "tool_name": tool_name,
@@ -1666,14 +1656,15 @@ def archive_result(quiet: bool = False) -> None:
 
     if "__" in tool_name:
         output_type = _detect_output_type(safe_response)
-        from _measure.mcp_archive_tripwire import structured_preview
+        from _measure.mcp_archive_tripwire import DENIAL_BUDGET, RECOVERY_TOKENS, structured_preview
         preview = structured_preview(safe_response, breaks_cluster=_breaks_cluster)
         suffix = f" ({output_type})" if output_type != "text" else ""
         size_note = f"{original_char_count:,} chars{suffix}, truncated to 5MB" if original_char_count > _ARCHIVE_MAX_SIZE else f"{char_count:,} chars{suffix}"
         replacement = f"{preview}\n\n[Full result archived ({size_note}) — saved to disk, not lost.\n{_expand_instruction(tool_use_id, tool_name)}\n]"
         original_tokens = int(original_char_count / CODE_CHARS_PER_TOKEN)
         replacement_tokens = int(len(replacement) / CODE_CHARS_PER_TOKEN)
-        tokens_saved = max(0, original_tokens - replacement_tokens)
+        tokens_saved = max(0, original_tokens - replacement_tokens - DENIAL_BUDGET - RECOVERY_TOKENS)
+        if not tokens_saved: return
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
         _log_savings_event("tool_archive", tokens_saved, session_id=session_id, detail=detail)
         import archive_verify  # read back earlier replacements from the transcript, then queue this one

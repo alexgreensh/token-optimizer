@@ -445,18 +445,16 @@ MCP_RESULT = json.dumps({"rows": [{"id": i, "name": f"row{i}", "v": "z" * 20} fo
 
 
 def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin):
-    sid = "sess_mcp_01"
-    args = {"query": "all rows"}
-    first = plugin.on_pre_tool_call(tool_name="mcp__docs__fetch", args=args, task_id="t",
-                                    session_id=sid, tool_call_id="call_mcp_1")
-    assert first is None
-    out = plugin.on_transform_tool_result(tool_name="mcp__docs__fetch", args=args, result=MCP_RESULT,
-                                          task_id="t", session_id=sid, tool_call_id="call_mcp_1",
-                                          status="ok")
-    assert out and len(out) < len(MCP_RESULT) // 4
-    assert "Full result archived" in out and "--runtime hermes expand" in out
-    again = plugin.on_pre_tool_call(tool_name="mcp__docs__fetch", args=args, task_id="t",
-                                    session_id=sid, tool_call_id="call_mcp_2")
+    call = dict(tool_name="mcp__docs__fetch", args={"query": "all rows"},
+                task_id="t", session_id="sess_mcp_01")
+    # The second call must run to check for fresh data. Only two identical
+    # archived results justify redirecting the third call to the saved copy.
+    for call_id in ("call_mcp_1", "call_mcp_2"):
+        assert plugin.on_pre_tool_call(**call, tool_call_id=call_id) is None
+        out = plugin.on_transform_tool_result(**call, tool_call_id=call_id, result=MCP_RESULT, status="ok")
+        assert out and len(out) < len(MCP_RESULT) // 4
+        assert "Full result archived" in out and "--runtime hermes expand" in out
+    again = plugin.on_pre_tool_call(**call, tool_call_id="call_mcp_3")
     assert again and again["action"] == "block"
     assert "--runtime hermes expand" in again["message"]
 

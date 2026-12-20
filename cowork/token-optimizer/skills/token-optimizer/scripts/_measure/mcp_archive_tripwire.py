@@ -6,6 +6,14 @@ import sqlite3
 import time
 from datetime import datetime
 
+# At 3.3 chars/token allow ~700 tokens for head, outline and tail,
+# 160 for the footer, 96 for expand command + framing, 96 for denial
+# and 192 for an extra turn. 4608/3.3 - 700 - 160 - 384 leaves ~152
+# tokens. Actual expanded content is debited separately on retrieval.
+PREVIEW_CHARS = 2304
+MCP_MIN_CHARS = 4608
+DENIAL_BUDGET = 96
+RECOVERY_TOKENS = 96 + 192
 SAMPLE_SIZE = 20
 WINDOW = 300
 
@@ -53,7 +61,7 @@ def record_expand(db, session, archive_id, now=None):
         pass
 
 
-def decide(db, tool, active=False, now=None):
+def decide(db, tool, active=True, now=None):
     """Recompute a sticky demotion on mature samples; shadow never blocks."""
     now = time.time() if now is None else now
     try:
@@ -91,7 +99,7 @@ def evaluate(events, sample_size=20):
     return len(recent) == sample_size and sum(reexpanded + overhead for _, reexpanded, overhead in recent) >= sum(saved for saved, _, _ in recent)
 
 
-def structured_preview(text, limit=3500, breaks_cluster=None):
+def structured_preview(text, limit=PREVIEW_CHARS, breaks_cluster=None):
     """Show both ends and a bounded outline of recognizable headings."""
     if len(text) <= limit:
         return text

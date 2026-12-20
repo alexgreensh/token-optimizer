@@ -30,8 +30,8 @@ def _env(tmp_path):
     return env
 
 
-def _hook(tmp_path, tid, transcript, body=BODY):
-    payload = {"tool_name": "mcp__demo__dump", "session_id": SID, "tool_use_id": tid, "tool_input": {},
+def _hook(tmp_path, tid, transcript, body=BODY, tool_input=None):
+    payload = {"tool_name": "mcp__demo__dump", "session_id": SID, "tool_use_id": tid, "tool_input": tool_input or {},
                "tool_response": body, "transcript_path": str(transcript)}
     p = subprocess.run([sys.executable, str(SCRIPTS / "archive_result.py")], input=json.dumps(payload),
                        text=True, capture_output=True, env=_env(tmp_path), timeout=60)
@@ -70,7 +70,9 @@ def test_full_verdict_leaves_counted_totals_and_keeps_the_ledger_row(tmp_path, m
     transcript = tmp_path / "s.jsonl"
     transcript.write_text("")
     _hook(tmp_path, "toolu_a", transcript)
-    replacement = _hook(tmp_path, "toolu_b", transcript, body=BODY + "x" * 500)   # distinct row, not a twin
+    # Different arguments: a distinct row, not a twin. Same arguments with a different
+    # result would (correctly) teach the tool as live and pass the result through.
+    replacement = _hook(tmp_path, "toolu_b", transcript, body=BODY + "x" * 500, tool_input={"page": 2})
     with transcript.open("a") as f:
         f.write(_result_line("toolu_a", BODY) + _result_line("toolu_b", replacement))
     import archive_verify

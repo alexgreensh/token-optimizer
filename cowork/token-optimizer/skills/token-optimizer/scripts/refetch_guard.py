@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Token Optimizer - PreToolUse re-fetch guard (standalone entry point).
 
-Self-healing loop-breaker. When a large MCP result is archived,
-its compressed replacement tells the model to `expand` the saved copy instead of
-re-fetching. If the model re-issues the SAME MCP call anyway (identical tool +
-arguments), this guard detects the duplicate against the session archive manifest
-and DENIES the call, handing the model the exact `expand` command. That converts
-an unbounded re-fetch loop (each iteration re-inflating context with a huge
-result) into a single cheap, actionable redirect.
+Allow fresh reads. Only the third or later request can be a loop, after
+two distinct recent archives agree byte for byte.
 
 Standalone for minimal startup overhead (mirrors archive_result.py / read_cache.py).
 Fail-open by construction: any error, missing input, or unreadable manifest ->
@@ -101,20 +96,25 @@ def _read_manifest_tail(manifest: Path) -> list:
 
 
 def _entry_is_renderable(archive_dir: Path, tool_use_id: str) -> bool:
-    """True when the archive entry file exists, is readable JSON, and has a non-empty
-    ``response`` field — i.e. ``expand`` can actually serve it. Never raises."""
+    return bool(_response(archive_dir, tool_use_id))
+
+
+def _response(archive_dir, tool_use_id):
+    """Bound reads even when a local archive is damaged."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", tool_use_id):
+        return None
     try:
         entry_path = archive_dir / f"{tool_use_id}.json"
         if not entry_path.is_file() or entry_path.is_symlink():
-            return False
+            return None
         with entry_path.open("rb") as fh:
             raw = fh.read(_ENTRY_RENDER_MAX_BYTES)
         if not raw:
-            return False
+            return None
         payload = json.loads(raw)
-        return isinstance(payload.get("response"), str) and bool(payload["response"])
+        return payload["response"] if isinstance(payload.get("response"), str) else None
     except Exception:
-        return False
+        return None
 
 
 def _within_window(timestamp, now: float, reset_at: float = 0.0) -> bool:
@@ -138,7 +138,7 @@ def _within_window(timestamp, now: float, reset_at: float = 0.0) -> bool:
 def _guard_window_seconds() -> int:
     raw = os.environ.get("TOKEN_OPTIMIZER_REFETCH_GUARD_WINDOW_SECONDS", "").strip()
     try:
-        return max(0, int(raw)) if raw else REFETCH_GUARD_WINDOW_SECONDS
+        return min(REFETCH_GUARD_WINDOW_SECONDS, max(0, int(raw))) if raw else REFETCH_GUARD_WINDOW_SECONDS
     except ValueError:
         return REFETCH_GUARD_WINDOW_SECONDS
 
@@ -165,6 +165,7 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
             return None, 0
         now = time.time()
         reset_at = context_reset_at(session_id)
+        newest = None
         for entry in reversed(_read_manifest_tail(manifest)):  # newest first
             if entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint:
                 # Newest match is too old: every older one is too, and an old
@@ -172,10 +173,15 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
                 if not _within_window(entry.get("timestamp"), now, reset_at):
                     return None, 0
                 tool_use_id = entry.get("tool_use_id")
-                if tool_use_id and _entry_is_renderable(archive_dir, tool_use_id):
-                    return tool_use_id, int(entry.get("tokens_est") or 0)
-                # Manifest entry exists but the archive file is not renderable —
-                # keep scanning older entries instead of giving up.
+                response = tool_use_id and _response(archive_dir, tool_use_id)
+                if not response:
+                    continue
+                if newest is None:
+                    newest = (tool_use_id, int(entry.get("tokens_est") or 0), response)
+                elif tool_use_id != newest[0]:
+                    if response == newest[2]:
+                        return newest[:2]
+                    return None, 0
         return None, 0
     except Exception as exc:
         _debug(f"manifest lookup failed ({type(exc).__name__}: {exc}); allowing call")
@@ -215,7 +221,7 @@ def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_
 
 def refetch_guard() -> None:
     hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
-    if not hook_input:
+    if not hook_input or not isinstance(hook_input.get("tool_input"), dict):
         _emit()
         return
 
@@ -228,7 +234,7 @@ def refetch_guard() -> None:
         _emit()
         return
 
-    fingerprint = tool_fingerprint(tool_name, hook_input.get("tool_input", {}))
+    fingerprint = tool_fingerprint(tool_name, hook_input["tool_input"])
     session_id = hook_input.get("session_id", "") or ""
     archived_id, saved_tokens = _lookup_archived(session_id, tool_name, fingerprint)
 
@@ -237,10 +243,8 @@ def refetch_guard() -> None:
         return
 
     reason = (
-        f"Token Optimizer: this exact {tool_name} call already ran and its full result is "
-        f"archived on disk (id {archived_id}) — re-fetching would re-inflate context with data "
-        f"you already have. Do NOT call {tool_name} again. Read the saved result by running this "
-        f"in Bash:\n    {expand_command(archived_id)}"
+        f"Two recent {tool_name} calls returned identical results. "
+        f"Read the saved result in Bash:\n    {expand_command(archived_id)}"
     )
     # The denial goes back into the conversation, so the credit is net of it.
     _log_refetch_block(session_id, tool_name, archived_id, saved_tokens, reason)

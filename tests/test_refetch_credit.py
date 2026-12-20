@@ -16,6 +16,7 @@ TOOL, ARGS, KEY = "mcp__somechatty__list_issues", {"q": "big"}, "toolu_fresh"
 def _setup(tmp_path, verdict="pointer", pointer_chars=1650, row=True):
     _seed_manifest(tmp_path, TOOL, ARGS, KEY, age_seconds=10)   # tokens_est 5000
     (_archive_dir(tmp_path) / f"{KEY}.json").write_text(json.dumps({"response": "x" * 16500}))
+    (_archive_dir(tmp_path) / f"{KEY}_prior.json").write_bytes((_archive_dir(tmp_path) / f"{KEY}.json").read_bytes())
     db = tmp_path / "snap" / "trends.db"
     with sqlite3.connect(db) as conn:
         import archive_verify
@@ -47,19 +48,19 @@ def _blocked(tmp_path, db):
 def test_credit_is_the_preview_when_the_replacement_landed(tmp_path):
     db = _setup(tmp_path)
     rows = _blocked(tmp_path, db)
-    assert 0 < DENIAL[0] < 500 and rows == [(500 - DENIAL[0],)]   # 1650 chars / 3.3, less the denial
+    assert 0 < DENIAL[0] < 500 and rows == [(500 - DENIAL[0] - 288,)]   # 1650 chars / 3.3, less the denial
 
 
 def test_unjudged_replacement_is_credited_as_the_preview(tmp_path):
     db = _setup(tmp_path, verdict=None)
     rows = _blocked(tmp_path, db)
-    assert rows == [(500 - DENIAL[0],)]
+    assert rows == [(500 - DENIAL[0] - 288,)]
 
 
 def test_full_credit_when_the_host_ignored_the_replacement(tmp_path):
     db = _setup(tmp_path, verdict="full")
     rows = _blocked(tmp_path, db)
-    assert rows == [(5000 - DENIAL[0],)]               # the manifest's tokens_est, less the denial
+    assert rows == [(5000 - DENIAL[0] - 288,)]               # the manifest's tokens_est, less the denial
 
 
 def test_without_a_record_the_preview_is_rebuilt(tmp_path):
@@ -70,13 +71,13 @@ def test_without_a_record_the_preview_is_rebuilt(tmp_path):
     body = len(tripwire.structured_preview("x" * 16500)) + len(expand_command(KEY))
     (tokens,), = _blocked(tmp_path, db)
     # preview body plus a footer of under 300 characters (91 tokens), less the denial
-    assert int(body / 3.3) - DENIAL[0] <= tokens <= int(body / 3.3) + 91 - DENIAL[0]
+    assert int(body / 3.3) - DENIAL[0] - 288 <= tokens <= int(body / 3.3) + 91 - DENIAL[0] - 288
 
 
 def test_credit_never_exceeds_the_archived_size(tmp_path):
     db = _setup(tmp_path, pointer_chars=33000)         # 10000 tokens > 5000
     rows = _blocked(tmp_path, db)
-    assert rows == [(5000 - DENIAL[0],)]
+    assert rows == [(5000 - DENIAL[0] - 288,)]
 
 
 def test_a_preview_no_larger_than_the_denial_books_nothing(tmp_path):
@@ -89,7 +90,7 @@ def test_credit_is_net_of_the_denial_and_floored_at_zero(tmp_path, monkeypatch):
     import archive_verify
     from _measure import refetch_credit
     monkeypatch.setattr(archive_verify, "verify", lambda *a, **k: None)
-    db = _setup(tmp_path, pointer_chars=660)            # 200 tokens of preview
+    db = _setup(tmp_path, pointer_chars=1611)           # 488 tokens less 288 for recovery
     assert refetch_credit.credit(str(db), SID, KEY, None, 5000, 3.3, 330) == 100
     assert refetch_credit.credit(str(db), SID, KEY, None, 5000, 3.3, 990) == 0
 

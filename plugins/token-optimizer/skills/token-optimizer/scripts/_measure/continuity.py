@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, transcript_stream, checkpoint_direction, checkpoint_retention, upgrade_drain_control, pt_resume_cues
+from . import _compat
 
 
 def _iter_tail_lines(filepath, tail_lines, chunk_size=None):
@@ -9,6 +9,7 @@ def _iter_tail_lines(filepath, tail_lines, chunk_size=None):
     Small-log windows retain universal-newline semantics and discard a leading
     partial line. Indexed tails never grow a raw buffer to the source-file size.
     """
+    from . import transcript_stream
     _measure_facade = _compat.facade()
     if _measure_facade.Path(filepath).stat().st_size > transcript_stream.LARGE_BYTES:
         return transcript_stream.tail_lines(filepath, tail_lines)
@@ -106,16 +107,10 @@ def _first_task_user_message(filepath):
 def _extract_session_state(filepath, tail_lines=None):
     """Extract structured session state from a JSONL transcript.
 
-    Reads the tail of the file (last N logical entries) and extracts:
-    - Active files (recent Edit/Write calls)
-    - Decisions (pattern-matched from assistant messages)
-    - Open questions (recent "?" or TODO/FIXME)
-    - Agent state (Task tool calls)
-    - Error context (failures followed by fixes)
-    - Current step (last user + assistant messages)
-
-    Returns a dict, or None if file is empty/unreadable.
+    Read active files, decisions, questions, agents, errors and current step
+    from the last N records. Return None for an empty or unreadable file.
     """
+    from . import checkpoint_direction
     _measure_facade = _compat.facade()
     if _measure_facade._use_codex_session_adapter(filepath):
         return _measure_facade.codex_session.extract_session_state(filepath, tail_lines=tail_lines, max_files=_measure_facade._CHECKPOINT_MAX_FILES)
@@ -749,8 +744,8 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
 
     Returns the checkpoint file path, or None on failure.
     """
-    # Validate trigger before it flows into the checkpoint filename.
-    # Rejects path traversal and other filesystem-unsafe characters.
+    from . import checkpoint_direction
+    # Keep unsafe trigger text out of checkpoint filenames.
     _measure_facade = _compat.facade()
     trigger = _measure_facade._sanitize_trigger(trigger)
 
@@ -2511,7 +2506,8 @@ def _extract_session_id_from_prompt(text):
 
 
 def _resume_intent(text):
-    """True when the prompt asks to continue/recall prior work (Latin or CJK cue)."""
+    """True when the prompt asks to continue or recall prior work."""
+    from . import pt_resume_cues
     _measure_facade = _compat.facade()
     t = text or ""
     return bool(
@@ -2552,11 +2548,8 @@ def _topic_tokens(text, stopwords=None):
 
 
 def _resume_topic_score(text, checkpoint_path):
-    """Precision of the prompt's RESIDUAL topic words (after removing resume cues)
-    against a checkpoint's content. Unlike keyword_relevance_score, the resume/
-    continuation phrases do NOT short-circuit to 1.0 here, so a named topic ("the
-    keepwarm one") scores higher than a vague "continue last session" (-> 0.0).
-    """
+    """Score only topic words so a generic resume request scores zero."""
+    from . import pt_resume_cues
     _measure_facade = _compat.facade()
     residual = _measure_facade._RESUME_INTENT_RE.sub(" ", str(text or "").lower())
     residual = pt_resume_cues.pt_resume_cue_re().sub(" ", residual)
@@ -3807,6 +3800,7 @@ def _log_resume_lean_savings(target_session_id, lean_block, receiver_session_id=
             model_norm, tier_data["claude_models"].get("sonnet", {}))
         per_mtok = float(rates.get(rate_key) or rates.get("input", 3.0))
         try:  # the session's exact model card, not its family card
+            from . import dated_cards
             conn = _measure_facade._open_trends_db_readonly(timeout=1.0)
             try:
                 per_mtok = _measure_facade._counted_pricing_v5.resume_lean_log_rate(
@@ -4540,6 +4534,7 @@ def _cleanup_checkpoints():
     only files it listed, a missing file is skipped, and every run keeps the
     newest checkpoint of each session it sees.
     """
+    from . import checkpoint_retention
     _measure_facade = _compat.facade()
     if not _measure_facade.CHECKPOINT_DIR.exists():
         return
@@ -4616,6 +4611,7 @@ def _rotate_checkpoint_events():
 
 def _prune_trends_db():
     """Prune old source rows. Daily closes and corrections outlive retention."""
+    from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     if _measure_facade._TRENDS_RETENTION_DAYS <= 0:
         return

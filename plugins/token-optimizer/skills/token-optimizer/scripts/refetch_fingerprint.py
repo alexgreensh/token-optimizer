@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 # SINGLE SOURCE OF TRUTH for the manifest field name the writer stores and the
@@ -91,7 +93,7 @@ _LIVE_STATE_PATTERNS_CACHE: tuple[str, ...] | object = _LIVE_STATE_PATTERNS_UNSE
 # just got a pointer for). Past this window an identical call is far more likely
 # a deliberate re-check of live data (an inbox, a chat, a calendar), and serving
 # the old archive would hand the model stale data as if it were current.
-REFETCH_GUARD_WINDOW_SECONDS = 300
+REFETCH_GUARD_WINDOW_SECONDS = 120
 
 
 def _env_live_state_patterns() -> tuple[str, ...]:
@@ -132,17 +134,54 @@ def _env_live_state_patterns() -> tuple[str, ...]:
     return parsed
 
 
-def is_live_state_tool(tool_name: str) -> bool:
+def learned(root, tool):
+    db = root / "mcp-live.sqlite3"
+    if not db.exists():
+        return False
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=.05)) as conn:
+            return bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
+    except (sqlite3.Error, ValueError):
+        return True  # Uncertain state must never cause a denial.
+
+
+def observe(root, tool, fingerprint, response):
+    """Serialize competing observations. Compare even small or empty results."""
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        digest = hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
+        with closing(sqlite3.connect(root / "mcp-live.sqlite3", timeout=.1)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS live(tool TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE IF NOT EXISTS seen(tool TEXT, args TEXT, digest BLOB,"
+                         " PRIMARY KEY(tool,args))")
+            if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
+                return True
+            row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?",
+                               (tool, fingerprint)).fetchone()
+            if not row:
+                conn.execute("INSERT INTO seen VALUES(?,?,?)", (tool, fingerprint, digest))
+            elif row[0] != digest:
+                conn.execute("INSERT INTO live VALUES(?)", (tool,))
+                conn.execute("DELETE FROM seen WHERE tool=?", (tool,))
+                return True
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return True
+    return False
+
+
+def is_live_state_tool(tool_name: str, *, include_learned=True) -> bool:
     """True for tools whose result depends on live external state. Never raises."""
     try:
         import fnmatch
         name = (tool_name or "").lower()
-        return any(
+        from plugin_env import resolve_snapshot_dir
+        return (include_learned and learned(resolve_snapshot_dir(), tool_name)) or any(
             fnmatch.fnmatch(name, pat)
             for pat in LIVE_STATE_TOOL_PATTERNS + _env_live_state_patterns()
         )
     except Exception:
-        return False
+        return True
 
 
 def tool_fingerprint(tool_name: str, tool_input) -> str:

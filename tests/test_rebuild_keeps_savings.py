@@ -45,7 +45,8 @@ def test_a_rebuild_keeps_recorded_savings(ledger, tmp_path, runtime):
     ledger.setattr(measure, "_find_all_jsonl_files", lambda days=None: [(transcript, 1.0, "p")])
     ledger.setattr(measure, "_parse_session_jsonl", lambda path: None)
     measure.collect_sessions(days=30, quiet=True, rebuild=True)
-    assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 0}
+    assert _counts() == {"savings_events": 1, "compression_events": 1, "counted_reread": 1, "session_log": 1}
+    assert _session_paths() == ["/x/s.jsonl"], "an empty transcript cannot replace a stored session"
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
@@ -76,7 +77,7 @@ def test_a_hermes_rebuild_keeps_recorded_savings(ledger, tmp_path):
     conn = measure._init_trends_db()
     paths = [r[0] for r in conn.execute("SELECT jsonl_path FROM session_log")]
     conn.close()
-    assert paths == ["hermes:h1"], "a rebuild with sessions re-derives session_log"
+    assert sorted(paths) == ["/x/s.jsonl", "hermes:h1"], "Hermes must preserve other runtimes' history"
 
 
 def _hermes_row(sid):

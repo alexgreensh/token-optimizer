@@ -102,13 +102,11 @@ def _archive_key_from_output(out: str) -> str | None:
 
 def test_small_output_to_wins_big(monkeypatch, tmp_path, capsys):
     """~5KB output: baseline shows it in full; TO must compress well below it."""
-    raw = _generic_fixture(200)  # ~5KB of unmatched (generic-path) output
+    raw = "".join(f"src/file.py:{i}:item_{i} = {i}\n" for i in range(200))
     assert 4000 <= len(raw) <= 7000, f"fixture size wrong: {len(raw)}"
 
-    # A whitelisted command whose output has no dedicated pattern handler routes
-    # through the generic compressor, exercising the baseline guard on the same
-    # "unmatched output" path without tripping the R13a self-check.
-    out = _run_main(monkeypatch, tmp_path, capsys, "git status --porcelain", raw)
+    # Use an eligible search. Git porcelain must now always pass through.
+    out = _run_main(monkeypatch, tmp_path, capsys, "rg -n item src/", raw)
 
     assert len(out) <= _baseline(raw), (
         f"baseline-size invariant violated on ~5KB output: TO={len(out)} "

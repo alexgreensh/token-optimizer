@@ -234,7 +234,7 @@ class TestExtraCompressors:
             assert f"file_{i:02d}.py" in out
         assert "src/core/" in out
         assert "src/api/" in out
-        assert len(out) < len(raw) * 0.75
+        assert out == raw, "preserve the exact per-file change bars, counts and order"
 
     def test_git_grep_routes_to_search_results(self):
         assert bash_compress._detect_pattern("git grep -n handle_request") == "search_results"

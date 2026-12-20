@@ -100,6 +100,8 @@ def matches_archive(data, key, sid, runtime):
 def read_archive(path, key):
     """Validate the requested identity before returning even a partial window."""
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("invalid archive entry")
     if pinned_key(key):
         # A bare expand may find the archive via cross-runtime fallback. An
         # explicit runtime (including --runtime) must match the stored one.

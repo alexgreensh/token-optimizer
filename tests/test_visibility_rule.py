@@ -346,7 +346,10 @@ class TestBuiltinToolCompressVisibility:
         comp = btc.compress_grep_content(raw, num_files=6, num_matches=60)
         assert comp is not None
         assert "TimeoutException: keep full line verbatim" in comp
-        assert "[trimmed," in comp
+        from builtin_tool_compress import restore_search
+        assert "[trimmed," not in comp
+        assert long_err in comp.splitlines()
+        assert restore_search(comp) == raw
 
         # (b): built updatedToolOutput includes exact runnable expand command
         built = btc.build_builtin_updated_output(

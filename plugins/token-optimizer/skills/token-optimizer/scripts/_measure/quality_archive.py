@@ -2614,7 +2614,7 @@ def _sanitize_tool_use_id(tool_use_id):
     """
     _measure_facade = _compat.facade()
     raw = str(tool_use_id or "")
-    if not raw or raw == "unknown":
+    if not raw or raw == "unknown" or raw.startswith("-"):
         return _measure_facade.hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
     from archive_result import _safe_archive_key
     return _safe_archive_key(raw)
@@ -2691,7 +2691,8 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
             _measure_facade._ensure_private_dir(archive_dir)
             entry_path = archive_dir / f"{tool_use_id}.json"
 
-            over_cap = len(output_text) > 5_242_880
+            original_chars = len(output_text)
+            over_cap = original_chars > 5_242_880
             source = path_privacy.source_of(item, tool_use_id)
             try:
                 # Redact BEFORE hashing/summarizing/persisting so the archive
@@ -2722,7 +2723,7 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                     continue
                 tool_use_id = f"{tool_use_id[:100]}-{output_hash[:12]}"
                 entry_path = archive_dir / f"{tool_use_id}.json"
-                if entry_path.exists() and _measure_facade._archived_response_hash(entry_path) == output_hash:
+                if entry_path.exists():
                     continue
             summary = _measure_facade._summarize_tool_output_for_recovery(output_text)
             entry_data = {
@@ -2732,11 +2733,14 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                 "tokens_est": token_est,
                 "timestamp": item.get("timestamp") or _measure_facade.datetime.now(_measure_facade.timezone.utc).isoformat(),
                 "archived_from": "codex-session-backfill",
+                "original_chars": original_chars,
+                "truncated": over_cap,
+                "response_sha256": output_hash,
                 "command_or_path": command_or_path,
                 "summary": summary,
                 "response": output_text,
             }
-            fd = _measure_facade.os.open(str(entry_path), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_TRUNC, 0o600)
+            fd = _measure_facade.os.open(str(entry_path), _measure_facade.os.O_WRONLY | _measure_facade.os.O_CREAT | _measure_facade.os.O_EXCL, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(entry_data, f)
 
@@ -2765,12 +2769,8 @@ def _codex_backfill_tool_archive(filepath=None, session_id=None, max_outputs=Non
                         char_count,
                         token_est,
                         compressed_preview=summary,
-                        # LOW fix: make the backfilled archive full-text
-                        # searchable and give it the same lineage tag the JSON
-                        # entry + manifest already carry. output_text=summary
-                        # (not the full response) keeps the session DB lean
-                        # while still discoverable via search.
-                        output_text=summary,
+                        # SessionStore bounds the text index to a head and tail.
+                        output_text=output_text,
                         archived_from="codex-session-backfill",
                         truncated=1 if over_cap else 0,
                     )
@@ -2866,7 +2866,6 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
         total_chars = len(response_text or "")
         if total_chars <= 0:
             return
-        sid = _measure_facade.sanitize_session_id(session_id) if session_id else None
         if content_ranges is None:
             wanted = [(0, total_chars)]
             requested_bounded = False
@@ -2881,6 +2880,8 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
         wanted = _measure_facade._merge_char_ranges(wanted)
         if not wanted:
             return
+        from visibility_rule import valid_session
+        sid = session_id if valid_session(session_id) else None
         covered = []
         if _measure_facade.TRENDS_DB.exists():
             conn = _measure_facade._init_trends_db()
@@ -2922,42 +2923,9 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
 
 
 def _find_archive_entry(archive_roots, tool_use_id, session_id=None, strict=None):
-    """First ``<root>/<session>/<tool_use_id>.json`` that exists, or None.
-
-    *tool_use_id* must already have passed expand's ``[a-zA-Z0-9_-]+`` check, so
-    the filename can never leave its session dir. *strict* (the cross-runtime
-    fallback) additionally requires a regular, non-symlink file whose resolved
-    path stays inside its archive root.
-    """
-    _measure_facade = _compat.facade()
-    for archive_root in archive_roots:
-        if session_id:
-            sid = _measure_facade.sanitize_session_id(session_id)
-            if sid == "unknown":
-                continue
-            session_dirs = [archive_root / sid]
-        elif archive_root.is_dir() and not archive_root.is_symlink():
-            try:
-                session_dirs = [d for d in archive_root.iterdir()
-                                if d.is_dir() and not d.is_symlink()]
-            except OSError:
-                continue
-        else:
-            continue
-        for sd in session_dirs:
-            entry_path = sd / f"{tool_use_id}.json"
-            try:
-                if not entry_path.exists():
-                    continue
-                if strict:
-                    if (archive_root.is_symlink() or sd.is_symlink()
-                            or entry_path.is_symlink() or not entry_path.is_file()):
-                        continue
-                    entry_path.resolve(strict=True).relative_to(archive_root.resolve(strict=True))
-            except (OSError, ValueError):
-                continue
-            return entry_path
-    return None
+    """Resolve a unique entry. Local and cross-runtime paths use identical checks."""
+    from visibility_rule import find_entry
+    return find_entry(archive_roots, tool_use_id, session_id)
 
 
 def _expand_may_cross_runtimes():
@@ -3003,8 +2971,9 @@ def _expand_window_command(tool_use_id, session_dir_name, args=None):
     """
     _measure_facade = _compat.facade()
     from refetch_fingerprint import expand_command, shell_path
-    cmd = (expand_command(tool_use_id)
-           + f" --session {shell_path(str(session_dir_name))}")
+    cmd = expand_command(tool_use_id)
+    if session_dir_name != "unknown":
+        cmd += f" --session {shell_path(str(session_dir_name))}"
     return cmd + (f" {args}" if args else "")
 
 
@@ -3173,15 +3142,14 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
         for archive_root in archive_roots:
             if archive_root.is_dir() and not archive_root.is_symlink():
                 session_dirs.extend(sorted(archive_root.iterdir()))
-        if session_id:
-            sid = _measure_facade.sanitize_session_id(session_id)
-            session_dirs = [d for d in session_dirs if d.name == sid]
+        if session_id is not None:
+            session_dirs = [d for d in session_dirs if d.name == session_id]
 
         for sd in session_dirs:
             if sd.is_symlink() or not sd.is_dir():
                 continue
             manifest_path = sd / "manifest.jsonl"
-            if not manifest_path.exists():
+            if manifest_path.is_symlink() or not manifest_path.is_file():
                 continue
             manifest = []
             with open(manifest_path, encoding="utf-8") as mf:
@@ -3189,7 +3157,12 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     mline = mline.strip()
                     if mline:
                         try:
-                            manifest.append(_measure_facade.json.loads(mline))
+                            row = _measure_facade.json.loads(mline)
+                            if isinstance(row, dict):
+                                key = row.get("tool_use_id", "")
+                                if (isinstance(key, str) and _measure_facade.re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", key)
+                                        and (sd / (key + ".json")).is_file() and not (sd / (key + ".json")).is_symlink()):
+                                    manifest.append(row)
                         except _measure_facade.json.JSONDecodeError:
                             continue
             if not manifest:
@@ -3222,17 +3195,9 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
         print("[Error] Invalid tool_use_id format.", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
 
+    if _measure_facade._expand_may_cross_runtimes():
+        archive_roots += _measure_facade._cross_runtime_archive_roots(archive_roots)
     entry_path = _measure_facade._find_archive_entry(archive_roots, tool_use_id, session_id)
-    if entry_path is None and _measure_facade._expand_may_cross_runtimes():
-        # Not in this runtime's archive. A pointer printed by Claude Code is
-        # never pinned, so a shell that detects another runtime (or a scan
-        # that failed open to Claude Code when the archive was written under
-        # another runtime) would otherwise miss an entry that exists. Only an
-        # unpinned expand falls back; an explicit --runtime stays strict.
-        fallback_roots = _measure_facade._cross_runtime_archive_roots(archive_roots)
-        entry_path = _measure_facade._find_archive_entry(fallback_roots, tool_use_id, session_id, strict=True)
-        if entry_path is None and not any(root.is_dir() for root in archive_roots):
-            archive_roots = archive_roots + [r for r in fallback_roots if r.is_dir()]
 
     if entry_path is None and not any(root.is_dir() for root in archive_roots):
         print("[Error] No archive directory found. No results have been archived yet.", file=_measure_facade.sys.stderr)
@@ -3241,9 +3206,9 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     if entry_path is not None:
         sd = entry_path.parent
         try:
-            from refetch_fingerprint import read_archive
-            data = read_archive(entry_path, tool_use_id)
-            response = data.get("response", "")
+            from visibility_rule import read_entry
+            data = read_entry(entry_path)
+            response = data["response"]
             if response:
                 from .mcp_archive_tripwire import record_rendered
                 spec = None
@@ -3271,19 +3236,31 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                 _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                     data.get("tool_name") or "",
                                     content_ranges=ranges)
+                # Navigation and hit metadata are paid on every window,
+                # independently of the unique-content debit above.
+                try:
+                    payload = "".join(response[a:b] for a, b in ranges)
+                    overhead = _measure_facade._estimate_tokens(out) - _measure_facade._estimate_tokens(payload)
+                    feature = {"Grep": "builtin_grep", "Glob": "builtin_glob",
+                               "Bash": "bash_compress_pipeline"}.get(data.get("tool_name"), "tool_archive")
+                    if overhead > 0:
+                        _measure_facade._log_savings_event("expand_round_trip", overhead, session_id=sd.name,
+                                                           detail=f"{tool_use_id} ({feature}) navigation")
+                except Exception:
+                    pass
                 _measure_facade.sys.stdout.write(out)
                 _measure_facade.sys.stdout.flush()
                 return
             else:
                 print(f"[Error] Archived entry found but response is empty: {entry_path}", file=_measure_facade.sys.stderr)
                 _measure_facade.sys.exit(1)
-        except (_measure_facade.json.JSONDecodeError, OSError) as e:
+        except (ValueError, OSError) as e:
             print(f"[Error] Failed to read archived result: {e}", file=_measure_facade.sys.stderr)
             _measure_facade.sys.exit(1)
 
     print(f"[Error] Tool result not found: {tool_use_id}", file=_measure_facade.sys.stderr)
     if not session_id:
-        print("  Tip: Use 'expand --list' to see all archived results.", file=_measure_facade.sys.stderr)
+        print("  For ambiguous keys, specify --runtime and --session. Use 'expand --list' to see snapshots.", file=_measure_facade.sys.stderr)
     _measure_facade.sys.exit(1)
 
 
@@ -3302,13 +3279,17 @@ def expand_search(query, session_id=None, limit=None):
         _measure_facade.sys.exit(1)
     try:
         from session_store import SessionStore
-        # Search the current session when no --session is given; otherwise
-        # search the specified session. Falls back to "unknown" when neither
-        # CLAUDE_SESSION_ID nor an explicit sid is available.
-        sid = session_id or _measure_facade.os.environ.get("CLAUDE_SESSION_ID", "unknown")
+        sid = session_id if session_id is not None else _measure_facade.os.environ.get("CLAUDE_SESSION_ID")
+        from visibility_rule import index_matches, valid_session
+        if not valid_session(sid):
+            raise ValueError("specify an exact session with --session")
         store = SessionStore(sid)
-        results = store.search_tool_outputs(query, limit=limit)
-        store.close()
+        try:
+            results = store.search_tool_outputs(query, limit=limit)
+        finally:
+            store.close()
+        roots = [p / "tool-archive" for p in _measure_facade.snapshot_dir_candidates()]
+        results = [row for row in results if index_matches(roots, sid, row)]
     except Exception as e:
         print(f"[Error] Search failed: {e}", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
@@ -3350,9 +3331,8 @@ def expand_search(query, session_id=None, limit=None):
         if snippet:
             print(f"    snippet: {snippet}")
         print()
-    print("  Use 'expand <key>' for the full content, or a bounded window:")
-    print("    expand <key> --lines A:B   expand <key> --start N --chars M   "
-          "expand <key> --match TEXT [--context N]")
+    print(f"  Snapshot: expand <key> --session {sid}")
+    print("  Append --lines A:B, --start N --chars M or --match TEXT [--context N].")
 
 
 def archive_cleanup(session_id=None):

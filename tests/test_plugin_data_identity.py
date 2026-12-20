@@ -733,23 +733,16 @@ def test_bash_compress_post_prune_serves_full_result_not_lossy(monkeypatch, tmp_
     monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", "1")
     monkeypatch.setenv("CLAUDE_SESSION_ID", "test-session-bash-prune")
 
-    # Fake command output: > 2000 chars (clears the GENERIC compressor's
-    # floor). Every line shares the same vocabulary and differs only by a
-    # numeric (therefore non-distinctive) index, so NO line carries a rare
-    # identifier-shaped token. That matters: the rarity-based needle
-    # preservation re-injects any line with a distinctive token, so a flashy
-    # unique marker line would SURVIVE compression and defeat this fixture. A
-    # plain middle filler line is dropped by the head+tail generic compressor
-    # and NOT rescued, so serving the lossy preview vs. the raw output stays
-    # trivially distinguishable.
-    body_lines = [f"line {i:04d} of unique filler content padded out further" for i in range(150)]
-    middle_line = body_lines[75]  # a middle line the head+tail compressor drops
+    # Porcelain must now pass through, so exercise pruning on a real
+    # metadata-dropping listing. A filename alone cannot restore its size.
+    body_lines = [f"-rw-r--r--  1 user staff {1000+i} Oct 13 10:00 file_{i:04d}.txt" for i in range(150)]
+    middle_line = body_lines[75]
     raw_stdout = "\n".join(body_lines) + "\n"
     assert len(raw_stdout) > 2000
 
     # Sanity: confirm this fixture really compresses lossily via the same
     # compress() main() calls, so the test doesn't pass vacuously.
-    compressed_preview = bc.compress("git status --porcelain", raw_stdout, returncode=0, stderr="")
+    compressed_preview = bc.compress("ls -l", raw_stdout, returncode=0, stderr="")
     assert compressed_preview != raw_stdout
     assert middle_line not in compressed_preview, (
         "test fixture's compressed preview unexpectedly kept the middle line"
@@ -761,7 +754,7 @@ def test_bash_compress_post_prune_serves_full_result_not_lossy(monkeypatch, tmp_
         returncode = 0
 
     monkeypatch.setattr(bc.subprocess, "run", lambda *a, **k: _FakeResult())
-    monkeypatch.setattr(bc.sys, "argv", ["bash_compress.py", "git", "status", "--porcelain"])
+    monkeypatch.setattr(bc.sys, "argv", ["bash_compress.py", "ls", "-l"])
 
     # Real prune, timed to land between archive_original()'s write and
     # main()'s post-write archive_entry_exists() re-check -- simulates a

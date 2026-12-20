@@ -65,6 +65,23 @@ def test_no_lossy_replacement(hooks, response):
     assert "updatedMCPToolOutput" not in hooks(response)
 
 
+def test_search_checks_the_full_pinned_snapshot(hooks, tmp_path):
+    import hashlib
+    from visibility_rule import index_matches
+
+    key = command(hooks(BODY))[5]
+    roots = [tmp_path / "tool-archive"]
+    row = dict(tool_use_id=key, output_hash=hashlib.sha256(BODY.encode()).hexdigest()[:16])
+    assert index_matches(roots, SESSION, row)
+    prefix = hashlib.sha256(BODY[:10000].encode()).hexdigest()[:16]
+    assert not index_matches(roots, SESSION, dict(row, output_hash=prefix))
+    path = roots[0] / SESSION / (key + ".json")
+    data = json.loads(path.read_text())
+    data["host_key"] = "another-call"
+    path.write_text(json.dumps(data))
+    assert not index_matches(roots, SESSION, row)
+
+
 def test_new_exemption_overrides_old_pair(hooks, monkeypatch):
     for tid in ("first", "second"):
         assert "updatedMCPToolOutput" in hooks(tid=tid)

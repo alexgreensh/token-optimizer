@@ -13,10 +13,10 @@
       "src/services/authentication/module_17/request_handler.py (7):",
       "docs/notes/2026-11-22-release-plan.md (6):",
       "  66:",
-      "[trimmed, +",
+      "    verify_jwt_signature rollout step 5 detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail ",
       "Permission denied"
     ],
-    "must_not_contain": [],
+    "must_not_contain": ["[trimmed, +"],
     "min_compression": 0.25
   },
   {

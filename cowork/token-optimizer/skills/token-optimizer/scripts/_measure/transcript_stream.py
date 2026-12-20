@@ -223,11 +223,13 @@ def open_transcript(path, *args, **kwargs):
                 from codex_log_index import records as read_records
             else:
                 read_records = records
-            values, _ = read_records(path)
+            values, info = read_records(path)
+            if "coverage" in kwargs:
+                kwargs["coverage"].update(info)
         except sqlite3.Error as exc:
             raise OSError('transcript index unavailable') from exc
         return _indexed_lines(values)
-    return _raw_lines(open(path, 'rb'))
+    return _raw_lines(open(path, 'rb'), kwargs.get("coverage"))
 
 
 @contextmanager
@@ -239,7 +241,7 @@ def _indexed_lines(values):
 
 
 @contextmanager
-def _raw_lines(handle):
+def _raw_lines(handle, coverage=None):
     with handle:
         def lines():
             while True:
@@ -247,6 +249,8 @@ def _raw_lines(handle):
                 if not line:
                     break
                 if len(line) > LINE_BYTES:
+                    if coverage is not None:
+                        coverage["incomplete"] = True
                     while line and not line.endswith(b'\n'):
                         line = handle.readline(65536)
                     continue

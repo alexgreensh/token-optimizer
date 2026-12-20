@@ -609,18 +609,21 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     is_sidechain = sidechain_reason is not None
     first_user_record_seen = False
 
+    coverage = {}
     try:
-        with transcript_stream.open_transcript(filepath) as f:
+        with transcript_stream.open_transcript(filepath, coverage=coverage) as f:
             for line in f:
                 if len(line) > _measure_facade.codex_session.MAX_JSONL_LINE_CHARS:
+                    coverage["incomplete"] = True
                     continue  # bounded per-line work, same limit as the Codex adapter
                 try:
                     record = _measure_facade.json.loads(line)
                 except _measure_facade.json.JSONDecodeError:
+                    if line.strip():
+                        coverage["incomplete"] = True
                     continue
                 if not isinstance(record, dict):
-                    # Valid JSON but not an object (42, "x", true, null, [...])
-                    # — a truncated/corrupt transcript line, not a record.
+                    coverage["incomplete"] = True
                     continue
 
                 # A subagent sidechain transcript is flagged on its records; any
@@ -938,6 +941,7 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     gap_stats = _measure_facade._compute_call_gap_stats(api_call_timestamps)
 
     result = {
+        "incomplete": bool(coverage.get("incomplete")),
         "version": version,
         "slug": slug,
         "topic": topic,
@@ -1280,8 +1284,9 @@ def _is_file_collected(conn, jsonl_path, check_mtime=None):
         # collected until it changes; if it grows, it is parsed and compared again.
         try:
             row = conn.execute(
-                "SELECT collected_at FROM session_log_aliases WHERE jsonl_path = ?",
-                (str(jsonl_path),),
+                "SELECT a.collected_at FROM session_log_aliases a WHERE a.jsonl_path=? "
+                "AND EXISTS (SELECT 1 FROM session_log s WHERE s.session_uuid=a.session_uuid AND s.platform=?)",
+                (str(jsonl_path), _measure_facade.detect_runtime()),
             ).fetchone()
         except _measure_facade.sqlite3.Error:
             row = None
@@ -1313,6 +1318,8 @@ def _adapter_activity_ts(parsed):
         if not raw:
             continue
         try:
+            if isinstance(raw, str) and raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
             dt = _measure_facade.datetime.fromisoformat(raw)
         except (TypeError, ValueError):
             continue
@@ -1377,10 +1384,13 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
         complete (incomplete=0) with refreshed totals.
     Uses INSERT OR IGNORE so the dedup key (`<platform>:<slug>`) is idempotent.
     """
-    from . import upgrade_drain_control
+    from . import history_rebuild, upgrade_drain_control
     _measure_facade = _compat.facade()
     slug = parsed.get("slug") or ""
     if not slug:
+        return 0
+    existing, parsed = history_rebuild.adapter_update(conn, dedup_key, platform, parsed)
+    if parsed is None:
         return 0
 
     active = _measure_facade._adapter_activity_ts(parsed)
@@ -1424,15 +1434,8 @@ def _insert_normalized_session(conn, dedup_key, parsed, platform, project_fallba
         is_incomplete,
     )
 
-    if _measure_facade._is_file_collected(conn, dedup_key):
-        try:
-            existing = conn.execute(
-                "SELECT incomplete FROM session_log WHERE jsonl_path = ?",
-                (dedup_key,),
-            ).fetchone()
-        except _measure_facade.sqlite3.Error:
-            existing = None
-        if not rebuild and existing is not None and int(existing[0]) == is_incomplete:
+    if existing is not None:
+        if not rebuild and int(existing) == is_incomplete:
             return _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
         try:
             changed = upgrade_drain_control.session_write(conn,
@@ -2576,7 +2579,7 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
     except ImportError:
         _cpv = None
 
-    from . import history_migration
+    from . import history_migration, history_rebuild
     conn = history_migration.open_history(_measure_facade, quiet, rebuild)
     if conn is None:
         return 0
@@ -2617,43 +2620,35 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
                 staged.append((dedup_key, parsed))
                 continue
             is_incomplete = 1 if parsed.get("incomplete") else 0
-            if _measure_facade._is_file_collected(conn, dedup_key):
+            existing, parsed = history_rebuild.adapter_update(conn, dedup_key, "copilot", parsed)
+            if parsed is None:
+                continue
+            if existing is not None:
                 new_count += _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
-                # Already recorded — but if the stored row was partial (the
-                # session was still active / crashed when first rolled up) and
-                # we now have COMPLETE totals, upgrade it in place. Otherwise
-                # leave it (INSERT-OR-IGNORE semantics).
-                if not is_incomplete:
+                # CLI and VS Code finalize stored partial sessions in place.
+                if existing and not is_incomplete:
                     try:
-                        existing = conn.execute(
-                            "SELECT incomplete FROM session_log WHERE jsonl_path = ?",
-                            (dedup_key,),
-                        ).fetchone()
-                    except _measure_facade.sqlite3.Error:
-                        existing = None
-                    if existing is not None and existing[0]:
-                        try:
-                            conn.execute(
-                                """UPDATE session_log SET
-                                     input_tokens=?, output_tokens=?, message_count=?,
-                                     api_calls=?, cache_hit_rate=?, cache_create_1h_tokens=?,
-                                     duration_minutes=?, quality_score=?, quality_grade=?,
-                                     cost_usd=?, cost_source=?, credits=?, incomplete=0
-                                   WHERE jsonl_path=? AND incomplete=1""",
-                                (
-                                    parsed["total_input_tokens"], parsed["total_output_tokens"],
-                                    parsed["message_count"], parsed.get("api_calls", 0),
-                                    parsed["cache_hit_rate"], parsed.get("total_cache_create_1h", 0),
-                                    parsed["duration_minutes"], parsed.get("quality_score", 0),
-                                    parsed.get("quality_grade", "F"), parsed.get("cost_usd", 0.0),
-                                    parsed.get("cost_source"), parsed.get("credits"), dedup_key,
-                                ),
-                            )
-                            _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
-                            new_count += 1  # an upgrade is meaningful progress
-                        except _measure_facade.sqlite3.Error as exc:
-                            if not quiet:
-                                print(f"[Token Optimizer] could not upgrade a Copilot session: {exc}")
+                        conn.execute(
+                            """UPDATE session_log SET
+                                 input_tokens=?, output_tokens=?, message_count=?,
+                                 api_calls=?, cache_hit_rate=?, cache_create_1h_tokens=?,
+                                 duration_minutes=?, quality_score=?, quality_grade=?,
+                                 cost_usd=?, cost_source=?, credits=?, incomplete=0
+                               WHERE jsonl_path=? AND incomplete=1""",
+                            (
+                                parsed["total_input_tokens"], parsed["total_output_tokens"],
+                                parsed["message_count"], parsed.get("api_calls", 0),
+                                parsed["cache_hit_rate"], parsed.get("total_cache_create_1h", 0),
+                                parsed["duration_minutes"], parsed.get("quality_score", 0),
+                                parsed.get("quality_grade", "F"), parsed.get("cost_usd", 0.0),
+                                parsed.get("cost_source"), parsed.get("credits"), dedup_key,
+                            ),
+                        )
+                        _measure_facade._store_adapter_activity(conn, dedup_key, parsed)
+                        new_count += 1  # an upgrade is meaningful progress
+                    except _measure_facade.sqlite3.Error as exc:
+                        if not quiet:
+                            print(f"[Token Optimizer] could not upgrade a Copilot session: {exc}")
                 continue
 
             active = _measure_facade._adapter_activity_ts(parsed)
@@ -2726,7 +2721,6 @@ def _collect_copilot_sessions(days=None, quiet=None, rebuild=None):
             new_count += 1
 
         if rebuild:
-            from . import history_rebuild
             new_count = history_rebuild.apply_adapter(_measure_facade, conn, "copilot", staged, version, cutoff)
             if not new_count:
                 return 0
@@ -3372,28 +3366,8 @@ def _session_merged_requests(filepath, parsed, subagent_files):
     per_file = [(str(filepath), parsed)]
     per_file += [(str(copy), _measure_facade._parse_session_jsonl(copy)) for copy in _measure_facade._session_copy_files(filepath)]
     per_file += [(str(sub_jf), _measure_facade._parse_session_jsonl(sub_jf)) for sub_jf in subagent_files]
-    if not all(p is None or "request_usage" in p for _, p in per_file):
-        return None
-    merged = {}
-    for path, p in per_file:
-        for key, u in ((p or {}).get("request_usage") or {}).items():
-            if str(key).startswith("__noreq__"):
-                # No requestId: keyed by file name and position, so the same
-                # record in two copies of one file still counts once.
-                key = f"{_measure_facade.Path(path).name}:{key}"
-            prev = merged.get(key)
-            if prev is None:
-                merged[key] = dict(u)
-                continue
-            for field in ("inp", "out", "cr", "cc", "cc_1h", "cc_5m"):
-                prev[field] = max(int(prev.get(field) or 0), int(u.get(field) or 0))
-            # Same request seen twice: attributes must not depend on file order.
-            # A real model beats "unknown"; the earliest dated day wins.
-            days = [d for d in (prev.get("day"), u.get("day")) if d]
-            prev["day"] = min(days) if days else None
-            models = sorted(m for m in (prev.get("model"), u.get("model")) if m and m != "unknown")
-            prev["model"] = models[0] if models else (prev.get("model") or u.get("model"))
-    return merged
+    from . import history_rebuild
+    return history_rebuild.merge_requests(_measure_facade, per_file)
 
 
 def _stable_hash63(text):
@@ -3423,12 +3397,16 @@ def _usage_owner_id(filepath):
 
 
 def _live_usage_owners(conn, *, strict=False):
-    """Owner hashes of every session that currently has a row (or a tracked copy)."""
+    """Claude owns request claims. A Codex row with the same UUID cannot keep them live."""
     _measure_facade = _compat.facade()
     live = set()
-    for table in ("session_log", "session_log_aliases"):
+    for query in (
+        "SELECT session_uuid,jsonl_path FROM session_log WHERE platform='claude' OR platform IS NULL",
+        "SELECT a.session_uuid,a.jsonl_path FROM session_log_aliases a WHERE EXISTS "
+        "(SELECT 1 FROM session_log s WHERE s.session_uuid=a.session_uuid AND s.platform='claude')",
+    ):
         try:
-            for uuid, path in conn.execute(f"SELECT session_uuid, jsonl_path FROM {table}"):
+            for uuid, path in conn.execute(query):
                 if uuid:
                     live.add(_measure_facade._stable_hash63(uuid))
                 if path:
@@ -3783,7 +3761,7 @@ def _session_activity_evidence(filepath, parsed=None, subagent_files=None, conn=
     """
     _measure_facade = _compat.facade()
     parsed = parsed if parsed is not None else _measure_facade._parse_session_jsonl(filepath)
-    if parsed is None:
+    if parsed is None or parsed.get("incomplete"):
         return None
     if subagent_files is None:
         subagent_files = _measure_facade._session_subagent_files(filepath)
@@ -3928,29 +3906,24 @@ def _canonical_session_uuid(filepath):
 
 
 def _dedupe_session_rows(conn):
-    """Collapse session_log rows that are copies of the same session (#200).
-
-    session_log is keyed by jsonl_path, but one session can sit under several
-    paths: a git-worktree project dir, a mirror under a sandboxed
-    CLAUDE_CONFIG_DIR, a resumed copy. Each copy used to count as its own
-    session, inflating every total 2-3x. Keep the most complete row per
-    session_uuid (a copy is a prefix of the live file, so the larger one is the
-    superset). Rows are derived from transcripts on disk, so nothing is lost.
-    """
+    """Collapse duplicate UUIDs only within the active transcript runtime."""
     _measure_facade = _compat.facade()
+    runtime = _measure_facade.detect_runtime()
+    if runtime not in ("claude", "codex"):
+        return 0
     try:
         rows = conn.execute(
-            """SELECT id, session_uuid, message_count, input_tokens, output_tokens, jsonl_path, collected_at
+            """SELECT id, session_uuid, message_count, input_tokens, output_tokens, jsonl_path
                FROM session_log
-               WHERE session_uuid IN (
+               WHERE platform=? AND session_uuid IN (
                    SELECT session_uuid FROM session_log
-                   WHERE session_uuid IS NOT NULL AND session_uuid != ''
-                   GROUP BY session_uuid HAVING COUNT(*) > 1)"""
+                   WHERE platform=? AND session_uuid IS NOT NULL AND session_uuid != ''
+                   GROUP BY session_uuid HAVING COUNT(*) > 1)""", (runtime, runtime)
         ).fetchall()
     except _measure_facade.sqlite3.Error:
         return 0
     best = {}
-    for rid, uuid, msgs, inp, out, path, _collected in rows:
+    for rid, uuid, msgs, inp, out, path in rows:
         if _measure_facade._extract_session_uuid(uuid or "")[0] is None:
             continue
         on_disk = bool(path) and _measure_facade.os.path.exists(path)
@@ -3958,24 +3931,19 @@ def _dedupe_session_rows(conn):
         # exists (its per-day data can be rebuilt), then the newest row.
         rank = (*_measure_facade._session_rank(msgs, inp, out), on_disk, int(rid))
         if uuid not in best or rank > best[uuid][0]:
-            best[uuid] = (rank, rid, on_disk)
+            best[uuid] = (rank, rid)
     losers = [
         (rid,) for rid, uuid, *_ in rows
         if uuid in best and rid != best[uuid][1]
     ]
     if not losers:
         return 0
-    # Recompute the winner's per-day data so it includes the losers' subagents
-    # (_session_subagent_files) -- only when its transcript can be re-read.
-    winners = [(b[1],) for b in best.values() if b[2]]
-    loser_ids = {rid for (rid,) in losers}
-    aliases = [(path, uuid, collected) for rid, uuid, _m, _i, _o, path, collected in rows if rid in loser_ids]
+    # Only the collector can verify the losing path's requests and alias it.
+    # Preserve dated evidence until a complete scan can refresh it.
     try:
-        conn.executemany(
-            "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) VALUES (?, ?, ?)",
-            aliases)
+        conn.executemany("DELETE FROM session_log_aliases WHERE jsonl_path="
+                         "(SELECT jsonl_path FROM session_log WHERE id=?)", losers)
         conn.executemany("DELETE FROM session_log WHERE id = ?", losers)
-        conn.executemany("UPDATE session_log SET daily_usage_json = NULL WHERE id = ?", winners)
     except _measure_facade.sqlite3.Error:
         return 0
     return len(losers)
@@ -4157,17 +4125,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     from . import upgrade_drain_control
     _measure_facade = _compat.facade()
     if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
-    from . import install_baseline, own_price_card
+    from . import install_baseline
     install_baseline.drop_leaked(_measure_facade)
-    if rebuild and _measure_facade.detect_runtime() not in ("claude", "codex"):
-        # It may have been frozen from rows this rebuild refreshes; the next figure freezes it again.
-        # Only this runtime's file: one stamped by another runtime stays on disk.
-        try:
-            anchor = _measure_facade.SNAPSHOT_DIR / "workload_anchor.json"
-            frozen = _measure_facade.json.loads(anchor.read_text(encoding="utf-8"))
-            if not isinstance(frozen, dict) or frozen.get("runtime") in (None, _measure_facade.detect_runtime()):
-                if own_price_card.park_foreign(_measure_facade, anchor): anchor.unlink(missing_ok=True)
-        except (OSError, ValueError): pass
+    # Only _stable_workload_anchor has a validated replacement. Retention may
+    # already have removed every session from the frozen comparison month.
     if _measure_facade._use_hermes_session_adapter():
         return _measure_facade._collect_hermes_sessions(days=days, quiet=quiet, rebuild=rebuild)
 
@@ -4197,7 +4158,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         # Capture the existing comparison before refreshing historical session rows.
         # The user's baseline must not move as collection catches up.
         if not rebuild and not (_measure_facade.SNAPSHOT_DIR / "workload_anchor.json").exists():
-            _measure_facade._session_weight_pool_savings(
+            history_migration.nonblocking(_measure_facade._session_weight_pool_savings,
                 (_measure_facade.datetime.now() - _measure_facade.timedelta(days=30)).date().isoformat())
 
         version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
@@ -4225,7 +4186,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             rows = ((*file, None) for file in files)
 
         new_count = 0
-        live_owners = _measure_facade._live_usage_owners(conn, strict=rebuild)
+        live_owners = None
         drain = _measure_facade._collect_drain_mode()
         budgets = _measure_facade._COLLECT_DRAIN_BUDGETS.get(drain, _measure_facade._COLLECT_DRAIN_BUDGETS[None])
         parse_deadline = (_measure_facade.time.monotonic() + budgets["parse_seconds"]
@@ -4254,15 +4215,15 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             if not rebuild:
                 evidence = history_rebuild.scan(_measure_facade, filepath, False)
                 if not evidence:
-                    _measure_facade._stamp_usage_parser_version(conn, filepath)
                     continue
             (collection_started, parsed, session_daily_metrics, all_model_usage, merged,
              daily_usage, has_related, stale_waste) = evidence
             owner_id = _measure_facade._usage_owner_id(filepath)
             session_uuid = _measure_facade._canonical_session_uuid(filepath)
             session_platform = parsed.get("runtime") or _measure_facade.detect_runtime()
-            if rebuild and not history_rebuild.owns_transcript(
-                    conn, session_platform, _measure_facade.detect_runtime(), filepath, session_uuid):
+            version, live_owners = history_rebuild.current_owners(_measure_facade, conn, version, live_owners)
+            if not history_rebuild.owns_transcript(
+                    conn, session_platform, _measure_facade.detect_runtime(), filepath):
                 continue
 
             # What another stored session already counts of a request (a resumed or
@@ -4273,29 +4234,28 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             raw_requests = parsed.get("request_usage")
             if merged is not None:
                 if _measure_facade._stable_hash63(owner_id) in live_owners:
-                    retained = _measure_facade._retained_requests(conn, owner_id, merged, strict=rebuild)
+                    retained = _measure_facade._retained_requests(conn, owner_id, merged, strict=True)
                 else:
                     # Shares recorded by a session that has no row any more are not history.
-                    try:
-                        conn.execute("DELETE FROM usage_request_claims WHERE owner_hash = ?",
-                                     (_measure_facade._stable_hash63(owner_id),))
-                    except _measure_facade.sqlite3.Error:
-                        if rebuild:
-                            raise
-                counted, own_shares = _measure_facade._claim_state(conn, owner_id, merged, live_owners, strict=rebuild)
+                    conn.execute("DELETE FROM usage_request_claims WHERE owner_hash = ?",
+                                 (_measure_facade._stable_hash63(owner_id),))
+                counted, own_shares = _measure_facade._claim_state(conn, owner_id, merged, live_owners, strict=True)
                 if counted or own_shares:
                     merged = _measure_facade._net_of_counted(merged, counted, own_shares)
                     parsed = _measure_facade._parsed_net_of_counted(parsed, counted, own_shares)
                     from session_activity import net_replayed_messages
+                    replies = raw_requests
+                    if "_message_keys" in parsed:
+                        replies = {k: raw_requests[k] for k in parsed["_message_keys"] if k in raw_requests}
                     session_daily_metrics = net_replayed_messages(
-                        session_daily_metrics, raw_requests, parsed.get("request_usage"), _measure_facade._request_base_key)
+                        session_daily_metrics, replies, parsed.get("request_usage"), _measure_facade._request_base_key)
                 if retained:
                     merged = {**merged, **retained}
                     parsed = _measure_facade._parsed_with_requests(
                         parsed, {**(parsed.get("request_usage") or {}), **retained})
             if merged is not None:
                 daily_usage = _measure_facade._daily_usage_from_merged(merged)
-            if has_related or counted or retained or own_shares or (not rebuild and _measure_facade._session_copy_files(filepath)):
+            if has_related or counted or retained or own_shares:
                 # The per-file sums above count a request written into both the
                 # parent and a subagent file twice; restate the stored token totals
                 # from the same request-merged set the cost uses.
@@ -4330,14 +4290,14 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             row_origin = _measure_facade.run_origin()
             if session_uuid:
                 other = conn.execute(
-                    "SELECT id, message_count, input_tokens, output_tokens FROM session_log "
-                    "WHERE session_uuid = ? AND jsonl_path != ?",
-                    (session_uuid, str(filepath)),
+                    "SELECT id, message_count, input_tokens, output_tokens, jsonl_path, collected_at FROM session_log "
+                    "WHERE session_uuid = ? AND platform = ? AND jsonl_path != ?",
+                    (session_uuid, session_platform, str(filepath)),
                 ).fetchall()
                 try:
                     if conn.execute(
-                        "SELECT 1 FROM session_log WHERE session_uuid = ? AND origin = 'cloud' LIMIT 1",
-                        (session_uuid,),
+                        "SELECT 1 FROM session_log WHERE session_uuid = ? AND platform = ? AND origin = 'cloud' LIMIT 1",
+                        (session_uuid, session_platform),
                     ).fetchone():
                         row_origin = "cloud"
                 except _measure_facade.sqlite3.Error:
@@ -4345,22 +4305,18 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 mine = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"),
                                      parsed.get("total_output_tokens"))
                 # A tie keeps the stored copy, matching _dedupe_session_rows.
-                if any(_measure_facade._session_rank(r[1], r[2], r[3]) >= mine for r in other):
+                winner = max(other, key=lambda r: _measure_facade._session_rank(*r[1:4]), default=None)
+                if winner and _measure_facade._session_rank(*winner[1:4]) >= mine:
+                    # Without any claims, overlap with a legacy winner is
+                    # unknown. Leave this path pending until it can be checked.
+                    if merged and (winner[2] or winner[3]) and not (own_shares or retained):
+                        continue
+                    if merged and history_rebuild.merge_copy(
+                            _measure_facade, conn, winner, owner_id, merged, own_shares, raw_requests or {}):
+                        new_count += 1
                     conn.execute(
                         "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
                         "VALUES (?, ?, ?)", (str(filepath), session_uuid, collection_started))
-                    if rebuild:
-                        # An unavailable winning copy may hold the only dated evidence.
-                        continue
-                    # This copy changed since last seen and may hold requests the
-                    # stored copy lacks; its per-day usage (merged across copies) is
-                    # recomputed by the next backfill.
-                    changed = upgrade_drain_control.session_write(conn,
-                        "UPDATE session_log SET daily_usage_json = NULL WHERE session_uuid = ? AND jsonl_path != ?",
-                        (session_uuid, str(filepath)))
-                    if changed is None:
-                        conn.rollback(); parse_truncated = True; break
-                    _measure_facade._stamp_usage_parser_version(conn, filepath)
                     continue
             else:
                 other = []
@@ -4491,10 +4447,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 "parent_daily_usage_json=?, daily_calls_json=?, daily_metrics_json=? WHERE jsonl_path=?",
                 (activity_bounds[0] if activity_bounds else None, activity_bounds[-1] if activity_bounds else None, mtime,
                  _measure_facade.json.dumps(parent_daily), _measure_facade.json.dumps(calls), _measure_facade.json.dumps(session_daily_metrics), str(filepath)))
-            if changed is None or (rebuild and changed.rowcount != 1):
+            if changed is None or changed.rowcount != 1:
                 conn.rollback(); parse_truncated = True; break
             if merged is not None:
-                _measure_facade._claim_requests(conn, owner_id, merged, strict=rebuild)
+                _measure_facade._claim_requests(conn, owner_id, merged, strict=True)
                 live_owners.add(_measure_facade._stable_hash63(owner_id))
                 live_owners.add(_measure_facade._stable_hash63(str(filepath)))
             if session_uuid:
@@ -4502,13 +4458,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 # upsert the WHERE guard rejected must not leave the session with
                 # no current row.
                 if other:
-                    losers = conn.execute(
-                        "SELECT jsonl_path, collected_at FROM session_log WHERE session_uuid = ? AND jsonl_path != ?",
-                        (session_uuid, str(filepath)),
-                    ).fetchall()
                     conn.executemany(
                         "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
-                        "VALUES (?, ?, ?)", [(r[0], session_uuid, r[1]) for r in losers])
+                        "VALUES (?, ?, ?)", [(r[4], session_uuid, r[5]) for r in other])
                     if upgrade_drain_control.session_write(conn, "DELETE FROM session_log WHERE id = ?", [(r[0],) for r in other], many=True) is None:
                         conn.rollback(); parse_truncated = True; break
                 conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))

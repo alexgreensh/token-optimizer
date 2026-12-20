@@ -108,15 +108,16 @@ def test_preinstall_anchor_build_is_stamped_and_parks_a_foreign_one(snap, monkey
     assert json.loads(path.with_name(path.stem + ".codex.json").read_text())["runtime"] == "codex"
 
 
-@pytest.mark.parametrize("stamp,kept", [("claude", True), ("hermes", False), (None, False)])
-def test_rebuild_cleanup_unlinks_only_this_runtimes_anchor(snap, monkeypatch, stamp, kept):
+@pytest.mark.parametrize("stamp", ["claude", "hermes", None])
+def test_empty_rebuild_keeps_each_runtimes_anchor(snap, monkeypatch, stamp):
     monkeypatch.setattr(measure, "detect_runtime", lambda: "hermes")
     monkeypatch.setattr(measure, "_use_hermes_session_adapter", lambda: True)
     monkeypatch.setattr(measure, "_collect_hermes_sessions", lambda **k: 0)
     path = snap / "workload_anchor.json"
     path.write_text(json.dumps(_anchor(stamp)))
-    measure.collect_sessions(rebuild=True)
-    assert path.exists() is kept
+    frozen = path.read_bytes()
+    assert measure.collect_sessions(rebuild=True) == 0
+    assert path.read_bytes() == frozen
 
 
 def _state(runtime=None):

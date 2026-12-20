@@ -159,13 +159,12 @@ class TestPipeCompressSafe:
         assert "src/auth.py:99" in comp
         assert "AKIAIOSFODNN7EXAMPLE" in comp
 
-    def test_cd_git_diff_compresses_and_preserves_files(self):
+    def test_cd_git_diff_keeps_all_hunks_verbatim(self):
         raw = _git_diff_output(18)
         comp = pfc.compress_pipe("cd /repo && git diff", raw)
-        assert comp is not None
-        assert len(comp) < len(raw) * 0.85
-        assert "src/mod_00.py" in comp
-        assert "src/mod_17.py" in comp
+        assert comp is None, "the pipeline must leave the original review diff in place"
+        import bash_compress
+        assert bash_compress.compress("cd /repo && git diff", raw) == raw
 
     def test_deterministic_output(self):
         raw = _grep_output(60)

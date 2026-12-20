@@ -8,6 +8,8 @@ Run: python3 -m pytest tests/test_expand_search.py -v
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -31,6 +33,14 @@ def _run_measure(args, env, timeout=30):
     )
 
 
+def _store_snapshot(root, session, key, text):
+    folder = root / "tool-archive" / session
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (key + ".json")
+    path.write_text(json.dumps({"response": text, "tool_use_id": key}), encoding="utf-8")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def test_expand_search_finds_distinct_lineage_term(tmp_path):
     """Seed two archived rows with distinct lineage; --search returns exactly
     the matching key(s)."""
@@ -42,7 +52,7 @@ def test_expand_search_finds_distinct_lineage_term(tmp_path):
         tool_name="Bash",
         tool_type="bash",
         command_or_path="grep -r alpha_project",
-        output_hash="h1",
+        output_hash=_store_snapshot(tmp_path, session, "tu-search-alpha", "alpha_project result line with details"),
         output_chars=200,
         output_tokens_est=50,
         compressed_preview="alpha_project result line",
@@ -56,7 +66,7 @@ def test_expand_search_finds_distinct_lineage_term(tmp_path):
         tool_name="Read",
         tool_type="read",
         command_or_path="/safe/beta.py",
-        output_hash="h2",
+        output_hash=_store_snapshot(tmp_path, session, "tu-search-beta", "beta_module content here"),
         output_chars=300,
         output_tokens_est=75,
         compressed_preview="beta_module content",
@@ -74,6 +84,10 @@ def test_expand_search_finds_distinct_lineage_term(tmp_path):
     assert out.returncode == 0, out.stderr
     assert "tu-search-alpha" in out.stdout
     assert "tu-search-beta" not in out.stdout
+    _store_snapshot(tmp_path, session, "tu-search-alpha", "different content")
+    stale = _run_measure(["expand", "--search", "alpha_project"], env)
+    assert stale.returncode == 0
+    assert "tu-search-alpha" not in stale.stdout
 
 
 def test_expand_search_matches_body_only_term(tmp_path):
@@ -87,7 +101,8 @@ def test_expand_search_matches_body_only_term(tmp_path):
         tool_name="Bash",
         tool_type="bash",
         command_or_path="cat file.txt",
-        output_hash="h3",
+        output_hash=_store_snapshot(tmp_path, session, "tu-body-term",
+                                    "first 1500 chars of output\n\ndeep_body_marker_zzz991 here\n"),
         output_chars=5000,
         output_tokens_est=1250,
         compressed_preview="first 1500 chars of output",

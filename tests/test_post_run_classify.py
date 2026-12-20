@@ -99,7 +99,7 @@ def test_fixture_hash_is_pinned():
 
 
 def test_shadow_changes_nothing_and_logs_opportunity(tmp_path):
-    it = _item("P00-cd_semi")  # `cd /work/project; git diff`
+    it = _item("P02-cd_semi")  # git status, review diffs always pass through
     shadow = gate_harness.run_hook(SCRIPTS, tmp_path, "sh", it["command"], it["stdout"], mode="shadow")
     off = gate_harness.run_hook(SCRIPTS, tmp_path, "off", it["command"], it["stdout"], mode="0")
     assert shadow["rc"] == 0 and off["rc"] == 0
@@ -109,7 +109,7 @@ def test_shadow_changes_nothing_and_logs_opportunity(tmp_path):
 
 
 def test_on_mode_matches_bare_command(tmp_path):
-    it, bare = _item("P00-cd_semi"), _item("P00-bare")
+    it, bare = _item("P02-cd_semi"), _item("P02-bare")
     on = gate_harness.run_hook(SCRIPTS, tmp_path, "on", it["command"], it["stdout"], mode="1")
     ref = gate_harness.run_hook(SCRIPTS, tmp_path, "bare", bare["command"], bare["stdout"], mode="1")
     assert on["emitted"] is not None
@@ -119,7 +119,7 @@ def test_on_mode_matches_bare_command(tmp_path):
 
 @pytest.mark.parametrize("mode", ["0", "off"])
 def test_kill_switch_leaves_newly_eligible_output_raw(tmp_path, mode):
-    it = _item("P00-cd_semi")
+    it = _item("P02-cd_semi")
     off = gate_harness.run_hook(SCRIPTS, tmp_path, "off", it["command"], it["stdout"], mode=mode)
     assert off["rc"] == 0 and off["emitted"] is None
     assert gate_harness.opportunity_rows(off["snap"]) == (0, 0)
@@ -127,7 +127,7 @@ def test_kill_switch_leaves_newly_eligible_output_raw(tmp_path, mode):
 
 @pytest.mark.parametrize("mode", [None, "1"])
 def test_on_compression_is_measured_without_shadow_rows_and_expand_nets(tmp_path, mode):
-    it = _item("P00-cd_semi")
+    it = _item("P02-cd_semi")
     sid = "11111111-2222-3333-4444-555555555555"
     result = gate_harness.run_hook(SCRIPTS, tmp_path, "active", it["command"], it["stdout"],
                                    session=sid, mode=mode)

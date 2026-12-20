@@ -12,11 +12,10 @@ Security:
 - shell=True is NEVER used
 - Token preservation scan runs on PRE-compression output
 - Output buffered completely before writing to stdout
-- Partial output on timeout is NEVER compressed
+- Streaming commands inherit the caller's streams and deadline
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -722,25 +721,8 @@ def _compress_find(output, command_str=None):
 
 
 def _compress_git_diff(output):
-    """Compress git diff: keep file names and stats, truncate large diffs."""
-    if (stat := _call_extra("compress_git_diff_stat", output)) is not None:
-        return stat
-    lines = output.strip().splitlines()
-    if len(lines) <= 50:
-        return output  # small diff, keep full
-    # Extract summary stats
-    additions = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    deletions = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
-    changed = [ln for ln in lines if ln.startswith("diff --git ")]
-    # Keep first 30 lines of actual diff content
-    result_lines = lines[:30]
-    if len(lines) > 30:
-        result_lines.append(f"\n... ({len(lines) - 30} more lines, lines 31-{len(lines)}, +{additions}/-{deletions} total)")
-        if changed:
-            # Keep every changed FILENAME so "did file X change?" is answerable.
-            names = [c.split(" b/")[-1] for c in changed]
-            result_lines.append(f"All {len(names)} changed files: " + ", ".join(names))
-    return "\n".join(result_lines)
+    """Review output is an exact-read request, including hunk context."""
+    return output
 
 
 _PYTEST_SUMMARY_TAIL_LINES = 40
@@ -2116,11 +2098,29 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     if not raw_output or len(raw_output) < 100:
         return raw_output  # too small to bother
 
-    # Strip ANSI codes (always safe)
-    cleaned = _strip_ansi(raw_output)
-
-    # Preserve credentials, errors, and distinctive tokens before summarizing.
     pattern = _detect_pattern(command_str)
+    if pattern in ("git_log_basic", "git_diff", "find_raw"):
+        return raw_output
+    try:
+        from visibility_rule import protected, listing, group_listing
+        if protected(command_str, raw_output):
+            return raw_output
+        if pattern is None:
+            from command_filters import get_effective_filters
+            if get_effective_filters().is_user_excluded(command_str):
+                return raw_output
+        label = listing(command_str)
+        if label:
+            grouped = group_listing(raw_output, label)
+            return grouped if grouped and len(grouped) <= .90 * len(raw_output) else raw_output
+    except ImportError:
+        # The independent Devin capture adapter ships a smaller engine.
+        if pattern == "git_ls" or (pattern is None and command_str != "captured-output"):
+            return raw_output
+    except Exception:
+        return raw_output
+
+    cleaned = _strip_ansi(raw_output)
     _summarizer_pattern = pattern in ("git_log", "find")
     _is_search = pattern == "search_results"
     preserved_lines = _find_preserved_lines(cleaned, is_search=_is_search)
@@ -2135,15 +2135,14 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
         if _looks_like_stack_trace(cleaned):
             pattern = "stack_trace"
     if pattern is None:
-        # U4: generic structural/log compression for unmatched large output.
-        # Small outputs pass through; large ones get deduped + head/tail with
-        # all error/warning lines kept. The shared 10% gate below still applies.
+        # Unknown commands may produce unique prose. The capture adapter
+        # already has verified, complete storage before calling this engine.
         if len(cleaned) < _GENERIC_MIN_CHARS:
-            return cleaned
-        try:
-            compressed = _compress_generic(cleaned)
-        except Exception:
-            return cleaned  # fail open
+            return raw_output
+        if command_str != "captured-output":
+            from visibility_rule import fold_runs
+            return fold_runs(raw_output) or raw_output
+        compressed = _compress_generic(cleaned)
     else:
         handler = _PATTERN_HANDLERS.get(pattern)
         try:
@@ -2207,27 +2206,12 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
 
 
 def _run_original(command_args):
-    """Execute the command uncompressed and relay its output and exit code."""
+    """Inherit the caller's streams, byte encoding and deadline."""
     try:
-        result = subprocess.run(
-            command_args,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            creationflags=_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        sys.exit(124)
+        result = subprocess.run(command_args, shell=False, creationflags=_NO_WINDOW)
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
-    sys.stdout.write(result.stdout or "")
-    sys.stdout.flush()
-    sys.stderr.write(result.stderr or "")
-    sys.stderr.flush()
     sys.exit(result.returncode)
 
 
@@ -2264,71 +2248,46 @@ def main():
         sys.exit(1)
 
     try:
-        result = subprocess.run(
-            command_args,
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            creationflags=_NO_WINDOW,
-        )
-        stdout = result.stdout or ""
-        stderr = result.stderr or ""
-        raw_output = stdout + stderr
+        from visibility_rule import archived_preview, protected
+    except ImportError:
+        _run_original(command_args)
+    if protected(command_str, "") or (command_args[0] in ("tail", "journalctl", "kubectl", "docker") and any(
+        arg in ("--follow", "--watch", "--follow=name", "-f", "-F", "-w")
+        for arg in command_args[1:]
+    )):
+        _run_original(command_args)
 
-        # Memory safety: commands like `find /`, `tree /`, or `journalctl`
-        # under a large time window can emit hundreds of MB through
-        # capture_output. Compression would duplicate that payload multiple
-        # times across regex scans and rebuilt strings, so above 5MB we
-        # emit raw and skip the compression path entirely.
-        MAX_COMPRESS_BYTES = 5 * 1024 * 1024
-        if len(raw_output.encode("utf-8", errors="replace")) > MAX_COMPRESS_BYTES:
-            sys.stdout.write(raw_output)
+    try:
+        result = subprocess.run(command_args, shell=False, capture_output=True,
+                                creationflags=_NO_WINDOW)
+        stdout = result.stdout or b""
+        stderr = result.stderr or b""
+        if stderr:
+            if isinstance(stderr, bytes):
+                sys.stderr.buffer.write(stderr)
+            else:
+                sys.stderr.write(stderr)
+            sys.stderr.flush()
+
+        # Preserve bytes on failure, binary output and exact reads. Avoid
+        # universal newline conversion even for a successful UTF-8 command.
+        compressed = stdout
+        if not result.returncode and not stderr and 100 <= len(stdout) <= 5 * 1024 * 1024:
+            try:
+                raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
+                preview = compress(command_str, raw_output, returncode=result.returncode)
+                if preview != raw_output:
+                    compressed = archived_preview(
+                        command_str, raw_output, preview,
+                        feature="bash_compress_pipeline", exit_code=result.returncode,
+                    ) or stdout
+            except Exception:
+                compressed = stdout
+        if isinstance(compressed, bytes):
+            sys.stdout.buffer.write(compressed)
             sys.stdout.flush()
             sys.exit(result.returncode)
-
-        compressed = compress(
-            command_str,
-            raw_output,
-            returncode=result.returncode,
-            stderr=stderr,
-        )
-
-        # Progressive disclosure: archive the raw original BEFORE emitting a
-        # compressed preview so the model can retrieve it via `expand <key>`.
-        # Rule (d): if archive write fails or entry was pruned, return original.
-        _archive_key = None
-        if compressed != raw_output:
-            try:
-                from archive_result import archive_entry_exists, archive_original, build_archive_pointer
-                _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-                _archive_key = hashlib.sha256(
-                    f"{_session_id}|{command_str}|{raw_output}".encode("utf-8", errors="replace")
-                ).hexdigest()[:16]
-                if archive_original(raw_output, _session_id, _archive_key, "Bash") is not None and archive_entry_exists(_session_id, _archive_key):
-                    compressed = build_archive_pointer(compressed, len(raw_output), _archive_key)
-                else:
-                    _archive_key = None
-            except Exception:
-                _archive_key = None
-        if _archive_key is None and compressed != raw_output:
-            compressed = raw_output
-        if compressed != raw_output:
-            try:
-                from emit_safety_gate import gate_or_raw as _safety_gate
-            except ImportError:
-                _safety_gate = None
-            if _safety_gate is not None:
-                try:
-                    compressed = _safety_gate(
-                        raw_output, compressed, feature="bash_compress_pipeline",
-                        tool_name="Bash", command=command_str, exit_code=result.returncode,
-                        require_expand=True,
-                    )
-                except Exception:
-                    compressed = raw_output
+        raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
         # Record savings to trends.db if compression was meaningful
         try:
@@ -2361,7 +2320,7 @@ def main():
                     if _safe_pattern is not None:
                         _log_compression_event(
                             feature=_feature,
-                            original_text=raw_output,
+                            original_text=raw_output[:_baseline_visible_chars(len(raw_output))],
                             compressed_text=compressed,
                             session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
                             command_pattern=_safe_pattern,
@@ -2372,32 +2331,10 @@ def main():
         except Exception:
             pass
 
-        # UNIT C guard: the final gate on what the model sees. If our
-        # preview + archive pointer would exceed what Claude Code itself
-        # would show for this output (full raw below ~30KB, ~2.2KB stub
-        # above it), shrink it so Token Optimizer never loses to baseline.
-        # Fail-open: a guard failure must never break the pipeline.
-        try:
-            compressed = _enforce_baseline_invariant(compressed, raw_output, _archive_key)
-        except Exception:
-            pass
-
         # Buffer completely, then write
         sys.stdout.write(compressed)
         sys.stdout.flush()
         sys.exit(result.returncode)
-
-    except subprocess.TimeoutExpired as e:
-        # NEVER compress partial output on timeout
-        partial = ""
-        if e.stdout:
-            partial += e.stdout if isinstance(e.stdout, str) else e.stdout.decode("utf-8", errors="replace")
-        if e.stderr:
-            partial += e.stderr if isinstance(e.stderr, str) else e.stderr.decode("utf-8", errors="replace")
-        sys.stdout.write(partial)
-        sys.stdout.write("\n[TIMEOUT after 60s - output may be incomplete]\n")
-        sys.stdout.flush()
-        sys.exit(124)
 
     except Exception as e:
         # Fail open: emit the error so Claude sees it instead of empty output

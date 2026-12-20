@@ -96,7 +96,8 @@ def main() -> None:
     # the finally below removes it again so in-process callers never observe a
     # mutated parent environment.
     _sid = str(payload.get("session_id", "") or "")
-    _injected = bool(_sid) and not os.environ.get("CLAUDE_SESSION_ID")
+    _previous_sid = os.environ.get("CLAUDE_SESSION_ID")
+    _injected = bool(_sid) and _sid != _previous_sid
     if _injected:
         os.environ["CLAUDE_SESSION_ID"] = _sid
     # Payload identity is authoritative for this invocation. A hook process may
@@ -124,7 +125,10 @@ def main() -> None:
         else:
             os.environ.pop(_DEDUP_AGENT_ENV, None)
         if _injected:
-            del os.environ["CLAUDE_SESSION_ID"]
+            if _previous_sid is None:
+                os.environ.pop("CLAUDE_SESSION_ID", None)
+            else:
+                os.environ["CLAUDE_SESSION_ID"] = _previous_sid
 
 
 def _run(payload: dict) -> None:
@@ -173,9 +177,17 @@ def _run(payload: dict) -> None:
 
         stdout = tool_response.get("stdout", "") or ""
         stderr = tool_response.get("stderr", "") or ""
-        structured_exit = tool_response.get("exit_code")
-        if isinstance(structured_exit, int):
-            exit_code = structured_exit
+        if any(tool_response.get(k) for k in ("is_error", "isError", "error", "cursor", "structuredContent", "binary")):
+            return
+        for key in ("exit_code", "exitCode", "returncode"):
+            status = tool_response.get(key)
+            if status is not None:
+                try:
+                    exit_code = int(status)
+                except (TypeError, ValueError):
+                    return
+                if exit_code:
+                    break
 
     # Get the command that was run
     tool_input = payload.get("tool_input", {})
@@ -222,21 +234,45 @@ def _run(payload: dict) -> None:
         _shadow_bash(command, stdout, exit_code)
         return
 
-    # Codex-via-install perf optimization: TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT
-    # skips the compression compute entirely. updatedToolOutput is ignored by
-    # Codex anyway (collapse there is via archival), so skipping the compute
-    # loses nothing. The nudge still reaches the model via additionalContext,
-    # which every host honors (Claude Code, Codex, Cowork). One nudge, once.
+    # Keep the native response shape on every pass-through, especially
+    # string failures whose prefix is not part of stdout.
+    def _nudge_only():
+        warning = _pending_redaction_warning()
+        envelope = {}
+        if _nudge:
+            envelope["hookSpecificOutput"] = {
+                "hookEventName": "PostToolUse", "additionalContext": _nudge,
+            }
+            if (isinstance(tool_response, dict) and exit_code in (None, 0)
+                    and not payload.get("is_error") and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()):
+                envelope["hookSpecificOutput"]["updatedToolOutput"] = tool_response
+        if warning:
+            envelope["systemMessage"] = warning
+        if envelope:
+            print(json.dumps(envelope))
+
     if os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip():
-        _redact_warn = _pending_redaction_warning()
-        if _nudge or _redact_warn:
-            _payload = {"hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": _nudge,
-            }}
-            if _redact_warn:
-                _payload["systemMessage"] = _redact_warn
-            print(json.dumps(_payload))
+        _nudge_only()
+        return
+
+    from visibility_rule import listing, protected, verified_delivery
+    if not isinstance(stdout, str) or not isinstance(stderr, str) or protected(command, stdout):
+        _nudge_only()
+        return
+    if exit_code not in (None, 0) or payload.get("is_error"):
+        # A failed string may still contain long runs of identical progress
+        # lines. Only fold exact runs and keep the entire status prefix.
+        if isinstance(tool_response, str) and len(stdout) >= 100 and not payload.get("is_error"):
+            from visibility_rule import fold_runs, archived_preview
+            preview = fold_runs(tool_response)
+            if preview:
+                result = archived_preview(command, tool_response, preview, feature="build_output_compress",
+                                          exit_code=exit_code, nudge=_nudge)
+                if result:
+                    _log_event(command, tool_response, _delivered(result, _nudge), feature="build_output_compress")
+                    _emit_updated_tool_output(result, tool_response, nudge=_nudge)
+                    return
+        _nudge_only()
         return
 
     # Coverage funnel (counters only, no behaviour change): every result that
@@ -256,14 +292,14 @@ def _run(payload: dict) -> None:
     if not stdout or len(stdout) < 100:
         _cov("error_or_short", "short", text=stdout or "")
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return
 
     # Detect if the output was ALREADY compressed by PreToolUse bash_hook.
     if "[Full result archived" in stdout or "[bash_compress]" in stdout:
         _cov("already_compressed", "marker", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return
 
     # Explicit output-limit guard (head -n, tail -n, sed -n) + Step 3 cat re-read.
@@ -275,7 +311,7 @@ def _run(payload: dict) -> None:
         if _has_exp_lim(command):
             _cov("not_read_only", "explicit_limit", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
         if "cat" in command:
             _cat_sid = _dedup_store_id(
@@ -294,14 +330,14 @@ def _run(payload: dict) -> None:
                         )
                     except Exception:
                         _cat_out = None
-                if _cat_out is not None:
-                    _log_event(command, stdout, _cat_out, feature=FEATURE_BASH_REREAD)
+                if _cat_out is not None and verified_delivery(stdout, _cat_out, _nudge):
+                    _log_event(command, stdout, _delivered(_cat_out, _nudge), feature=FEATURE_BASH_REREAD)
                     _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
-                    _emit_updated_tool_output(_cat_out, stderr, nudge=_nudge)
+                    _emit_updated_tool_output(_cat_out, tool_response, nudge=_nudge)
                 else:
                     _cov("not_read_only", "cat_file_read", text=stdout)
                     if _nudge:
-                        _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                        _nudge_only()
                 return
         # Never chop deliberate bare cat / cat-chain file reads even when cwd
         # is unavailable or the file path cannot be resolved on disk.
@@ -309,7 +345,7 @@ def _run(payload: dict) -> None:
         if _is_delib_read(command):
             _cov("not_read_only", "deliberate_read", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
     except Exception:
         pass  # Fail open
@@ -322,7 +358,7 @@ def _run(payload: dict) -> None:
                 return
             _cov("not_read_only", "mixed_output", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
     except Exception:
         return  # fail open on ambiguous output
@@ -360,11 +396,11 @@ def _run(payload: dict) -> None:
                     _pipe_is_search = bool(_pipe_cls and _pipe_cls[1] == "search_results")
                     if _pipe_cls is not None and not _stdout_has_error_patterns(stdout, is_search=_pipe_is_search):
                         _pr = hook_try_pipe_compress(command, stdout, exit_code, stderr)
-                        if _pr is not None:
+                        if _pr is not None and verified_delivery(stdout, _pr[0], _nudge):
                             _pipe_out, _clean_orig, _pipe_pat = _pr
-                            _log_event(command, _clean_orig, _pipe_out, feature=FEATURE_PIPE_COMPRESS)
+                            _log_event(command, _clean_orig, _delivered(_pipe_out, _nudge), feature=FEATURE_PIPE_COMPRESS)
                             _cov("compressed", FEATURE_PIPE_COMPRESS, _pipe_pat, stdout, _removed_tokens(_clean_orig, _pipe_out))
-                            _emit_updated_tool_output(_pipe_out, stderr, nudge=_nudge)
+                            _emit_updated_tool_output(_pipe_out, tool_response, nudge=_nudge)
                             return
                 except Exception:
                     pass  # Fail open: fall through to build/raw
@@ -394,12 +430,12 @@ def _run(payload: dict) -> None:
                         _is_build = _build_shape(stdout, command)
                     if _is_build:
                         _compressed_build = _try_build_output_compress(
-                            command, stdout)
+                            command, stdout, exit_code=exit_code, nudge=_nudge)
                         if _compressed_build is not None:
                             _cov("compressed", "build_output", "build_output",
                                  stdout, _removed_tokens(stdout, _compressed_build))
                             _emit_updated_tool_output(
-                                _compressed_build, stderr, nudge=_nudge)
+                                _compressed_build, tool_response, nudge=_nudge)
                             return
                 except Exception:
                     pass  # Fail open: raw output stands
@@ -414,12 +450,12 @@ def _run(payload: dict) -> None:
                 except Exception:
                     pass  # Shadow never changes what the model sees
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Not eligible, pass through raw
     except Exception:
         _cov("not_read_only", "analyzer-error", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return  # Fail open
 
     # Compression
@@ -432,9 +468,6 @@ def _run(payload: dict) -> None:
             compress,
             _looks_like_failure,
             _strip_ansi,
-            _find_preserved_lines,
-            _ERROR_STDERR_PATTERNS,
-            _enforce_baseline_invariant,
             _detect_pattern,
         )
 
@@ -444,7 +477,7 @@ def _run(payload: dict) -> None:
                 return
             _cov("error_or_short", "failed_command", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Don't compress failure output
 
         # Clean ANSI escape codes before compression
@@ -460,17 +493,17 @@ def _run(payload: dict) -> None:
                 return
             _cov("error_or_short", "error_words", text=stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # Error on stdout: pass through raw
 
         # Run the standard compression pipeline
-        compressed = compress(compress_command, cleaned_stdout, returncode=exit_code, stderr=stderr)
+        compressed = compress(compress_command, stdout, returncode=exit_code, stderr=stderr)
 
         # Best single-output representation: the compressed preview when it
         # actually shrank the output by >=10%, else the raw output.
         from token_estimate import estimate_tokens as _est
         orig_tokens = _est(cleaned_stdout)
-        comp_helped = bool(compressed) and compressed != cleaned_stdout and (
+        comp_helped = bool(compressed) and compressed not in (stdout, cleaned_stdout) and (
             orig_tokens == 0 or (1.0 - _est(compressed) / orig_tokens) >= 0.10)
         best = compressed if comp_helped else cleaned_stdout
 
@@ -486,81 +519,25 @@ def _run(payload: dict) -> None:
                 pass
 
         if not comp_helped:
-            if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
+            if not listing(compress_command) and _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("under_10pct", "read_only", _detect_pattern(command), stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return  # nothing shrank the output -> pass through raw
         compressed = best
 
-        # Enforce visibility rule (a)+(b)+(c): never hide critical lines and
-        # declare exact hidden count + line range before attaching the pointer.
-        try:
-            from visibility_rule import enforce_visibility_and_exact_hidden as _vis_guard
-            compressed = _vis_guard(
-                cleaned_stdout, compressed, is_search=_is_search_cmd,
-                skip_hidden_check=(_log_feature in ("cmd_git_diff_stat", "cmd_git_ls")),
-            )
-        except Exception:
-            pass
-
-        # --- archive raw stdout + attach a retrieval pointer ---
-        # Rule (d): every compressed output must have a verified archive entry
-        # and exact runnable expand command; if storage write fails or entry was
-        # pruned, return original stdout untouched.
-        _archive_key = None
-        try:
-            from archive_result import (
-                archive_entry_exists,
-                archive_original,
-                build_archive_pointer,
-            )
-            _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-            _archive_key = hashlib.sha256(
-                f"{_session_id}|{command}|{stdout}".encode("utf-8", errors="replace")
-            ).hexdigest()[:16]
-            if archive_original(stdout, _session_id, _archive_key, "Bash") is not None and archive_entry_exists(_session_id, _archive_key):
-                compressed = build_archive_pointer(compressed, len(stdout), _archive_key)
-            else:
-                _archive_key = None
-        except Exception:
-            _archive_key = None
-
-        if _archive_key is None:
-            compressed = stdout
-
-        # --- enforce the baseline-size invariant ---
-        # If our compressed preview + archive pointer would exceed what
-        # Claude Code would show as a baseline stub, shrink to fit or pass raw.
-        try:
-            compressed = _enforce_baseline_invariant(compressed, stdout, _archive_key)
-        except Exception:
-            pass
-
-        # Final pre-emit safety gate: verify (a) critical lines, (b) declared
-        # count/place, (c) working expand pointer; fail-closed to raw stdout.
-        if compressed != stdout:
-            try:
-                from emit_safety_gate import gate_or_raw as _emit_gate
-                compressed = _emit_gate(
-                    stdout, compressed, feature=_log_feature,
-                    tool_name="Bash", command=command, exit_code=exit_code,
-                    require_expand=True,
-                )
-            except Exception:
-                compressed = stdout
-
-        # If archive failed or baseline guard fell back to raw stdout, do not
-        # emit updatedToolOutput or log a bogus compression event.
-        if compressed == stdout:
+        from visibility_rule import archived_preview
+        compressed = archived_preview(command, stdout, compressed, feature=_log_feature,
+                                      exit_code=exit_code, nudge=_nudge)
+        if compressed is None:
             _cov("under_10pct", "read_only", _detect_pattern(command), stdout)
             if _nudge:
-                _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+                _nudge_only()
             return
 
         # Log compression event to trends.db
-        _log_event(command, cleaned_stdout, compressed, feature=_log_feature)
+        _log_event(command, cleaned_stdout, _delivered(compressed, _nudge), feature=_log_feature)
         _cov("compressed", "read_only", _detect_pattern(command),
              stdout, _removed_tokens(cleaned_stdout, compressed))
 
@@ -568,12 +545,12 @@ def _run(payload: dict) -> None:
         # if present, goes out as additionalContext in the same envelope (every
         # host honors it), NOT appended to the compressed stdout, so Claude Code
         # users see the nudge exactly once and Codex/Cowork users see it too.
-        _emit_updated_tool_output(compressed, stderr, nudge=_nudge)
+        _emit_updated_tool_output(compressed, tool_response, nudge=_nudge)
 
     except Exception:
         _cov("under_10pct", "hook_error", text=stdout)
         if _nudge:
-            _emit_updated_tool_output(stdout, stderr, nudge=_nudge)
+            _nudge_only()
         return  # Fail open: any error → pass through raw
 
 
@@ -717,7 +694,8 @@ def _removed_tokens(original: str, compressed: str) -> int:
     """Tokens the compressed form saves, never negative. Fail-open to 0."""
     try:
         from coverage_funnel import tokens_of
-        return max(0, tokens_of(original) - tokens_of(compressed))
+        from bash_compress import _baseline_visible_chars
+        return max(0, tokens_of(original[:_baseline_visible_chars(len(original))]) - tokens_of(compressed))
     except Exception:
         return 0
 
@@ -733,6 +711,11 @@ def _record_coverage(gate: str, reason: str, pattern: str, text: str,
         pass
 
 
+def _delivered(stdout, nudge):
+    """Count the separate additionalContext field exactly once."""
+    return stdout + "\n" + nudge if nudge else stdout
+
+
 def _log_event(command: str, original: str, compressed: str,
                feature: str = "bash_compress_pipeline") -> None:
     """Log a compression event to trends.db. Fail-open, never raises.
@@ -743,6 +726,7 @@ def _log_event(command: str, original: str, compressed: str,
     """
     try:
         from compression_log import log_compression_event
+        from bash_compress import _baseline_visible_chars
         # C-2: command_pattern is persisted to trends.db's compression_events
         # table. Redact BEFORE truncating so an inline secret (Bearer token,
         # mysql -pPASSWORD, PGPASSWORD=... psql) never reaches disk in
@@ -752,7 +736,7 @@ def _log_event(command: str, original: str, compressed: str,
         session_id = os.environ.get("CLAUDE_SESSION_ID", "")
         log_compression_event(
             feature=feature,
-            original_text=original,
+            original_text=original[:_baseline_visible_chars(len(original))],
             compressed_text=compressed,
             session_id=session_id,
             command_pattern=_redact(command)[:100],
@@ -764,7 +748,7 @@ def _log_event(command: str, original: str, compressed: str,
         pass
 
 
-def _try_build_output_compress(command: str, stdout: str) -> str | None:
+def _try_build_output_compress(command: str, stdout: str, *, exit_code=None, nudge=None) -> str | None:
     """Compress build/test/run output and attach the archive pointer.
 
     Called from the not-read-only branch when classify() or classify_by_shape()
@@ -780,7 +764,9 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
         if script_dir not in sys.path:
             sys.path.insert(0, script_dir)
 
-        from bash_compress import _strip_ansi, _enforce_baseline_invariant
+        if exit_code not in (0, None):
+            return None
+        from bash_compress import _strip_ansi
         from build_output_compress import compress as _build_compress
 
         cleaned_stdout = _strip_ansi(stdout)
@@ -799,45 +785,6 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
             if (1.0 - comp_tokens / orig_tokens) < 0.10:
                 return None
 
-        # Archive raw stdout + attach retrieval pointer (same path as read-only)
-        # F6: if archiving was attempted but failed (exception, or archive
-        # returned None, or the entry was pruned after write), return None so
-        # the caller serves raw stdout. Never return a lossy preview with no
-        # archive pointer — the model would have no way to retrieve the original.
-        _archive_attempted = True
-        _archive_key = None
-        if _archive_attempted:
-            try:
-                from archive_result import (
-                    archive_entry_exists,
-                    archive_original,
-                    build_archive_pointer,
-                )
-                _session_id = os.environ.get("CLAUDE_SESSION_ID", "")
-                _key = hashlib.sha256(
-                    f"{_session_id}|{command}|{stdout}".encode("utf-8", errors="replace")
-                ).hexdigest()[:16]
-                # _archive_key stays None until both archive write and
-                # existence check succeed, so any failure path (exception,
-                # archive_original returning None, entry pruned) leaves it
-                # None and the post-block check returns raw.
-                if archive_original(stdout, _session_id, _key, "Bash") is not None:
-                    if archive_entry_exists(_session_id, _key):
-                        compressed = build_archive_pointer(compressed, len(stdout), _key)
-                        _archive_key = _key
-            except Exception:
-                pass
-
-        # F6: archive failure -> raw, never lossy preview.
-        if _archive_attempted and _archive_key is None:
-            return None
-
-        # Enforce the baseline-size invariant
-        try:
-            compressed = _enforce_baseline_invariant(compressed, stdout, _archive_key)
-        except Exception:
-            pass
-
         # Log to trends.db with the dedicated B2 feature when applicable, else build_output_compress
         _feature = "build_output_compress"
         try:
@@ -845,17 +792,12 @@ def _try_build_output_compress(command: str, stdout: str) -> str | None:
             _feature = _extra_feat(command, cleaned_stdout) or "build_output_compress"
         except Exception:
             pass
-        try:
-            from emit_safety_gate import gate_or_none as _emit_gate_none
-            compressed = _emit_gate_none(
-                stdout, compressed, feature=_feature,
-                tool_name="Bash", command=command, require_expand=True,
-            )
-        except Exception:
-            compressed = None
+        from visibility_rule import archived_preview
+        compressed = archived_preview(command, stdout, compressed, feature=_feature,
+                                      exit_code=exit_code, nudge=nudge)
         if compressed is None:
             return None
-        _log_event(command, cleaned_stdout, compressed, feature=_feature)
+        _log_event(command, cleaned_stdout, _delivered(compressed, nudge), feature=_feature)
 
         return compressed
     except Exception:
@@ -889,18 +831,19 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
             stderr=stderr,
             interrupted=_interrupted,
         )
-        if compressed is None:
+        from visibility_rule import verified_delivery
+        if compressed is None or not verified_delivery(stdout, compressed, nudge):
             return False
-        _log_event(command, cleaned_orig, compressed, feature=FEATURE_NAME)
+        _log_event(command, cleaned_orig, _delivered(compressed, nudge), feature=FEATURE_NAME)
         cov_fn("compressed", FEATURE_NAME, FEATURE_NAME, stdout,
                _removed_tokens(cleaned_orig, compressed))
-        _emit_updated_tool_output(compressed, stderr, nudge=nudge)
+        _emit_updated_tool_output(compressed, _tr, nudge=nudge)
         return True
     except Exception:
         return False
 
 
-def _emit_updated_tool_output(stdout: str, stderr: str,
+def _emit_updated_tool_output(stdout: str, original: dict | str,
                               nudge: str | None = None) -> None:
     """Emit the PostToolUse updatedToolOutput envelope, with an optional nudge
     carried as additionalContext.
@@ -923,11 +866,8 @@ def _emit_updated_tool_output(stdout: str, stderr: str,
     envelope: dict = {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
-            "updatedToolOutput": {
-                "stdout": stdout,
-                "stderr": stderr,
-                "interrupted": False,
-                "isImage": False,
+            "updatedToolOutput": dict(original, stdout=stdout) if isinstance(original, dict) else {
+                "stdout": stdout, "stderr": "", "interrupted": False, "isImage": False,
             },
         }
     }

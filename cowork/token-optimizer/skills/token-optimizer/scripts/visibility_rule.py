@@ -155,11 +155,15 @@ _BENIGN_ZERO_ERR_RE = re.compile(
 # Failure lines that carry no literal "error" word (shared with emit_safety_gate).
 _NON_ERROR_FAILURE_RE = re.compile(
     r"(?:"
+    r"(?i:\b(?:errors?|error_count|failures?|failed)\s*[:=]\s*0*[1-9]\d*\b)|"
     r"(?i:\bcommand\s+not\s+found\b)|"
     r"(?i:\bno\s+such\s+file\s+or\s+directory\b)|"
     r"^CONFLICT\b|(?i:\bmerge\s+conflict\b)|"
     r"\[rejected\]|"
-    r"^\s*Killed(?:\s|$|:)|\bKilled:\s*\d+|"
+    r"(?i:\bkilled\b|\b(?:http(?:/\d+(?:\.\d+)?)?|status(?:_code)?)"
+    r"[\s:=]+[45]\d\d\b|\b[45]\d\d\s+(?:forbidden|unauthorized|not found|"
+    r"bad request|too many requests|bad gateway|service unavailable|"
+    r"internal server error|gateway timeout)\b)|"
     r"(?i:\bexceeded\s+its\s+progress\s+deadline\b)|"
     r"(?i:\bno\s+space\s+left\s+on\s+device\b)|"
     r"(?i:\baddress\s+already\s+in\s+use\b)|"
@@ -184,6 +188,7 @@ def is_strict_critical_line(line: str) -> bool:
         _STRICT_ERROR_RE.search(line)
         or _NONZERO_EXIT_RE.search(line)
         or _STRICT_PANIC_RE.search(line)
+        or _NON_ERROR_FAILURE_RE.search(line)
     )
 
 
@@ -210,9 +215,11 @@ def is_error_or_failure_line(
         return True
     if strict_exception_only:
         return False
-    if _BENIGN_ZERO_ERR_RE.search(line):
+    # A zero counter only excuses itself. Other counters and errors on
+    # this same line still need to survive the final render.
+    if not _GENERAL_ERROR_RE.search(line):
         return False
-    return bool(_GENERAL_ERROR_RE.search(line))
+    return not _BENIGN_ZERO_ERR_RE.search(line) or bool(_GENERAL_ERROR_RE.search(_BENIGN_ZERO_ERR_RE.sub(" ", line)))
 
 
 def format_line_range(line_numbers: list[int]) -> str:
@@ -243,14 +250,6 @@ def format_line_ranges(line_numbers: list[int]) -> str:
     return ", ".join(f"line {a}" if a == b else f"lines {a}-{b}" for a, b in runs)
 
 
-_FAST_STRICT_RE = re.compile(
-    r"traceback|file \"|at \S+\s*\(|caused by:|goroutine \d+|##\[error\]|"
-    r"panicked|panic|fatal|segfault|segmentation fault|core dumped|out of memory|"
-    r"--- fail:|fail\t|\.\.\. failed|not ok \d+|exit|return",
-    re.I,
-)
-
-
 def find_missing_critical_lines(
     raw_text: str,
     compressed_text: str,
@@ -262,27 +261,21 @@ def find_missing_critical_lines(
     that is not visible verbatim in ``compressed_text`` (O(N+M))."""
     if not raw_text:
         return []
-    # Fast whole-text pre-check for search output: if no strict-critical keyword
-    # appears anywhere in raw_text and no non-match diagnostic line is possible,
-    # skip per-line regex scanning.
-    has_strict_anywhere = bool(_FAST_STRICT_RE.search(raw_text))
     comp_lines = compressed_text.splitlines()
-    comp_set = set(comp_lines) | {ln.strip() for ln in comp_lines}
+    comp_set = set(comp_lines)
     missing: list[tuple[int, str]] = []
     for idx, line in enumerate(raw_text.splitlines(), 1):
         stripped = line.strip()
         if not stripped:
             continue
+        if line in comp_set:
+            continue
         if is_search and is_search_match_line(line):
-            if not has_strict_anywhere or not is_strict_critical_line(line):
+            if not is_strict_critical_line(line):
                 continue
         elif not is_error_or_failure_line(line, strict_exception_only=strict_exception_only):
             continue
-        if line in comp_set or stripped in comp_set:
-            continue
-        # Fallback substring check only for the few critical lines not matching a whole line.
-        if line not in compressed_text and stripped not in compressed_text:
-            missing.append((idx, line))
+        missing.append((idx, line))
     return missing
 
 
@@ -316,6 +309,9 @@ def compress_generic_exact(text: str, *, head_n: int = 20, tail_n: int = 20) -> 
 
     def _flush(end_lno: int) -> None:
         if run_val is None:
+            return
+        if run_count > 1 and is_error_or_failure_line(run_val):
+            collapsed.extend((run_val, i, i, 1) for i in range(run_start, end_lno + 1))
             return
         rendered = f"{run_val}  (x{run_count})" if run_count > 1 else run_val
         collapsed.append((rendered, run_start, end_lno, run_count))
@@ -378,6 +374,8 @@ def enforce_visibility_and_exact_hidden(
         return compressed_text
 
     result = compressed_text
+    if is_search and "[Folded noisy matches:" in result:
+        result = result.replace("ALL matching filenames listed; ", "Some filenames grouped; ", 1)
 
     # 1. Guarantee every critical line in raw_text is visible verbatim.
     missing_crit = find_missing_critical_lines(raw_text, result, is_search=is_search)
@@ -515,8 +513,11 @@ def enforce_baseline_safe(
         return raw_output
 
     preview = "\n".join(kept_lines)
+    if preview.startswith("[Search results:"):
+        preview = preview.replace("ALL matching filenames listed; ", "Some filenames may be omitted; ", 1)
     if crit_lines:
-        missing = [ln for _, ln in crit_lines if ln not in preview and ln.strip() not in preview]
+        shown = set(kept_lines)
+        missing = [ln for _, ln in crit_lines if ln not in shown]
         if missing:
             preview = (preview + "\n" if preview else "") + "\n".join(missing)
 
@@ -534,3 +535,257 @@ def enforce_baseline_safe(
     if len(candidate) > cap:
         return raw_output
     return candidate
+
+
+# Archive identity and recovery checks shared with the expand command.
+_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def valid_session(sid):
+    # Archive writers accept short ids. Never clean an invalid id into
+    # another session's valid name.
+    return (isinstance(sid, str) and sid != "unknown" and not sid.startswith("-")
+            and bool(_ID.fullmatch(sid)))
+
+
+def find_entry(roots, key, session=None):
+    """Reject collisions, including a damaged copy alongside a readable one."""
+    if not isinstance(key, str) or key.startswith("-") or not _ID.fullmatch(key):
+        return None
+    if session is not None and not valid_session(session):
+        return None
+    found = None
+    try:
+        for root in dict.fromkeys(roots):
+            if not root.is_dir() or root.is_symlink():
+                continue
+            folders = [root / session] if session else root.iterdir()
+            for folder in folders:
+                if not folder.is_dir() or folder.is_symlink() or not _ID.fullmatch(folder.name):
+                    continue
+                path = folder / (key + ".json")
+                if path.is_symlink():
+                    return None
+                if not path.exists():
+                    continue
+                if not path.is_file() or (found and not found.samefile(path)):
+                    return None
+                found = path
+    except OSError:
+        return None
+    return found
+
+
+def read_entry(path):
+    if (path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink()
+            or not path.is_file()):
+        raise ValueError("unsafe archive path")
+    import json
+    import hashlib
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("response"), str):
+        raise ValueError("invalid archive response")
+    response = data["response"]
+    if data.get("tool_use_id", path.stem) != path.stem:
+        raise ValueError("archive key mismatch")
+    if data.get("session_id", path.parent.name) != path.parent.name:
+        raise ValueError("archive session mismatch")
+    digest = data.get("response_sha256") or data.get("content_sha256")
+    if digest and digest != hashlib.sha256(response.encode("utf-8")).hexdigest():
+        raise ValueError("archive content mismatch")
+    # Older PostToolUse entries counted characters before redaction.
+    if (data.get("chars", len(response)) != len(response) and not data.get("truncated")
+            and not (data.get("archived_from") == "PostToolUse"
+                     and ("[REDACTED" in response or " REDACTED:" in response))):
+        raise ValueError("archive length mismatch")
+    return data
+
+
+def index_matches(roots, session, row):
+    """Never advertise stale indexed content as a retrievable result."""
+    import hashlib
+    path = find_entry(roots, row.get("tool_use_id"), session)
+    if not path:
+        return False
+    try:
+        data = read_entry(path)
+        text = data["response"]
+        digest = row.get("output_hash")
+        if digest and len(digest) == 16:
+            # Legacy PostToolUse hashed the first 10k redacted characters.
+            return digest == hashlib.sha256(text[:10000].encode("utf-8")).hexdigest()[:16]
+        return not digest or digest == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    except (ValueError, OSError):
+        return False
+
+
+# Shell-specific delivery rules run before any lossy fallback.
+_PATCH = re.compile(r"(?m)^(?:diff --(?:git|cc|combined) |@@+ -\d+|--- [^\n]+\n\+\+\+ )")
+_GIT = re.compile(r"(?:^|[\s;&|(/])git(?:\s|$)")
+_DIFF = re.compile(r"(?:^|[\s;&|(/])(?:diff|diff3|interdiff|range-diff)(?:\s|$)")
+
+
+def protected(command, raw):
+    """A deliberate pass-through must not fall through to a generic summary."""
+    import shlex
+    if "\0" in raw or len(raw) > 5_242_880 or _DIFF.search(command):
+        return True
+    if re.search(r"(?:^|\s)--(?:json|porcelain(?:=\S+)?|null|print0)(?:\s|$)", command):
+        return True
+    if ("@@" in raw or "diff --" in raw or "+++ " in raw) and _PATCH.search(raw):
+        return True
+    if not _GIT.search(command):
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return True
+    for index, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] != "git":
+            continue
+        i = index + 1
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 2 if tokens[i] in ("-c", "-C", "--git-dir", "--work-tree", "--namespace") else 1
+        if i >= len(tokens):
+            return True
+        sub = tokens[i]
+        args = tokens[i + 1:]
+        if sub not in ("log", "status", "branch", "grep", "ls-files"):
+            return True
+        if sub == "status" and any(
+            a.startswith(("--porcelain", "--short")) or re.match(r"^-[^-]*[sz]", a)
+            for a in args
+        ):
+            return True
+        if sub == "branch" and any(a.startswith("--format") for a in args):
+            return True
+        if sub == "log" and any(a.startswith(("--format", "--pretty", "--raw"))
+                                or a in ("--oneline", "-z", "-p", "--patch") for a in args):
+            return True
+        if sub == "ls-files" and any(
+            a.startswith("-") and a not in ("--", "--cached", "-c", "--others", "-o",
+                                            "--exclude-standard", "--full-name", "--modified", "-m",
+                                            "--deleted", "-d", "--deduplicate")
+            for a in args
+        ):
+            return True
+    return False
+
+
+def listing(command):
+    """Only formats that contain a single path per row qualify."""
+    import shlex
+    if "ls-files" not in command and not ("grep" in command or "rg" in command):
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None
+    if "ls-files" in args and "git" in args:
+        return "git ls-files"
+    if "--files" in args and "rg" in args:
+        return "rg --files"
+    if any(cmd in args for cmd in ("grep", "rg")) and any(
+        a in ("--files-with-matches", "--files-without-match") or
+        re.fullmatch(r"-[riInFhEHwsv]*[lL][riInFhEHwsv]*", a) for a in args
+    ):
+        return "grep files"
+    return None
+
+
+def fold_runs(text):
+    """Show one copy and the exact run length. Leave unique prose intact."""
+    from itertools import groupby
+    if "\r" in text or "[repeat previous line " in text:
+        return None
+    rows = []
+    for line, group in groupby(text.split("\n")):
+        count = sum(1 for _ in group)
+        if count > 3 and not is_error_or_failure_line(line):
+            rows.extend((line, f"[repeat previous line {count - 1} more times]"))
+        else:
+            rows.extend([line] * count)
+    result = "\n".join(rows)
+    return result if len(result) < len(text) * .90 else None
+
+
+def archived_preview(command, raw, preview, *, feature, exit_code, nudge=None):
+    """Only deliver a net saving with a readable, exact snapshot and working pointer."""
+    try:
+        import hashlib
+        import os
+        import archive_result
+        from bash_compress import _enforce_baseline_invariant
+        from emit_safety_gate import gate_or_none
+        from refetch_fingerprint import measure_py_path
+        from runtime_env import detect_runtime
+
+        if not preview or raw == preview or not os.path.isfile(measure_py_path()):
+            return None
+        session = os.environ.get("CLAUDE_SESSION_ID", "")
+        if session and session != "unknown" and not valid_session(session):
+            return None
+        # Qualify the generated key without exposing a session id in shell output.
+        identity = "\0".join((detect_runtime(), session, command, raw))
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        key = archive_result.archive_original(raw, session, key, "Bash")
+        if not key or not _ID.fullmatch(key) or key.startswith("-") or not archive_result.archive_entry_exists(session, key):
+            return None
+        pointer = archive_result.build_archive_pointer(preview, len(raw), key)
+        rendered = _enforce_baseline_invariant(pointer, raw, key)
+        if rendered != pointer and (listing(command) or preview.startswith("[Grep ") or "[repeat previous line " in preview):
+            return None
+        if not verified_delivery(raw, rendered, nudge, key=key):
+            return None
+        return gate_or_none(raw, rendered, feature=feature, tool_name="Bash", command=command,
+                            exit_code=exit_code, require_expand=True)
+    except Exception:
+        return None
+
+
+def verified_delivery(raw, rendered, nudge=None, *, key=None):
+    """Apply the same final check to wrapped pipeline, read and build output."""
+    try:
+        import os
+        import archive_result
+        from bash_compress import _baseline_visible_chars
+        from refetch_fingerprint import expand_command, measure_py_path
+        from token_estimate import estimate_tokens
+
+        if not rendered or rendered == raw or not os.path.isfile(measure_py_path()):
+            return False
+        if key is None:
+            matches = re.findall(r"\bexpand ([A-Za-z0-9_][A-Za-z0-9_-]*)", rendered)
+            if not matches:
+                return False
+            key = matches[-1]
+        if expand_command(key) not in rendered:
+            return False
+        baseline = raw[:_baseline_visible_chars(len(raw))]
+        if estimate_tokens(rendered) + estimate_tokens(nudge or "") >= estimate_tokens(baseline):
+            return False
+        session = os.environ.get("CLAUDE_SESSION_ID") or "unknown"
+        path = archive_result._archive_dir_for_session(session) / (key + ".json")
+        data = read_entry(path)
+        if data.get("truncated") or data.get("tool_name") != "Bash":
+            return False
+        if data["response"] != raw:
+            # A redacted snapshot is sufficient only when the changed
+            # lines themselves survive verbatim in the visible result.
+            safe = archive_result._redact_credentials(raw)
+            if safe != data["response"] or safe.count("\n") != raw.count("\n"):
+                return False
+            visible = set(rendered.split("\n"))
+            if any(a != b and a not in visible for a, b in zip(raw.split("\n"), safe.split("\n"))):
+                return False
+        return not find_missing_critical_lines(raw, rendered, is_search=rendered.startswith("[Search results:"))
+    except Exception:
+        return False
+
+
+def group_listing(text, label):
+    from builtin_tool_compress import render_paths
+    return render_paths(text, label)

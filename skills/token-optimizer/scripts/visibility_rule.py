@@ -358,6 +358,39 @@ def compress_generic_exact(text: str, *, head_n: int = 20, tail_n: int = 20) -> 
     return "\n".join(out)
 
 
+_MORE_MATCHES = re.compile(
+    r"(?m)^  \.\.\. (\d+) more matches in (.+) \((?:lines? [\d, -]+|content omitted)\) \.\.\.$"
+)
+
+
+def _recount_matches(raw_lines, result):
+    """Count actual remaining hits per file after priority and error reinjection."""
+    from bash_compress import _SEARCH_FILE_LINE_RE
+    from collections import Counter
+    hidden = {marker[2]: [] for marker in _MORE_MATCHES.finditer(result)}
+    if not hidden:
+        return result
+    visible = Counter(result.splitlines())
+    for line in raw_lines:
+        if visible[line]:
+            visible[line] -= 1
+            continue
+        hit = _SEARCH_FILE_LINE_RE.match(line)
+        if hit and hit[1] in hidden:
+            hidden[hit[1]].append(int(hit[2]))
+
+    def update(marker):
+        name = marker[2]
+        numbers = hidden[name]
+        if len(numbers) == int(marker[1]):
+            return marker[0]
+        if not numbers:
+            return ""
+        return f"  ... {len(numbers)} more matches in {name} ({format_line_ranges(numbers)}) ..."
+
+    return _MORE_MATCHES.sub(update, result)
+
+
 def enforce_visibility_and_exact_hidden(
     raw_text: str,
     compressed_text: str,
@@ -387,6 +420,8 @@ def enforce_visibility_and_exact_hidden(
 
     # 2. Compute exact hidden raw lines (O(N+M) via line set).
     raw_lines = raw_text.splitlines()
+    if is_search and result.startswith("[Search results:"):
+        result = _recount_matches(raw_lines, result)
     res_lines = result.splitlines()
     res_set = set(res_lines) | {ln.strip() for ln in res_lines}
     hidden_nos = [
@@ -548,8 +583,85 @@ def valid_session(sid):
             and bool(_ID.fullmatch(sid)))
 
 
-def find_entry(roots, key, session=None):
+FALLBACK_RUNTIMES = ("claude", "codex", "hermes", "copilot", "cursor",
+                     "opencode", "antigravity", "grok", "devin")
+
+
+def may_cross_runtimes():
+    import os
+    return not (os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip()
+                or os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip())
+
+
+def cross_runtime_archive_roots(exclude, runtimes=FALLBACK_RUNTIMES):
+    """Keep bare expand and delivery in agreement across runtime homes."""
+    roots = []
+    seen = set(exclude)
+    try:
+        from runtime_env import runtime_home_for
+        from plugin_env import snapshot_roots_for_home
+    except Exception:
+        return roots
+    for runtime in runtimes:
+        try:
+            for snapshot in snapshot_roots_for_home(runtime_home_for(runtime)):
+                root = snapshot / "tool-archive"
+                if root not in seen:
+                    seen.add(root)
+                    roots.append(root)
+        except Exception:
+            continue
+    return roots
+
+
+def delivery_entry(expected, rendered):
+    """Only trust an unambiguous lookup of the file we actually wrote."""
+    from plugin_env import snapshot_dir_candidates
+    from refetch_fingerprint import expand_command
+    import time
+
+    deadline = time.monotonic() + 0.010
+    key = expected.stem
+    command = expand_command(key)
+    before, match, after = rendered.rpartition(command)
+    if not match or before.rpartition("\n")[2].strip():
+        return None
+    suffix = after.partition("\n")[0].strip()
+    if suffix and suffix != "--session " + expected.parent.name:
+        return None
+    # A bare pointer searches every session. Never narrow it to the writer's
+    # session just for verification, or a duplicate elsewhere goes unnoticed.
+    session = expected.parent.name if suffix else None
+    roots = [p / "tool-archive" for p in snapshot_dir_candidates()]
+    if " --runtime " not in command and may_cross_runtimes():
+        roots.extend(cross_runtime_archive_roots(roots))
+    path = find_entry(roots, key, session, deadline=deadline)
+    if not path or not path.samefile(expected):
+        return None
+    return read_entry(path)
+
+
+def _session_folders(root, session, deadline):
+    import os
+    import time
+    if session:
+        folder = root / session
+        if folder.is_dir() and not folder.is_symlink():
+            yield folder
+        return
+    # Stream large session directories. An incomplete hook lookup must
+    # abandon the preview, even if it has already found one good match.
+    with os.scandir(root) as folders:
+        for folder in folders:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("archive lookup budget exhausted")
+            if _ID.fullmatch(folder.name) and folder.is_dir(follow_symlinks=False):
+                yield root / folder.name
+
+
+def find_entry(roots, key, session=None, *, deadline=None):
     """Reject collisions, including a damaged copy alongside a readable one."""
+    import time
     if not isinstance(key, str) or key.startswith("-") or not _ID.fullmatch(key):
         return None
     if session is not None and not valid_session(session):
@@ -557,12 +669,11 @@ def find_entry(roots, key, session=None):
     found = None
     try:
         for root in dict.fromkeys(roots):
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             if not root.is_dir() or root.is_symlink():
                 continue
-            folders = [root / session] if session else root.iterdir()
-            for folder in folders:
-                if not folder.is_dir() or folder.is_symlink() or not _ID.fullmatch(folder.name):
-                    continue
+            for folder in _session_folders(root, session, deadline):
                 path = folder / (key + ".json")
                 if path.is_symlink():
                     return None
@@ -602,7 +713,7 @@ def read_entry(path):
     return data
 
 
-def index_matches(roots, session, row):
+def index_matches(roots, session, row, *, store=None):
     """Never advertise stale indexed content as a retrievable result."""
     import hashlib
     path = find_entry(roots, row.get("tool_use_id"), session)
@@ -617,10 +728,12 @@ def index_matches(roots, session, row):
         full = hashlib.sha256(text.encode("utf-8")).hexdigest()
         if len(digest) != 16:
             return digest == full
-        # PostToolUse now shortens the full digest. Only unpinned legacy
-        # rows can predate the switch from hashing the first 10k characters.
-        return digest == full[:16] or (
-            "host_key" not in data and digest == hashlib.sha256(text[:10000].encode("utf-8")).hexdigest()[:16])
+        if digest == full[:16]:
+            return True
+        # A prefix hash alone cannot authenticate matches in the tail.
+        return (store is not None and "host_key" not in data and len(text) > 10000
+                and digest == hashlib.sha256(text[:10000].encode("utf-8")).hexdigest()[:16]
+                and store.indexed_output_matches(row["tool_use_id"], text))
     except (ValueError, OSError):
         return False
 
@@ -631,6 +744,19 @@ _GIT = re.compile(r"(?:^|[\s;&|(/])git(?:\s|$)")
 _DIFF = re.compile(r"(?:^|[\s;&|(/])(?:diff|diff3|interdiff|range-diff)(?:\s|$)")
 
 
+def streams_output(argv):
+    """Pass watch/follow modes directly through, including boolean assignments."""
+    for arg in argv[1:]:
+        flag = arg.partition("=")[0]
+        if flag in ("--follow", "--watch", "--watch-only", "--watchAll", "--watch-all"):
+            return True
+        if flag == "-w" and argv[0] in ("tsc", "webpack", "vitest", "mocha", "ava", "npx"):
+            return True
+        if argv[0] in ("tail", "journalctl", "kubectl", "docker") and re.match(r"^-[^-]*[fFw]", flag):
+            return True
+    return False
+
+
 def protected(command, raw):
     """A deliberate pass-through must not fall through to a generic summary."""
     import shlex
@@ -638,6 +764,11 @@ def protected(command, raw):
         return True
     if re.search(r"(?:^|\s)--(?:json|porcelain(?:=\S+)?|null|print0)(?:\s|$)", command):
         return True
+    # Inspect terminal-visible headers only. The caller still holds the
+    # original bytes, including color codes and line endings.
+    if "\x1b" in raw:
+        from bash_compress import _strip_ansi
+        raw = _strip_ansi(raw)
     if ("@@" in raw or "diff --" in raw or "+++ " in raw) and _PATCH.search(raw):
         return True
     if not _GIT.search(command):
@@ -758,7 +889,7 @@ def verified_delivery(raw, rendered, nudge=None, *, key=None):
         import os
         import archive_result
         from bash_compress import _baseline_visible_chars
-        from refetch_fingerprint import expand_command, measure_py_path
+        from refetch_fingerprint import measure_py_path
         from token_estimate import estimate_tokens
 
         if not rendered or rendered == raw or not os.path.isfile(measure_py_path()):
@@ -768,15 +899,13 @@ def verified_delivery(raw, rendered, nudge=None, *, key=None):
             if not matches:
                 return False
             key = matches[-1]
-        if expand_command(key) not in rendered:
-            return False
         baseline = raw[:_baseline_visible_chars(len(raw))]
         if estimate_tokens(rendered) + estimate_tokens(nudge or "") >= estimate_tokens(baseline):
             return False
         session = os.environ.get("CLAUDE_SESSION_ID") or "unknown"
         path = archive_result._archive_dir_for_session(session) / (key + ".json")
-        data = read_entry(path)
-        if data.get("truncated") or data.get("tool_name") != "Bash":
+        data = delivery_entry(path, rendered)
+        if not data or data.get("truncated") or data.get("tool_name") != "Bash":
             return False
         if data["response"] != raw:
             # A redacted snapshot is sufficient only when the changed

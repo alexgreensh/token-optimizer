@@ -45,15 +45,9 @@ import time
 from pathlib import Path
 
 
-# Prefix Claude Code puts on a Bash tool_response delivered as a string when
-# the command exited non-zero. The remainder of the string is the output.
-_EXIT_CODE_RESPONSE_RE = re.compile(r"^Error: Exit code (\d+)\s*\n?")
-
-# Codex/Cowork deliver a failed Bash tool_response as a plain string starting
-# with "Exit code N\n..." (no "Error: " prefix). Anchored at the string START
-# so a successful command whose output merely contains "Exit code 1" on a later
-# line cannot misfire the failure parse.
-_EXIT_CODE_RESPONSE_RE_CODEX = re.compile(r"^Exit code (\d+)\s*\n?")
+# Read status without consuming any part of a string response. A leading
+# "Exit code 0" and all whitespace belong to the recoverable output too.
+_EXIT_CODE_RESPONSE_RE = re.compile(r"^(?:Error: )?Exit code (\d+)\b")
 
 # Claude Code omits agent_id for the main context. Keep that context on the
 # historical session-only store id while giving every explicit agent its own
@@ -154,17 +148,10 @@ def _run(payload: dict) -> None:
     exit_code: int | None = None
     if isinstance(tool_response, str):
         m = _EXIT_CODE_RESPONSE_RE.match(tool_response)
-        if m is None:
-            m = _EXIT_CODE_RESPONSE_RE_CODEX.match(tool_response)
         if m is not None:
             exit_code = int(m.group(1))
-            stdout = tool_response[m.end():]
-            stderr = ""
-        else:
-            # No failure prefix: treat as a successful command's output so the
-            # thrash guard still records it. exit_code stays None (success).
-            stdout = tool_response
-            stderr = ""
+        stdout = tool_response
+        stderr = ""
     else:
         if not tool_response or not isinstance(tool_response, dict):
             return
@@ -270,7 +257,7 @@ def _run(payload: dict) -> None:
                                           exit_code=exit_code, nudge=_nudge)
                 if result:
                     _log_event(command, tool_response, _delivered(result, _nudge), feature="build_output_compress")
-                    _emit_updated_tool_output(result, tool_response, nudge=_nudge)
+                    _emit_updated_tool_output(result, tool_response, nudge=_nudge, exit_code=exit_code)
                     return
         _nudge_only()
         return
@@ -844,7 +831,7 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
 
 
 def _emit_updated_tool_output(stdout: str, original: dict | str,
-                              nudge: str | None = None) -> None:
+                              nudge: str | None = None, *, exit_code: int | None = None) -> None:
     """Emit the PostToolUse updatedToolOutput envelope, with an optional nudge
     carried as additionalContext.
 
@@ -863,12 +850,18 @@ def _emit_updated_tool_output(stdout: str, original: dict | str,
     perf optimization; the nudge still goes out via ``additionalContext`` from
     the early-return path in ``main()``.
     """
+    if isinstance(original, dict):
+        updated = dict(original, stdout=stdout)
+    else:
+        # The Bash replacement schema wraps string responses in stdout.
+        # Carry the parsed failure status alongside the verbatim prefix.
+        updated = {"stdout": stdout, "stderr": "", "interrupted": False, "isImage": False}
+        if exit_code is not None:
+            updated["exit_code"] = exit_code
     envelope: dict = {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
-            "updatedToolOutput": dict(original, stdout=stdout) if isinstance(original, dict) else {
-                "stdout": stdout, "stderr": "", "interrupted": False, "isImage": False,
-            },
+            "updatedToolOutput": updated,
         }
     }
     if nudge:

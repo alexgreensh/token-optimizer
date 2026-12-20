@@ -2205,6 +2205,11 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     return compressed
 
 
+def _shell_status(code):
+    # subprocess reports a signal as -N. Shells expose it as 128 + N.
+    return 128 - code if code < 0 else code
+
+
 def _run_original(command_args):
     """Inherit the caller's streams, byte encoding and deadline."""
     try:
@@ -2212,7 +2217,7 @@ def _run_original(command_args):
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
-    sys.exit(result.returncode)
+    sys.exit(_shell_status(result.returncode))
 
 
 def main():
@@ -2232,10 +2237,7 @@ def main():
     # (or a hostile `rm -rf /`, `curl | sh`, etc.) is refused and spawns
     # nothing.
     #
-    # The gate module is dependency-free, but if it cannot be imported (stale
-    # or partial payload copy) the wrapper must fail OPEN: the command runs
-    # uncompressed exactly as the user typed it. Refusing here would silently
-    # drop whitelisted commands on every platform that shares this wrapper.
+    # A partial payload missing the gate must still run the original command.
     try:
         import bash_whitelist as _self_check
     except Exception:
@@ -2248,13 +2250,10 @@ def main():
         sys.exit(1)
 
     try:
-        from visibility_rule import archived_preview, protected
+        from visibility_rule import archived_preview, protected, streams_output
     except ImportError:
         _run_original(command_args)
-    if protected(command_str, "") or (command_args[0] in ("tail", "journalctl", "kubectl", "docker") and any(
-        arg in ("--follow", "--watch", "--follow=name", "-f", "-F", "-w")
-        for arg in command_args[1:]
-    )):
+    if streams_output(command_args) or protected(command_str, ""):
         _run_original(command_args)
 
     try:
@@ -2286,7 +2285,7 @@ def main():
         if isinstance(compressed, bytes):
             sys.stdout.buffer.write(compressed)
             sys.stdout.flush()
-            sys.exit(result.returncode)
+            sys.exit(_shell_status(result.returncode))
         raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
         # Record savings to trends.db if compression was meaningful
@@ -2334,7 +2333,7 @@ def main():
         # Buffer completely, then write
         sys.stdout.write(compressed)
         sys.stdout.flush()
-        sys.exit(result.returncode)
+        sys.exit(_shell_status(result.returncode))
 
     except Exception as e:
         # Fail open: emit the error so Claude sees it instead of empty output

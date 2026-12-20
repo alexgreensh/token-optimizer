@@ -468,13 +468,16 @@ def build_builtin_updated_output(
 
         content = raw_response.get("content")
         if isinstance(content, str) and len(content) >= GREP_THRESHOLD:
-            safe_content = redact_fn(content) if redact_fn else content
+            # A redacted archive cannot restore the original field. Keep the
+            # host output intact and never put the missing bytes in a preview.
+            if safe_response != content or (redact_fn and redact_fn(content) != content):
+                return None
             if mode == "count":
-                comp = compress_grep_count(safe_content, tool_input=t_input)
+                comp = compress_grep_count(content, tool_input=t_input)
                 min_ratio = MIN_GLOB_SAVINGS_RATIO
             else:
                 comp = compress_grep_content(
-                    safe_content,
+                    content,
                     num_files=num_files,
                     num_matches=raw_response.get("numMatches"),
                     tool_input=t_input,
@@ -489,7 +492,7 @@ def build_builtin_updated_output(
                 return None
             try:
                 from emit_safety_gate import gate_or_none as _emit_gate
-                if _emit_gate(safe_content, new_content, feature="builtin_grep", tool_name="Grep", require_expand=True) is None:
+                if _emit_gate(content, new_content, feature="builtin_grep", tool_name="Grep", require_expand=True) is None:
                     return None
             except Exception:
                 return None
@@ -595,19 +598,17 @@ def maybe_emit_builtin_replacement(
             return False
         if _check_and_update_session_rejection(trends_db, session_id):
             return False
-        from refetch_fingerprint import expand_command, measure_py_path
-        from visibility_rule import read_entry, valid_session
+        from refetch_fingerprint import measure_py_path
+        from visibility_rule import delivery_entry, valid_session
         if (not valid_session(session_id) or not os.path.isfile(measure_py_path())
                 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", tool_use_id)):
             return False
         path = Path(trends_db).parent / "tool-archive" / session_id / (tool_use_id + ".json")
-        entry = read_entry(path)
-        if (entry.get("truncated") or entry["response"] != safe_response
-                or entry.get("tool_name") != tool_name):
-            return False
         if expand_instruction is None:
             expand_instruction = _builtin_expand_instruction(tool_use_id) + " --session " + session_id
-        if expand_command(tool_use_id) not in expand_instruction:
+        entry = delivery_entry(path, expand_instruction)
+        if (not entry or entry.get("truncated") or entry["response"] != safe_response
+                or entry.get("tool_name") != tool_name):
             return False
 
         built = build_builtin_updated_output(

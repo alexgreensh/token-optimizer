@@ -334,6 +334,7 @@ def test_version_gate_blocks_old_versions_and_allows_known_good(monkeypatch):
 
 
 def test_self_disable_after_first_host_rejection_logs_one_warning(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     trends_db = tmp_path / "trends.db"
     # Create savings_events table so archive_verify.record() can link event_id (matches real trends.db).
     conn = sqlite3.connect(str(trends_db))
@@ -439,6 +440,7 @@ def test_expand_pointer_has_no_do_not_rerun_wording():
 
 
 def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_savings(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     monkeypatch.setattr(archive_result, "SNAPSHOT_DIR", tmp_path)
     trends_db = tmp_path / "trends.db"
     monkeypatch.setattr(archive_result, "TRENDS_DB", trends_db)
@@ -467,6 +469,19 @@ def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_s
     with redirect_stdout(buf):
         archive_result.archive_result(quiet=True)
 
+    # Replacing the original with the redacted field would lose bytes. Only
+    # the second, intact response may earn any of the savings checked below.
+    assert buf.getvalue() == ""
+    redacted = tmp_path / "tool-archive" / "sess-e2e-b1" / "toolu_b1_grep_01.json"
+    archived_text = json.loads(redacted.read_text(encoding="utf-8"))["response"]
+    assert fake_secret not in archived_text
+    assert archived_text == archive_result._redact_credentials(grep_text)
+    grep_text = grep_text.replace("AWS_KEY", "EXAMPLE_NAME").replace(fake_secret, "ordinary_example")
+    payload["tool_use_id"] = "toolu_b1_grep_01_intact"
+    payload["tool_response"]["content"] = grep_text
+    with redirect_stdout(buf):
+        archive_result.archive_result(quiet=True)
+
     out_str = buf.getvalue().strip()
     assert out_str, "Expected updatedToolOutput JSON on stdout"
     envelope = json.loads(out_str)
@@ -479,6 +494,8 @@ def test_end_to_end_archive_result_emits_updated_tool_output_and_logs_measured_s
     assert "Full result archived" in content
     assert "do not" not in content.lower()
     assert "toolu_b1_grep_01" in content
+    assert "toolu_b1_grep_01_intact" in content
+    assert btc.restore_search(content) == grep_text
 
     # Raw archive file exists and is redacted
     archive_file = tmp_path / "tool-archive" / "sess-e2e-b1" / "toolu_b1_grep_01.json"

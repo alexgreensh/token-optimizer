@@ -5482,8 +5482,7 @@ _find_archive_entry = _measure_compat.bind(_measure_providers['quality_archive']
 
 
 # Every runtime whose archive an unpinned expand may fall back to, in lookup order.
-_EXPAND_FALLBACK_RUNTIMES = ("claude", "codex", "hermes", "copilot", "cursor",
-                             "opencode", "antigravity", "grok", "devin")
+from visibility_rule import FALLBACK_RUNTIMES as _EXPAND_FALLBACK_RUNTIMES
 
 
 _expand_may_cross_runtimes = _measure_compat.bind(_measure_providers['quality_archive']._expand_may_cross_runtimes, __name__)

@@ -8,6 +8,7 @@ provides a consistent, bounded stdin reader across all of them.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 
@@ -18,6 +19,35 @@ _STDIN_TIMEOUT = 0.5
 # _STDIN_TIMEOUT to stream on a loaded machine; reading stops only when the host
 # goes quiet or this ceiling is reached, never mid-stream at the first 0.5 s.
 _STDIN_TOTAL_CAP = 5.0
+_prefetched = None
+_dispatched = False
+
+
+def trial_file(suffix=".sqlite3"):
+    # One cheap existence check in the dispatcher. No config discovery,
+    # SQLite import or trial database creation for users who never opt in.
+    base = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
+    return os.path.join(os.path.expanduser(base or "~/.token-optimizer"), "holdout" + suffix)
+
+
+def _experiment_active():
+    if os.environ.get("TOKEN_OPTIMIZER_HOLDOUT"):
+        from holdout import share
+        if share():
+            return True
+    return bool(os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB")) or os.path.isfile(trial_file(".paused"))
+
+
+def prepare_holdout(module_name):
+    """Prefetch once so even hooks that act without stdin can be stopped."""
+    global _prefetched, _dispatched
+    _dispatched = True
+    if not _experiment_active():
+        return False
+    from holdout import bypass_hook
+    cap = 5_242_880 + 262_144 if module_name == "posttooluse_runner" else 1_048_576
+    _prefetched = _read_payload(cap)
+    return bypass_hook(_prefetched)
 
 
 def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_576) -> str:
@@ -58,6 +88,27 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
 
 
 def read_stdin_hook_input(max_bytes: int = 1_048_576) -> dict:
+    if _prefetched is not None:
+        return dict(_prefetched)
+    payload = _read_payload(max_bytes)
+    if _dispatched:
+        return payload
+    # Standalone tool hooks can also be installed without module_runner.
+    script = os.path.basename(sys.argv[0]) if sys.argv else ""
+    if (payload and script in ("archive_result.py", "refetch_guard.py", "read_cache.py",
+                               "posttooluse_runner.py", "bash_compress_hook.py") and _experiment_active()):
+        from holdout import bypass_hook, usable_id
+        # The original Bash script already records a passive opportunity on
+        # a sampled session. Keep that contract outside the dispatcher.
+        shadow = (script == "bash_compress_hook.py" and usable_id(payload.get("session_id"))
+                  and not os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB")
+                  and not os.path.isfile(trial_file(".paused")))
+        if bypass_hook(payload) and not shadow:
+            return {}
+    return payload
+
+
+def _read_payload(max_bytes):
     """Read JSON hook input from stdin non-blocking.
 
     Returns parsed dict or empty dict on failure.

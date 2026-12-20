@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sqlite3
 import sys
 from datetime import datetime
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 
-from . import _compat
+from . import _compat, holdout_report
 
 
 
@@ -214,6 +216,9 @@ def _measured_components_usd(container):
 
 
 def _floor_saved(split):
+    # Keep the dashboard's legacy nonnegative "saved" field for callers.
+    # The pilot headline uses the signed balance, including recovery costs.
+    split["net_usd"] = split.get("saved_usd")
     if split.get("saved_usd") is not None and split["saved_usd"] < 0.0:
         split["saved_usd"] = 0.0
     return split
@@ -483,7 +488,7 @@ def collect(facade=None):
     report["routing"] = routing
 
     since = _since_install(data)
-    report["saved_since_install_usd"] = since["saved_usd"]
+    report["saved_since_install_usd"] = since.get("net_usd", since["saved_usd"])
     report["split"] = {"measured_usd": since["measured_usd"],
                        "estimated_usd": since["estimated_usd"],
                        "routing_usd": since["routing_usd"]}
@@ -491,7 +496,7 @@ def collect(facade=None):
     try:
         data7 = data if capacity_days == 7 else _dashboard(f, 7)
         seven = _window_split(data7)
-        report["saved_7d_usd"] = seven["saved_usd"]
+        report["saved_7d_usd"] = seven.get("net_usd", seven["saved_usd"])
         report["split_7d"] = {"measured_usd": seven["measured_usd"],
                               "estimated_usd": seven["estimated_usd"],
                               "routing_usd": seven["routing_usd"]}
@@ -511,6 +516,13 @@ def collect(facade=None):
         report["nudges"] = _nudges(f)
     except Exception:
         pass
+    try:
+        report["paired"] = holdout_report.trials()
+    except (sqlite3.Error, OSError, ValueError):
+        report["paired_unavailable"] = True
+    if (state == "net_negative" or (report["saved_since_install_usd"] or 0) < 0
+            or any(t["verdict"] == "harm" or t["paused"] for t in report.get("paired", []))):
+        report.update(capacity_pct=None, capacity_alt=None, weekly_limit=None)
     return report
 
 
@@ -520,6 +532,15 @@ def render(report):
     version = report.get("version") or "unknown"
     install = report.get("install_date") or "date not recorded"
     lines = ["Token Optimizer %s, installed %s" % (version, install)]
+    trials = report.get("paired") or []
+    if report.get("paired_unavailable"):
+        lines.append("Local A/B unavailable. Check the local trial ledger.")
+    if trials:
+        lines.append(holdout_report.format_pairs(trials[0]))
+        if len(trials) > 1:
+            lines.append("See pilot-report --pairs for all %d trials." % len(trials))
+        if any(t["verdict"] == "harm" or t["paused"] for t in trials):
+            return lines
 
     pct = report.get("capacity_pct")
     if pct is not None:
@@ -547,12 +568,13 @@ def render(report):
         elif report.get("capacity_units_insufficient"):
             lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
 
-    saved = _money(report.get("saved_since_install_usd"))
-    lines.append("Saved since install: %s (all-in, API-price equivalent)"
-                 % (saved if saved is not None else "not available yet"))
-    saved7 = _money(report.get("saved_7d_usd"))
-    lines.append("Saved in the last 7 days: %s"
-                 % (saved7 if saved7 is not None else "not available yet"))
+    for key, window, suffix in (("saved_since_install_usd", "since install", " (all-in, API-price equivalent)"),
+                                ("saved_7d_usd", "in the last 7 days", "")):
+        amount = report.get(key)
+        if amount is not None and amount < 0:
+            lines.append("Extra cost %s: %s%s" % (window, _money(-amount), suffix))
+        else:
+            lines.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
 
     split_keys = ("measured_usd", "estimated_usd", "routing_usd")
     routing_basis = report.get("routing_basis")
@@ -602,9 +624,80 @@ def render(report):
     return lines[:12]
 
 
+def _trial_command(args, facade):
+    import argparse
+    import subprocess
+    import time
+    import holdout
+
+    parser = argparse.ArgumentParser(prog="measure.py pilot-report", allow_abbrev=False)
+    if args[0] == "--run":
+        parser.add_argument("--run", required=True, metavar="JOB")
+        for flag in ("family", "model", "effort", "context"):
+            parser.add_argument("--" + flag, required=True)
+        parser.add_argument("--feature", choices=holdout.FEATURES, required=True)
+        parser.add_argument("--tool", default="")
+        parser.add_argument("--partial", action="store_true")
+        separator = args.index("--") if "--" in args else len(args)
+        if "--help" in args[:separator]:
+            parser.print_help()
+            return 0
+        if separator + 1 >= len(args):
+            raise ValueError("Supply one host command after --")
+        options = vars(parser.parse_args(args[:separator]))
+        name = options.pop("run")
+        if holdout.share() or os.environ.get(holdout.JOB_ENV):
+            raise ValueError("Start trials outside any existing holdout")
+        job = holdout.start_job(name, project=str(Path.cwd()), **options)
+        started = time.monotonic()
+        try:
+            # No shell, replay, redirection or inspection of the user's command.
+            child = subprocess.run(args[separator + 1:], env={**os.environ, holdout.JOB_ENV: job})
+            return child.returncode
+        finally:
+            holdout.end_run(job, round(1000 * (time.monotonic() - started)))
+    if args[0] == "--finish":
+        parser.add_argument("--finish", required=True, metavar="JOB")
+        parser.add_argument("--outcome", required=True, choices=holdout_report.OUTCOMES)
+        parser.add_argument("--transcript", action="append", default=[])
+        for key in holdout.CONFIRMATIONS:
+            parser.add_argument("--" + key, type=int, default=argparse.SUPPRESS)
+        options = vars(parser.parse_args(args))
+        reason = holdout.finish_job(options.pop("finish"), options.pop("outcome"),
+                                    options.pop("transcript"), facade=facade, **options)
+        print("Feature paused for this user, " + reason if reason else "Outcome recorded.")
+        return 0
+    if args[0] == "--restore":
+        parser.add_argument("--restore", required=True, metavar="TRIAL_ID")
+        holdout.restore(parser.parse_args(args).restore)
+        print("Feature restored. Trial evidence retained.")
+        return 0
+    parser.add_argument("--pairs", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    opts = parser.parse_args(args)
+    trials = holdout_report.trials()
+    if opts.json:
+        print(json.dumps(trials, indent=2, sort_keys=True))
+    elif trials:
+        for result in trials:
+            print(holdout_report.format_pairs(result))
+    else:
+        print("No local A/B attempts recorded.")
+    return 0
+
+
 def main(argv=None, facade=None):
     """CLI entry: `pilot-report [--json]`. Returns a process exit code."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("--run", "--finish", "--pairs", "--restore"):
+        try:
+            return _trial_command(args, facade)
+        except ValueError as exc:
+            print("Trial error, %s" % exc, file=sys.stderr)
+            return 2
+        except (OSError, sqlite3.Error):
+            print("Check the local trial database, transcript and host command.", file=sys.stderr)
+            return 1
     as_json = False
     for arg in args:
         if arg == "--json":
@@ -612,6 +705,7 @@ def main(argv=None, facade=None):
         elif arg in ("-h", "--help"):
             print("Usage: python3 measure.py pilot-report [--json]")
             print("  Weekly pilot report for Slack. --json prints the same data as JSON.")
+            print("  Local A/B options: --run JOB --help, --finish JOB --help, --pairs [--json], --restore TRIAL_ID")
             return 0
         else:
             print("[Error] Unknown pilot-report option: %s" % arg)

@@ -1,22 +1,25 @@
 """Control-group comparison for the holdout (see holdout.py). Read-only.
 
-Two unpaired arms of sessions: control (hooks ran in shadow) and treatment
+The legacy dashboard uses two unpaired arms of sessions: control and treatment
 (hooks acted). Nothing is shown until each arm has at least ``MIN_SESSIONS``
 sessions of at least ``MIN_CALLS`` API calls, because anything smaller is noise
 presented as a result. Intervals: a Wilson interval for a share of sessions,
 and a plain percentile bootstrap (fixed seed, resampling sessions within each
 arm independently) for means and for the treatment-minus-control difference.
-The arms are not paired, so a paired bootstrap does not apply.
+The opt-in trial below resamples whole matched jobs instead. It never filters
+short attempts or uses per-call efficiency as evidence of savings.
 
 Metrics per arm: API calls per session; input + output tokens per call (a
 dollar figure needs the pricing layer and is a follow-up, labelled as tokens
 here); the share of sessions with at least one archive re-expand. Only counts
 and aggregates leave this module.
 """
+import json
 import math
 import random
 import sqlite3
 import statistics
+from contextlib import closing
 from pathlib import Path
 
 MIN_SESSIONS = 30
@@ -76,24 +79,29 @@ def _empty(enabled=False, why=None):
 def _sessions(db_path):
     """[(arm, api_calls, tokens, reexpanded)] for non-sidechain sessions in an arm."""
     path = Path(db_path)
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "holdout_sessions" not in tables:
             return None
         if "session_log" not in tables:
-            return []
+            return [(arm, None, None, False) for (arm,) in conn.execute(
+                "SELECT arm FROM holdout_sessions WHERE arm IN ('control','treatment')")]
         reexpanded = set()
         if "savings_events" in tables:
-            reexpanded = {r[0] for r in conn.execute(
-                "SELECT DISTINCT session_uuid FROM savings_events "
-                "WHERE event_type = 'tool_archive_reexpand' AND session_uuid IS NOT NULL")}
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)")}
+            # The archive writer can create this table before measure adds
+            # session_uuid. Both columns can exist while only one is populated.
+            for key in ("session_uuid", "session_id"):
+                if key in columns:
+                    reexpanded.update(r[0] for r in conn.execute(
+                        "SELECT DISTINCT " + key + " FROM savings_events "
+                        "WHERE event_type='tool_archive_reexpand'"))
         rows = conn.execute(
-            "SELECT h.arm, h.session_uuid, MAX(COALESCE(s.api_calls, 0)), "
-            "MAX(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0)) "
-            "FROM holdout_sessions h JOIN session_log s ON s.session_uuid = h.session_uuid "
-            "WHERE COALESCE(s.is_sidechain, 0) = 0 AND h.arm IN ('control', 'treatment') "
+            "SELECT h.arm, h.session_uuid, MAX(s.api_calls), MAX(s.input_tokens + s.output_tokens) "
+            "FROM holdout_sessions h LEFT JOIN session_log s ON s.session_uuid = h.session_uuid "
+            "AND COALESCE(s.is_sidechain, 0) = 0 WHERE h.arm IN ('control', 'treatment') "
             "GROUP BY h.arm, h.session_uuid").fetchall()
-    return [(arm, int(calls), int(tokens), uuid in reexpanded) for arm, uuid, calls, tokens in rows]
+    return [(arm, calls, tokens, uuid in reexpanded) for arm, uuid, calls, tokens in rows]
 
 
 def collect(db_path, min_sessions=MIN_SESSIONS, min_calls=MIN_CALLS, resamples=BOOTSTRAP_RESAMPLES):
@@ -108,11 +116,15 @@ def collect(db_path, min_sessions=MIN_SESSIONS, min_calls=MIN_CALLS, resamples=B
         return _empty()
     arms = {"control": [], "treatment": []}
     for arm, calls, tokens, reexp in rows:
-        if calls >= min_calls:
+        if calls and calls >= min_calls and tokens is not None:
             arms[arm].append((calls, tokens / calls, 1.0 if reexp else 0.0))
     counts = {k: len(v) for k, v in arms.items()}
     out = _empty(enabled=True)
     out.update(arms=counts, needed=min_sessions, min_calls=min_calls)
+    # Keep the historical per-call chart and its sample cutoffs separate
+    # from every assigned attempt, including exits before a first API call.
+    out["assigned"] = {a: _totals([{"calls": calls, "tokens": tokens, "status": "unknown"}
+                                  for arm, calls, tokens, _ in rows if arm == a]) for a in arms}
     if min(counts.values()) < min_sessions:
         return out
     metrics = {}
@@ -127,3 +139,259 @@ def collect(db_path, min_sessions=MIN_SESSIONS, min_calls=MIN_CALLS, resamples=B
         metrics[name] = entry
     out.update(ready=True, metrics=metrics, interval=CONFIDENCE)
     return out
+
+
+OUTCOMES = ("success", "failure", "abandoned", "timeout", "dropped", "blocked", "unknown")
+COUNTS = ("calls", "input", "output", "cache_read", "write_5m", "write_1h", "write_unknown",
+          "child_tokens", "required", "requested", "executed", "denied", "delivered",
+          "expanded", "retried", "accepted", "fresh")
+
+
+def _number(row, field):
+    value = row.get(field)
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _totals(rows):
+    out = {status: sum(row.get("status") == status for row in rows) for status in OUTCOMES}
+    n = len(rows)
+    out.update(attempts=n, completion_rate=out["success"] / n if n else None,
+               drop_rate=out["dropped"] / n if n else None)
+    for key in (*COUNTS, "tokens", "elapsed_ms", "usd"):
+        values = [_number(r, key) for r in rows]
+        out[key] = sum(values) if n and None not in values else None
+        if key in ("tokens", "usd"):
+            out[key + "_per_attempt"] = out[key] / n if out[key] is not None else None
+            out[key + "_per_success"] = (out[key] / out["success"]
+                                         if out[key] is not None and out["success"] else None)
+    return out
+
+
+def compare_pairs(attempts, resamples=BOOTSTRAP_RESAMPLES):
+    """Compare one fixed window. A partial pair never becomes a zero-cost win."""
+    groups = {}
+    rows = list(attempts)
+    for row in rows:
+        if row.get("pair_id") is not None:
+            groups.setdefault(row["pair_id"], []).append(row)
+    pairs = []
+    matched = set()
+    for group in groups.values():
+        arms = {row.get("arm"): row for row in group}
+        if len(group) == 2 and set(arms) == {"control", "treatment"}:
+            pairs.append((arms["control"], arms["treatment"]))
+            matched.update(map(id, group))
+    n = len(pairs)
+    off, on = [a for a, _ in pairs], [b for _, b in pairs]
+    result = dict(pairs=n, control=_totals(off), treatment=_totals(on),
+                  unpaired=len(rows) - 2 * n, attempts=len(rows),
+                  unmatched={arm: _totals([r for r in rows if id(r) not in matched and r["arm"] == arm])
+                             for arm in ("control", "treatment")},
+                  partial=sum(bool(r.get("partial")) for r in rows),
+                  crossovers=sum(bool(r.get("crossover")) for r in rows),
+                  individual=[{arm: {key: row.get(key) for key in
+                                     ("status", "tokens", "usd", "elapsed_ms", *COUNTS)}
+                               for arm, row in (("control", a), ("treatment", b))}
+                              for a, b in pairs])
+    for key, label in (("tokens", "token"), ("elapsed_ms", "elapsed"), ("usd", "usd")):
+        values = [(_number(a, key), _number(b, key)) for a, b in pairs]
+        known = [(a, b) for a, b in values if a is not None and b is not None]
+        changes = [100 * (b - a) / a for a, b in known if a > 0]
+        diffs = [a - b for a, b in known]
+        result["missing_" + key] = n - len(diffs)
+        result[label + "_ratios"] = len(changes)
+        result["median_" + label + "_change_pct"] = statistics.median(changes) if changes else None
+        result["observed_net_" + key] = sum(diffs) if diffs else None
+        result["net_" + key] = sum(diffs) if n and len(diffs) == n else None
+        result[label + "_mean_savings_95"] = (bootstrap_mean(diffs, resamples)[1:]
+                                             if len(diffs) >= 2 else None)
+
+    # Losing a required call is harm even when no recovery was attempted.
+    quality_loss = any(r.get("status") in ("blocked", "dropped") for r in rows
+                       if r.get("arm") == "treatment") or any(
+        a.get("status") == "success" and b.get("status") in ("failure", "timeout", "abandoned")
+        for a, b in pairs)
+    slower = (result["median_elapsed_change_pct"] or 0) > 0 or (result["net_elapsed_ms"] or 0) < 0
+    complete = (n == MIN_SESSIONS and not result["unpaired"] and not result["partial"]
+                and not result["crossovers"] and result["token_ratios"] == n
+                and result["elapsed_ratios"] == n and all(r.get("status") == "success" for r in rows))
+    loss = (result["net_tokens"] or 0) < 0 or (result["net_usd"] or 0) < 0
+    if loss or quality_loss:
+        verdict = "harm"
+    elif complete and not slower and result["token_mean_savings_95"][0] > 0:
+        verdict = "savings"
+    else:
+        verdict = "inconclusive"
+    result.update(verdict=verdict, quality_loss=quality_loss, slower=slower)
+    return result
+
+
+def format_pairs(result):
+    n, on, off = result["pairs"], result["treatment"], result["control"]
+    net = result["net_tokens"]
+    pct = result["median_token_change_pct"]
+    elapsed = result["median_elapsed_change_pct"]
+    parts = ["Local A/B " + result["verdict"]]
+    if result.get("cohort"):
+        parts.append("%s %s" % (result["feature"], result["cohort"]))
+    if result.get("paused"):
+        parts.append("paused for " + result["paused"])
+    parts.append("%d pairs" % n)
+    if n:
+        parts.extend(["%d/%d dropped with TO vs %d/%d without" % (on["dropped"], n, off["dropped"], n),
+                      "%d vs %d completed" % (on["success"], off["success"]),
+                      "net {:+,} tokens".format(net) if net is not None else "net tokens unknown"])
+    if result["net_usd"] is not None:
+        parts.append("net {:+.4f} API USD".format(result["net_usd"]))
+    if pct is not None:
+        parts.append("median %+.3g%% tokens" % pct)
+    if elapsed is not None:
+        parts.append("median %.3g%% %s" % (abs(elapsed), "slower" if elapsed > 0 else "faster")
+                     if elapsed else "same median time")
+    if result["unpaired"]:
+        parts.append("%d unpaired" % result["unpaired"])
+        for arm, label in (("treatment", "with TO"), ("control", "without TO")):
+            unmatched = result["unmatched"][arm]
+            if unmatched["attempts"]:
+                parts.append("%s %s" % (", ".join("%d %s" % (unmatched[k], k)
+                                                 for k in OUTCOMES if unmatched[k]), label))
+    if result["partial"] or result["crossovers"]:
+        parts.append("%d partial, %d crossovers" % (result["partial"], result["crossovers"]))
+    return ", ".join(parts)
+
+
+def _usage_counts(usage):
+    if not isinstance(usage, dict):
+        raise ValueError("Missing usage")
+    creation = usage.get("cache_creation") or {}
+    if not isinstance(creation, dict):
+        raise ValueError("Invalid cache write breakdown")
+    parts = {
+        "input": usage.get("input_tokens"), "output": usage.get("output_tokens"),
+        "cache_read": usage.get("cache_read_input_tokens", 0),
+        "write_5m": creation.get("ephemeral_5m_input_tokens", usage.get("ephemeral_5m_input_tokens", 0)),
+        "write_1h": creation.get("ephemeral_1h_input_tokens", usage.get("ephemeral_1h_input_tokens", 0)),
+        "write": usage.get("cache_creation_input_tokens", 0),
+    }
+    if any(type(x) is not int or x < 0 for x in parts.values()):
+        raise ValueError("Incomplete provider token counts")
+    return parts
+
+
+def read_usage(paths, facade):
+    """Offline Claude JSONL import. Never persist a path, text, argument or tool result."""
+    from holdout import _digest
+    from .dated_cards import utc_day
+    requests, sessions = {}, set()
+    sources = {}
+    for path in map(Path, paths):
+        sources.setdefault(path, False)
+        for child in (path.with_suffix("") / "subagents").glob("*.jsonl"):
+            sources[child] = True
+    first_model = None
+    incomplete = False
+    for path, child in sources.items():
+        with path.open("rb") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("Invalid transcript event")
+                sid = row.get("sessionId")
+                if sid and not child and not row.get("isSidechain"):
+                    sessions.add(_digest(sid))
+                if row.get("type") != "assistant":
+                    continue
+                msg = row.get("message")
+                if not isinstance(msg, dict):
+                    raise ValueError("Invalid assistant message")
+                if msg.get("model") == "<synthetic>":
+                    continue
+                key = row.get("requestId") or msg.get("id")
+                if not key:
+                    raise ValueError("Missing provider request identity")
+                model = msg.get("model")
+                side = child or bool(row.get("isSidechain"))
+                if not side and not first_model and model:
+                    first_model = _digest(model)
+                usage = msg.get("usage")
+                counts = _usage_counts(usage)
+                if ("cache_read_input_tokens" not in usage or
+                        ("cache_creation_input_tokens" not in usage and not usage.get("cache_creation"))):
+                    incomplete = True
+                day = utc_day(row.get("timestamp"))
+                entry = requests.setdefault(_digest(key), dict(
+                    counts=counts, day=day, model=model, child=side))
+                if entry["model"] != model:
+                    raise ValueError("Conflicting request models")
+                # Streaming snapshots are cumulative. A duplicate in the
+                # parent transcript must not bill a child or a ping twice.
+                for field, value in counts.items():
+                    entry["counts"][field] = max(entry["counts"][field], value)
+                entry["child"] |= side
+
+    totals = dict.fromkeys(("input", "output", "cache_read", "write_1h", "write_5m",
+                            "write_unknown", "child_tokens", "tokens"), 0)
+    price = 0.0
+    for item in requests.values():
+        counts = item["counts"]
+        writes = counts.pop("write")
+        split = counts["write_5m"] + counts["write_1h"]
+        if writes and split > writes:
+            raise ValueError("Conflicting cache write counts")
+        counts["write_unknown"] = max(0, writes - split)
+        for field, value in counts.items():
+            totals[field] += value
+        tokens = sum(counts.values())
+        totals["tokens"] += tokens
+        if item["child"]:
+            totals["child_tokens"] += tokens
+        model, day = item["model"], item["day"]
+        if price is None:
+            continue
+        if (not day or not model or not facade or counts["write_unknown"]
+                or not facade._is_priced_model(model)):
+            price = None
+        else:
+            price += facade._get_model_cost(
+                model, counts["input"], counts["output"], counts["cache_read"], split,
+                cache_create_1h=counts["write_1h"], cache_create_5m=counts["write_5m"],
+                per_request=True, as_of=day)
+    totals.update(calls=len(requests), usd=price, first_model=first_model)
+    if not requests or incomplete:
+        # Absent usage or missing cache counters cannot establish a free task.
+        totals = {"tokens": None, "calls": len(requests) if sessions else None,
+                  "usd": None, "first_model": first_model}
+    return totals, set(requests), sessions
+
+
+def trial_rows(db):
+    for row in db.execute("SELECT * FROM jobs ORDER BY rowid"):
+        out = dict(row)
+        out.update(json.loads(out.pop("evidence") or "{}"))
+        yield out
+
+
+def trials(path=None, resamples=BOOTSTRAP_RESAMPLES):
+    """Only opaque cohort labels and aggregate or per-pair measures leave here."""
+    from holdout import trial_path
+    path = Path(path) if path is not None else trial_path()
+    if not path.is_file():
+        return []
+    groups = {}
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+        db.row_factory = sqlite3.Row
+        paused = {row["job"]: row["reason"] for row in db.execute("SELECT * FROM paused WHERE active=1")}
+        for row in trial_rows(db):
+            groups.setdefault(row["cohort"], []).append(row)
+    reports = []
+    for key, rows in groups.items():
+        result = compare_pairs(rows, resamples)
+        result.update(cohort=key[:12], runtime=rows[0]["runtime"], feature=rows[0]["feature"],
+                      tool_id=rows[0]["tool"][:12],
+                      paused=next((paused[r["job"]] for r in rows if r["job"] in paused), None))
+        reports.append(result)
+    return sorted(reports, key=lambda r: (not r["paused"], r["verdict"] != "harm"))

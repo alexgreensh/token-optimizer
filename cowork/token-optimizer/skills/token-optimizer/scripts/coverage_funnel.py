@@ -44,8 +44,6 @@ SHORT_REASONS = ("short", "failed_command", "error_words")
 
 _MIN_CHARS = 100
 _MIN_REMOVED_SHARE = 0.10
-_DB_TIMEOUT_SECONDS = 0.05
-_DB_BUSY_TIMEOUT_MS = 50
 _RETENTION_DAYS = 120
 _PRUNE_ODDS = 200
 
@@ -123,6 +121,9 @@ def classify_result(command: str, output: str, is_error: bool = False) -> dict:
     tokens = _tokens(output)
     row = {"gate": "error_or_short", "reason": "short", "pattern": "",
            "tokens": tokens, "removed": 0}
+    if is_error:
+        row["reason"] = "failed_command"
+        return row
     if len(output) < _MIN_CHARS:
         return row
     if _already_compressed(output):
@@ -162,10 +163,7 @@ def classify_result(command: str, output: str, is_error: bool = False) -> dict:
             return row
         row.update(gate="not_read_only", reason=reject_category(why))
         return row
-    from bash_compress import _looks_like_failure, _detect_pattern, compress
-    if _looks_like_failure(1 if is_error else 0, ""):
-        row.update(reason="failed_command")
-        return row
+    from bash_compress import _detect_pattern, compress
     from bash_compress_hook import _stdout_has_error_patterns
     if _stdout_has_error_patterns(cleaned):
         row.update(reason="error_words")
@@ -233,8 +231,8 @@ def record(gate: str, reason: str = "", pattern: str = "", tokens: int = 0,
         directory = Path(snapshot_dir) if snapshot_dir is not None else _snapshot_dir()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = directory / "trends.db"
-        conn = sqlite3.connect(str(db), timeout=_DB_TIMEOUT_SECONDS)
-        conn.execute(f"PRAGMA busy_timeout={_DB_BUSY_TIMEOUT_MS}")
+        # A diagnostic counter must never delay delivery behind a ledger writer.
+        conn = sqlite3.connect(str(db), timeout=0)
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SCHEMA)
         conn.execute(

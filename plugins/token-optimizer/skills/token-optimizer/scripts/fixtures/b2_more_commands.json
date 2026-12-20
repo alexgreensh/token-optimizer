@@ -8,7 +8,7 @@
       "40 files changed, 680 insertions(+), 196 deletions(-)",
       "engine.py",
       "scheduler.py",
-      "routes_07.py",
+      "src/api/routes_07.py      |   2 +-",
       "test_09.py",
       "guide_10.md",
       "src/api/",
@@ -16,10 +16,7 @@
       "tests/",
       "docs/"
     ],
-    "must_not_contain": [
-      "src/api/routes_07.py      |   2 +-"
-    ],
-    "min_compression": 0.30
+    "expect_raw_passthrough": true
   },
   {
     "name": "git_grep_many_matches",

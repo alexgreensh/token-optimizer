@@ -155,19 +155,28 @@ def test_on_compression_is_measured_without_shadow_rows_and_expand_nets(tmp_path
         return json.loads(p.stdout)
 
     assert summary()["total_tokens"] == credit
-    for _ in range(2):
+    for attempt in range(2):
         expanded = subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "expand", key],
                                   env=env, capture_output=True, text=True)
         assert expanded.returncode == 0, expanded.stderr
         assert it["stdout"] in expanded.stdout
+        if attempt == 0:
+            first = summary()
     with sqlite3.connect(str(Path(result["snap"]) / "trends.db")) as conn:
         debits = conn.execute("SELECT tokens_saved, detail FROM savings_events "
                              "WHERE event_type='tool_archive_reexpand'").fetchall()
+        repeats = conn.execute("SELECT tokens_saved, detail FROM savings_events "
+                               "WHERE event_type='expand_round_trip' AND tokens_saved > 0").fetchall()
     assert len(debits) == 1 and debits[0][0] > 0
     assert debits[0][1] == key + " (Bash)"
+    assert first["total_tokens"] == credit - debits[0][0]
+    # Only the first read reverses credit. Returning the same bytes again
+    # costs another full delivery even when the next request is unknown.
+    assert repeats == [(debits[0][0], key + " (bash_compress_pipeline) repeat")]
     net = summary()
     assert net["by_category"]["bash_archive_reexpand"]["tokens_saved"] == -debits[0][0]
-    assert net["total_tokens"] == credit - debits[0][0]
+    assert net["expand_round_trip_tokens"] == repeats[0][0]
+    assert net["total_tokens"] == credit - debits[0][0] - repeats[0][0] < 0
 
 
 _VERIFY_IDS = "D-00,E-02-bare,E-02-cd,P00-bare,P00-cd_semi"

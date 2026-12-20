@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, project_md_walk
+from . import _compat
 
 
 def _read_codex_config() -> dict:
@@ -705,6 +705,7 @@ def measure_components():
         }
 
     # Project CLAUDE.md files in cwd and parents: <project>/CLAUDE.md and <project>/.claude/CLAUDE.md
+    from . import project_md_walk
     cwd, homes = _measure_facade.Path.cwd(), project_md_walk.homes(_measure_facade)
     for parent in [cwd] + list(cwd.parents)[:3]:
         if project_md_walk.is_home(_measure_facade, parent, homes):
@@ -4739,6 +4740,7 @@ def _deterministic_candidates_data(days=None, budget_s=None,
         runtime = _measure_facade.detect_runtime()
         if runtime not in ("claude", "codex"):
             return _measure_facade.deterministic_candidates.run(runtime, [], lambda *a: ((_measure_facade := _compat.facade()), 0.0)[1], days=days)
+        from . import dated_cards
         tier = _measure_facade._load_pricing_tier()
 
         def price(model, fresh, out, cache_read, cache_create, cc_1h, cc_5m, when=None):

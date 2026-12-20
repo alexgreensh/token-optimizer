@@ -1,7 +1,10 @@
 """Cleanup can only change the objects selected in a fresh preview."""
 import json
 import os
+import sqlite3
 import subprocess
+import time
+from datetime import datetime, timezone
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -315,3 +318,57 @@ def test_preview_keeps_paths_and_omits_config_and_hashes(profile):
     assert 'worker' not in json.dumps(shown)
     assert 'sha256' not in json.dumps(shown)
     assert shown['token'] == plan['token']
+
+
+def test_project_transcript_to_cli_receipt_and_back(profile, monkeypatch, capsys):
+    """Use real project discovery, schema extraction, eligibility, writes and readback."""
+    from _measure import cold_guard, keepwarm_auto
+    from token_estimate import estimate_tokens
+    today = datetime.now().date().isoformat()
+    stamp = datetime.now(timezone.utc).isoformat()
+    db = profile / 'activity.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE session_log (parent_daily_usage_json TEXT, daily_calls_json TEXT, '
+                     'last_activity_day TEXT, date TEXT, daily_metrics_json TEXT)')
+        conn.execute('CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)')
+        conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (
+            json.dumps({today: {'model': {'requests': 10}}}), json.dumps({today: 10}), today, today,
+            json.dumps({today: {'tool_calls': {}}})))
+    conn.close()
+    project = profile / 'projects' / measure._encode_project_dir_name(str(Path.cwd()))
+    project.mkdir(parents=True)
+    tool = dict(name='mcp__lab__query', input_schema={'type': 'object'}, description='table fields ' * 160)
+    transcript = project / 'session.jsonl'
+    transcript.write_text(json.dumps(dict(timestamp=stamp, cwd=str(Path.cwd()), tools=[tool])) + '\n')
+    old = time.time() - 40 * 86400
+    os.utime(measure.SETTINGS_PATH, (old, old))
+    original = measure.SETTINGS_PATH.read_bytes()
+    monkeypatch.setattr(measure, '_open_trends_db_readonly', lambda **kw: sqlite3.connect(db))
+    monkeypatch.setattr(measure, '_use_codex_session_adapter', lambda: False)
+    monkeypatch.setattr(measure, '_parse_session_jsonl', lambda p: {'daily_metrics': {today: {'skills': {}, 'tool_calls': {}}}})
+    monkeypatch.setattr(measure, 'measure_components', lambda: {'mcp_tools': measure.count_mcp_tools_and_servers()})
+    monkeypatch.setattr(measure, '_collect_management_data', lambda **kw: {
+        'mcp_servers': {'active': [{'name': 'lab', 'source': 'local'}]}})
+    monkeypatch.setattr(apply_safe.limit_units, 'limit_units', lambda *a, **kw: {'priced': True, 'units': 1})
+    monkeypatch.setattr(apply_safe.autocompact_advice, 'recommend', lambda f: None)
+    for module in cold_guard, keepwarm_auto:
+        monkeypatch.setattr(module, 'plan_item', lambda f: None)
+    assert apply_safe.main(measure, ['--json']) == 0
+    preview = capsys.readouterr().out
+    plan = json.loads(preview)
+    assert [i['id'] for i in plan['items']] == ['unused_mcp:lab']
+    tokens = estimate_tokens(json.dumps(tool, separators=(',', ':')))
+    assert plan['items'][0]['tokens_per_request'] == tokens
+    assert plan['items'][0]['net_usd_month'] is None
+    assert apply_safe.main(measure, ['--yes', '--token', plan['token']]) == 0
+    applied = capsys.readouterr().out
+    rid = json.loads(applied)['receipt']['receipt_id']
+    assert json.loads(measure.SETTINGS_PATH.read_bytes())['_disabledMcpServers']['lab'] == {'command': 'worker'}
+    assert apply_safe.main(measure, ['--undo', rid]) == 0
+    restored = capsys.readouterr().out
+    assert json.loads(restored)['ok'] and measure.SETTINGS_PATH.read_bytes() == original
+    assert 'worker' not in preview + applied + restored
+    assert sum(estimate_tokens(text) for text in (preview, applied, restored)) < tokens
+    os.utime(measure.SETTINGS_PATH, (old, old))
+    Path('.mcp.json').write_text('{"mcpServers":{"lab":{"command":"project"}}}')
+    assert apply_safe.build_plan(measure)['items'] == []

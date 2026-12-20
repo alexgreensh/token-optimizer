@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
@@ -248,6 +247,10 @@ def learned(root, tool, *, legacy_pair=None):
             return True  # A skipped write may invalidate every old pair.
         if not db.exists():
             return False
+    except (OSError, ValueError):
+        return True
+    import sqlite3
+    try:
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
             if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
                 return True
@@ -276,6 +279,7 @@ def _observe_digest(conn, tool, fingerprint, digest):
 
 def observe(root, tool, fingerprint, response):
     """Serialize competing observations. Compare even small or empty results."""
+    import sqlite3
     digest = None
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -11,6 +11,25 @@ from pathlib import Path
 
 DEFAULT_COMPRESSION_BUDGET_S = 1.5
 _QUALITY_THROTTLE_S = 120.0
+ARCHIVE_THRESHOLD = 4096
+
+
+def below_archive_threshold(payload):
+    """Conservative bound for the common flat result. MCP also tracks cap hits."""
+    if "__" in str(payload.get("tool_name", "")):
+        return False
+    value = payload.get("tool_response", "")
+    if isinstance(value, str):
+        return len(value) < ARCHIVE_THRESHOLD
+    if not isinstance(value, dict):
+        return False
+    # With any populated text field the archiver uses these fields alone,
+    # plus at most three labels and six double newlines. Nested results and
+    # the JSON fallback need the real normalizer.
+    values = [value.get(key, "") for key in
+              ("stdout", "stderr", "error", "text", "output", "result", "content")]
+    return (all(isinstance(v, str) for v in values) and any(values)
+            and sum(map(len, values)) + 40 < ARCHIVE_THRESHOLD)
 
 
 class BudgetExceeded(Exception):

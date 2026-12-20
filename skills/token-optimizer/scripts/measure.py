@@ -6112,11 +6112,7 @@ generate_compact_instructions = _measure_compat.bind(_measure_providers['continu
 
 
 _DYNAMIC_COMPACT_CAP = 2500
-_STATIC_COMPACT_FALLBACK = (
-    "COMPACTION GUIDANCE: Preserve code changes, key decisions, "
-    "and file paths. Discard intermediate attempts, explanations, "
-    "and verbose tool output."
-)
+from hook_io import COMPACT_FALLBACK as _STATIC_COMPACT_FALLBACK
 
 _MODE_PRESERVE_HINTS = {
     "code": "Focus: preserve edited files, their test files, and build output. Drop exploration reads.",

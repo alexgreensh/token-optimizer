@@ -219,8 +219,11 @@ def cleanup_old_indexes_daily() -> None:
 def session_text(hook_input: dict) -> str:
     """Plain hint text for SessionStart ('' when off or not a code project)."""
     try:
+        from plugin_env import is_v5_flag_enabled
+        if not is_v5_flag_enabled("v5_codemap_hint", "TOKEN_OPTIMIZER_CODEMAP_HINT", default=False):
+            return ""
         import codemap_index as ci
-        if not ci.codemap_hint_enabled():
+        if not ci.codemap_enabled():
             return ""
         root = _project_root(str(hook_input.get("cwd") or ""))
         if root is None:

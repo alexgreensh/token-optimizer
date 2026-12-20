@@ -9,7 +9,6 @@ locking.
 from __future__ import annotations
 
 import errno
-import hashlib
 import json
 import os
 import threading
@@ -458,6 +457,7 @@ class LeaseLock:
         its claim behind, making future contenders fail open.
         """
 
+        import hashlib
         digest = hashlib.sha256(generation.encode("utf-8")).hexdigest()[:32]
         claim = self.path.with_name(f".{self.path.name}.reclaim-{digest}")
         try:

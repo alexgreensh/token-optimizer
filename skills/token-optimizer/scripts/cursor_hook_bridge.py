@@ -37,9 +37,7 @@ outside ``<cursor_home>/token-optimizer/``.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import logging
 import os
 import re
 import subprocess
@@ -48,13 +46,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
 _observed_warned = False
-
-# Windows console-flash guard. Cursor's hook runners launch hooks
-# directly, so any child we spawn would otherwise allocate a console window on
-# Windows. getattr -> 0 on POSIX (creationflags=0 is an accepted no-op).
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _logger():
+    import logging
+    return logging.getLogger(__name__)
+
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
@@ -66,28 +65,28 @@ try:
 except ImportError:  # pragma: no cover - broken install
     cursor_home = None  # type: ignore[assignment]
 
-try:
-    from spawn_utils import spawn_detached
-except ImportError:  # pragma: no cover - broken install
-    logger.warning("[cursor] spawn_utils import failed; using degraded fallback")
 
-    def spawn_detached(argv, **popen_kwargs):  # type: ignore[no-redef]
-        # Degraded broken-install path: does NOT detach (see
-        # spawn_utils.spawn_detached for the real OS-flag logic + breakaway
-        # retry). It DOES OR-in CREATE_NO_WINDOW so a broken install
-        # degrades to "child dies with the parent" rather than "console window
-        # flashes on every stop/sessionEnd hook".
-        import subprocess as _sp
-
+def spawn_detached(argv, **popen_kwargs):
+    """Only rollup and dashboard events need the process helpers."""
+    try:
+        from spawn_utils import spawn_detached as spawn
+    except ImportError:  # pragma: no cover - broken install
+        _logger().warning("[cursor] spawn_utils import failed; using degraded fallback")
         kwargs = dict(popen_kwargs)
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | _NO_WINDOW
         try:
-            return _sp.Popen(argv, **kwargs)
+            return subprocess.Popen(argv, **kwargs)
         except OSError:
             return None
+    return spawn(argv, **popen_kwargs)
+
 
 try:
-    import bash_hook as _bash_hook
+    # Both rewrite and accounting need the same capability check.
+    if __name__ != "__main__" or sys.argv[1:2] in (["preToolUse"], ["postToolUse"]):
+        import bash_hook as _bash_hook
+    else:
+        _bash_hook = None
 except ImportError:  # pragma: no cover
     _bash_hook = None  # type: ignore[assignment]
 
@@ -225,7 +224,7 @@ def _record_observed(event, **extra):
         global _observed_warned
         if not _observed_warned:
             _observed_warned = True
-            logger.warning("[cursor_hook_bridge] observed-events append failed; "
+            _logger().warning("[cursor_hook_bridge] observed-events append failed; "
                            "further append failures are silent", exc_info=True)
 
 
@@ -287,7 +286,7 @@ def _session_lock(to_dir, sid):
         return
     lock_path = lock_dir / f"{sid}.lock"
     with lease_lock(lock_path, acquire_timeout=0.075,
-                    cohort_throttle=False, reclaim_released=True) as acquired:
+                    cohort_throttle=False, reclaim_released=True, durable=False) as acquired:
         yield acquired
 
 
@@ -527,6 +526,10 @@ def _stop_rollup_due():
         return False
     state = to_dir / ".stop-rollup-last.json"
     now = time.time()
+    # An active throttle needs no lease. Check again under the lease before
+    # publishing, so two simultaneous stops still start at most one worker.
+    if cursor_bridge_rollup.rollup_recent(state, now):
+        return False
     if lease_lock is not None:
         lock_dir = to_dir / ".locks"
         try:
@@ -535,7 +538,7 @@ def _stop_rollup_due():
             lock_dir = None
         if lock_dir is not None:
             with lease_lock(lock_dir / ".stop-rollup.lock",
-                            acquire_timeout=0.5, lease_seconds=30.0) as acquired:
+                            acquire_timeout=0.5, lease_seconds=30.0, durable=False) as acquired:
                 if not acquired:
                     return False
                 return _stop_rollup_due_locked(state, now)
@@ -953,7 +956,7 @@ def main(argv=None):
         # (Cursor may not drain hook pipes) must not turn fail-open into
         # fail-hung inside the handler that guarantees exit 0.
         try:
-            logger.exception("[cursor_hook_bridge] handler %s failed; failing open", args[0])
+            _logger().exception("[cursor_hook_bridge] handler %s failed; failing open", args[0])
         except Exception:
             pass
         return 0

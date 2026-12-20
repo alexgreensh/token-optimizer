@@ -24,12 +24,9 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path, PurePath
-from urllib.parse import unquote, urlsplit
 
 try:
     from utf8_io import enforce_utf8_io  # noqa: PLC0415
@@ -240,6 +237,7 @@ def _norm_workspace_path(raw_path: str) -> Path | None:
         return None
     if text[:5].lower() == "file:":
         try:
+            from urllib.parse import unquote, urlsplit
             parts = urlsplit(text)
         except ValueError:
             return None
@@ -462,6 +460,7 @@ def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
         except (OSError, json.JSONDecodeError, ValueError):
             state = {}
         state[threshold] = True
+        import tempfile
         fd, tmp = tempfile.mkstemp(prefix=".nudge.", suffix=".tmp", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -680,6 +679,7 @@ def handle_stop(payload: dict) -> dict:
         return {}
 
     try:
+        import subprocess
         from spawn_utils import spawn_detached
     except Exception:
         return {}
@@ -694,6 +694,7 @@ def handle_stop(payload: dict) -> dict:
         spawn_detached(
             [sys.executable, str(measure_py), "antigravity-rollup", "--quiet"],
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -703,6 +704,7 @@ def handle_stop(payload: dict) -> dict:
         spawn_detached(
             [sys.executable, str(measure_py), "dashboard", "--quiet"],
             env={**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"},
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

@@ -109,6 +109,13 @@ _MEASURE_DIR = _resolve_measure_dir()
 if _MEASURE_DIR and _MEASURE_DIR not in sys.path:
     sys.path.insert(0, _MEASURE_DIR)
 
+# Use the same lazy facade as the prompt runner. Keep direct imports eager.
+if __name__ == "__main__" and "measure" not in sys.modules:
+    try:
+        import _measure
+        _measure.HOOK_IMPORT = True
+    except ImportError:
+        pass
 import measure  # noqa: E402  (path bootstrapped above)
 
 

@@ -63,6 +63,8 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
     monkeypatch.delenv(holdout.ENV, raising=False)
     monkeypatch.delenv(holdout.JOB_ENV, raising=False)
+    monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setattr(holdout, "_dispatch_arm", None)
     return tmp_path
 
@@ -118,6 +120,282 @@ def test_complete_control_stops_an_unidentified_hook(local, monkeypatch):
     monkeypatch.setenv(holdout.ENV, "1")
     assert holdout.bypass_hook({}) is True
     assert not (local / "snap").exists()
+
+
+def test_holdout_observed_usd_loss_survives_unpriced_pair():
+    rows = [r for i in range(30) for r in _pair(i)]
+    for control, treatment in zip(rows[::2], rows[1::2]):
+        control.update(usd=1)
+        treatment.update(usd=2, tokens=9900, elapsed_ms=1000)
+    rows[-1]["usd"] = None
+    report = holdout_report.compare_pairs(rows, resamples=100)
+    assert report["net_usd"] is None and report["observed_net_usd"] == -29
+    assert report["verdict"] == "harm"
+    assert "-29" in holdout_report.format_pairs(report)
+
+
+def test_holdout_standalone_control_never_clears_all(local):
+    # Keep the actual stdin / CLI boundary, stub only the destructive operation.
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import read_cache
+read_cache.handle_clear = lambda *args: print(args)
+sys.argv = ['read_cache.py', '--clear', '--quiet']
+read_cache.main()
+"""
+    proc = subprocess.run([sys.executable, "-c", script, str(SCRIPTS)], cwd=local,
+                          input=json.dumps(_payload("first", "PreCompact")), text=True,
+                          capture_output=True, env=dict(os.environ, TOKEN_OPTIMIZER_HOLDOUT="1"),
+                          timeout=10)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    with closing(sqlite3.connect(local / "snap/trends.db")) as db:
+        assert db.execute("SELECT arm FROM holdout_sessions").fetchall() == [("control",)]
+
+
+def test_holdout_paused_ordinary_hook_bypasses_busy_ledger(local, monkeypatch):
+    monkeypatch.setattr("secrets.choice", lambda seq: holdout.TREATMENT)
+    job = holdout.start_job("one", **JOB)
+    assert not _observe(monkeypatch, job, "sid", "PreToolUse")
+    holdout.end_run(job, 15)
+    assert holdout.finish_job("one", "blocked", denied=1) == "required tool blocked"
+    assert holdout.bypass_hook(_payload("future"))
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(holdout, "_connect", locked)
+    assert holdout.bypass_hook(_payload("future"))
+
+
+def test_holdout_codex_rollout_uses_canonical_session(local, monkeypatch):
+    sid = "01933598-aa00-7000-9988-aabbccddeeff"
+    stem = "rollout-2026-12-20T12-00-00-" + sid
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "codex")
+    monkeypatch.setenv(holdout.ENV, str((holdout.bucket(sid) + holdout.bucket(stem)) / 2))
+    first = holdout.bypass_hook(_payload(stem))
+    assert first == holdout.bypass_hook(_payload(sid))
+    path = local / "snap/trends.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("SELECT session_uuid FROM holdout_sessions").fetchall() == [(sid,)]
+        db.execute("CREATE TABLE session_log(session_uuid TEXT, input_tokens INTEGER, "
+                   "output_tokens INTEGER, api_calls INTEGER, is_sidechain INTEGER)")
+        db.execute("INSERT INTO session_log VALUES (?, 900, 100, 10, 0)", (sid,))
+    assigned = holdout_report.collect(path)["assigned"]
+    assert assigned["control" if first else "treatment"]["tokens"] == 1000
+
+
+def test_holdout_timeout_without_exposure_never_pauses(local, monkeypatch):
+    monkeypatch.setattr("secrets.choice", lambda seq: holdout.CONTROL)
+    for name, status in (("first", "success"), ("second", "timeout")):
+        job = holdout.start_job(name, **JOB)
+        holdout.end_run(job, 15)
+        assert not holdout.finish_job(name, status)
+    assert not holdout.bypass_hook(_payload("future"))
+    report, = holdout_report.trials()
+    assert report["paused"] is None
+    assert report["partial"] == 2 and report["verdict"] == "harm"
+    assert report["treatment"]["timeout"] == 1
+
+
+def test_holdout_exposed_timeout_still_pauses(local, monkeypatch):
+    monkeypatch.setattr("secrets.choice", lambda seq: holdout.CONTROL)
+    for name, status in (("off", "success"), ("on", "timeout")):
+        job = holdout.start_job(name, **JOB)
+        _observe(monkeypatch, job, name)
+        holdout.end_run(job, 15)
+        path = _transcript(local / (name + ".jsonl"), _record(name, name, 100))
+        reason = holdout.finish_job(name, status, [path], accepted=1)
+    assert reason == "lost completion"
+    report, = holdout_report.trials()
+    assert report["partial"] == 0 and report["paused"] == reason
+
+
+@pytest.mark.parametrize("busy_db", [False, True])
+def test_holdout_busy_fallback_keeps_first_arm(local, monkeypatch, busy_db):
+    sid = "first-treatment"
+    share = "0.000001"
+    assert holdout.decide(sid, float(share)) == holdout.TREATMENT
+    monkeypatch.setenv(holdout.ENV, share)
+    with monkeypatch.context() as locked:
+        locked.setattr(holdout.holdout_fallback, "claim", lambda *args, **kwargs: None)
+        if busy_db:
+            def busy(*args, **kwargs):
+                raise sqlite3.OperationalError("busy")
+            locked.setattr(sqlite3, "connect", busy)
+        assert not holdout.bypass_hook(_payload(sid))
+    assert not holdout.bypass_hook(_payload(sid))
+    with closing(sqlite3.connect(local / "snap/trends.db")) as db:
+        assert db.execute("SELECT arm FROM holdout_sessions").fetchall() == [("treatment",)]
+
+
+def test_holdout_prefetch_budget_skips_silent_host(local, monkeypatch):
+    import hook_io
+    import select
+
+    waits = []
+    monkeypatch.setattr(hook_io, "_prefetched", None)
+    monkeypatch.setattr(hook_io, "_dispatched", False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(select, "select", lambda r, w, e, timeout: (waits.append(timeout) or [], [], []))
+    # A restored trial can leave the dispatcher hint behind.
+    path = holdout.trial_path()
+    path.parent.mkdir()
+    path.with_suffix(".paused").touch()
+    assert hook_io.prepare_holdout("read_cache")
+    assert 0 < max(waits) <= 0.015
+
+
+def test_holdout_prefetch_deadline_covers_later_chunks(local, monkeypatch):
+    import hook_io
+    import select
+    import time
+
+    job = holdout.start_job("silent", **JOB)
+    monkeypatch.setenv(holdout.JOB_ENV, job)
+    monkeypatch.setattr(hook_io, "_prefetched", None)
+    monkeypatch.setattr(hook_io, "_dispatched", False)
+    waits = []
+
+    def ready(r, w, e, timeout):
+        waits.append(timeout)
+        return (r if len(waits) < 3 else []), [], []
+
+    # Simulate a partial write with only 1ms left to receive the rest.
+    ticks = iter((0, .001, .009))
+    with monkeypatch.context() as clock:
+        clock.setattr(sys, "platform", "darwin")
+        clock.setattr(sys, "stdin", type("Pipe", (), {"fileno": lambda self: 123})())
+        clock.setattr(select, "select", ready)
+        clock.setattr(os, "read", lambda fd, n: b'{"partial":')
+        clock.setattr(time, "monotonic", lambda: next(ticks))
+        skipped = hook_io.prepare_holdout("posttooluse_runner")
+    assert skipped and waits == pytest.approx([.010, .009, .001])
+    assert holdout.trial_path().with_name(job + ".partial").is_file()
+
+
+def test_holdout_savings_requires_complete_pricing():
+    rows = [r for i in range(30) for r in _pair(i)]
+    for row in rows[1::2]:
+        row.update(tokens=8000, elapsed_ms=900)
+    assert holdout_report.compare_pairs(rows, resamples=100)["verdict"] == "inconclusive"
+    for row in rows[:-1]:
+        row["usd"] = 1
+    assert holdout_report.compare_pairs(rows, resamples=100)["verdict"] == "inconclusive"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_holdout_mixed_request_ids_count_once(local, reverse):
+    first = _record("sid", "req", 10)
+    first["message"]["id"] = "shared"
+    second = dict(first)
+    del second["requestId"]
+    rows = [second, first] if reverse else [first, second]
+    path = _transcript(local / "usage.jsonl", *rows)
+    totals, ids, _ = holdout_report.read_usage([path], None)
+    assert totals["calls"] == 1 and totals["tokens"] == 110
+    assert ids == {holdout._digest("req")}
+
+
+def test_holdout_alias_links_child_usage_and_prevents_cross_job_replay(local, monkeypatch):
+    message = _record("first", "unused", 20)
+    del message["requestId"]
+    message["message"]["id"] = "shared"
+    path = _transcript(local / "root.jsonl", message, _record("first", "req", 10))
+    children = local / "root/subagents"
+    children.mkdir(parents=True)
+    _transcript(children / "child.jsonl", dict(message, requestId="req"))
+    totals, ids, _ = holdout_report.read_usage([path], None)
+    assert len(ids) == totals["calls"] == 1
+    assert totals["child_tokens"] == totals["tokens"] == 120
+
+    for name in ("first", "second"):
+        job = holdout.start_job(name, **JOB)
+        _observe(monkeypatch, job, name)
+        holdout.end_run(job, 10)
+        if name == "first":
+            holdout.finish_job(name, "success", [path], accepted=1)
+    replay = _transcript(local / "replay.jsonl", dict(message, sessionId="second"))
+    with pytest.raises(ValueError, match="already counted"):
+        holdout.finish_job("second", "success", [replay], accepted=1)
+
+
+def test_holdout_distinct_request_retries_are_never_merged(local):
+    first = _record("sid", "first", 10)
+    first["message"]["id"] = "shared"
+    retry = dict(first, requestId="retry")
+    path = _transcript(local / "retries.jsonl", first, retry)
+    totals, ids, _ = holdout_report.read_usage([path], None)
+    assert totals["tokens"] == 220 and len(ids) == totals["calls"] == 2
+    missing = dict(first)
+    del missing["requestId"]
+    with pytest.raises(ValueError, match="Ambiguous"):
+        holdout_report.read_usage([_transcript(path, first, missing, retry)], None)
+
+
+def test_holdout_identical_spend_order_never_pauses(local, monkeypatch):
+    class Card:
+        @staticmethod
+        def _is_priced_model(model):
+            return True
+
+        @staticmethod
+        def _get_model_cost(model, fresh, output, read, write, **kw):
+            return (fresh + output + read + write) * 3 / 1_000_000
+
+    monkeypatch.setattr("secrets.choice", lambda seq: holdout.CONTROL)
+    for name, inputs in (("off", [0, 0, 9900]), ("on", [9900, 0, 0])):
+        job = holdout.start_job(name, **JOB)
+        _observe(monkeypatch, job, name)
+        holdout.end_run(job, 15)
+        path = _transcript(local / (name + ".jsonl"),
+                           *[_record(name, name + str(i), n) for i, n in enumerate(inputs)])
+        assert not holdout.finish_job(name, "success", [path], facade=Card, accepted=1)
+    report, = holdout_report.trials()
+    assert report["control"]["tokens"] == report["treatment"]["tokens"] == 10200
+    assert report["net_usd"] == 0 and report["verdict"] != "harm"
+    assert report["paused"] is None
+
+
+def test_holdout_legacy_price_noise_and_real_subcent_loss():
+    off, on = _pair(1)
+    off.update(usd=0.0306, partial=False)
+    on.update(usd=0.030600000000000002, partial=False, tokens=off["tokens"])
+    assert holdout._pause_reason(on, off) is None
+    assert holdout_report.compare_pairs([off, on])["net_usd"] == 0
+    on["usd"] += 0.000003
+    assert holdout._pause_reason(on, off) == "higher paired usd"
+    assert holdout_report.compare_pairs([off, on])["verdict"] == "harm"
+    assert "-3e-06 API USD" in holdout_report.format_pairs(holdout_report.compare_pairs([off, on]))
+
+
+def test_pilot_whole_workload_loss_precedes_positive_credits(local, monkeypatch):
+    data = {"before_after": {"transformation_state": "net_negative", "actual_monthly_usd": 150,
+                             "counterfactual_monthly_usd": 100, "net_shortfall_usd": -50},
+            "since_install": {"measured_usd": 10, "spend_usd": 100, "total_usd": 10},
+            "action_savings": {"logged_usd": 5}}
+    monkeypatch.setattr(pilot_report, "_dashboard", lambda f, days: data)
+    report = pilot_report.collect(object())
+    assert report["saved_since_install_usd"] == 10 and report["saved_7d_usd"] == 5
+    text = "\n".join(pilot_report.render(report))
+    assert "$50.00" in text and "above baseline" in text
+    assert "Saved " not in text and "not measured yet" not in text
+    assert report["net_shortfall_usd"] == -50
+
+
+@pytest.mark.parametrize("actual,expected", [(150, -50), (100, 0)])
+def test_pilot_baseline_without_explicit_delta(local, monkeypatch, actual, expected):
+    data = {"before_after": {"transformation_state": "net_negative", "actual_monthly_usd": actual,
+                             "counterfactual_monthly_usd": 100}}
+    monkeypatch.setattr(pilot_report, "_dashboard", lambda f, days: data)
+    monkeypatch.setattr(holdout_report, "trials",
+                        lambda: [holdout_report.compare_pairs(_pair(1, dropped=True))])
+    report = pilot_report.collect(object())
+    assert report["net_shortfall_usd"] == expected
+    text = "\n".join(pilot_report.render(report))
+    assert "1/1 dropped" in text
+    assert ("$50.00 above baseline" in text) == (expected < 0)
+    assert "$0.00 above baseline" not in text
 
 
 def _record(sid, key, tokens, side=False):
@@ -221,6 +499,8 @@ def test_required_block_pauses_immediately_without_expansion_or_pair(local, monk
 
 def test_fixed_window_requires_quality_coverage_and_positive_lower_bound():
     rows = [r for i in range(30) for r in _pair(i)]
+    for row in rows:
+        row["usd"] = 1  # Isolate token and quality gates with complete, equal pricing.
     for row in rows[1::2]:
         row.update(tokens=8000, elapsed_ms=900)
     compare = lambda: holdout_report.compare_pairs(rows, resamples=100)

@@ -61,8 +61,20 @@ def share(env=None) -> float:
     return value
 
 
+def _canonical_session(session_id):
+    # Only rollout aliases are interchangeable. Do not sanitize opaque IDs
+    # into collisions or load the Codex adapter on ordinary hooks.
+    if isinstance(session_id, str) and session_id.startswith("rollout-"):
+        from codex_session import _safe_session_id
+        candidate = _safe_session_id(session_id)
+        if _UUID_PAT.fullmatch(candidate):
+            return candidate
+    return session_id
+
+
 def bucket(session_id: str) -> float:
     """Stable position in [0, 1) for a session id."""
+    session_id = _canonical_session(session_id)
     digest = hashlib.sha256(("holdout:" + session_id).encode("utf-8", errors="replace")).digest()
     return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
@@ -86,6 +98,7 @@ def arm(session_id, snapshot_dir=None, env=None, *, hook=False) -> str:
     s = share(env)
     if s <= 0.0:
         return OFF
+    session_id = _canonical_session(session_id)
     decided = decide(session_id, s)
     if not usable_id(session_id):
         return decided
@@ -109,7 +122,9 @@ def arm(session_id, snapshot_dir=None, env=None, *, hook=False) -> str:
         if pending:
             decided, s, assigned_at = pending
         elif hook:
-            return CONTROL
+            # Another recorder owns the stripe. The deterministic assignment
+            # still applies while its first record is being published.
+            return decided
         else:
             assigned_at = datetime.now().isoformat()
         conn.execute("INSERT OR IGNORE INTO holdout_sessions (session_uuid, arm, share, assigned_at) "
@@ -123,8 +138,7 @@ def arm(session_id, snapshot_dir=None, env=None, *, hook=False) -> str:
         if directory is not None:
             try:
                 pending = holdout_fallback.claim(directory, sid, decided, s, timeout=0.003 if hook else 0.25)
-                if pending:
-                    return pending[0]
+                return pending[0] if pending else decided
             except (OSError, ValueError):
                 pass
         return CONTROL if hook else decided
@@ -297,6 +311,16 @@ def _trial_skip(db, job, runtime, payload, sid):
     return crossed or row["crossover"] or row["arm"] == CONTROL or not scoped
 
 
+def mark_partial(job):
+    """Flag a skipped trial observation without waiting for SQLite."""
+    if job and re.fullmatch("[a-f0-9]{64}", job):
+        try:
+            trial_path().with_name(job + ".partial").touch(mode=0o600)
+        except OSError:
+            # A failed evidence write must still let the host run its tool.
+            pass
+
+
 def bypass_hook(payload):
     """True means exit silently before importing any intervention code."""
     global _dispatch_arm
@@ -316,12 +340,13 @@ def bypass_hook(payload):
         runtime = os.environ.get("TOKEN_OPTIMIZER_RUNTIME") or "claude"
         with closing(_connect(path, hook=True)) as db, db:
             return _trial_skip(db, job, runtime, payload, sid)
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         # A busy recorder cannot justify transforming an unknown arm. Mark
         # missing exposure outside SQLite so the report cannot claim a win.
-        if job and re.fullmatch("[a-f0-9]{64}", job):
-            path.with_name(job + ".partial").touch(mode=0o600)
-        return bool(job)
+        mark_partial(job)
+        # A pause marker also protects ordinary hooks. Leave the original
+        # tool call untouched until the ledger can confirm its scope.
+        return True
 
 
 # Optional user-confirmed evidence. In particular a PostToolUse event alone
@@ -330,19 +355,24 @@ CONFIRMATIONS = ("required", "denied", "delivered", "expanded", "retried", "acce
 
 
 def _pause_reason(on, off):
+    from _measure.holdout_report import usd_difference
+
     if on.get("crossover"):
         return None
     if on["status"] in ("dropped", "blocked"):
         return "required tool " + on["status"]
-    if not off or off.get("crossover") or off["status"] != "success":
+    if (not off or off.get("crossover") or off["status"] != "success"
+            or on["partial"] or off["partial"]):
         return None
     if on["status"] in ("abandoned", "timeout", "failure"):
         return "lost completion"
-    if on["status"] != "success" or on["partial"] or off["partial"]:
+    if on["status"] != "success":
         return None
-    for metric in ("tokens", "usd"):
-        if on.get(metric) is not None and off.get(metric) is not None and on[metric] > off[metric]:
-            return "higher paired " + metric
+    if on.get("tokens") is not None and off.get("tokens") is not None and on["tokens"] > off["tokens"]:
+        return "higher paired tokens"
+    if (on.get("usd") is not None and off.get("usd") is not None
+            and usd_difference(off["usd"], on["usd"]) < 0):
+        return "higher paired usd"
     return None
 
 
@@ -359,7 +389,7 @@ def finish_job(name, status, paths=(), *, facade=None, **counts):
     path = trial_path()
     if not path.is_file():
         raise ValueError("No local trial")
-    evidence, requests, sessions = holdout_report.read_usage(paths, facade)
+    evidence, requests, sessions = holdout_report.read_usage(paths, facade, include_aliases=True)
     evidence.update(counts)
     with closing(_connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")

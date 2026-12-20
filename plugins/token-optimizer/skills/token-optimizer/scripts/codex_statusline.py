@@ -39,6 +39,7 @@ TERMINAL_TITLE_ITEMS = [
     "context-remaining",
     "git-branch",
 ]
+_MANAGED_SETTINGS = {"status_line": STATUS_ITEMS, "terminal_title": TERMINAL_TITLE_ITEMS}
 TUI_HEADER_RE = re.compile(r"(?m)^[ \t]*\[tui\][ \t]*(?:#.*)?$")
 TABLE_HEADER_RE = re.compile(r"(?m)^[ \t]*\[[^\]\n]+\][ \t]*(?:#.*)?$")
 STATUS_LINE_RE = re.compile(r"(?m)^[ \t]*status_line[ \t]*=")
@@ -121,11 +122,9 @@ def plan_install(force: bool = False) -> dict[str, str | bool | list[str]]:
     """Validate a Codex CLI status-line install without writing files."""
     config_path = _config_path()
     codex_io.validate_codex_path(config_path, codex_home())
-    try:
-        config_text = config_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        config_text = ""
-    _, action = _replace_or_append_config(config_text, force=force)
+    config_text, _ = codex_io.read_install_config(config_path)
+    updated, action = _replace_or_append_config(config_text, force=force)
+    codex_io.check_managed_edit(config_text, updated, _MANAGED_SETTINGS)
     return {
         "action": action,
         "config_path": str(config_path),
@@ -136,15 +135,9 @@ def plan_install(force: bool = False) -> dict[str, str | bool | list[str]]:
 
 
 def install(force: bool = False) -> str:
-    home = codex_home()
-    config_path = codex_io.ensure_codex_child(home, "config.toml")
-    try:
-        config_text, crlf = codex_io.read_config_text(config_path)
-    except (OSError, UnicodeDecodeError):
-        config_text, crlf = "", False
-    updated, action = _replace_or_append_config(config_text, force=force)
-    codex_io.atomic_write(config_path, updated, crlf=crlf)
-    return action
+    return codex_io.edit_install_config(
+        codex_home(), lambda text: _replace_or_append_config(text, force=force),
+        _MANAGED_SETTINGS)
 
 
 def _strip_managed_block(config_text: str) -> tuple[str, bool]:
@@ -221,19 +214,13 @@ def uninstall() -> str:
     removes a ``[tui]`` header that Token Optimizer added if the table is
     left empty. User-authored ``[tui]`` content is never touched. Idempotent.
     """
-    home = codex_home()
-    config_path = codex_io.ensure_codex_child(home, "config.toml")
-    try:
-        config_text, crlf = codex_io.read_config_text(config_path)
-    except (OSError, UnicodeDecodeError):
-        return "noop"
-    updated, block_removed = _strip_managed_block(config_text)
-    updated, _ = _restore_commented_settings(updated)
-    updated = _drop_empty_tui_header(updated)
-    if updated != config_text:
-        codex_io.atomic_write(config_path, updated, crlf=crlf)
-        return "removed"
-    return "noop"
+    def remove(text):
+        updated, _ = _strip_managed_block(text)
+        updated, _ = _restore_commented_settings(updated)
+        updated = _drop_empty_tui_header(updated)
+        return updated, "removed" if updated != text else "noop"
+
+    return codex_io.edit_install_config(codex_home(), remove, _MANAGED_SETTINGS, uninstall=True)
 
 
 def status() -> str:
@@ -290,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.install:
         try:
             action = install(force=args.force)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(f"[Token Optimizer] {exc}", file=sys.stderr)
             return 1
         print(f"[Token Optimizer] Codex status line {action}: {_config_path()}")

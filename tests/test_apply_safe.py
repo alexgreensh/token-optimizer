@@ -292,21 +292,10 @@ def test_mcp_apply_and_undo_restore_original_settings_bytes(overlaps, monkeypatc
     from contextlib import nullcontext
     original = b'{\n  "mcpServers": {"srv": {"command": "worker"}},\n  "other": true\n}\n'
     measure.SETTINGS_PATH.write_bytes(original)
-    def read():
-        return json.loads(measure.SETTINGS_PATH.read_text()), True
-    def manage(action, name):
-        data, _ = read()
-        if action == 'disable':
-            data['_disabledMcpServers'] = {name: data['mcpServers'].pop(name)}
-        else:
-            data['mcpServers'][name] = data['_disabledMcpServers'].pop(name)
-            data.pop('_disabledMcpServers')
-        measure.SETTINGS_PATH.write_text(json.dumps(data))
-        return True
-    monkeypatch.setattr(measure, '_read_settings_for_write', read)
-    monkeypatch.setattr(measure, '_manage_mcp', manage)
+    monkeypatch.setattr(measure, 'detect_runtime', lambda: 'claude')
     monkeypatch.setattr(measure, '_settings_lock', lambda **kw: nullcontext(True))
     item = {'id': 'unused_mcp:srv', 'kind': 'unused_mcp', 'tokens_per_request': 100, 'net_usd_month': 1.0, 'own_cost_usd_month': 0.0}
+    item['mcp_binding'] = apply_safe._mcp_binding(measure.SETTINGS_PATH.resolve(), original)
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: {'items': [item]})
     result = apply_safe.apply(measure, {}, [item['id']], apply_safe.plan_token([item]))
     assert result['ok']

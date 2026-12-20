@@ -536,9 +536,8 @@ def _sub_codemap_hint(hook_input: dict) -> None:
 def _sub_routing_default(hook_input: dict) -> None:
     """Model-routing guidance on by default + first-run audit offer.
 
-    Delegates to ``_measure.routing_default.session_start``: injects the
-    byte-stable MODEL_ROUTING block into the global instruction file (once,
-    idempotent), stamps ``routing_injected_at``, honors the
+    Delegates to ``_measure.routing_default.session_start``. A detached worker
+    handles any routing writes and stamps ``routing_injected_at``. Honors the
     TOKEN_OPTIMIZER_ROUTING=0 opt-out and ``routing_removed_at``, and shows a
     one-time /token-optimizer setup-trim offer while the trim ledger is
     empty. Cheap by contract: env checks, marker reads, one instruction-file
@@ -551,7 +550,7 @@ def _sub_routing_default(hook_input: dict) -> None:
     """
     try:
         from _measure import routing_default  # noqa: PLC0415
-        for notice in routing_default.session_start():
+        for notice in routing_default.session_start(defer=True):
             print(json.dumps({"systemMessage": notice}))
     except Exception:
         pass

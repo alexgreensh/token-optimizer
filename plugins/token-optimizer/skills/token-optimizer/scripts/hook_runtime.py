@@ -301,6 +301,7 @@ class LeaseLock:
         # herd the reservation exists to absorb) may take a RELEASED lease at
         # once; a lease still held is never taken early.
         self.reclaim_released = bool(reclaim_released)
+        self.durable = durable
         self.may_reclaim_active = may_reclaim_active
         self.durable = durable
         import secrets  # lazy: lease paths only

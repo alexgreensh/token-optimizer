@@ -44,11 +44,13 @@ def inject_managed_block(filepath, section, content, dry_run=False, timestamp=No
     filepath = Path(filepath)
     marker_open = _MARKER_OPEN.format(section=section)
     marker_close = _MARKER_CLOSE.format(section=section)
-    if timestamp is None:
-        timestamp = datetime.now().strftime("%Y-%m-%dT%H:%M")
-
-    # Build the full block with markers and timestamp
-    block = f"{marker_open}\n{content}\n<!-- updated {timestamp} -->\n{marker_close}"
+    # The install date lives in the routing ledger. Volatile timestamps in
+    # managed instructions invalidate every subsequent cached message.
+    stamp = ""
+    if section != "MODEL_ROUTING":
+        timestamp = timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
+        stamp = f"<!-- updated {timestamp} -->\n"
+    block = f"{marker_open}\n{content}\n{stamp}{marker_close}"
 
     if not filepath.exists():
         if dry_run:
@@ -139,6 +141,9 @@ def check_staleness(filepath, section, max_age_hours=DEFAULT_MAX_AGE_HOURS):
     match = pattern.search(content)
     if not match:
         return {"stale": False, "age_hours": None, "exists": False}
+
+    if section == "MODEL_ROUTING":
+        return {"stale": False, "age_hours": None, "exists": True}
 
     # Extract timestamp from block
     block_text = match.group(0)

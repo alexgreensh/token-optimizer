@@ -562,7 +562,7 @@ def test_checkpoint_scratch_transcript_is_removed(home):
 
 def test_compaction_clears_read_cache_and_restores_checkpoint(plugin, home, tmp_path):
     sid = "sess_compact_01"
-    _make_state_db(home, sid)
+    _make_state_db(home, sid, cwd="/proj")
     src = tmp_path / "keep.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
@@ -597,7 +597,7 @@ def test_session_reset_clears_read_cache_for_the_reused_id(plugin, home, tmp_pat
 
 def test_rotated_session_restores_from_the_old_session(plugin, home):
     old, new = "sess_rot_old1", "sess_rot_new1"
-    _make_state_db(home, old)
+    _make_state_db(home, old, cwd="/proj")
     subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "--runtime", "hermes",
                     "hermes-checkpoint", "--session", old, "--trigger", "auto"],
                    env=_clean_env(home), capture_output=True, text=True, timeout=120, check=True)
@@ -612,21 +612,19 @@ def test_rotated_session_restores_from_the_old_session(plugin, home):
 
 
 def test_new_session_gets_a_prior_session_hint(plugin, home):
-    _make_state_db(home, "sess_prior_01")
+    _make_state_db(home, "sess_prior_01", cwd="/proj")
+    _make_state_db(home, "sess_next_02", cwd="/proj", with_messages=False)
     subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "--runtime", "hermes",
                     "hermes-checkpoint", "--session", "sess_prior_01", "--trigger", "end"],
                    env=_clean_env(home), capture_output=True, text=True, timeout=120, check=True)
-    ctx = plugin.on_pre_llm_call(session_id="sess_next_02",
+    ctx = plugin.on_pre_llm_call(session_id="sess_next_02", is_first_turn=True, platform="cli",
                                  user_message="continue the parser refactor from last session",
-                                 is_first_turn=True, conversation_history=[],
-                                 model="claude-sonnet-4-5", platform="cli")
+                                 conversation_history=[], model="claude-sonnet-4-5")
     assert ctx and "RECOVERED DATA" in ctx["context"]
     assert "Refactor the parser module" in ctx["context"]
 
 
-# ---------------------------------------------------------------------------
 # Session lifecycle decisions (recording bridge)
-# ---------------------------------------------------------------------------
 
 def test_per_turn_session_end_checkpoints_without_ending_the_session(plugin, recorder):
     sid = "sess_life_01"

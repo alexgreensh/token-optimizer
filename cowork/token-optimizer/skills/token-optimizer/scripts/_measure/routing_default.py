@@ -52,7 +52,7 @@ AUDIT_OFFER_TEXT = (
 
 _INJECT_NOTICE = (
     "[Token Optimizer] Added model-routing guidance to {name}. "
-    "Opt out: TOKEN_OPTIMIZER_ROUTING=0."
+    "Remove it with measure.py inject-routing --uninstall."
 )
 
 
@@ -107,7 +107,7 @@ def _write_marker_once(f, name, value):
 
 
 def _utc_today():
-    """ISO date (UTC) used for markers and the pinned block timestamp."""
+    """ISO date (UTC) used for accounting markers."""
     return datetime.now(timezone.utc).date().isoformat()
 
 
@@ -237,14 +237,11 @@ def _inject_once(f, notices):
     if target is None:
         return
     injected = routing_injected_at(f)
-    # Pin the block's "updated" stamp to the first-injection date so the bytes
-    # are identical on every later day (cache stability, no daily rewrite).
-    stamp = f"{injected or _utc_today()}T00:00"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         import injection
         result = injection.inject_managed_block(
-            str(target), SECTION, block, timestamp=stamp)
+            str(target), SECTION, block)
     except Exception as exc:
         _write_marker(f, FAILURE_MARKER, type(exc).__name__)
         return

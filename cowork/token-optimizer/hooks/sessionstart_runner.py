@@ -462,7 +462,7 @@ def _sub_compact_restore_compact(hook_input: dict, sink: list) -> None:
     sid = hook_input.get("session_id")
     buf = io.StringIO()
     with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, is_compact=True)
+        measure.compact_restore(session_id=sid, is_compact=True, cwd=hook_input.get("cwd") or "")
     sink.append(buf.getvalue())
 
 
@@ -512,7 +512,7 @@ def _sub_compact_restore_new_session(hook_input: dict, sink: list) -> None:
         return
     buf = io.StringIO()
     with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, new_session_only=True)
+        measure.compact_restore(session_id=sid, new_session_only=True, cwd=hook_input.get("cwd"))
     sink.append(buf.getvalue())
 
 
@@ -654,14 +654,8 @@ def main() -> int:
     # ONE shared HookDeadline for the entire runner (see the sizing note above).
     _install_runner_deadline()
 
-    # Raw compact-restore text destined for ONE shared additionalContext
-    # envelope (see the envelope note above). compact-restore produces the
-    # restored-state additionalContext, which is legitimately model-context
-    # (the feature, not the tax). ensure-health and quality-cache
-    # systemMessage lines are user-facing (tax-free) and also feed the
-    # envelope; their bare plain-text star pitch / nudges are model-facing
-    # additionalContext and feed the envelope too. All stderr is diagnostic
-    # and goes to the log file.
+    # Only recovered state and opted-in hints need model context. Keep
+    # quality, startup pointers and health notices in the UI envelope.
     _wrapped: list[str] = []
     from hook_late_output import OneAnswer  # noqa: PLC0415
     answer = OneAnswer(lambda: _late_answer(_wrapped, _envelope_event(hook_input)),
@@ -681,6 +675,9 @@ def main() -> int:
         # collapse into one host-valid object via _emit_session_start_stdout).
         # stderr -> log.
         if captured:
+            if name.startswith(("quality-cache", "ensure-health")):
+                from context_delivery import advisory_output
+                captured = advisory_output(measure, captured)
             _wrapped.append(captured)
         if err_captured:
             _write_diagnostics(f"--- {name} ---\n{err_captured}")

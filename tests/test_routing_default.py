@@ -106,7 +106,8 @@ def test_block_bytes_identical_on_two_different_days(tmp_path, monkeypatch):
     monkeypatch.setattr(rd, "_utc_today", lambda: "2026-01-05")
     rd.session_start()
     day_one = _block_bytes(target)
-    assert b"updated 2026-01-05T00:00" in day_one
+    assert b"updated " not in day_one
+    assert rd.routing_injected_at() == "2026-01-05"
 
     monkeypatch.setattr(rd, "_utc_today", lambda: "2026-03-20")
     rd.session_start()

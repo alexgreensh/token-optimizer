@@ -114,7 +114,8 @@ def test_compaction_rearms_topic_hint(flow):
     assert _full(_hook(env, FULL_PROMPT, CUR_SID, proj))
 
 
-def test_topic_hint_no_session_id_fails_open(flow):
+def test_topic_hint_without_receiver_is_silent(flow):
     env, proj, _ = flow
-    assert _full(_hook(env, FULL_PROMPT, "", proj))
-    assert _full(_hook(env, FULL_PROMPT, "", proj))
+    assert _hook(env, FULL_PROMPT, "", proj) == ""
+    assert _hook(env, TEASER_PROMPT, "", proj) == ""
+    assert _hook(env, FULL_PROMPT, "abc", proj) == ""

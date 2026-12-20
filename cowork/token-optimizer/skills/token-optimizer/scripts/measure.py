@@ -6356,13 +6356,8 @@ _NUDGE_FOLLOWTHROUGH_WINDOW_SECONDS = 600  # 10 minutes
 _LOOP_SESSION_CAP = 2
 _LOOP_LAST_MESSAGES = 4
 
-# Transient nudge/loop/warning state that must survive across the separate
-# UserPromptSubmit and PostCompact hook processes. compute_quality_score() builds
-# a fresh result each run, so quality_cache() carries these forward from the prior
-# on-disk cache. Any new "_nudge_*"/"_loop_*"/"_warn_*"/warning-dedup key set in
-# _maybe_nudge, _maybe_loop_warning, or _maybe_quality_warn MUST be registered
-# here — a sibling key silently missing from this set is exactly what broke the
-# nudge follow-through credit (A6).
+# quality_cache carries these counters across refreshes. Score warnings and
+# optional verbosity steering have independent caps and cooldowns.
 _COMPACT_BUMP_WINDOW_S = 60
 _COMPACT_BOUNDARY_FRESH_S = 120
 _COMPACT_TAIL_BYTES = 4 << 20
@@ -6380,6 +6375,8 @@ _CARRY_KEYS = (
     "_nudge_count",
     "_nudge_last_epoch",
     "_nudge_previous_score",
+    "nudge_count",
+    "last_nudge_time",
     "_fresh_nudge_fired",
     "_loop_warning_count",
     "progressive_bands_captured",

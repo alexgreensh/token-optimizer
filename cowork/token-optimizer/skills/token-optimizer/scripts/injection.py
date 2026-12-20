@@ -48,7 +48,8 @@ _ROUTING = "MODEL_ROUTING"
 # legacy writes cannot consume the new advice, its stamp, or adjacent notes.
 _START = "<!--TO:R-->"
 _END = "<!--/TO:R-->"
-_STAMP = re.compile(r"<!-- updated (\d{4}-\d\d-\d\dT\d\d:\d\d)(?: v(\S+))? -->")
+_STAMP = re.compile(r"<!-- updated (?P<date>\d{4}-\d\d-\d\dT\d\d:\d\d)(?: v(?P<version>\S+))? -->")
+_ROUTING_STAMP = re.compile(r"<!-- routing(?: v(?P<version>\S+))? -->")
 _Block = namedtuple("_Block", "start end body stamp legacy_edit")
 DEFAULT_MAX_AGE_HOURS = 48
 
@@ -103,7 +104,9 @@ def _find(text, section):
         else:
             legacy_edit = True
     body, _, stamp = text[body_start:end].replace("\r\n", "\n").strip("\n").rpartition("\n")
-    return _Block(start, end + len(_END if wrapped else closing), body, _STAMP.fullmatch(stamp), legacy_edit)
+    parsed = _STAMP.fullmatch(stamp) or (routing and _ROUTING_STAMP.fullmatch(stamp))
+    parsed = parsed.groupdict() if parsed else None
+    return _Block(start, end + len(_END if wrapped else closing), body, parsed, legacy_edit)
 
 
 def _previous(block):
@@ -112,7 +115,7 @@ def _previous(block):
         return (0, 0, 0)
     if not block.stamp:
         return None
-    value = block.stamp.group(2)
+    value = block.stamp["version"]
     return None if value and not any(_version(value)) else _version(value)
 
 
@@ -144,6 +147,10 @@ def inject_managed_block(filepath, section, content, dry_run=False, timestamp=No
     current = _version(version)
     if routing:
         content = _routing_text(content)
+        # Compact routing policies are timeless, even with a legacy caller
+        # supplying a date. Explicitly dated older advice still supports TTL.
+        if content.startswith("## Model & Effort Routing ("):
+            timestamp = None
     unchanged = {"action": "unchanged", "diff": "", "filepath": str(filepath)}
 
     def plan(original):
@@ -162,13 +169,14 @@ def inject_managed_block(filepath, section, content, dry_run=False, timestamp=No
             if current < _floor(path):
                 return dict(unchanged, absent=not existing), None, False
             if same:
-                stamp = existing.stamp.group(1)
-        stamp = stamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
+                stamp = existing.stamp.get("date")
+        if not routing:
+            stamp = stamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
+        label = f"updated {stamp}" if stamp else "routing"
         if routing and any(current):
-            stamp += f" v{version}"
-            block = f"{_START}{opening}{closing}\n{content}\n<!-- updated {stamp} -->{_END}"
+            block = f"{_START}{opening}{closing}\n{content}\n<!-- {label} v{version} -->{_END}"
         else:
-            block = f"{opening}\n{content}\n<!-- updated {stamp} -->\n{closing}"
+            block = f"{opening}\n{content}\n<!-- {label} -->\n{closing}"
         eol = "\r\n" if "\r\n" in text else "\n"
         block = block.replace("\n", eol)
         if existing:
@@ -207,8 +215,10 @@ def _age(block, max_age_hours):
     if not block:
         return {"stale": False, "age_hours": None, "exists": False}
     if block.stamp:
+        if "date" not in block.stamp:
+            return {"stale": False, "age_hours": None, "exists": True}
         try:
-            then = datetime.fromisoformat(block.stamp.group(1))
+            then = datetime.fromisoformat(block.stamp["date"])
             hours = (datetime.now() - then).total_seconds() / 3600
             return {"stale": hours > max_age_hours, "age_hours": round(hours, 1), "exists": True}
         except ValueError:

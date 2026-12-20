@@ -621,6 +621,42 @@ def _cache_age(record, now, rows):
     return now - last_ping
 
 
+def _compatible_tools(facade, cwd):
+    """The unattended fork deliberately loads zero MCP servers. Never relax that
+    restriction to recover a cache hit. Skip a known or uncertain mismatch."""
+    from . import keepwarm_budget
+    import stat
+
+    if not cwd or not Path(cwd).is_absolute():
+        return False
+    try:
+        folder = Path(cwd)
+        roots = [folder]
+        for parent in folder.parents:
+            if (roots[-1] / '.git').exists():
+                break
+            roots.append(parent)
+        configs = [root / '.mcp.json' for root in roots]
+        configs.extend((facade._keepwarm_default_claude_json_path(), facade.CLAUDE_DIR / '.claude.json'))
+        configs.extend(Path(p).with_name('managed-mcp.json') for p in keepwarm_budget.MANAGED
+                       if Path(p).is_absolute())
+        for path in configs:
+            try:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+                    return False
+                config = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                continue
+            projects = config.get('projects', {})
+            if config.get('mcpServers') or any(
+                    projects.get(str(root), {}).get('mcpServers') for root in roots):
+                return False
+    except (OSError, AttributeError, ValueError, TypeError, RecursionError):
+        return False
+    return True
+
+
 def _headless_decision(facade, record, now, env, meters, rows):
     from . import keepwarm_auto as policy
 
@@ -630,10 +666,13 @@ def _headless_decision(facade, record, now, env, meters, rows):
         return {'action': 'stop', 'reason': 'not-due', 'due_in_s': policy.BUCKETS[0] - since_cache}
     if since_cache >= policy.CACHE_LIFETIME - 15:
         return {'action': 'stop', 'reason': 'cache-expired'}
-    return policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
-                         policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
-                         *meters, now, headless=True, env=env, rows=rows,
-                         cwd=facade._keepwarm_extract_cwd(record['transcript_path']))
+    cwd = facade._keepwarm_extract_cwd(record['transcript_path'])
+    result = policy.decide(facade, record['session_id'], record['prefix_proxy'], since_turn, record['model'],
+                           policy.CACHE_LIFETIME if record['ttl_kind'] == '1h' else 0,
+                           *meters, now, headless=True, env=env, rows=rows, cwd=cwd)
+    if result['action'] == 'ping' and not _compatible_tools(facade, cwd):
+        return {'action': 'stop', 'reason': 'incompatible-prefix'}
+    return result
 
 
 def scheduler_tick(facade, now, dry_run, env, runner):

@@ -721,13 +721,7 @@ def _cmd_route(args):
 
 
 def generate_model_routing_block(trends=None):
-    """Generate the model + effort routing block for the CURRENT platform.
-
-    Renders the current platform's own model ladder and effort control, states
-    the easy-only rule for the cheapest models and lowest efforts, and points at
-    the live `route` command. Recent model-mix stats are added as evidence when
-    available. Returns markdown suitable for instruction-file injection.
-    """
+    """Stable guidance only. Model mix belongs in reports, never in the prefix."""
     _measure_facade = _compat.facade()
     try:
         import routing_advisor
@@ -735,44 +729,20 @@ def generate_model_routing_block(trends=None):
         return None
 
     runtime = _measure_facade.detect_runtime()
-    row = routing_advisor.platform_row(runtime)
     resolved = _measure_facade._resolve_platform_models(runtime)
-    models = resolved if isinstance(resolved, dict) else row["models"]
-
     easy_m, easy_e = routing_advisor.baseline("easy", runtime, models=resolved)
     std_m, std_e = routing_advisor.baseline("standard", runtime, models=resolved)
     hard_m, hard_e = routing_advisor.baseline("hard", runtime, models=resolved)
-    knob = row["effort_knob"]
-
-    lines = [
-        "## Model & Effort Routing (by Token Optimizer)",
-        f"For each task pick both a model and an effort level. Effort maps to this "
-        f"platform's {knob}.",
-        f"- Easy (typo, rename, format, grep, single-file): {easy_m} at {easy_e} effort.",
-        f"- Standard (a bounded feature or fix): {std_m} at {std_e} effort.",
-        f"- Hard (security, migrations, concurrency, architecture): {hard_m} at {hard_e} effort.",
-        f"- The cheapest models ({models.get('budget')}) and the lowest efforts are for "
-        f"easy work only. Never route a significant task there.",
-        "- For a specific task, run: `measure.py route --task \"...\"`.",
-    ]
-
-    if trends is None:
-        try:
-            trends = _measure_facade._collect_trends_data(days=30)
-        except Exception:
-            trends = None
-    try:
-        model_mix = (trends or {}).get("model_mix", {})
-        total = sum(model_mix.values()) if isinstance(model_mix, dict) else 0
-        if total:
-            top = ", ".join(f"{round(v / total * 100)}% {k}"
-                            for k, v in sorted(model_mix.items(), key=lambda kv: -kv[1])[:3])
-            lines.append(f"- Your last 30 days: {top}.")
-    except Exception:
-        # Malformed trends never break the routing policy block.
-        pass
-
-    return "\n".join(lines)
+    knob = routing_advisor.platform_row(runtime)["effort_knob"]
+    if runtime == "claude":
+        knob = "adaptive thinking"
+    return (
+        f"## Model & Effort Routing ({knob})\n"
+        f"Easy only {easy_m}/{easy_e}\n"
+        f"Standard feature/fix {std_m}/{std_e}\n"
+        f"Hard (security, concurrency, migrations, architecture) {hard_m}/{hard_e}\n"
+        'measure.py route --task "..."'
+    )
 
 
 def _dominant_turn_model(turns):

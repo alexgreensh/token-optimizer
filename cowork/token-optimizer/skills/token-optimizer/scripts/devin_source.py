@@ -24,7 +24,7 @@ REPO_MODULES = frozenset((
     'build_output_compress', 'compact_markers', 'process_identity', 'codex_command_compress', 'codex_compact_prompt', 'codex_doctor',
     'codex_hook_bridge', 'codex_hook_provenance', 'codex_install', 'codex_io', 'codex_log_index', 'codex_models',
     'codex_session', 'codex_state', 'codex_statusline', 'command_filters',
-    'compression_backfill', 'compression_log', 'config_mutation', 'context_intel', 'context_pressure',
+    'compression_backfill', 'compression_log', 'config_mutation', 'context_delivery', 'context_intel', 'context_pressure',
     'copilot_doctor', 'copilot_hook_bridge', 'copilot_install', 'copilot_session',
     'copilot_state', 'copilot_vscode', 'cowork_doctor', 'cowork_install',
     'credential_patterns', 'heal_report', 'quality_silence', 'hook_heal', 'hook_provenance', 'owned_hooks',

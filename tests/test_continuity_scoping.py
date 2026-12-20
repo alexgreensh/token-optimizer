@@ -383,12 +383,8 @@ def test_continuity_prompt_hint_single_project_no_disclosure(measure, monkeypatc
     assert "- Omitted" not in hint
 
 
-def test_continuity_prompt_hint_no_filter_when_cwd_absent(measure, monkeypatch):
-    """Legacy hint caller with cwd=None gets the UNFILTERED hint: A-only
-    decisions and file paths survive and NO disclosure line is emitted
-    (legacy behavior). The hint surface previously computed keep_tokens
-    unconditionally, so cwd=None callers were token-filtered on prompt text
-    alone and got a fabricated "scoped to current project" disclosure."""
+def test_continuity_prompt_hint_refuses_unscoped_recovery(measure, monkeypatch):
+    """Even a perfect match cannot establish a missing project boundary."""
     mod, cp_dir = measure
     proj_b = "/home/u/beta"
     proj_a = "/home/u/gamma"
@@ -405,12 +401,8 @@ def test_continuity_prompt_hint_no_filter_when_cwd_absent(measure, monkeypatch):
         session_id="zzzzzzzzzzzz",
         cwd=None)
 
-    # A-only decision survives (no token filtering without cwd):
-    assert "gamma delta epsilon" in hint
-    # A-only file path survives (no path drop without cwd):
-    assert "gamma_engine" in hint
-    # No fabricated disclosure:
-    assert "- Omitted" not in hint
+    assert hint == ""
+    assert mod._continuity_prompt_hint("continue last session", "zzzzzzzzzzzz", None) == ""
 
 
 def test_continuity_prompt_hint_no_crash_when_keep_tokens_none(measure, monkeypatch):

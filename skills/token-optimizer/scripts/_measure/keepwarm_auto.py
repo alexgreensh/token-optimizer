@@ -216,11 +216,14 @@ def avoided_reload(facade, tokens, model):
     return write - read
 
 
-def _priced_value(facade, tokens, model):
+def _priced_value(facade, tokens, model, *, worst_tokens=None):
     """Ping cost and expected avoided rewrite, both from the model's exact card."""
     if facade._is_priced_model(model):
-        # 5% read headroom and 1,000 fresh input tokens, as in the family estimate.
-        ping = facade._get_model_cost(model, 1000, 0, tokens * 21 // 20, 0, per_request=True)
+        # Price the same reply allowance as the reservation. If the snapshot
+        # and live meter differ, charge the larger read and credit the smaller.
+        reads = max(tokens, worst_tokens or 0) * 21 // 20
+        ping = facade._get_model_cost(model, 1000, keepwarm_budget.OUTPUT_ALLOWANCE_TOKENS,
+                                      reads, 0, per_request=True)
     else:
         ping = facade._keepwarm_ping_cost_est(tokens, model)
     return ping, avoided_reload(facade, tokens, model) * REWRITE_SHARE
@@ -296,7 +299,7 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         probability = _probability(counts.get('at_risk'), counts.get('returned'))
         if probability is None:
             return stop('no-history')
-        ping, avoided = _priced_value(facade, context_tokens, model)
+        ping, avoided = _priced_value(facade, context_tokens, model, worst_tokens=worst_tokens)
         if not all(math.isfinite(cost) and cost > 0 for cost in (ping, avoided)):
             return out
         out.update(p_return=probability, ping_cost_usd=ping, avoided_usd=avoided)

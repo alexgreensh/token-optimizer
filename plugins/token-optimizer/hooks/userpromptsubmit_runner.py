@@ -169,10 +169,8 @@ def _write_diagnostics(text: str) -> None:
 def _emit_stdout_envelope(bufs: list[str]) -> None:
     """Collapse all subcommand stdout into ONE host-valid JSON envelope.
 
-    STDOUT is feature output: ``systemMessage`` JSON lines are user-facing
-    (tax-free), bare plain-text nudges and star pitches are model-facing
-    (``additionalContext``), and ``hookSpecificOutput`` JSON from
-    prompt-continuity / verbosity-steer carries ``additionalContext`` too.
+    Startup notices, diagnostics about quality and general advice go to
+    ``systemMessage``. Continuity and opt-in steering use ``additionalContext``.
     ``measure._collapse_hook_stdout`` folds all of these into one object so
     the host sees a single parseable document. STDERR is diagnostic and goes
     to the log (handled per-subcommand in ``_capture``).
@@ -456,12 +454,6 @@ def _sub_prompt_continuity(hook_input: dict) -> None:
     )
     sid = hook_input.get("session_id")
     cwd = hook_input.get("cwd")
-    transcript_path = hook_input.get("transcript_path")
-    if not cwd and transcript_path:
-        try:
-            cwd = str(Path(transcript_path).parent)
-        except TypeError:
-            cwd = None
     hint = ""
     try:
         hint = measure._continuity_prompt_hint(
@@ -496,7 +488,17 @@ def _sub_verbosity_steer(hook_input: dict) -> None:
         return
     transcript_path = hook_input.get("transcript_path")
     session_id = hook_input.get("session_id")
+    lock = None
     try:
+        if os.environ.get("TOKEN_OPTIMIZER_VERBOSITY_STEER", "").strip() == "1":
+            # Share the score writer's lease. A missed optional nudge is cheaper
+            # than waiting on an active refresh or overwriting its newer state.
+            if not transcript_path or not Path(transcript_path).is_file():
+                return
+            cache = measure._quality_cache_path_for(transcript_path)
+            lock = measure._acquire_quality_lock(cache, acquire_timeout=0, reclaim_released=True)
+            if not lock:
+                return
         payload = measure.run_verbosity_steer(
             transcript_path=transcript_path,
             quiet=False,
@@ -506,6 +508,9 @@ def _sub_verbosity_steer(hook_input: dict) -> None:
             print(payload)
     except Exception:
         pass
+    finally:
+        if lock:
+            measure._release_quality_lock(lock)
 
 
 def _sub_ensure_health(hook_input: dict) -> None:
@@ -622,26 +627,17 @@ def _sub_compact_restore(hook_input: dict) -> None:
 
     Mirrors __main__ L40526: the --new-session-only --once-per-session copy
     checks-then-skips the marker, then runs compact_restore(new_session_only).
-    Under Codex/Cowork the raw stdout is captured and wrapped in the documented
-    additionalContext envelope (docs-grounding.md §1).
+    The same UI envelope works for Claude, Codex and Cowork.
     """
     sid = hook_input.get("session_id")
     if measure._ran_once_this_session("compact-restore-new-session", sid):
         return
-    budget = _runner_budget(8)
-    if budget < 0.1:
+    if _runner_budget(8) < 0.1:
         return
-    _cw = measure.is_cowork()
-    if measure.detect_runtime() == "codex" or _cw:
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            measure.compact_restore(session_id=sid, new_session_only=True)
-        measure._emit_additional_context(
-            # This runner only handles UserPromptSubmit, regardless of runtime.
-            buf.getvalue(), event="UserPromptSubmit"
-        )
-    else:
-        measure.compact_restore(session_id=sid, new_session_only=True)
+    measure._run_hook_emitting_json(
+        lambda: measure.compact_restore(session_id=sid, cwd=hook_input.get("cwd"), new_session_only=True),
+        event="UserPromptSubmit",
+    )
 
 
 def _quality_cache_self_heal() -> None:
@@ -742,10 +738,9 @@ def main() -> int:
                     _run_safely(name, fn, *args, **kwargs)
                 captured = buf.getvalue()
                 err_captured = err_buf.getvalue()
-                # ALL stdout is feature output (systemMessage + bare-text
-                # nudges/star-pitch) -> envelope. stderr is diagnostic -> log.
                 if captured:
-                    _bufs.append(captured)
+                    from context_delivery import advisory_output
+                    _bufs.append(advisory_output(measure, captured))
                 if err_captured:
                     _write_diagnostics(f"--- {name} ---\n{err_captured}")
 
@@ -767,11 +762,7 @@ def main() -> int:
     # the host parsed their stdout independently; now all six share one stdout
     # stream, so we buffer to avoid mixed JSON/raw-text corruption.
     #
-    # STDOUT is feature output: systemMessage JSON (user-facing, tax-free),
-    # bare plain-text nudges/star-pitch (model-facing additionalContext), and
-    # hookSpecificOutput JSON from prompt-continuity / verbosity-steer /
-    # compact-restore (model-facing additionalContext). All of it collapses
-    # into ONE envelope via ``_emit_stdout_envelope`` at the end.
+    # Keep advisory text separate from model context, including on timeout.
     # STDERR is diagnostic -> log file (the host captures both streams into
     # the model's session context, so diagnostics must reach neither).
     _stdout_bufs: list[str] = []
@@ -788,6 +779,9 @@ def main() -> int:
         # ALL stdout -> envelope (systemMessage + bare-text + JSON all
         # collapse into one host-valid object). stderr -> log.
         if captured:
+            if name.startswith(("quality-cache", "ensure-health")):
+                from context_delivery import advisory_output
+                captured = advisory_output(measure, captured)
             _stdout_bufs.append(captured)
         if err_captured:
             _write_diagnostics(f"--- {name} ---\n{err_captured}")

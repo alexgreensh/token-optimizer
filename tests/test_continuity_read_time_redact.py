@@ -94,8 +94,9 @@ def _plant_intel(mod, summary):
         store.close()
 
 
-def test_intel_digest_summary_is_redacted(m):
-    """Already covered on read by SessionStore.get_intel_events (shown_rows)."""
+def test_intel_digest_summary_is_redacted(m, monkeypatch):
+    """The optional digest is still redacted on read."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RESTORE_DIGEST", "1")
     mod, cp_dir, _ = m
     _write_cp(cp_dir, SID, "20261004-100000", "stop", "## Active Task\nship it\n")
     _plant_intel(mod, "x" * 100 + SECRET + " tail")
@@ -103,8 +104,12 @@ def test_intel_digest_summary_is_redacted(m):
     assert "Prior tool outputs" in out and FRAG not in out and SECRET[:8] not in out
 
 
-def test_intel_digest_clean_summary_is_unchanged(m):
+def test_intel_digest_clean_summary_is_unchanged(m, monkeypatch):
+    monkeypatch.delenv("TOKEN_OPTIMIZER_RESTORE_DIGEST", raising=False)
     mod, cp_dir, _ = m
     _write_cp(cp_dir, SID, "20261004-100000", "stop", "## Active Task\nship it\n")
     _plant_intel(mod, "ran 12 tests, 12 passed\nsecond line")
+    default = _restore(mod, SID)
+    assert "ship it" in default and "Prior tool outputs" not in default and "ran 12" not in default
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RESTORE_DIGEST", "1")
     assert "  - ran 12 tests, 12 passed\n" in _restore(mod, SID)

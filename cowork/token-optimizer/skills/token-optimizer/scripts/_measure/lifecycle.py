@@ -1160,7 +1160,7 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
         dest = _measure_facade.SETTINGS_PATH.resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
         return False
-    if expect_path is not None and dest != _measure_facade.Path(expect_path):
+    if expect_path is not None and str(dest) != str(expect_path):
         _measure_facade._SETTINGS_WRITE_READ_STATE.identity_changed = True
         return False
     # Choke point for the key-loss class. Compared against `dest` (the
@@ -1251,15 +1251,15 @@ def _merge_concurrent_settings(snapshot, mine, allow_removing_keys=None):
         return None
     snapshot_path, base = snapshot
     try:
-        current_path = str(_measure_facade.SETTINGS_PATH.resolve(strict=False))
+        current_path = _measure_facade.SETTINGS_PATH.resolve(strict=False)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError("cannot verify settings.json target") from exc
-    if snapshot_path != current_path or not isinstance(base, dict):
+    if snapshot_path != str(current_path) or not isinstance(base, dict):
         raise ValueError("settings.json target changed since the checked read")
     allowed = set(allow_removing_keys or ())
     if set(base) - set(mine) - allowed:
         return None
-    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked(path=_measure_facade.Path(current_path))
+    fresh, _path, fresh_ok = _measure_facade._read_settings_json_checked(path=current_path)
     if not fresh_ok or not isinstance(fresh, dict):
         raise ValueError("settings.json is no longer readable as an object")
     if not _measure_facade.SETTINGS_PATH.exists():

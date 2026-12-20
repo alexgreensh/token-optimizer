@@ -164,9 +164,7 @@ def test_routing_savings_scope_to_since(m, tmp_path, monkeypatch):
 
 
 def test_heavier_model_mix_never_hides_or_shrinks_the_card(m, tmp_path, monkeypatch):
-    """A routing factor below 1 (the user chose heavier models) is not a cost
-    Token Optimizer caused: the card matches a neutral 1.0 mix, and the raw
-    factor is still reported."""
+    """Keep context savings visible while reporting the heavier mix's net cost."""
     _temp_trends(m, tmp_path, monkeypatch)
     monkeypatch.setattr(m, "_keepwarm_read_meters", _fresh_meters())
     monkeypatch.setattr(m, "_get_merged_savings", _ledger(context_usd=30.0, routing_usd=0.0))
@@ -179,5 +177,10 @@ def test_heavier_model_mix_never_hides_or_shrinks_the_card(m, tmp_path, monkeypa
     monkeypatch.setattr(m, "_runway_routing_lever", lambda days=30: {"state": "estimated", "factor": 0.834})
     heavier = m.runway_snapshot(days=30, token_headline=dict(headline))
     assert neutral is not None and heavier is not None
-    assert heavier["multiplier"] == neutral["multiplier"]
+    assert heavier["context_multiplier"] == neutral["context_multiplier"] == 1.024
+    assert neutral["multiplier"] == 1.02
     assert heavier["routing_multiplier"] == 0.834
+    assert heavier["routing_direction"] == "heavier"
+    # 1.024 x 0.834 = 0.854016. Round only after combining the two factors.
+    assert heavier["multiplier"] == 0.85
+    assert heavier["extra_work_pct"] == -14.6

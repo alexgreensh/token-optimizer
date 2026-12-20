@@ -87,12 +87,12 @@ def _seed(m, rows=None, compression=None):
                 "INSERT INTO savings_events (timestamp, event_type, tokens_saved, "
                 "cost_saved_usd, session_id, session_uuid) VALUES (?,?,?,?,?,?)",
                 (ts.isoformat(), etype, tok, cost, sid, sid))
-        for ts, feature, orig, comp, sid, tier in compression or []:
+        for ts, feature, orig, comp, sid, tier, verified in compression or []:
             conn.execute(
                 "INSERT INTO compression_events (timestamp, session_id, session_uuid, "
-                "feature, original_tokens, compressed_tokens, model, tier) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (ts.isoformat(), sid, sid, feature, orig, comp, "claude-opus-4-5", tier))
+                "feature, original_tokens, compressed_tokens, model, tier, verified) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (ts.isoformat(), sid, sid, feature, orig, comp, "claude-opus-4-5", tier, verified))
         conn.commit()
     finally:
         conn.close()
@@ -109,9 +109,11 @@ def _three_day_fixture(m):
         # Older than 30 days: in neither the bars nor the 30-day total.
         (_day(40), "tool_archive", 70000, 0.70, SID_B),
     ], compression=[
-        (_day(0), "bash_compress_git", 600, 100, SID_A, "measured"),
+        (_day(0), "bash_compress_git", 600, 100, SID_A, "measured", 1),
+        # A measured reduction without delivery evidence earns no credit.
+        (_day(0), "bash_compress_git", 800, 100, SID_A, "measured", 0),
         # Opportunity tier never counts.
-        (_day(0), "bash_compress_git", 900, 0, SID_A, "opportunity"),
+        (_day(0), "bash_compress_git", 900, 0, SID_A, "opportunity", 0),
     ])
 
 

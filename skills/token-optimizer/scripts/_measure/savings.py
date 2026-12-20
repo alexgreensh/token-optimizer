@@ -6263,13 +6263,13 @@ def _savings_since_install():
         full_routing = full.get("model_routing") or {}
         routing_source = savings_story.routing_baseline_kind(full_routing, _measure_facade.detect_runtime())
         stated = routing_source is not None
-        stated_routing = savings_story.routing_value(full_routing) if stated else 0.0
         try:
             counted = _measure_facade._counted_cumulative_summary(days=days)
             _measure_facade._apply_counted_oneshot_pricing(full, counted)
         except Exception:
             counted = {"available": False}
         components = _measure_facade._action_savings_components(full, counted)
+        stated_routing = components["routing_usd"] if stated else 0.0
         display = _measure_facade._action_savings_display(
             components["logged_usd"], 0, stated_routing, components["reread_usd"],
             components["estimates_usd"], class_premium=components["class_premium_usd"])
@@ -6291,7 +6291,8 @@ def _savings_since_install():
                 "total_usd": display["total_usd"], "pricing_complete": components["pricing_complete"],
                 "components_usd": display_parts, "routing_majority_period": majority_period,
                 "estimated_usd": round(estimated, 2),
-                "routing_usd": display_parts["routing_estimated"],
+                # Disclose routing even when the baseline cannot support adding it.
+                "routing_usd": display_parts["routing_estimated"] if stated else round(components["routing_usd"], 2),
                 "routing_baseline_opus_share": full_routing.get("baseline_opus_share"), "routing_baseline_source": routing_source,
                 "routing_baseline_basis": full_routing.get("baseline_source"), "routing_baseline_provenance": full_routing.get("baseline_provenance"),
                 "routing_measured_baseline_opus_share": full_routing.get("measured_baseline_opus_share"), "routing_measured_baseline_realized_cost_usd": full_routing.get("measured_baseline_realized_cost_usd"),
@@ -6311,9 +6312,7 @@ def _savings_since_install():
             "estimated_usd": round(estimated, 2),
             "total_usd": display["total_usd"], "pricing_complete": components["pricing_complete"],
             "all_in": all_in,
-            # measured_usd is no longer a pure event-time meter once the
-            # model-mix repair has moved a rate (see _session_model_reprice), so
-            # the card that renders it must stop calling itself "Measured".
+            # Session-mix repricing replaces measured rates with an allocation.
             "repriced_to_session_mix": bool(full.get("repriced_to_session_mix")),
         }
     except Exception:

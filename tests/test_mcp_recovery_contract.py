@@ -73,6 +73,167 @@ def test_new_exemption_overrides_old_pair(hooks, monkeypatch):
     assert "permissionDecision" not in hooks(pre=True)
 
 
+def test_reset_invalidates_pair_for_punctuated_session(hooks, tmp_path, monkeypatch):
+    import session_store
+    sid = "thread:123"
+    monkeypatch.setattr(guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
+    for tid in ("first", "second"):
+        command(hooks(sid=sid, tid=tid))
+    assert hooks(sid=sid, pre=True)["permissionDecision"] == "deny"
+    session_store.mark_context_reset(sid, tmp_path)
+    assert "permissionDecision" not in hooks(sid=sid, pre=True)
+
+
+def test_changed_result_under_lock_invalidates_pair(hooks, tmp_path):
+    for tid in ("first", "second"):
+        command(hooks(tid=tid))
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+    with sqlite3.connect(tmp_path / "mcp-live.sqlite3") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert not hooks("changed")
+    assert "permissionDecision" not in hooks(pre=True)
+    assert fingerprint.learned(tmp_path, TOOL)
+    assert not hooks(tid="after-release")
+    with sqlite3.connect(tmp_path / "mcp-live.sqlite3") as reader:
+        assert reader.execute("SELECT tool FROM live").fetchall() == [(TOOL,)]
+
+
+def test_contention_alone_does_not_permanently_disable_a_static_tool(hooks, tmp_path):
+    command(hooks(tid="one"))
+    with sqlite3.connect(tmp_path / "mcp-live.sqlite3") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert not hooks(tid="missed")
+    command(hooks(tid="two"))
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_expand_rejects_same_length_corruption(hooks, tmp_path, bounded):
+    argv = command(hooks())
+    path = tmp_path / "tool-archive" / SESSION / (argv[5] + ".json")
+    path.write_text(path.read_text().replace("FINAL", "OTHER"))
+    proc = subprocess.run(argv if bounded else argv[:-2], text=True, capture_output=True, timeout=60)
+    assert proc.returncode != 0
+    assert "line of output" not in proc.stdout
+
+
+@pytest.mark.parametrize("length,expected", [(5400, None), (8191, None), (8192, "deny")])
+def test_legacy_pair_must_meet_current_minimum(tmp_path, length, expected):
+    from test_media_and_live_state_guards import _archive_dir, _guard, _seed_manifest
+    _seed_manifest(tmp_path, TOOL, {}, "old", age_seconds=2)
+    for name in ("old", "old_prior"):
+        (_archive_dir(tmp_path) / (name + ".json")).write_text(json.dumps({"response": "a" * length}))
+    assert _guard(tmp_path, TOOL, {}) == expected
+
+
+def test_three_identical_windows_charge_all_rendered_output(hooks, tmp_path):
+    import time
+    from _measure import mcp_archive_tripwire as tripwire
+    from token_estimate import estimate_tokens
+    argv = command(hooks("a" * 8192))
+    outputs = [expand(argv) for _ in range(3)]
+    db = tmp_path / "trends.db"
+    # Complete a sample with 19 other small gains. Only this result is expanded.
+    for i in range(tripwire.SAMPLE_SIZE - 1):
+        tripwire.record(db, TOOL, SESSION, str(i), 1)
+    assert tripwire.decide(db, TOOL, now=time.time() + tripwire.WINDOW + 1)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT reexpanded FROM mcp_archive_net_demotions WHERE tool=?",
+                            (TOOL,)).fetchone() == (sum(map(estimate_tokens, outputs)),)
+        assert conn.execute("SELECT count(*) FROM savings_events WHERE event_type='tool_archive_reexpand'").fetchone() == (1,)
+
+
+def test_writer_lock_cannot_reenable_demoted_tool(hooks, tmp_path):
+    from _measure import mcp_archive_tripwire as tripwire
+    db = tmp_path / "trends.db"
+    tripwire.record(db, TOOL, SESSION, "old", 1)
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO mcp_archive_net_demotions VALUES (?,1,20,1,1,1)", (TOOL,))
+        conn.commit()
+        assert tripwire.decide(db, TOOL)
+        conn.execute("BEGIN IMMEDIATE")
+        assert tripwire.decide(db, TOOL)
+        assert not tripwire.decide(db, TOOL, active=False)
+        assert not hooks()
+    assert tripwire.decide(db, TOOL)
+
+
+def test_confirmed_full_credit_for_qualified_key(hooks, tmp_path):
+    import archive_verify
+    from _measure.mcp_archive_tripwire import RECOVERY_TOKENS
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("")
+    sid = "thread:123"
+    for tid in ("first", "host:second"):
+        command(hooks(tid=tid, sid=sid, transcript_path=str(transcript)))
+    transcript.write_text(json.dumps({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": BODY}]}}) + "\n")
+    db = tmp_path / "trends.db"
+    session = fingerprint.archive_session(sid, "claude")
+    assert archive_verify.verify(db, session) == 1
+    reason = hooks(pre=True, sid=sid)["permissionDecisionReason"]
+    expected = int(len(BODY) / 3.3) - int(len(reason) / 3.3) - RECOVERY_TOKENS
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT tokens_saved FROM savings_events WHERE event_type='tool_archive_refetch_block'"
+                            ).fetchone() == (expected,)
+
+
+def test_verification_never_scans_large_transcript_or_waits_on_hooks(hooks, tmp_path, monkeypatch):
+    import archive_verify
+    import spawn_utils
+    transcript = tmp_path / "large.jsonl"
+    transcript.write_text(" " * 1000000 + "\n" + json.dumps({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "first", "content": BODY}]}}) + "\n")
+    command(hooks(tid="first", transcript_path=str(transcript)))
+    scans, waits = [], []
+    jobs = []
+    connect = sqlite3.connect
+
+    def checked_connect(db, *args, **kw):
+        waits.append(kw.get("timeout"))
+        return connect(db, *args, **kw)
+
+    monkeypatch.setattr(sqlite3, "connect", checked_connect)
+    monkeypatch.setattr(spawn_utils, "spawn_detached", lambda argv, **opts: jobs.append((argv, opts)))
+    monkeypatch.setattr(archive_verify, "_tail_results", lambda *args: scans.append(args) or {})
+    command(hooks(tid="second", transcript_path=str(transcript)))
+    assert hooks(pre=True)["permissionDecision"] == "deny"
+    assert not scans
+    assert waits and all(wait == 0 for wait in waits)
+    (argv, handles), = jobs
+    assert all(handles[name] == subprocess.DEVNULL for name in ("stdin", "stdout", "stderr"))
+    subprocess.run(argv, check=True, timeout=60)
+    with connect(tmp_path / "trends.db") as conn:
+        assert conn.execute("SELECT verdict FROM archive_verifications WHERE tool_use_id='first'").fetchone() == ("full",)
+
+
+def test_upgrade_prices_old_and_new_expands_once(tmp_path):
+    from datetime import datetime
+    from _measure import mcp_archive_tripwire as tripwire
+    from token_estimate import estimate_tokens
+    db = tmp_path / "trends.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE mcp_archive_expand_calls(session TEXT, archive_id TEXT, created REAL)")
+        conn.execute("CREATE TABLE savings_events(timestamp TEXT, event_type TEXT, session_id TEXT, detail TEXT, tokens_saved INTEGER)")
+        conn.execute("INSERT INTO mcp_archive_expand_calls VALUES (?, 'old', 1100)", (SESSION,))
+        for stamp in (1101, 1201):
+            conn.execute("INSERT INTO savings_events VALUES (?, 'tool_archive_reexpand', ?, 'old', 50)",
+                         (datetime.fromtimestamp(stamp).isoformat(), SESSION))
+    for key in ["old"] + [str(i) for i in range(tripwire.SAMPLE_SIZE - 1)]:
+        tripwire.record(db, TOOL, SESSION, key, 5, now=1000)
+    tripwire.record_expand(db, SESSION, "old", now=1200, rendered=BODY)
+    assert tripwire.decide(db, TOOL, now=1400)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT reexpanded FROM mcp_archive_net_demotions").fetchone() == (50 + estimate_tokens(BODY),)
+
+
+def test_mcp_publication_never_forces_temporary_files_to_disk(hooks, monkeypatch):
+    syncs = []
+    monkeypatch.setattr(os, "fsync", syncs.append)
+    command(hooks())
+    assert not syncs
+
+
 def test_recovery_hint_starts_bounded(hooks):
     hint = hooks()["updatedMCPToolOutput"]
     assert "expand " in hint and "--lines" in hint
@@ -205,6 +366,35 @@ def test_cursor_bridge_uses_installed_measure_locator(hooks, monkeypatch, tmp_pa
     argv = command(hooks())
     assert argv[1:4] == [str(SCRIPTS / "measure.py"), "--runtime", "cursor"]
     assert expand(argv[:-2]) == BODY
+
+
+def test_cursor_payload_alone_can_replace_and_recover(tmp_path):
+    import cursor_install
+    import shutil
+    bridge = tmp_path / "plugin"
+    for name in cursor_install._PAYLOAD_MODULES:
+        dest = bridge / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SCRIPTS / name, dest)
+    env = dict(os.environ, HOME=str(tmp_path), TOKEN_OPTIMIZER_RUNTIME="cursor",
+               TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "snap"))
+
+    def run():
+        event = dict(tool_name=TOOL, tool_input={}, tool_use_id="host", session_id=SESSION, tool_response=BODY)
+        proc = subprocess.run([sys.executable, "-I", "-S", "-c",
+                               "import sys; sys.path.insert(0, sys.argv[1]); import archive_result; "
+                               "archive_result.archive_result(quiet=True)", str(bridge)], cwd=bridge,
+                              input=json.dumps(event), text=True, env=env, capture_output=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout or "{}").get("hookSpecificOutput", {})
+
+    assert not run()
+    (bridge / cursor_install._MEASURE_LOCATOR_NAME).write_text(str(SCRIPTS / "measure.py") + "\n")
+    argv = command(run())
+    assert argv[1:4] == [str(SCRIPTS / "measure.py"), "--runtime", "cursor"]
+    proc = subprocess.run(argv[:-2], text=True, env=env, capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == BODY
 
 
 def test_capacity_reserves_active_recovery_and_prunes_stale_search(hooks, monkeypatch, tmp_path):

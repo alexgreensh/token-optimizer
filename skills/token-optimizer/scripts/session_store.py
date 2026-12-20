@@ -205,12 +205,8 @@ class SessionStore(ResetEpochMixin):
         busy_timeout_ms: Optional[int] = None,
     ):
         self.session_id = _sanitize_session_id(session_id)
-        # Per-instance busy_timeout. Defaults to the 50ms fail-fast policy
-        # documented above (shadow mode prefers dropped writes over stalling a
-        # hook process). The compaction clear (read_cache.handle_clear_compacted)
-        # opts into a higher value so it waits out a sibling write lock on the
-        # same per-session db instead of dying at 50ms and silently no-op'ing
-        # (contention-safe follow-up).
+        # MCP uses zero even during schema setup. A compaction reset opts
+        # into a longer wait so it survives a sibling writer.
         self._busy_timeout_ms = (
             50 if busy_timeout_ms is None else max(0, int(busy_timeout_ms))
         )
@@ -223,7 +219,7 @@ class SessionStore(ResetEpochMixin):
         if self._conn is not None:
             return self._conn
         self._store_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        timeout_s = max(0.05, self._busy_timeout_ms / 1000.0)
+        timeout_s = self._busy_timeout_ms / 1000.0
         self._conn = session_store_guard.connect(self, timeout_s)
         try:
             self._conn.execute("PRAGMA journal_mode=WAL")
@@ -964,23 +960,16 @@ class SessionStore(ResetEpochMixin):
 
 
 def _context_reset_marker(session_id: str, snapshot_dir: Optional[Path] = None) -> Optional[Path]:
-    # An id the archive would not accept maps to no marker, so a malformed id
-    # can never fork a stray directory.
-    if not session_id or not re.match(r"^[a-zA-Z0-9_-]+\Z", session_id):
+    from refetch_fingerprint import archive_session
+    from runtime_env import detect_runtime
+    sid = archive_session(session_id, detect_runtime())
+    if not sid:
         return None
-    base = snapshot_dir or resolve_snapshot_dir()
-    return base / "tool-archive" / session_id / "context_reset_at"
+    return (snapshot_dir or resolve_snapshot_dir()) / "tool-archive" / sid / "context_reset_at"
 
 
 def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None) -> None:
-    """Record that this session's context was emptied now (/clear or compaction).
-
-    The re-fetch guard reads this to stop treating archived MCP results from
-    before the reset as data the model still holds. A plain timestamp file, not a
-    database row, because the guard runs on every MCP call and stays free of
-    SQLite. Best-effort: a failed write only means the guard keeps its old
-    behaviour.
-    """
+    """Invalidate this session's earlier MCP results on /clear or compaction."""
     try:
         marker = _context_reset_marker(session_id, snapshot_dir)
         if marker is None:

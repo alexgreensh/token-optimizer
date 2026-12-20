@@ -2850,11 +2850,8 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
                         content_ranges=None):
     """Record a tool_archive re-expansion as a debit (B6 integrity).
 
-    An archived tool result that gets re-popped into context did not stay
-    collapsed, so its eager `tool_archive` credit must be reversed. We log the
-    re-popped token estimate under `tool_archive_reexpand`; `_get_savings_summary`
-    treats that category as a DEBIT against `tool_archive` (floored at 0), never
-    as its own positive savings line.
+    The ledger reverses credit once. The MCP tripwire pays for every
+    rendered response, including repeated ranges and navigation.
 
     ``content_ranges`` carries the (start, end) char offsets of ``response_text``
     that were actually returned — a bounded ``expand --lines/--chars/--match``
@@ -2869,6 +2866,7 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
         total_chars = len(response_text or "")
         if total_chars <= 0:
             return
+        sid = _measure_facade.sanitize_session_id(session_id) if session_id else None
         if content_ranges is None:
             wanted = [(0, total_chars)]
             requested_bounded = False
@@ -2883,9 +2881,6 @@ def _log_reexpand_debit(session_id, tool_use_id, response_text, tool_name=None,
         wanted = _measure_facade._merge_char_ranges(wanted)
         if not wanted:
             return
-        sid = _measure_facade.sanitize_session_id(session_id) if session_id else None
-        from . import mcp_archive_tripwire
-        if '__' in (tool_name or ''): mcp_archive_tripwire.record_expand(_measure_facade.TRENDS_DB, sid, tool_use_id)
         covered = []
         if _measure_facade.TRENDS_DB.exists():
             conn = _measure_facade._init_trends_db()
@@ -3213,7 +3208,6 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
         print()
         return
 
-    # Search for specific tool_use_id
     if not tool_use_id:
         print("[Error] No tool_use_id provided. Use: expand TOOL_USE_ID, expand --search QUERY, or expand --list", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
@@ -3224,7 +3218,6 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     if tool_use_id.endswith("]"):
         tool_use_id = tool_use_id[:-1]
 
-    # Sanitize tool_use_id (same pattern as session_id)
     if not _measure_facade.re.match(r'^[a-zA-Z0-9_-]+\Z', tool_use_id):
         print("[Error] Invalid tool_use_id format.", file=_measure_facade.sys.stderr)
         _measure_facade.sys.exit(1)
@@ -3248,9 +3241,11 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     if entry_path is not None:
         sd = entry_path.parent
         try:
-            data = _measure_facade.json.loads(entry_path.read_text(encoding="utf-8"))
+            from refetch_fingerprint import read_archive
+            data = read_archive(entry_path, tool_use_id)
             response = data.get("response", "")
             if response:
+                from .mcp_archive_tripwire import record_rendered
                 spec = None
                 if window_flags:
                     from archive_window import SpecError, spec_from_flags
@@ -3260,6 +3255,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                         print(f"[Error] {exc}", file=_measure_facade.sys.stderr)
                         _measure_facade.sys.exit(1)
                 if spec is None:
+                    record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, response)
                     _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                         data.get("tool_name") or "")
                     # No added newline: expand returns the stored text as stored.
@@ -3271,6 +3267,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     return
                 out, ranges = _measure_facade._expand_bounded(data, response, tool_use_id,
                                               sd.name, spec)
+                record_rendered(_measure_facade.TRENDS_DB, sd.name, data, tool_use_id, out)
                 _measure_facade._log_reexpand_debit(sd.name, tool_use_id, response,
                                     data.get("tool_name") or "",
                                     content_ranges=ranges)

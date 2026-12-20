@@ -286,6 +286,7 @@ class LeaseLock:
         cohort_throttle: bool = True,
         reclaim_released: bool = False,
         may_reclaim_active=None,
+        durable: bool = True,
     ):
         # Preserve an already-materialized concrete path. This also lets tests
         # simulate Windows by changing os.name after pathlib created PosixPath
@@ -301,6 +302,7 @@ class LeaseLock:
         # once; a lease still held is never taken early.
         self.reclaim_released = bool(reclaim_released)
         self.may_reclaim_active = may_reclaim_active
+        self.durable = durable
         import secrets  # lazy: lease paths only
 
         self.nonce = secrets.token_hex(16)
@@ -355,7 +357,8 @@ class LeaseLock:
                     raise OSError("short lease metadata write")
                 offset += written
             try:
-                os.fsync(fd)
+                if self.durable:
+                    os.fsync(fd)
             except OSError:
                 pass
             os.close(fd)
@@ -648,7 +651,8 @@ class LeaseLock:
                     if os.write(fd, b"1") != 1:
                         raise OSError("short lease release write")
                     try:
-                        os.fsync(fd)
+                        if self.durable:
+                            os.fsync(fd)
                     except OSError:
                         pass
                 finally:

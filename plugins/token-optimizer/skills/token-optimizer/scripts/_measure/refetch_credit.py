@@ -12,13 +12,17 @@ from pathlib import Path
 
 def _recorded(trends_db, session_id, tool_use_id):
     import archive_verify
+    from refetch_fingerprint import pinned_key
 
-    archive_verify.verify(trends_db, session_id)
     try:
-        conn = sqlite3.connect(Path(trends_db).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
+        conn = sqlite3.connect(Path(trends_db).resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
     except (sqlite3.Error, OSError, ValueError):
         return None
     try:
+        if pinned_key(tool_use_id):
+            return conn.execute(f"SELECT v.pointer_chars, v.verdict FROM {archive_verify.TABLE} v "
+                                "JOIN archive_verification_keys k USING(session_id,tool_use_id) "
+                                "WHERE k.session_id=? AND k.archive_id=?", (session_id, tool_use_id)).fetchone()
         return conn.execute(f"SELECT pointer_chars, verdict FROM {archive_verify.TABLE} "
                             "WHERE session_id = ? AND tool_use_id = ?", (session_id, tool_use_id)).fetchone()
     except sqlite3.Error:

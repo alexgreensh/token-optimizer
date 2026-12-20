@@ -161,7 +161,7 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
         if (not manifest.is_file() or manifest.is_symlink() or archive_dir.is_symlink()
                 or archive_dir.parent.is_symlink()):
             return None, 0
-        from _measure.mcp_archive_tripwire import demoted
+        from _measure.mcp_archive_tripwire import MCP_MIN_CHARS, demoted
         if (is_archive_exempt(tool_name) or is_live_state_tool(tool_name, include_learned=False, refresh=True)
                 or learned(root, tool_name) or demoted(root / "trends.db", tool_name)):
             return None, 0
@@ -182,7 +182,7 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
                 if not _within_window(entry.get("timestamp"), now, reset_at):
                     return None, 0
                 response = tool_use_id and _response(archive_dir, tool_use_id, entry, runtime)
-                if not response:
+                if not response or len(response) < MCP_MIN_CHARS:
                     return None, 0
                 if newest is None:
                     newest = (tool_use_id, int(entry.get("tokens_est") or 0), response)
@@ -212,7 +212,8 @@ def _log_refetch_block(session_id: str, tool_name: str, archived_id: str, saved_
     try:
         from archive_result import TRENDS_DB, CODE_CHARS_PER_TOKEN, _log_savings_event
         from _measure.refetch_credit import credit
-        entry = resolve_snapshot_dir() / "tool-archive" / archive_session(session_id, detect_runtime()) / f"{archived_id}.json"
+        session_id = archive_session(session_id, detect_runtime())
+        entry = resolve_snapshot_dir() / "tool-archive" / session_id / f"{archived_id}.json"
         saved_tokens = credit(TRENDS_DB, session_id, archived_id, entry, saved_tokens, CODE_CHARS_PER_TOKEN,
                               len(denial))
         if saved_tokens <= 0:

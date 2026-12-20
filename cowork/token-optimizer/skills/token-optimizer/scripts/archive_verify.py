@@ -17,19 +17,21 @@ Hook hot path: stdlib only, bounded reads, never raises.
 import json
 import os
 import sqlite3
+import stat
 from datetime import datetime
 from pathlib import Path
 
 TABLE = "archive_verifications"
 MIN_STREAK = 3
 TAIL_BYTES = 16 * 1024 * 1024
+INLINE_BYTES = 32 * 1024
 MARKER = "Full result archived"
 _SCHEMA = ("CREATE TABLE IF NOT EXISTS " + TABLE + " (tool_use_id TEXT, session_id TEXT, event_id INTEGER, "
            "tool_name TEXT, original_chars INTEGER, pointer_chars INTEGER, transcript_path TEXT, "
            "logged_at TEXT, verdict TEXT, checked_at TEXT, PRIMARY KEY(session_id, tool_use_id))")
 
 
-def _connect(trends_db, timeout=0.5):
+def _connect(trends_db, timeout=0):
     conn = sqlite3.connect(str(trends_db), timeout=timeout)
     conn.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
     conn.execute(_SCHEMA)
@@ -57,15 +59,21 @@ def record(trends_db, session_id, tool_use_id, tool_name, original_chars, pointe
             conn.close()
 
 
-def _tail_results(path, wanted):
+def _tail_results(path, wanted, inline=False):
     """{tool_use_id: result text length, has pointer marker} from the transcript tail."""
     found = {}
-    with open(path, "rb") as stream:
-        size = os.fstat(stream.fileno()).st_size
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return found
+        size = info.st_size
+        if inline and size > INLINE_BYTES:
+            return None
         if size > TAIL_BYTES:
             stream.seek(size - TAIL_BYTES)
             stream.readline()
-        for line in stream:
+        for line in stream.read(INLINE_BYTES).splitlines() if inline else stream:
             if b'"tool_result"' not in line or not any(t.encode() in line for t in wanted):
                 continue
             try:
@@ -92,6 +100,60 @@ def verdict_for(length, has_marker, original_chars, pointer_chars):
     return None
 
 
+def _judge(conn, session_id, limit, inline=False):
+    rows = conn.execute("SELECT tool_use_id, original_chars, pointer_chars, transcript_path FROM " + TABLE +
+                        " WHERE session_id=? AND verdict IS NULL ORDER BY logged_at LIMIT ?", (session_id, limit)).fetchall()
+    if not rows:
+        return 0
+    path = rows[0][3]
+    if inline and os.stat(path).st_size > INLINE_BYTES:
+        return None
+    found = _tail_results(path, {r[0] for r in rows if r[3] == path}, inline=inline)
+    if found is None:
+        return None
+    now = datetime.now().isoformat()
+    judged = 0
+    for tool_use_id, original, pointer, source in rows:
+        if source != path or tool_use_id not in found:
+            continue
+        verdict = verdict_for(*found[tool_use_id], original, pointer)
+        if verdict:
+            judged += conn.execute("UPDATE " + TABLE + " SET verdict=?, checked_at=? "
+                                   "WHERE session_id=? AND tool_use_id=? AND verdict IS NULL",
+                                   (verdict, now, session_id, tool_use_id)).rowcount
+    return judged
+
+
+def track_mcp(conn, event_id, session_id, archive_id, host_id, tool, original, pointer, transcript):
+    """Use the savings transaction. The transcript only knows the host ID."""
+    conn.execute(_SCHEMA)
+    conn.execute("CREATE TABLE IF NOT EXISTS archive_verification_keys (session_id TEXT, archive_id TEXT, "
+                 "tool_use_id TEXT, PRIMARY KEY(session_id, archive_id))")
+    conn.execute("CREATE INDEX IF NOT EXISTS archive_pending ON archive_verifications "
+                 "(session_id, logged_at) WHERE verdict IS NULL")
+    try:
+        deferred = _judge(conn, session_id, 8, inline=True) is None
+    except (OSError, TypeError, ValueError):
+        deferred = False
+    inserted = conn.execute("INSERT OR IGNORE INTO " + TABLE + " (tool_use_id,session_id,event_id,tool_name,"
+                            "original_chars,pointer_chars,transcript_path,logged_at) VALUES (?,?,?,?,?,?,?,?)",
+                            (host_id, session_id, event_id, tool, original, pointer,
+                             str(transcript), datetime.now().isoformat()))
+    # Never transfer an earlier verdict to a different result with a reused ID.
+    if inserted.rowcount:
+        conn.execute("INSERT INTO archive_verification_keys VALUES (?,?,?)", (session_id, archive_id, host_id))
+    return deferred
+
+
+def defer(trends_db, session_id):
+    """A large transcript belongs outside the runner's buffered stdout path."""
+    import subprocess
+    import sys
+    from spawn_utils import spawn_detached
+    spawn_detached([sys.executable, str(Path(__file__).resolve()), str(trends_db), session_id],
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def verify(trends_db, session_id, limit=50):
     """Judge pending replacements of this session from its transcript. Never raises."""
     if not session_id:
@@ -100,23 +162,10 @@ def verify(trends_db, session_id, limit=50):
     judged = 0
     try:
         conn = _connect(trends_db)
-        rows = conn.execute("SELECT tool_use_id, original_chars, pointer_chars, transcript_path FROM " + TABLE +
-                            " WHERE session_id=? AND verdict IS NULL ORDER BY logged_at LIMIT ?", (session_id, limit)).fetchall()
-        if not rows:
-            return 0
-        found = _tail_results(rows[0][3], {r[0] for r in rows})
-        now = datetime.now().isoformat()
-        for tool_use_id, original, pointer, _path in rows:
-            if tool_use_id not in found:
-                continue
-            verdict = verdict_for(found[tool_use_id][0], found[tool_use_id][1], original, pointer)
-            if verdict:
-                conn.execute("UPDATE " + TABLE + " SET verdict=?, checked_at=? WHERE session_id=? AND tool_use_id=?",
-                             (verdict, now, session_id, tool_use_id))
-                judged += 1
+        judged = _judge(conn, session_id, limit)
         conn.commit()
     except Exception:
-        pass
+        return 0
     finally:
         if conn is not None:
             conn.close()
@@ -163,3 +212,8 @@ def replacement_check(trends_db):
             conn.close()
     except Exception:
         return {"status": "unknown", "verified": 0, "full": 0, "full_streak": 0}
+
+
+if __name__ == "__main__":
+    import sys
+    verify(*sys.argv[1:3])

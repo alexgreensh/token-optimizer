@@ -116,6 +116,8 @@ _PAYLOAD_MODULES = (
     "hint_paths.py",  # session_store imports it at module load
     "delta_diff.py",
     "archive_result.py",
+    "archive_verify.py",
+    "_measure/mcp_archive_tripwire.py",
     "builtin_tool_compress.py",
     "recovery_output.py",
     "refetch_fingerprint.py",

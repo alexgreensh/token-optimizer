@@ -540,10 +540,11 @@ def test_refetch_guard_renderable_check(monkeypatch, tmp_path):
 
     prior = dict(json.loads(manifest.read_text().splitlines()[0]), tool_use_id="prior")
     manifest.write_text(json.dumps(prior) + "\n" + manifest.read_text())
-    (archive_dir / "prior.json").write_text(json.dumps({"response": "valid content"}))
+    valid = json.dumps({"response": "valid content" * 800})
+    (archive_dir / "prior.json").write_text(valid)
     # Write the good entry file.
     good_entry = archive_dir / "good-entry.json"
-    good_entry.write_text(json.dumps({"response": "valid content"}), encoding="utf-8")
+    good_entry.write_text(valid, encoding="utf-8")
 
     # The bad entry file does NOT exist (or is empty/corrupt).
     # An older matching pair cannot tell us what the newest result held.
@@ -552,7 +553,7 @@ def test_refetch_guard_renderable_check(monkeypatch, tmp_path):
         "session-1", "mcp__test__query", "abc123"
     )
     assert (tool_use_id, tokens) == (None, 0)
-    (archive_dir / "bad-entry.json").write_text(json.dumps({"response": "valid content"}))
+    (archive_dir / "bad-entry.json").write_text(valid)
     assert rg._lookup_archived("session-1", "mcp__test__query", "abc123") == ("bad-entry", 500)
 
 

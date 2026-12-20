@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 # SINGLE SOURCE OF TRUTH for the manifest field name the writer stores and the
@@ -94,6 +95,18 @@ def matches_archive(data, key, sid, runtime):
     digest = hashlib.sha256(response.encode()).hexdigest()
     return key == archive_key(runtime, sid, data.get("tool_name"), data["host_key"],
                               data.get(ARGS_HASH_KEY), digest)
+
+
+def read_archive(path, key):
+    """Validate the requested identity before returning even a partial window."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if pinned_key(key):
+        # A bare expand may find the archive via cross-runtime fallback. An
+        # explicit runtime (including --runtime) must match the stored one.
+        runtime = os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip() or data.get("runtime")
+        if not matches_archive(data, key, path.parent.name, runtime):
+            raise OSError("archive integrity check failed")
+    return data
 
 
 # Tools that OBSERVE live state (a browser page, a screen). Identical arguments
@@ -204,40 +217,84 @@ def _env_live_state_patterns() -> tuple[str, ...]:
     return parsed
 
 
+def _pending_dir(root, tool):
+    return root / ("mcp-pending-" + hashlib.sha256(tool.encode()).hexdigest())
+
+
+def _pending(root, tool, limit=1):
+    try:
+        directory = _pending_dir(root, tool)
+        with os.scandir(directory) as entries:
+            if directory.is_symlink():
+                raise OSError("invalid observation directory")
+            batch = [Path(e.path) for e in islice(entries, limit)]
+            if any(not re.fullmatch(r"[0-9a-f]{16}\.[0-9a-f]{64}", p.name) for p in batch):
+                raise ValueError("invalid observation")
+            return batch
+    except FileNotFoundError:
+        return []
+
+
 def learned(root, tool):
     db = root / "mcp-live.sqlite3"
-    if not db.exists():
-        return False
     try:
+        if _pending(root, tool):
+            return True  # A skipped write may invalidate every old pair.
+        if not db.exists():
+            return False
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
             return bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
-    except (sqlite3.Error, ValueError):
+    except (sqlite3.Error, OSError, ValueError):
         return True  # Uncertain state must never cause a denial.
+
+
+def _observe_digest(conn, tool, fingerprint, digest):
+    row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?",
+                       (tool, fingerprint)).fetchone()
+    if not row:
+        conn.execute("INSERT INTO seen VALUES(?,?,?)", (tool, fingerprint, digest))
+    elif row[0] != digest:
+        conn.execute("INSERT INTO live VALUES(?)", (tool,))
+        conn.execute("DELETE FROM seen WHERE tool=?", (tool,))
+        return True
+    return False
 
 
 def observe(root, tool, fingerprint, response):
     """Serialize competing observations. Compare even small or empty results."""
+    digest = None
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256(json.dumps(response, ensure_ascii=True).encode()).digest()
+        pending = _pending(root, tool, 9)
         with closing(sqlite3.connect(root / "mcp-live.sqlite3", timeout=0)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS live(tool TEXT PRIMARY KEY)")
             conn.execute("CREATE TABLE IF NOT EXISTS seen(tool TEXT, args TEXT, digest BLOB,"
                          " PRIMARY KEY(tool,args))")
-            if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
-                return True
-            row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?",
-                               (tool, fingerprint)).fetchone()
-            if not row:
-                conn.execute("INSERT INTO seen VALUES(?,?,?)", (tool, fingerprint, digest))
-            elif row[0] != digest:
-                conn.execute("INSERT INTO live VALUES(?)", (tool,))
-                conn.execute("DELETE FROM seen WHERE tool=?", (tool,))
-                return True
+            live = bool(conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone())
+            for path in pending[:8]:
+                args, value = path.name.split(".")
+                live = live or _observe_digest(conn, tool, args, bytes.fromhex(value))
+            live = live or _observe_digest(conn, tool, fingerprint, digest)
+        # Only remove replayed digests after commit. Identical concurrent
+        # publications are idempotent, different ones have distinct names.
+        for path in pending[:8]:
+            path.unlink(missing_ok=True)
+        return live or len(pending) > 8
     except (sqlite3.Error, OSError, ValueError, TypeError):
+        # A contended hook has no time to retry. Publish just the two hashes
+        # as an atomic empty file so even a fresh guard sees the uncertainty.
+        if digest is not None and re.fullmatch("[0-9a-f]{16}", fingerprint):
+            try:
+                directory = _pending_dir(root, tool)
+                directory.mkdir(mode=0o700, exist_ok=True)
+                if not directory.is_symlink():
+                    with (directory / (fingerprint + "." + digest.hex())).open("xb"):
+                        pass
+            except OSError:
+                pass
         return True
-    return False
 
 
 def is_live_state_tool(tool_name: str, *, include_learned=True, refresh=False) -> bool:

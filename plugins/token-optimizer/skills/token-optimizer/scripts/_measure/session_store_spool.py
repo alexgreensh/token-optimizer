@@ -40,6 +40,10 @@ def enqueue(store, data):
 
 
 def _enqueue(store, data):
+    # The archive is already published. Its secondary search index can
+    # survive a missed flush and must never hold up delivery of the pointer.
+    index_only = (data.get("kind") == "tool_output" and data["values"][2] == "mcp"
+                  and store._busy_timeout_ms == 0)
     directory = store._store_dir / (store.session_id + ".spool")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     event_id = uuid.uuid4().hex
@@ -53,7 +57,8 @@ def _enqueue(store, data):
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
-            os.fsync(handle.fileno())
+            if not index_only:
+                os.fsync(handle.fileno())
         os.replace(temporary, pending)
     except BaseException:
         try:
@@ -63,7 +68,7 @@ def _enqueue(store, data):
         raise
     try:
         conn = store._connect()
-        drain(store, conn)
+        drain(store, conn, limit=1 if index_only else 64)
     except sqlite3.OperationalError as exc:
         store.close()
         if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():

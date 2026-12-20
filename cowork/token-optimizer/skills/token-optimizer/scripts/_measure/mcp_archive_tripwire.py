@@ -5,7 +5,9 @@ import re
 import math
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
 # Break-even full-expand rate = initial saving / (full output + command).
 # With the review fixture's 3,863-char pointer and 73-token command:
@@ -21,13 +23,14 @@ WINDOW = 300
 
 def _connect(db):
     conn = sqlite3.connect(str(db), timeout=0)
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_observations '
                  '(tool TEXT NOT NULL, session TEXT NOT NULL, archive_id TEXT NOT NULL, '
                  'created REAL NOT NULL, saved INTEGER NOT NULL, PRIMARY KEY(session, archive_id))')
     conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_net_observations_tool_time '
                  'ON mcp_archive_net_observations(tool, created DESC)')
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_expand_calls '
-                 '(session TEXT NOT NULL, archive_id TEXT NOT NULL, created REAL NOT NULL)')
+                 '(session TEXT NOT NULL, archive_id TEXT NOT NULL, created REAL NOT NULL, output_tokens INTEGER)')
     conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_expand_calls_lookup '
                  'ON mcp_archive_expand_calls(session, archive_id, created)')
     conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_demotions '
@@ -39,7 +42,7 @@ def _connect(db):
 def record(db, tool, session, archive_id, saved, now=None):
     """Record a replacement, never an archive that served the full result."""
     try:
-        with _connect(db) as conn:
+        with closing(_connect(db)) as conn, conn:
             conn.execute('INSERT OR IGNORE INTO mcp_archive_net_observations VALUES (?,?,?,?,?)',
                          (tool, session, archive_id, time.time() if now is None else now, saved))
     except sqlite3.Error:
@@ -61,9 +64,9 @@ def demoted(db, tool):
     """Read the last decision without creating tables or taking a writer lock."""
     if os.environ.get("TOKEN_OPTIMIZER_MCP_ARCHIVE_TRIPWIRE", "active").lower() != "active":
         return False
+    db = Path(db)
     if not db.exists():
         return False
-    from contextlib import closing
     try:
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_archive_net_demotions'").fetchone():
@@ -119,50 +122,83 @@ def replacement_for(response, key, sid, runtime, live, breaks_cluster):
     return replacement, saved
 
 
-def record_expand(db, session, archive_id, now=None):
-    """Count every expand call, including repeats without a fresh debit."""
+def record_rendered(db, session, data, archive_id, rendered):
+    if '__' in (data.get('tool_name') or ''):
+        record_expand(db, session, archive_id, rendered=rendered)
+
+
+def record_expand(db, session, archive_id, now=None, rendered=None):
+    """Price every CLI response, even when the ledger has no fresh debit."""
     try:
-        with _connect(db) as conn:
-            conn.execute('INSERT INTO mcp_archive_expand_calls SELECT ?,?,? WHERE EXISTS '
+        from token_estimate import estimate_tokens
+        tokens = estimate_tokens(rendered) if rendered is not None else None
+        with closing(_connect(db)) as conn, conn:
+            # Migrate old histories on expand, off the hook path. NULL
+            # distinguishes calls that only have the historical ledger.
+            conn.execute('BEGIN IMMEDIATE')
+            if not _priced_calls(conn):
+                conn.execute('ALTER TABLE mcp_archive_expand_calls ADD COLUMN output_tokens INTEGER')
+            conn.execute('INSERT INTO mcp_archive_expand_calls (session,archive_id,created,output_tokens) '
+                         'SELECT ?,?,?,? WHERE EXISTS '
                          '(SELECT 1 FROM mcp_archive_net_observations WHERE session=? AND archive_id=?)',
-                         (session, archive_id, time.time() if now is None else now, session, archive_id))
+                         (session, archive_id, time.time() if now is None else now, tokens, session, archive_id))
     except Exception:
         pass
+
+
+def _priced_calls(conn):
+    return any(r[1] == 'output_tokens' for r in conn.execute('PRAGMA table_info(mcp_archive_expand_calls)'))
+
+
+def _recovery_cost(conn, session, archive_id, created, now, priced):
+    # Use the indexed call history for current readers. Only pre-upgrade
+    # calls need the old, range-deduplicated savings ledger.
+    totals = ('sum(output_tokens), count(output_tokens), min(CASE WHEN output_tokens IS NOT NULL THEN created END)'
+              if priced else '0, 0, NULL')
+    calls, tokens, measured, first = conn.execute(
+        'SELECT count(*), ' + totals + ' FROM mcp_archive_expand_calls '
+        'WHERE session=? AND archive_id=? AND created>=? AND created<=?',
+        (session, archive_id, created, now)).fetchone()
+    tokens = tokens or 0
+    if calls > measured:
+        start = datetime.fromtimestamp(created).isoformat()
+        end = datetime.fromtimestamp(now if first is None else first).isoformat()
+        matches = conn.execute("SELECT detail,tokens_saved FROM savings_events WHERE event_type='tool_archive_reexpand' "
+                               "AND session_id=? AND timestamp>=? AND timestamp<=?", (session, start, end))
+        tokens += sum(t or 0 for detail, t in matches if (detail or '').split(' ', 1)[0] == archive_id)
+    return tokens, calls * expand_call_overhead(archive_id, session) if calls else 0
 
 
 def decide(db, tool, active=True, now=None):
     """Recompute a sticky demotion on mature samples; shadow never blocks."""
     now = time.time() if now is None else now
+    blocked = False
     try:
-        with _connect(db) as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            demoted = conn.execute('SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone()
-            if not demoted:
+        with closing(_connect(db)) as conn, conn:
+            conn.execute('BEGIN')
+            blocked = conn.execute('SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone()
+            if not blocked:
                 rows = conn.execute('SELECT session, archive_id, created, saved FROM mcp_archive_net_observations '
                                     'WHERE tool=? AND created<=? ORDER BY created DESC, rowid DESC LIMIT ?',
                                     (tool, now - WINDOW, SAMPLE_SIZE)).fetchall()
                 if len(rows) < SAMPLE_SIZE:
                     return False
                 expanded = overhead = 0
-                for session, archive_id, created, saved in rows:
-                    start = datetime.fromtimestamp(created).isoformat()
-                    end = datetime.fromtimestamp(now).isoformat()
-                    matches = conn.execute("SELECT detail,tokens_saved FROM savings_events WHERE event_type='tool_archive_reexpand' "
-                                           'AND session_id=? AND timestamp>=? AND timestamp<=?',
-                                           (session, start, end)).fetchall()
-                    expanded += sum(tokens or 0 for detail, tokens in matches if (detail or '').split(' ', 1)[0] == archive_id)
-                    calls = conn.execute('SELECT COUNT(*) FROM mcp_archive_expand_calls WHERE session=? AND archive_id=? AND created>=? AND created<=?',
-                                         (session, archive_id, created, now)).fetchone()[0]
-                    if calls:
-                        overhead += calls * expand_call_overhead(archive_id, session)
+                priced = _priced_calls(conn)
+                for session, archive_id, created, _ in rows:
+                    output, command = _recovery_cost(conn, session, archive_id, created, now, priced)
+                    expanded += output
+                    overhead += command
                 archived = sum(row[3] for row in rows)
                 if expanded + overhead >= archived:
+                    blocked = True
                     conn.execute('INSERT OR IGNORE INTO mcp_archive_net_demotions VALUES (?,?,?,?,?,?)',
                                  (tool, now, len(rows), archived, expanded, overhead))
-                    demoted = True
-            return bool(active and demoted)
+            return bool(active and blocked)
     except (sqlite3.Error, OSError, ValueError):
-        return False
+        # A writer can prevent schema setup or committing a new decision.
+        # Keep known losses suppressed and never wait for the writer.
+        return bool(active and (blocked or demoted(db, tool)))
 
 
 def evaluate(events, sample_size=20):

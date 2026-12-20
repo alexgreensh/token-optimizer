@@ -116,8 +116,8 @@ _AGENT_RESULT_HARM_PCT = 39.1        # from the 2026-06-11 backfill (surfaced)
 # Plugin-data-aware paths (env > installed_plugins.json > legacy)
 SNAPSHOT_DIR = resolve_snapshot_dir()
 TRENDS_DB = SNAPSHOT_DIR / "trends.db"
-_SAVINGS_DB_TIMEOUT_SECONDS = 0.05
-_SAVINGS_DB_BUSY_TIMEOUT_MS = 50
+_SAVINGS_DB_TIMEOUT_SECONDS = 0
+_SAVINGS_DB_BUSY_TIMEOUT_MS = 0
 _DEFAULT_SAVINGS_COST_PER_MTOK = 3.0  # Sonnet input rate; safe fallback for hook-only pricing.
 _HOOK_INPUT_COST_PER_MTOK = {
     "gpt-6-astra": 10.0,
@@ -522,7 +522,7 @@ def cleanup_old_archives(
                 if protected:
                     lock = LeaseLock(
                         _session_lock_path(archive_root, session_dir.name),
-                        acquire_timeout=0,
+                        acquire_timeout=0, durable=False,
                     )
                     if lock.acquire():
                         try:
@@ -532,7 +532,7 @@ def cleanup_old_archives(
                 elif mtime < cutoff:
                     lock = LeaseLock(
                         _session_lock_path(archive_root, session_dir.name),
-                        acquire_timeout=0,
+                        acquire_timeout=0, durable=False,
                     )
                     if lock.acquire():
                         try:
@@ -567,7 +567,7 @@ def cleanup_old_archives(
         if protected:
             lock = LeaseLock(
                 _session_lock_path(archive_root, session_dir.name),
-                acquire_timeout=0,
+                acquire_timeout=0, durable=False,
             )
             if not lock.acquire():
                 continue
@@ -588,7 +588,7 @@ def cleanup_old_archives(
             continue
         lock = LeaseLock(
             _session_lock_path(archive_root, session_dir.name),
-            acquire_timeout=0,
+            acquire_timeout=0, durable=False,
         )
         if not lock.acquire():
             continue
@@ -619,7 +619,7 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
     marker = SNAPSHOT_DIR / ".archive-cleanup.last"
     lock = LeaseLock(
         SNAPSHOT_DIR / ".archive-cleanup.lease",
-        acquire_timeout=0,
+        acquire_timeout=0, durable=False,
     )
     if not lock.acquire():
         return False
@@ -662,7 +662,8 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
 # this hook stays fast without importing measure.py at startup)
 # ---------------------------------------------------------------------------
 
-def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str) -> None:
+def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
+                       verification=None) -> None:
     """Write a savings event row to the trends DB.
 
     This is intentionally self-contained and fail-fast: archive_result.py runs
@@ -696,20 +697,19 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
             has_origin = True
         except sqlite3.Error:
             has_origin = False
+        columns = "timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail"
+        values = (datetime.now().isoformat(), event_type, tokens_saved, cost_saved, session_id, detail)
         if has_origin:
-            conn.execute(
-                "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail, origin) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (datetime.now().isoformat(), event_type, tokens_saved, cost_saved, session_id, detail,
-                 _run_origin()),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (datetime.now().isoformat(), event_type, tokens_saved, cost_saved, session_id, detail),
-            )
+            columns += ", origin"
+            values += (_run_origin(),)
+        placeholders = ", ".join("?" for _ in values)
+        event = conn.execute(f"INSERT INTO savings_events ({columns}) VALUES ({placeholders})", values)
+        if verification:
+            import archive_verify
+            deferred = archive_verify.track_mcp(conn, event.lastrowid, session_id, *verification)
         conn.commit()
+        if verification and deferred:
+            archive_verify.defer(TRENDS_DB, session_id)
         for suffix in ("", "-wal", "-shm"):
             _chmod_private_file(Path(str(TRENDS_DB) + suffix))
     except Exception:
@@ -1532,7 +1532,7 @@ def archive_result(quiet: bool = False) -> None:
     session_lock = LeaseLock(
         _session_lock_path(archive_dir.parent, session_id),
         acquire_timeout=0 if mcp else 0.075,
-        cohort_throttle=False,
+        cohort_throttle=False, durable=not mcp,
     )
     if not session_lock.acquire():
         if not quiet:
@@ -1641,13 +1641,10 @@ def archive_result(quiet: bool = False) -> None:
         replacement, tokens_saved = pointer
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replacement}}))
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
-        _log_savings_event("tool_archive", tokens_saved, session_id=session_id, detail=detail)
+        transcript = hook_input.get("transcript_path")
+        verification = (tool_use_id, raw_tool_use_id, tool_name, original_char_count, len(replacement), transcript)
+        _log_savings_event("tool_archive", tokens_saved, session_id, detail, verification if transcript else None)
         tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
-        if hook_input.get("transcript_path"):
-            import archive_verify
-            archive_verify.verify(TRENDS_DB, session_id)
-            archive_verify.record(TRENDS_DB, session_id, raw_tool_use_id, tool_name,
-                                  original_char_count, len(replacement), hook_input["transcript_path"], detail)
     elif tool_name in ("Grep", "Glob"):
         try:
             from builtin_tool_compress import maybe_emit_builtin_replacement

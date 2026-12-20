@@ -84,11 +84,11 @@ def session_id_from_env() -> str:
     return "unknown"
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(timeout_ms=3000) -> sqlite3.Connection:
     db = _trends_db()
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db), timeout=3.0)
-    conn.execute("PRAGMA busy_timeout=3000")
+    conn = sqlite3.connect(str(db), timeout=timeout_ms / 1000)
+    conn.execute(f"PRAGMA busy_timeout={timeout_ms}")
     conn.executescript(_SCHEMA)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(codemap_failures)")}
     for column in ("stage", "code"):
@@ -204,7 +204,7 @@ def note_read(file_path: str, *, now: Optional[float] = None) -> bool:
     if not ids:
         return False
     try:
-        conn = _connect()
+        conn = _connect(timeout_ms=0)
         try:
             for eid in ids:
                 conn.execute("INSERT INTO codemap_reads VALUES (?,?,?)", (int(eid), str(file_path), now))
@@ -271,7 +271,7 @@ def log_outline_served(file_path: str, file_tokens: int, outline_tokens: int, se
     net = max(0, int(file_tokens) - int(outline_tokens))
     now = time.time()
     try:
-        conn = _connect()
+        conn = _connect(timeout_ms=0)
         try:
             conn.execute(
                 "INSERT INTO codemap_events (timestamp, ts_epoch, session_id, kind, command, answer_tokens, "
@@ -296,23 +296,9 @@ def _book_savings(event_type: str, tokens: int, session_id: str, detail: str) ->
         # resolver so a long-lived importer never writes a stale trends.db.
         read_cache.SNAPSHOT_DIR = _snapshot_dir()
         read_cache.TRENDS_DB = _trends_db()
-        before = _count_rows(event_type)
-        read_cache._log_savings_event(event_type, int(tokens), session_id, detail)
-        return _count_rows(event_type) > before
+        return read_cache._log_savings_event(event_type, int(tokens), session_id, detail)
     except Exception:
         return False
-
-
-def _count_rows(event_type: str) -> int:
-    try:
-        conn = sqlite3.connect(str(_trends_db()), timeout=3.0)
-        try:
-            return int(conn.execute("SELECT COUNT(*) FROM savings_events WHERE event_type=?",
-                                    (event_type,)).fetchone()[0])
-        finally:
-            conn.close()
-    except Exception:
-        return -1
 
 
 def summary(days: int = 30) -> Dict[str, int]:

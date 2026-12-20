@@ -42,6 +42,8 @@ def _read(tmp_path: Path, path: Path, n: int, extra_env: dict | None = None, **t
     }
     out = _run_read_cache(tmp_path, ["--quiet"], payload, extra_env=extra_env)
     assert out.returncode == 0, out.stderr
+    from read_delivery_fixture import finish_allowed
+    finish_allowed(out, payload, {**os.environ, "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(tmp_path), **(extra_env or {})})
     if not out.stdout.strip():
         return {}
     return json.loads(out.stdout.strip()).get("hookSpecificOutput", {})

@@ -297,6 +297,13 @@ def handle_post_tool_use() -> None:
     try:
         store = SessionStore(session_id)
         try:
+            # Already on the successful PostToolUse path in both host runners.
+            if tool_name == "Read":
+                try:
+                    from read_delivery import confirm_read
+                    confirm_read(hook_input, store)
+                except Exception:
+                    pass  # No confirmation means the next Read passes through.
             # Activity tracking runs on every tool call, regardless of output size
             try:
                 from activity_tracker import log_tool_use

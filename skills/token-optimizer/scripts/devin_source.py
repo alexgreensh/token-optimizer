@@ -36,7 +36,7 @@ REPO_MODULES = frozenset((
     'hermes_desktop_bar', 'hermes_doctor', 'hermes_probe_python', 'hermes_hook_bridge', 'hermes_install', 'hermes_session',
     'hermes_state', 'hermes_tool_hooks', 'hook_io', 'hook_runtime', 'injection', 'install_reconcile', 'measure',
     'outline', 'pipeline_analyzer', 'plugin_env', 'py_trust', 'quality_cache_gate',
-    'read_cache', 'recovery_output', 'refetch_fingerprint', 'refetch_guard', 'routing_advisor',
+    'read_cache', 'read_delivery', 'read_savings', 'recovery_output', 'refetch_fingerprint', 'refetch_guard', 'routing_advisor',
     'reset_epoch', 'runtime_env', 'session_activity', 'session_end', 'session_store', 'spawn_utils', 'structure_map', 'structure_map_ts',
     'structure_replay', 'thrash_guard', 'token_estimate', 'tool_search_diagnostic', 'transcript_scan_bound', 'utf8_io', 'archive_window', 'checkpoint_state',
     'cursor_audit',

@@ -111,6 +111,15 @@ class ResetEpochMixin:
             if current != expected:
                 conn.rollback()
                 return False
+            # A late result must not consume another call's pending Read or
+            # charge its recovery twice. Compare inside the epoch transaction.
+            if "_expected_pending" in entry:
+                previous = conn.execute(
+                    "SELECT pending_read FROM file_reads WHERE file_path=?", (file_path,)
+                ).fetchone()
+                if not previous or previous[0] != entry["_expected_pending"]:
+                    conn.rollback()
+                    return False
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
             return True
@@ -129,8 +138,9 @@ class ResetEpochMixin:
                 read_count, content_hash, last_access,
                 last_replacement_fingerprint, last_replacement_type,
                 repeat_replacement_count, last_structure_reason,
-                last_structure_confidence, last_tool_use_id, delta_debit_tokens)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_structure_confidence, last_tool_use_id, delta_debit_tokens,
+                consecutive_denials, pending_read, recovery)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(file_path) DO UPDATE SET
                  mtime_ns=excluded.mtime_ns,
                  size_bytes=excluded.size_bytes,
@@ -145,7 +155,10 @@ class ResetEpochMixin:
                  last_structure_reason=excluded.last_structure_reason,
                  last_structure_confidence=excluded.last_structure_confidence,
                  last_tool_use_id=excluded.last_tool_use_id,
-                 delta_debit_tokens=excluded.delta_debit_tokens
+                 delta_debit_tokens=excluded.delta_debit_tokens,
+                 consecutive_denials=excluded.consecutive_denials,
+                 pending_read=excluded.pending_read,
+                 recovery=excluded.recovery
             """,
             (
                 file_path,
@@ -163,6 +176,9 @@ class ResetEpochMixin:
                 float(entry.get("last_structure_confidence", 0.0)),
                 entry.get("last_tool_use_id", ""),
                 int(entry.get("delta_debit_tokens", 0) or 0),
+                int(entry.get("consecutive_denials", 0) or 0),
+                entry.get("pending_read", ""),
+                entry.get("recovery", ""),
             ),
         )
 

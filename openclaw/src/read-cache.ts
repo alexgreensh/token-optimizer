@@ -12,7 +12,7 @@
  * Security:
  *   - Path canonicalization via path.resolve()
  *   - 0o600 permissions on cache files
- *   - mtime re-verification on every cache hit
+ *   - Confirmed delivery and byte identity on every cache hit
  *   - Binary file skip
  *   - .contextignore support (hard block)
  */
@@ -24,7 +24,7 @@ import { createHash } from "crypto";
 import { isV5Enabled } from "./v5-features";
 import { logCompressionEvent } from "./telemetry";
 import { computeDelta } from "./delta-diff";
-import { estimateTokensFromBytes } from "./token-estimate";
+import { estimateTokens } from "./token-estimate";
 import { redact } from "./redact";
 import { loadSavingsSessions, priceSavingsEvent, savingsEventClass } from "./event-pricing";
 import { isWriteTool } from "./host-tools";
@@ -481,6 +481,9 @@ function generateDigest(filePath: string, content: string): string {
 // ---------------------------------------------------------------------------
 
 interface CacheEntry {
+  owner?: string;
+  contentHash?: string;
+  retry?: { feature: string; debit: number };
   mtime: number;
   offset: number;
   limit: number;
@@ -569,6 +572,9 @@ export interface ToolEventData {
   toolInput: ReadToolInput;
   agentId: string;
   sessionId: string;
+  toolCallId?: string;
+  result?: unknown;
+  error?: unknown;
 }
 
 /**
@@ -615,18 +621,95 @@ export function resolveReadCacheMode(): string {
   return "warn";
 }
 
+// A before-event can be followed by a timeout, another plugin's denial, or
+// compaction. Only a matching after-event can publish the new version.
+const pendingReads = new Map<string, string>();
+function ownerOf(event: ToolEventData): string {
+  return pathKey(JSON.stringify([event.agentId, event.sessionId]));
+}
+
+function attemptKey(event: ToolEventData, filePath: string): string {
+  return JSON.stringify([ownerOf(event), filePath, event.toolCallId ?? ""]);
+}
+
+function versionOf(stat: fs.Stats): string {
+  return JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+}
+
+function resultText(result: unknown): string | undefined {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return;
+  const data = result as Record<string, unknown>;
+  if (data.error || data.isError || data.is_error || data.truncated || data.isTruncated ||
+      data.interrupted || data.success === false) return;
+  if (Array.isArray(data.content) && data.content.length === 1) return resultText(data.content[0]);
+  if (typeof data.content === "string") return data.content;
+  return typeof data.text === "string" ? data.text : undefined;
+}
+
+function readSnapshot(filePath: string, stat: fs.Stats): string | undefined {
+  if (!stat.isFile() || stat.size > 1024 * 1024) return;
+  const content = fs.readFileSync(filePath, "utf-8");
+  if (content.includes("\0") || content.includes("\uFFFD") ||
+      versionOf(fs.statSync(filePath)) !== versionOf(stat)) return;
+  return content;
+}
+
+export function handleReadAfter(event: ToolEventData): void {
+  const raw = event.toolInput.path ?? event.toolInput.file_path;
+  if (!raw || event.toolInput.offset || event.toolInput.limit) return;
+  const filePath = path.resolve(raw);
+  const attempt = attemptKey(event, filePath);
+  const version = pendingReads.get(attempt);
+  pendingReads.delete(attempt);
+  if (!version || event.error || isReadCacheDisabled()) return;
+  try {
+    const stat = fs.statSync(filePath);
+    if (versionOf(stat) !== version) return;
+    const output = resultText(event.result);
+    if (!output) return;
+    const content = readSnapshot(filePath, stat);
+    if (!content || (content !== output && content !== output + "\n")) return;
+
+    const { agentId, sessionId } = event;
+    const key = pathKey(filePath);
+    const owner = ownerOf(event);
+    const cache = loadCache(agentId, sessionId);
+    const old = cache.files[key]?.owner === owner ? cache.files[key] : undefined;
+    const hash = pathKey(content);
+    const mtime = stat.mtimeMs / 1000;
+    cache.files[key] = {
+      owner, contentHash: hash, mtime, offset: 0, limit: 0,
+      tokensEst: estimateTokens(output), readCount: (old?.readCount ?? 0) + 1,
+      lastAccess: Date.now() / 1000, digest: old?.contentHash === hash ? old.digest : "", digestV: DIGEST_VERSION,
+    };
+    saveCache(agentId, sessionId, cache);
+    if (isV5Enabled("delta_read") && stat.size <= DELTA_CACHE_MAX_BYTES) {
+      setDeltaCache(sessionId, owner + key, { mtime, content });
+    } else {
+      deleteDeltaCache(sessionId, owner + key);
+    }
+    if (old?.retry?.debit) {
+      logCompressionEvent({
+        feature: old.retry.feature, sessionId, originalTokens: 0, compressedTokens: old.retry.debit,
+        commandPattern: "Read:" + redact(path.basename(filePath)), detail: "full retry",
+        qualityPreserved: true, verified: true,
+      });
+    }
+    if (claimHintFollow(sessionId, filePath)) {
+      logSavingsEvent("hint_followed", HINT_FOLLOW_TOKEN_CREDIT, sessionId,
+        "hint->read: " + redact(path.basename(filePath)));
+    }
+  } catch { /* An unconfirmed result is never a cache hit. */ }
+}
+
 export function handleReadBefore(event: ToolEventData): { block: boolean; message: string } | null {
   if (isReadCacheDisabled()) return null;
-
   const mode = resolveReadCacheMode();
   const rawPath = event.toolInput.path ?? event.toolInput.file_path ?? "";
   if (!rawPath) return null;
-
   const filePath = path.resolve(rawPath);
   const { agentId, sessionId } = event;
-  // Cache keys are persisted to a JSON file, so they are path digests: no raw
-  // name on disk, and no two files share one identity. filePath itself stays
-  // raw for real fs operations below.
   const persistPath = pathKey(filePath);
 
   // .contextignore check (hard block)
@@ -641,215 +724,68 @@ export function handleReadBefore(event: ToolEventData): { block: boolean; messag
   // Skip binary files
   if (BINARY_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return null;
 
-  const cache = loadCache(agentId, sessionId);
-  const entry = cache.files[persistPath];
-  const offset = event.toolInput.offset ?? 0;
-  const limit = event.toolInput.limit ?? 0;
-  // Delta Mode only runs against explicit full-file reads. A read that
-  // carries a non-default offset or limit is an intentionally narrow
-  // pull (e.g. to avoid a secret section or stay under a window budget),
-  // and serving it a whole-file diff on re-read would silently bypass
-  // that scope.
-  const isFullFileRead = offset === 0 && limit === 0;
-
-  if (!entry) {
-    // First read: cache it
-    let mtime = 0;
-    let tokensEst = 0;
-    try {
-      const stat = fs.statSync(filePath);
-      mtime = stat.mtimeMs / 1000;
-      tokensEst = estimateTokensFromBytes(stat.size);
-    } catch { return null; }
-
-    cache.files[persistPath] = { mtime, offset, limit, tokensEst, readCount: 1, lastAccess: Date.now() / 1000, digest: "" };
-    saveCache(agentId, sessionId, cache);
-    logDecision("allow", filePath, "first_read", sessionId);
-
-    // U-G: check if this first read fulfils a prior hint serve.
-    try {
-      if (claimHintFollow(sessionId, filePath)) {
-        logSavingsEvent("hint_followed", HINT_FOLLOW_TOKEN_CREDIT, sessionId,
-          `hint->read: ${path.basename(filePath)}`);
-      }
-    } catch { /* best-effort */ }
-
-    // v5 Delta Mode: seed the memory-only content cache so a follow-up
-    // read from the SAME session can be served as a diff. Only activates
-    // when the feature is on, the file fits the 50KB budget, and the
-    // caller asked for the whole file. Keyed by session so session B
-    // never sees session A's cached content.
-    if (isV5Enabled("delta_read") && isFullFileRead) {
-      try {
-        const stat = fs.statSync(filePath);
-        if (stat.size <= DELTA_CACHE_MAX_BYTES) {
-          const content = fs.readFileSync(filePath, "utf-8");
-          setDeltaCache(sessionId, filePath, { mtime, content });
-        }
-      } catch {
-        // File unreadable — skip silently; next read will try again.
-      }
-    }
+  if (!sessionId || sessionId === "unknown") return null;
+  const owner = ownerOf(event);
+  const deltaKey = owner + persistPath;
+  if (event.toolInput.offset || event.toolInput.limit) {
+    deleteDeltaCache(sessionId, deltaKey);
     return null;
   }
-
-  // Check staleness: mtime + range
-  let currentMtime = 0;
+  const attempt = attemptKey(event, filePath);
   try {
-    currentMtime = fs.statSync(filePath).mtimeMs / 1000;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return null;
+    pendingReads.set(attempt, versionOf(stat));
+    if (pendingReads.size > 500) pendingReads.delete(pendingReads.keys().next().value!);
+    if (mode !== "block") {
+      if (mode === "warn") logDecision("allow", filePath, "warn", sessionId);
+      return null;
+    }
+    const cache = loadCache(agentId, sessionId);
+    const entry = cache.files[persistPath];
+    if (!entry || entry.owner !== owner || !entry.contentHash || entry.retry) return null;
+    const content = readSnapshot(filePath, stat);
+    if (!content) return null;
+    const name = redact(path.basename(filePath));
+    const originalTokens = estimateTokens(content);
+    const same = pathKey(content) === entry.contentHash;
+    const mtimeMatch = stat.mtimeMs / 1000 === entry.mtime;
+    let message: string;
+    let feature: string;
+    if (!same) {
+      // Restored timestamps and missing/mismatched baselines cannot be trusted.
+      if (mtimeMatch || !isV5Enabled("delta_read") || stat.size > DELTA_CACHE_MAX_BYTES) return null;
+      const baseline = getDeltaCache(sessionId, deltaKey);
+      if (!baseline || pathKey(baseline.content) !== entry.contentHash ||
+          redact(baseline.content) !== baseline.content || redact(content) !== content) return null;
+      const delta = computeDelta(baseline.content, content);
+      if (delta.fallback || delta.truncated || !delta.body) return null;
+      feature = "delta_read";
+      message = `[Token Optimizer] Delta read: ${name} changed ${delta.summary}\n\n${delta.body}\n\nRead again for full content.`;
+    } else {
+      if (!mtimeMatch) return null;
+      entry.digest = redact(entry.digest || generateDigest(filePath, content));
+      entry.digestV = DIGEST_VERSION;
+      feature = "structure_map";
+      message = `[Token Optimizer] Already read.\nStructural digest of ${name}:\n${entry.digest}\nRead again for full content.`;
+    }
+    if (estimateTokens(message) >= originalTokens || Buffer.byteLength(message) >= stat.size) return null;
+
+    const measured = feature === "delta_read" || isV5Enabled("structure_map_beta");
+    entry.retry = { feature, debit: measured ? originalTokens : 0 };
+    saveCache(agentId, sessionId, cache);
+    pendingReads.delete(attempt);
+    logDecision("block", filePath, feature, sessionId);
+    if (measured) {
+      logCompressionEvent({
+        feature, sessionId, commandPattern: "Read:" + name, originalTokens,
+        compressedText: message, qualityPreserved: true, verified: false, detail: feature,
+      });
+    }
+    return { block: true, message };
   } catch {
-    delete cache.files[persistPath];
-    saveCache(agentId, sessionId, cache);
-    logDecision("allow", filePath, "file_changed_or_deleted", sessionId);
     return null;
   }
-
-  const mtimeMatch = Math.abs(currentMtime - entry.mtime) < 0.001;
-  const rangeMatch = entry.offset === offset && entry.limit === limit;
-
-  if (!(mtimeMatch && rangeMatch)) {
-    // v5 Delta Mode: if we have cached content from the previous read, we
-    // can serve the diff instead of the full file. Only fires when the
-    // feature is on, the range is unchanged (delta is line-oriented so
-    // offset/limit shifts would produce misleading diffs), the mtime
-    // changed, and we have content in the memory cache.
-    const sessionCached = getDeltaCache(sessionId, filePath);
-    const deltaEligible =
-      isV5Enabled("delta_read") &&
-      isFullFileRead &&
-      rangeMatch &&
-      !mtimeMatch &&
-      sessionCached !== undefined;
-
-    if (deltaEligible && sessionCached) {
-      try {
-        const stat = fs.statSync(filePath);
-        if (stat.size <= DELTA_CACHE_MAX_BYTES) {
-          const newContent = fs.readFileSync(filePath, "utf-8");
-          const delta = computeDelta(sessionCached.content, newContent);
-
-          // Refresh cache for next delta (only when it still fits the budget)
-          setDeltaCache(sessionId, filePath, { mtime: currentMtime, content: newContent });
-
-          // Update the on-disk entry so future calls see the new mtime.
-          entry.mtime = currentMtime;
-          entry.readCount++;
-          entry.lastAccess = Date.now() / 1000;
-          entry.digest = "";
-          saveCache(agentId, sessionId, cache);
-
-          logCompressionEvent({
-            feature: "delta_read",
-            sessionId,
-            commandPattern: `Read:${redact(path.basename(filePath))}`,
-            originalText: newContent,
-            compressedText: delta.body,
-            qualityPreserved: !delta.fallback,
-            verified: false,
-            detail: `delta ${delta.summary}${delta.fallback ? " fallback" : ""}`,
-          });
-
-          logDecision("block", filePath, `delta_read_${delta.summary}`, sessionId);
-          return {
-            block: true,
-            message: `[Token Optimizer] Delta read: ${redact(path.basename(filePath))} changed ${delta.summary}\n\n${delta.body}\n\n(Re-request with a different offset/limit to force a full re-read.)`,
-          };
-        }
-        // File grew past the budget — drop the memory cache entry and fall through.
-        deleteDeltaCache(sessionId, filePath);
-      } catch {
-        deleteDeltaCache(sessionId, filePath);
-        // Fall through to the normal mtime-changed path.
-      }
-    }
-
-    entry.mtime = currentMtime;
-    entry.offset = offset;
-    entry.limit = limit;
-    entry.readCount++;
-    entry.lastAccess = Date.now() / 1000;
-    entry.digest = "";
-    saveCache(agentId, sessionId, cache);
-
-    // Update the delta cache with the fresh content when delta_read is on
-    // AND the caller asked for a full-file read. Narrow reads never feed
-    // the delta cache so a follow-up full-file read cannot inherit stale
-    // scope from a previous narrow request.
-    if (isV5Enabled("delta_read") && isFullFileRead) {
-      try {
-        const stat = fs.statSync(filePath);
-        if (stat.size <= DELTA_CACHE_MAX_BYTES) {
-          const content = fs.readFileSync(filePath, "utf-8");
-          setDeltaCache(sessionId, filePath, { mtime: currentMtime, content });
-        } else {
-          deleteDeltaCache(sessionId, filePath);
-        }
-      } catch {
-        deleteDeltaCache(sessionId, filePath);
-      }
-    } else if (!isFullFileRead) {
-      // Narrow reads evict any previously cached delta content so a
-      // subsequent full-file read cannot be served a stale diff whose
-      // provenance predates the narrow request.
-      deleteDeltaCache(sessionId, filePath);
-    }
-
-    logDecision("allow", filePath, "file_modified_or_different_range", sessionId);
-    return null;
-  }
-
-  // Redundant read
-  entry.readCount++;
-  entry.lastAccess = Date.now() / 1000;
-
-  let contentForTelemetry: string | null = null;
-  if (!entry.digest) {
-    try {
-      const content = fs.readFileSync(filePath, "utf-8");
-      // Excerpts (first/last lines) are persisted and shown to the model: redact first.
-      entry.digest = redact(generateDigest(filePath, content));
-      contentForTelemetry = content;
-    } catch {
-      entry.digest = "(unable to generate digest)";
-    }
-    entry.digestV = DIGEST_VERSION;
-  }
-
-  saveCache(agentId, sessionId, cache);
-
-  // v5 Structure Map Beta telemetry: only log when we actually built a
-  // fresh digest from file content during this call. On repeat redundant
-  // reads the digest is already cached and contentForTelemetry stays null,
-  // which would make original_tokens = 0 and tokens_saved flip negative on
-  // the v5 dashboard. Skipping these calls keeps the savings card honest.
-  if (
-    isV5Enabled("structure_map_beta") &&
-    contentForTelemetry !== null &&
-    entry.digest &&
-    entry.digest !== "(unable to generate digest)"
-  ) {
-    logCompressionEvent({
-      feature: "structure_map",
-      sessionId,
-      commandPattern: `Read:${redact(path.basename(filePath))}`,
-      originalText: contentForTelemetry,
-      compressedText: entry.digest,
-      qualityPreserved: true,
-      verified: false,
-      detail: `redundant_read ${entry.readCount}`,
-    });
-  }
-
-  if (mode === "block") {
-    logDecision("block", filePath, `redundant_read_${entry.readCount}`, sessionId);
-    return {
-      block: true,
-      message: `[Token Optimizer] File already in context (read #${entry.readCount}, unchanged).\nStructural digest of ${redact(path.basename(filePath))}:\n${redact(entry.digest)}\n\nTo re-read, edit the file first or use a different offset/limit.`,
-    };
-  }
-
-  logDecision("warn", filePath, `redundant_read_${entry.readCount}`, sessionId);
-  return null;
 }
 
 /**
@@ -864,12 +800,18 @@ export function handleWriteAfter(event: ToolEventData): void {
   const filePath = path.resolve(rawPath);
   const cache = loadCache(event.agentId, event.sessionId);
   const persistPath = pathKey(filePath);
-  if (cache.files[persistPath]) {
-    delete cache.files[persistPath];
+  const owner = ownerOf(event);
+  const old = cache.files[persistPath];
+  if (old?.owner === owner) {
+    if (old.retry) {
+      old.contentHash = undefined;
+      old.digest = "";
+    } else {
+      delete cache.files[persistPath];
+    }
     saveCache(event.agentId, event.sessionId, cache);
   }
-  // Keep the v5 delta cache consistent with on-disk truth for this session.
-  deleteDeltaCache(event.sessionId, filePath);
+  deleteDeltaCache(event.sessionId, owner + persistPath);
 }
 
 /**
@@ -882,6 +824,10 @@ export function handleWriteAfter(event: ToolEventData): void {
  * entry, so the next read of a cleared file re-seeds it.
  */
 export function clearCache(agentId: string, sessionId: string): void {
+  const owner = pathKey(JSON.stringify([agentId, sessionId]));
+  for (const key of pendingReads.keys()) {
+    if (JSON.parse(key)[0] === owner) pendingReads.delete(key);
+  }
   const cp = cachePath(agentId, sessionId);
   try { fs.unlinkSync(cp); } catch { /* ignore */ }
   // Also remove per-session decisions file

@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS file_reads (
     repeat_replacement_count INTEGER DEFAULT 0,
     last_structure_reason TEXT DEFAULT '',
     last_structure_confidence REAL DEFAULT 0.0,
-    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0
+    last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0,
+    consecutive_denials INTEGER NOT NULL DEFAULT 0,
+    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -258,7 +260,6 @@ class SessionStore(ResetEpochMixin):
         # Runs BEFORE the FTS setup so the external-content mirror + triggers
         # can reference the lineage columns (output_text in particular).
         self._ensure_tool_output_columns(conn)
-        # F1b: add last_tool_use_id to file_reads for double-fire idempotency.
         self._ensure_file_reads_columns(conn)
         # Burn nudge: add fail_streak / fail_nudged_streak to command_run_streaks.
         self._ensure_command_streaks_columns(conn)
@@ -317,25 +318,22 @@ class SessionStore(ResetEpochMixin):
                     pass
 
     def _ensure_file_reads_columns(self, conn: sqlite3.Connection) -> None:
-        """Add last_tool_use_id to file_reads if absent (F1b idempotency guard).
-
-        Mirrors the tool_outputs migration pattern: PRAGMA-introspect then
-        ALTER TABLE ADD COLUMN. Idempotent and never raises on a corrupt table.
-        """
+        """Upgrade old ledgers in place, retaining existing coverage."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
             return
-        for col, decl in (("last_tool_use_id", "TEXT DEFAULT ''"), ("delta_debit_tokens", "INTEGER NOT NULL DEFAULT 0")):
+        columns = dict.fromkeys(("last_tool_use_id", "recovery"), "TEXT DEFAULT ''")
+        # Pre-upgrade rows may describe failed attempts. Confirm once before reuse.
+        columns["pending_read"] = "TEXT DEFAULT 'legacy'"
+        columns.update(dict.fromkeys(("delta_debit_tokens", "consecutive_denials"), "INTEGER NOT NULL DEFAULT 0"))
+        for col, decl in columns.items():
             if col not in cols:
                 try: conn.execute(f"ALTER TABLE file_reads ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError: pass
 
     def _ensure_command_outputs_columns(self, conn: sqlite3.Connection) -> None:
-        """Add last_tool_use_id to command_outputs if absent, so cross-turn
-        dedup can tell a second hook firing on the same call from a real re-run.
-        Same idempotent PRAGMA + ALTER TABLE pattern as the migrations beside it.
-        """
+        """Track tool IDs for double-fire deduplication."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(command_outputs)").fetchall()}
         except sqlite3.DatabaseError:
@@ -532,11 +530,10 @@ class SessionStore(ResetEpochMixin):
         if row is None:
             return None
         entry = dict(row)
-        if entry.get("ranges_seen"):
-            try:
-                entry["ranges_seen"] = json.loads(entry["ranges_seen"])
-            except (json.JSONDecodeError, TypeError):
-                entry["ranges_seen"] = []
+        try:
+            entry["ranges_seen"] = json.loads(entry["ranges_seen"])
+        except (json.JSONDecodeError, TypeError):
+            entry["ranges_seen"] = []
         return entry
 
     def delete_file_entry(self, file_path: str) -> None:

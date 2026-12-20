@@ -41,6 +41,7 @@ function twoReads(name, text) {
   fs.writeFileSync(file, text);
   const event = { agentId: 'main', sessionId: `s${n}`, toolInput: { file_path: file } };
   assert.equal(cache.handleReadBefore(event), null);
+  cache.handleReadAfter({ ...event, result: text });
   const start = process.hrtime.bigint();
   const result = cache.handleReadBefore(event);
   const ms = Number(process.hrtime.bigint() - start) / 1e6;

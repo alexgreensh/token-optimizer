@@ -31,7 +31,7 @@ import {
   loadMessagesFromSessionFile,
 } from "./smart-compact";
 import {
-  handleReadBefore,
+  handleReadBefore, handleReadAfter,
   handleWriteAfter,
   clearCache,
   getActiveReadTokens,
@@ -760,10 +760,7 @@ export default definePluginEntry({
 
     // Read Cache: intercept redundant reads (PreToolUse equivalent)
     safeOn(api, "before_tool_call", (...args: unknown[]) => {
-      const event = args[0] as {
-        toolName?: string;
-        params?: Record<string, unknown>;
-      } | undefined;
+      const event = args[0] as { toolName?: string; params?: Record<string, unknown>; toolCallId?: string } | undefined;
       const context = args[1] as OpenClawHookContext | undefined;
       const sessionId = context?.sessionId ?? context?.sessionKey;
 
@@ -771,7 +768,7 @@ export default definePluginEntry({
 
       if (isReadTool(event.toolName)) {
         const result = handleReadBefore({
-          toolName: event.toolName,
+          toolName: event.toolName, toolCallId: event.toolCallId,
           toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
           agentId: context?.agentId ?? "unknown",
           sessionId: sessionId ?? "unknown",
@@ -802,19 +799,18 @@ export default definePluginEntry({
       }
     });
 
-    // Read Cache: invalidate on file writes (PostToolUse equivalent)
+    // Confirm the bytes returned by Read and invalidate on writes.
     safeOn(api, "after_tool_call", (...args: unknown[]) => {
-      const event = args[0] as {
-        toolName?: string;
-        params?: Record<string, unknown>;
-      } | undefined;
+      const event = args[0] as { toolName?: string; params?: Record<string, unknown>;
+        result?: unknown; error?: unknown; toolCallId?: string } | undefined;
       const context = args[1] as OpenClawHookContext | undefined;
       const sessionId = context?.sessionId ?? context?.sessionKey;
 
       if (!event?.toolName) return;
 
-      handleWriteAfter({
-        toolName: event.toolName,
+      const after = isReadTool(event.toolName) ? handleReadAfter : handleWriteAfter;
+      after({
+        toolName: event.toolName, result: event.result, error: event.error, toolCallId: event.toolCallId,
         toolInput: (event.params ?? {}) as { path?: string; file_path?: string; offset?: number; limit?: number },
         agentId: context?.agentId ?? "unknown",
         sessionId: sessionId ?? "unknown",

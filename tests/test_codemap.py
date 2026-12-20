@@ -344,6 +344,8 @@ def _read(sandbox, path: Path, tool_use_id: str, extra_env=None, offset=0, limit
     out = subprocess.run([sys.executable, str(READ_CACHE)], input=json.dumps(payload), env=env,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+    from read_delivery_fixture import finish_allowed
+    finish_allowed(out, payload, env)
     text = out.stdout.strip()
     return json.loads(text.splitlines()[-1]) if text else None
 

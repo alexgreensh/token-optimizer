@@ -36,15 +36,22 @@ const fake = tail => 'gh' + 'p_' + 'FakeFake0123456789FakeFake' + tail;
 const SECRET_A = fake('0123456789');
 const SECRET_B = fake('9876543210');
 let serial = 0;
-const read = (file, session) =>
-  cache.handleReadBefore({ agentId: 'main', sessionId: session, toolInput: { file_path: file } });
+function read(file, session) {
+  const event = { agentId: 'main', sessionId: session, toolInput: { file_path: file } };
+  const decision = cache.handleReadBefore(event);
+  if (!decision) cache.handleReadAfter({ ...event, result: fs.readFileSync(file, 'utf8') });
+  return decision;
+}
 const cacheText = session => fs.readFileSync(path.join(CACHE_DIR, `main-${session}.json`), 'utf-8');
 
 function placeIn(sub, name, body) {
   const dir = path.join(home, `case-${serial}`, sub);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, name);
-  fs.writeFileSync(file, body);
+  // Leave room for a net-positive digest without changing either excerpt.
+  const lines = body.split('\n');
+  lines.splice(3, 0, 'body '.repeat(100));
+  fs.writeFileSync(file, lines.join('\n'));
   fs.utimesSync(file, 1700000000, 1700000000);
   return file;
 }
@@ -91,6 +98,7 @@ test('a digest cached by an older version is redacted when served', () => {
   const row = { mtime, offset: 0, limit: 0, tokensEst: 10, readCount: 1, lastAccess: 1, digest: `8 lines\nFirst 3:\nopen /srv/${SECRET_A}/key.pem` };
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   fs.writeFileSync(path.join(CACHE_DIR, `main-${session}.json`), JSON.stringify({ files: { [key]: row } }));
+  assert.equal(read(file, session), null, 'unverified legacy digest must be refreshed');
   const { message } = read(file, session);
   assert.ok(message.includes('open /srv/[REDACTED]/key.pem'), message);
   assert.ok(!message.includes('FakeFake'), message);

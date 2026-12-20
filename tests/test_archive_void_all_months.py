@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from _archive_fixtures import confirm_archive
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
 SID = "11111111-2222-3333-4444-555555555555"
 
@@ -45,9 +47,11 @@ def _transcript(path, when, size, tool="mcp__x__fetch", tid="t1"):
 
 
 def _archive(conn, when, chars, sid=SID):
-    conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
-                 (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 1000, 0.003, sid,
-                  "replaced mcp__x__fetch (%s chars -> 300 chars)" % format(chars, ",")))
+    event = conn.execute(
+        "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
+        (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 1000, 0.003, sid,
+         "replaced mcp__x__fetch (%s chars -> 300 chars)" % format(chars, ",")))
+    confirm_archive(conn, event.lastrowid, sid)
 
 
 def _counted(m, conn):

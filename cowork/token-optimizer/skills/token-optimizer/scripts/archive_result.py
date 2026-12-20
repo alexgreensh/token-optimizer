@@ -223,9 +223,9 @@ def _safe_archive_key(tool_use_id: str) -> str:
 
 
 def _archive_dir_for_session(session_id: str) -> Path:
-    """Return the archive directory for a given session."""
-    sid = _sanitize_session_id(session_id)
-    return SNAPSHOT_DIR / "tool-archive" / sid
+    """Honor the same per-call override as the expand pointer lookup."""
+    root = resolve_snapshot_dir() if os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip() else SNAPSHOT_DIR
+    return root / "tool-archive" / _sanitize_session_id(session_id)
 
 
 def _redact_credentials(text: str, *, command: bool = False) -> str:
@@ -1010,13 +1010,7 @@ def _expand_instruction(key: str) -> str:
 
 
 def archive_entry_exists(session_id: str | None, key: str) -> bool:
-    """True when the archive entry file for ``key`` actually exists on disk.
-
-    Reusable by all pointer producers (archive_result, read_cache, bash_compress)
-    so they can re-check the entry survived a post-write retention prune before
-    emitting a pointer that would send the model to a missing file.
-    Never raises.
-    """
+    """Check the entry survived retention before emitting its pointer. Never raises."""
     try:
         if not key:
             return False
@@ -1457,7 +1451,8 @@ def archive_result(quiet: bool = False) -> None:
     token_est = int(char_count / CODE_CHARS_PER_TOKEN)
 
     archive_dir = _archive_dir_for_session(session_id)
-    if not _ensure_private_archive_dir(archive_dir):
+    # The PostToolUse ledger and quota are bound to the original snapshot.
+    if archive_dir.parent.parent != SNAPSHOT_DIR or not _ensure_private_archive_dir(archive_dir):
         if not quiet:
             print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
         return

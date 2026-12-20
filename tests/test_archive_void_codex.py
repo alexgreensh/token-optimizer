@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from _archive_fixtures import confirm_archive
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
 THREAD = "019e98d1-0848-7123-a5a4-0f87980fdd02"
 CHILD = "019e98d1-9999-7123-a5a4-0f87980fdd03"
@@ -51,9 +53,11 @@ def _rollout(home, outputs, name=None, end=None):
 
 
 def _archive(conn, sid=THREAD, when=WHEN, orig=40000, comp=1500):
-    conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
-                 (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 9000, 0.03, sid,
-                  "replaced mcp__docs__fetch (%s chars -> %s chars)" % (format(orig, ","), format(comp, ","))))
+    event = conn.execute(
+        "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, detail) VALUES (?,?,?,?,?,?)",
+        (when.astimezone().replace(tzinfo=None).isoformat(), "tool_archive", 9000, 0.03, sid,
+         "replaced mcp__docs__fetch (%s chars -> %s chars)" % (format(orig, ","), format(comp, ","))))
+    confirm_archive(conn, event.lastrowid, sid)
     conn.commit()
 
 

@@ -9,31 +9,50 @@ from . import _compat, baseline_provenance, own_price_card, run_memo
 def _counted_leaked_rows(f, state):
     """True when the ledger proves it (own_price_card.counted_leaked).
     Without that proof a frozen baseline stays as it is."""
-    window = state.get('window') if isinstance(state, dict) else None
-    if not own_price_card.own_rows_sql(f) or not isinstance(window, dict) or not f.TRENDS_DB.exists():
+    if not isinstance(state.get('window'), dict) and not state.get('month'):
+        return False
+    if not own_price_card.own_rows_sql(f) or not f.TRENDS_DB.exists():
         return False
     try:
-        conn = f._init_trends_db()
+        # Compare both counts in one snapshot, without migrating or waiting on a writer.
+        conn = f.sqlite3.connect(f.TRENDS_DB.absolute().as_uri() + '?mode=ro', uri=True, timeout=0)
         try:
             f.ensure_activity_view(conn)
-            return own_price_card.counted_leaked(f, conn, {'window': window})
+            conn.execute('BEGIN')
+            return own_price_card.counted_leaked(f, conn, state)
         finally:
             conn.close()
-    except (f.sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+    except (f.sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError):
         return False
 
 
-def drop_leaked(f):
+def drop_leaked(f, *, workload=False):
     """Move a baseline that counted leaked Claude rows aside. True when it did."""
-    path = f.SNAPSHOT_DIR / 'baseline_state.json'
+    path = f.SNAPSHOT_DIR / ('workload_anchor.json' if workload else 'baseline_state.json')
     try:
-        if not _counted_leaked_rows(f, json.loads(path.read_text(encoding='utf-8'))):
+        if path.is_symlink():
             return False
-        if not own_price_card.keep_copy(path, 'leaked'):
+        original = path.read_bytes()
+        state = json.loads(original)
+        if not isinstance(state, dict):
+            return False
+        if workload:
+            # Older adapters stamped even comparisons made from leaked rows.
+            # Never move another runtime's anchor or infer a lost month.
+            if state.get('runtime') not in (None, f.detect_runtime()) or not isinstance(state.get('metrics'), dict):
+                return False
+            if datetime.strptime(state['month'], '%Y-%m').strftime('%Y-%m') != state['month']:
+                return False
+            evidence = {'month': state['month'], 'metrics': state['metrics']}
+        else:
+            evidence = {'window': state.get('window')}
+        if not _counted_leaked_rows(f, evidence):
+            return False
+        if not own_price_card.keep_copy(path, 'leaked') or path.read_bytes() != original:
             return False
         path.unlink()
         return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 

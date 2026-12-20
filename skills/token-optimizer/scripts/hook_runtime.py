@@ -301,7 +301,6 @@ class LeaseLock:
         # herd the reservation exists to absorb) may take a RELEASED lease at
         # once; a lease still held is never taken early.
         self.reclaim_released = bool(reclaim_released)
-        self.durable = durable
         self.may_reclaim_active = may_reclaim_active
         self.durable = durable
         import secrets  # lazy: lease paths only
@@ -481,7 +480,7 @@ class LeaseLock:
                 f".{self.path.name}.stale-{secrets.token_hex(8)}"
             )
             self._lease_operation(
-                lambda: os.rename(str(self.path), str(victim))
+                lambda: os.rename(str(self.path), str(victim)), claimed_rename=True
             )
             try:
                 ours = os.path.samestat(os.stat(victim), claimed)
@@ -508,9 +507,13 @@ class LeaseLock:
             except OSError:
                 pass
 
-    def _lease_operation(self, operation):
-        # A nonblocking lease gets one attempt, including cleanup on release.
+    def _lease_operation(self, operation, *, claimed_rename=False):
         if self.acquire_timeout == 0:
+            if claimed_rename and self.durable:
+                # Only the winner of a durable claim can retry the rename.
+                # Yield to readers without the 5 ms backoff. Hook archives
+                # use non-durable leases and still make exactly one attempt.
+                return self._retry_sharing_violation(operation, interval=0)
             return operation()
         return self._retry_sharing_violation(operation)
 

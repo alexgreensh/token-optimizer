@@ -73,13 +73,14 @@ def _delta(kind, a):
         return type(exc), False, []
 
 
-def _tagged(stream, collector):
+def _tagged(stream, collector=None):
     """The text lines that hold a tag. Filtering happens on bytes (every tag is
     ASCII), so the transcript text nobody reads is never decoded."""
     tags = tuple(tag.encode('ascii') for tag in _TAGS[:-1])
     for raw in stream:
         # A plain message can be the only evidence of the project's directory.
-        if not any(tag in raw for tag in tags) and not (collector.pending and b'"tool_result"' in raw):
+        if not any(tag in raw for tag in tags) and not (
+                (collector is None or collector.pending) and b'"tool_result"' in raw):
             continue
         line = raw.decode('utf-8', errors='replace')
         if '\r' not in line:

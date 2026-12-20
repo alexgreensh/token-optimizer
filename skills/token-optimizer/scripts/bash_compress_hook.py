@@ -247,6 +247,7 @@ def _run(payload: dict) -> None:
         _nudge_only()
         return
     if exit_code not in (None, 0) or payload.get("is_error"):
+        _record_coverage("error_or_short", "failed_command", "", stdout, 0)
         # A failed string may still contain long runs of identical progress
         # lines. Only fold exact runs and keep the entire status prefix.
         if isinstance(tool_response, str) and len(stdout) >= 100 and not payload.get("is_error"):

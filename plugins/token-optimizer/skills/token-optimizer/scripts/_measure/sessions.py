@@ -4122,13 +4122,12 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
     Refreshes changed files in place. Safe to run repeatedly.
     With rebuild=True, refresh only sessions covered by this runtime’s scan.
     """
-    from . import upgrade_drain_control
+    from . import install_baseline, upgrade_drain_control
     _measure_facade = _compat.facade()
     if rebuild and _measure_facade.runtime_opted_out(_measure_facade.detect_runtime()): return 0  # drops nothing
-    from . import install_baseline
     install_baseline.drop_leaked(_measure_facade)
-    # Only _stable_workload_anchor has a validated replacement. Retention may
-    # already have removed every session from the frozen comparison month.
+    if rebuild:
+        install_baseline.drop_leaked(_measure_facade, workload=True)
     if _measure_facade._use_hermes_session_adapter():
         return _measure_facade._collect_hermes_sessions(days=days, quiet=quiet, rebuild=rebuild)
 

@@ -19,7 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from _archive_fixtures import confirm_archive
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
 INSTALL = NOW - timedelta(days=60)
 UUID = "{:08d}-1111-4222-8333-444444444444".format
@@ -159,9 +162,11 @@ def _seed(home):
     with conn:
         for i, (sid, start, model) in enumerate(sessions[4:]):
             stamp = _iso(start + timedelta(minutes=3))
-            conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
-                         " session_uuid, detail, model) VALUES (?,'tool_archive',?,?,?,?,?,?)",
-                         (stamp, 900_000 + i, 4.5, sid, sid, "replaced mcp__github__search (9,000 chars -> 400 chars)", model))
+            event = conn.execute(
+                "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
+                " session_uuid, detail, model) VALUES (?,'tool_archive',?,?,?,?,?,?)",
+                (stamp, 900_000 + i, 4.5, sid, sid, "replaced mcp__github__search (9,000 chars -> 400 chars)", model))
+            confirm_archive(conn, event.lastrowid, sid)
             conn.execute("INSERT INTO compression_events (timestamp, session_id, feature, command_pattern, original_tokens,"
                          " compressed_tokens, verified, tier, model) VALUES (?,?,'bash_compress_git','git log',?,100,1,'measured',?)",
                          (stamp, sid, 4_000 + i, model))
@@ -197,10 +202,12 @@ def _seed(home):
     _transcript(projects / f"{late}.jsonl", opened, 900_000, CLAUDE_NEW)
     conn = sqlite3.connect(home / "snap" / "trends.db")
     with conn:
-        conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
-                     " session_uuid, detail, model) VALUES (?,'tool_archive',880000,4.4,?,?,?,?)",
-                     (_iso(opened + timedelta(minutes=3)), late, late,
-                      "replaced mcp__github__search (9,000 chars -> 400 chars)", CLAUDE_NEW))
+        event = conn.execute(
+            "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id,"
+            " session_uuid, detail, model) VALUES (?,'tool_archive',880000,4.4,?,?,?,?)",
+            (_iso(opened + timedelta(minutes=3)), late, late,
+             "replaced mcp__github__search (9,000 chars -> 400 chars)", CLAUDE_NEW))
+        confirm_archive(conn, event.lastrowid, late)
         days = [r[0] for r in conn.execute("SELECT day FROM counted_day_close ORDER BY day LIMIT 2")]
         for day in days:
             conn.execute("UPDATE counted_day_close SET usd = usd + 50 WHERE day = ?", (day,))

@@ -3569,9 +3569,7 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 # thin early logging cannot zero the period out.
 # ---------------------------------------------------------------------------
 
-# Removal event classes that ride the context until compaction -- METERED
-# magnitudes only: the counted card may only
-# compound removals whose token count was measured. Deliberately absent:
+# Only measured changes to context count through compaction. Deliberately absent:
 #   * resume_lean -- estimated tier; the avoided reload is a counterfactual;
 #   * checkpoint_restore -- estimated tier; the credit is the working set the
 #     resume WOULD have re-read, inferred from session reads, never observed;
@@ -3581,13 +3579,14 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 #   * verbosity_* -- output reductions are estimated, not counted removals.
 _COUNTED_SE_EVENT_TYPES = (
     "tool_archive", "tool_archive_reexpand", "tool_archive_refetch_block",
-    "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "builtin_grep", "builtin_glob", "big_read_preview",
+    "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "read_retry_cost",
+    "builtin_grep", "builtin_glob", "big_read_preview",
 )
 # compression_events features that are bookkeeping, not removals.
 _COUNTED_CE_EXCLUDED_FEATURES = (
     "quality_nudge", "loop_detection", "cohort_demoted", "fresh_session_nudge",
     "cache_drop_warning", "first_read_edit_followup",
-    "delta_read", "delta_read_reread",  # read_cache emits both ledgers; savings_events owns this key and its debit
+    "delta_read", "delta_read_reread", "read_retry_cost",  # signed effects belong to savings_events
     "structure_map", "big_read_preview",  # same: logged to both ledgers, savings_events owns it
 )
 # Ledger events count from here; earlier months use transcript markers instead

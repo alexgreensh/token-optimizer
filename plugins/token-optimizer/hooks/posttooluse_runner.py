@@ -204,11 +204,8 @@ def _measure():
 # payload fixes both. That is a behaviour change, and an intended one.
 # --------------------------------------------------------------------------- #
 
-# archive_result._STDIN_MAX_BYTES == _ARCHIVE_MAX_SIZE (5 MB) + 262_144, the
-# largest of the six. Hardcoded rather than imported so reading stdin never
-# requires importing archive_result (sqlite3, session_store, ...) on a tool
-# call that will not use it. tests/test_posttooluse_runner.py pins this value
-# against the real module constants so it cannot silently drift.
+# Match archive_result without importing it on every call. hook_io extends
+# this limit only for an opt-in large Read result that fills the buffer.
 _STDIN_MAX_BYTES = 5_242_880 + 262_144
 
 
@@ -217,7 +214,7 @@ def _read_hook_input() -> dict:
     try:
         from hook_io import read_stdin_hook_input
 
-        return read_stdin_hook_input(_STDIN_MAX_BYTES) or {}
+        return read_stdin_hook_input(_STDIN_MAX_BYTES, allow_preview=True) or {}
     except Exception:
         return {}
 

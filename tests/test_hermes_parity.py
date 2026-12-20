@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
+from read_delivery_fixture import hermes_before as _read, hermes_after as _delivered
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
@@ -437,9 +438,7 @@ def test_terminal_session_falls_back_to_task_id(plugin):
     assert out and "600 paths total" in out
 
 
-# ---------------------------------------------------------------------------
 # Tool results: MCP archive + re-fetch guard; reads: dedup and delta
-# ---------------------------------------------------------------------------
 
 MCP_RESULT = json.dumps({"rows": [{"id": i, "name": f"row{i}", "v": "z" * 20} for i in range(300)]})
 
@@ -459,17 +458,13 @@ def test_large_mcp_result_is_trimmed_and_refetch_is_redirected(plugin):
     assert "--runtime hermes expand" in again["message"]
 
 
-def _read(plugin, sid, path, call_id):
-    return plugin.on_pre_tool_call(tool_name="read_file", args={"path": str(path)}, task_id="t",
-                                   session_id=sid, tool_call_id=call_id)
-
-
 def test_unchanged_reread_is_answered_from_cache_and_edit_gives_a_diff(plugin, tmp_path):
     sid = "sess_read_01"
     src = tmp_path / "proj" / "module.py"
     src.parent.mkdir()
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None            # first read: full file
+    _delivered(plugin, sid, src, "r1")
     second = _read(plugin, sid, src, "r2")
     assert second and second["action"] == "block"
     assert "unchanged" in second["message"]
@@ -489,6 +484,7 @@ def test_partial_reads_are_not_treated_as_full_rereads(plugin, tmp_path):
     src = tmp_path / "big.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     ranged = plugin.on_pre_tool_call(tool_name="read_file", args={"path": str(src), "offset": 40, "limit": 20},
                                      task_id="t", session_id=sid, tool_call_id="r2")
     assert ranged is None
@@ -513,9 +509,7 @@ def test_read_cache_can_be_turned_off(plugin, tmp_path, monkeypatch):
     assert _read(plugin, "sess_read_03", src, "r2") is None
 
 
-# ---------------------------------------------------------------------------
 # Checkpoints and continuity
-# ---------------------------------------------------------------------------
 
 def test_turn_end_writes_a_checkpoint_from_hermes_messages(plugin, home):
     sid = "sess_ckpt_01"
@@ -566,6 +560,7 @@ def test_compaction_clears_read_cache_and_restores_checkpoint(plugin, home, tmp_
     src = tmp_path / "keep.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     assert _read(plugin, sid, src, "r2")["action"] == "block"
     # Hermes is about to compact: pre-compaction checkpoint.
     plugin.on_pre_auxiliary_call(aux_task="compression", session_id=sid, task_id="t",
@@ -589,6 +584,7 @@ def test_session_reset_clears_read_cache_for_the_reused_id(plugin, home, tmp_pat
     src = tmp_path / "keep.py"
     src.write_text((SCRIPTS / "spawn_utils.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert _read(plugin, sid, src, "r1") is None
+    _delivered(plugin, sid, src, "r1")
     assert _read(plugin, sid, src, "r2")["action"] == "block"
     plugin.on_session_reset(session_id=sid, platform="cli", reason="new")
     # /new emptied the model's context: the next read is served in full.

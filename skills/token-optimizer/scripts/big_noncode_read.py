@@ -920,16 +920,18 @@ def try_big_noncode_read(
         if result is None:
             return False
 
-        # Escape hatch: store a non-empty sentinel range [[-1, -1]] (empty []
-        # falls back to [[0, 0]] in read_cache.py) so a second full Read sees
-        # range_covered == False and returns the entire file whole.
-        entry["ranges_seen"] = [[-1, -1]]
+        # This is a substitution. Only a real full result can retire its debit.
+        net_saved = result["orig_tokens"] - result["preview_tokens"]
+        if net_saved <= 0 or emit_fn is None:
+            return False
+        entry["ranges_seen"] = []
+        entry["pending_read"] = ""
+        entry["recovery"] = json.dumps([FEATURE_NAME, net_saved, result["preview_tokens"]])
         entry["last_replacement_type"] = REPLACEMENT_TYPE
-        entry["tokens_est"] = result["orig_tokens"]
-        if store is not None:
-            store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
-
-        net_saved = max(0, result["orig_tokens"] - result["preview_tokens"])
+        entry["tokens_est"] = result["preview_tokens"]
+        if store is not None and not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch):
+            return False
+        emit_fn("deny", result["reason"], result["context"])
         if log_decision_fn is not None:
             log_decision_fn(
                 "block",
@@ -956,31 +958,13 @@ def try_big_noncode_read(
         # and compression_events (ratio telemetry, excluded from double-count)
         # per docs/METHODOLOGY.md Section 3.1. Re-expanding the archive debits
         # via tool_archive_reexpand in savings_events (R8).
-        if log_savings_fn is not None and net_saved > 0:
+        if log_savings_fn is not None:
             try:
-                log_savings_fn(
-                    FEATURE_NAME,
-                    net_saved,
-                    session_id,
-                    f"{safe_path(Path(file_path).name)}:{kind}:archive={key}",
-                )
+                name = safe_path(Path(file_path).name)
+                log_savings_fn(FEATURE_NAME, net_saved, session_id, f"{name}:{kind}:archive={key}",
+                               compression=(result["orig_tokens"], result["preview_tokens"], f"Read:{kind}:{name}"))
             except Exception:
                 pass
-        try:
-            from compression_log import log_compression_event
-            log_compression_event(
-                feature=FEATURE_NAME,
-                session_id=session_id,
-                command_pattern=f"Read:{kind}:{safe_path(Path(file_path).name)}",
-                tier="measured",
-                verified=True,
-                quality_preserved=True,
-                detail=f"kind={kind} size_bytes={size} archive={key}",
-                original_tokens=result["orig_tokens"],
-                compressed_tokens=result["preview_tokens"],
-            )
-        except Exception:
-            pass
 
         if not quiet:
             print(
@@ -990,8 +974,6 @@ def try_big_noncode_read(
                 file=sys.stderr,
             )
 
-        if emit_fn is not None:
-            emit_fn("deny", result["reason"], result["context"])
         return True
     except Exception:
         return False

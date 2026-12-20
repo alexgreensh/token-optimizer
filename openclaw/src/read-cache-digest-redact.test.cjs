@@ -46,6 +46,7 @@ test('fallback digest keeps no key body when BEGIN falls in the omitted middle',
   fs.writeFileSync(file, text);
   const event = { agentId: 'main', sessionId: 's1', toolInput: { file_path: file } };
   assert.equal(cache.handleReadBefore(event), null);
+  cache.handleReadAfter({ ...event, result: text });
   const { message } = cache.handleReadBefore(event);
   assert.ok(message.includes('intro one'), message);
   assert.ok(message.includes('10 lines'), message);

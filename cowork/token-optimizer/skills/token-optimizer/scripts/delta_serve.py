@@ -10,6 +10,7 @@ plus the diff. A deny is not a read the host records, so the entry is marked
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -32,13 +33,33 @@ def host_requires_successful_read() -> bool:
 
 
 def delta_read_pending(entry: dict[str, Any], mtime_match: bool, size_match: bool) -> bool:
-    """True when the last answer for this file was a delta deny and nothing changed since."""
-    return bool(mtime_match and size_match and entry.get("last_replacement_type") == DELTA_SERVED)
+    """A host Read is still owed even after a range or another external edit."""
+    return bool(entry.get("last_replacement_type") == DELTA_SERVED or entry.get("delta_debit_tokens"))
 
 
 def post_delta_full_read_required(entry: dict[str, Any], mtime_match: bool, size_match: bool) -> bool:
-    """True when this host needs the post-delta pass-through for its Edit gate."""
-    return delta_read_pending(entry, mtime_match, size_match) and host_requires_successful_read()
+    return bool(entry.get("recovery")) or (
+        delta_read_pending(entry, mtime_match, size_match) and host_requires_successful_read()
+    )
+
+
+def reconcile(recovery, file_path, session_id, log_savings_fn):
+    """A successful full retry cancels the avoided Read and costs the whole reply."""
+    kind, credit, overhead = json.loads(recovery)
+    name = safe_path(Path(file_path).name)
+    detail = f"{name}: full reread after {kind}"
+    if kind == "delta_read":
+        # Preserve the historical positive-magnitude reversal contract. The
+        # extra message is a separate signed loss, not another delta credit.
+        costs = [["read_retry_cost", -overhead, detail, 0, overhead, "Read:" + name]] if overhead else []
+        log_savings_fn(DELTA_REREAD, credit, session_id, detail,
+                       compression=(0, credit, "Read:" + name), extra_rows=costs)
+    elif kind == "codemap_outline":
+        log_savings_fn("read_retry_cost", -(credit + overhead), session_id, detail,
+                       compression=(0, credit + overhead, "Read:" + name))
+    else:
+        log_savings_fn(kind, -(credit + overhead), session_id, detail,
+                       compression=(0, credit + overhead, "Read:" + name))
 
 
 def emit_reread_debit(*, entry: dict[str, Any], file_path: str, session_id: str, log_savings_fn: Callable[..., Any]) -> int:
@@ -69,56 +90,42 @@ def emit_reread_debit(*, entry: dict[str, Any], file_path: str, session_id: str,
 
 
 def serve_delta(
-    *,
-    file_path: str,
-    entry: dict[str, Any],
-    store: Any,
-    reset_epoch: Any,
-    session_id: str,
-    mode: str,
-    language: Any,
-    offset: int,
-    limit: int,
-    quiet: bool,
-    save_hook_context_enabled: bool,
-    current_stat: Any,
-    new_hash: str,
-    safe_new_content: str,
-    delta_text: str,
-    delta_stats: dict[str, Any],
-    old_tokens: int,
-    delta_tokens: int,
-    max_cache_bytes: int,
-    emit_fn: Callable[..., None],
-    log_decision_fn: Callable[..., Any],
-    log_savings_fn: Callable[..., Any],
-    reset_fn: Callable[[dict[str, Any]], Any],
-) -> None:
-    """Refresh the entry, log, and emit the delta deny."""
-    net_saved = max(0, old_tokens - delta_tokens)
+    *, file_path, entry, store, reset_epoch, session_id, mode, language, quiet,
+    save_hook_context_enabled, current_stat, new_hash, safe_new_content,
+    delta_text, delta_stats, old_tokens, emit_fn, log_decision_fn, log_savings_fn,
+    reset_fn, estimate, within_cap,
+) -> bool:
+    """Only charge a complete, cheaper diff with a durable retry path."""
+    gate = host_requires_successful_read()
+    suffix = ("If the host refuses Edit because no full Read succeeded, read the file once more."
+              if gate else "No extra full read is needed just to satisfy the host.")
+    name = safe_path(Path(file_path).name)
+    reason = f"{name} was edited. Showing diff. {suffix}"
+    delta_tokens = estimate(reason) + estimate(delta_text)
+    net_saved = old_tokens - delta_tokens
+    if (mode in {"warn", "shadow"} or net_saved <= 0
+            or len((reason + delta_text).encode()) >= current_stat.st_size
+            or not within_cap(delta_text, save_hook_context_enabled)):
+        return False
     entry["mtime_ns"] = current_stat.st_mtime_ns
     entry["size_bytes"] = current_stat.st_size
     entry["content_hash"] = new_hash
-    entry["delta_debit_tokens"] = net_saved
+    entry["delta_debit_tokens"] = net_saved if gate else 0
+    entry["recovery"] = json.dumps(["delta_read", net_saved, delta_tokens]) if gate else ""
     entry["read_count"] = int(entry.get("read_count", 0) or 0) + 1
+    entry["tokens_est"] = old_tokens
     entry["last_access"] = time.time()
     reset_fn(entry)
     entry["last_replacement_type"] = DELTA_SERVED
-    if len(safe_new_content.encode("utf-8", errors="replace")) <= max_cache_bytes:
-        store.upsert_cached_content(file_path, safe_new_content, new_hash)
-        cached = store.get_cached_content(file_path)
-        if not cached or cached.get("content_hash") != new_hash:
-            entry["content_hash"] = None
-            entry.pop("cached_content", None)
-            store.delete_cached_content(file_path)
-        else:
-            entry["cached_content"] = safe_new_content
-    else:
-        entry["content_hash"] = None
-        entry.pop("cached_content", None)
-        store.delete_cached_content(file_path)
-    store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)
-
+    entry["consecutive_denials"] = 1
+    entry["ranges_seen"] = [] if gate else [[0, 0]]
+    store.upsert_cached_content(file_path, safe_new_content, new_hash)
+    cached = store.get_cached_content(file_path)
+    if not cached or cached.get("content_hash") != new_hash:
+        return False
+    if not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch):
+        return False
+    emit_fn("deny", reason, delta_text)
     log_decision_fn(
         "block",
         file_path,
@@ -129,8 +136,8 @@ def serve_delta(
         eligible=True,
         language=language,
         reason_code="delta_diff",
-        offset=offset,
-        limit=limit,
+        offset=0,
+        limit=0,
         replacement_type="delta",
         file_tokens_est=old_tokens,
         replacement_tokens_est=delta_tokens,
@@ -140,37 +147,12 @@ def serve_delta(
         save_hook_additional_context_enabled=save_hook_context_enabled,
     )
     log_savings_fn("delta_read", net_saved, session_id,
-                       f"{safe_path(Path(file_path).name)}:+{delta_stats['added']}/-{delta_stats['removed']}")
-    # Log to compression_events for v5 telemetry
-    try:
-        from compression_log import log_compression_event
-        log_compression_event(
-            feature="delta_read",
-            session_id=session_id,
-            command_pattern=f"Read:{safe_path(Path(file_path).name)}",
-            quality_preserved=True,
-            verified=True,
-            tier="measured",  # realized: reaches headline explicitly
-            detail=f"+{delta_stats['added']}/-{delta_stats['removed']}",
-            original_tokens=old_tokens,
-            compressed_tokens=delta_tokens,
-        )
-    except Exception:
-        pass
+                   f"{name}:+{delta_stats['added']}/-{delta_stats['removed']}",
+                   compression=(old_tokens, delta_tokens, "Read:" + name))
     if not quiet:
         print(
             f"[Read Cache] Delta mode: {safe_path(file_path)} "
             f"(+{delta_stats['added']}/-{delta_stats['removed']}, saved~{net_saved:,})",
             file=sys.stderr,
         )
-    if host_requires_successful_read():
-        suffix = "If the host refuses Edit because no full Read succeeded, read the file once more."
-    else:
-        suffix = "No extra full read is needed just to satisfy the host."
-    reason = (
-        f"{safe_path(Path(file_path).name)} was edited; showing diff "
-        f"(+{delta_stats['added']}/-{delta_stats['removed']} lines) "
-        f"instead of full re-read. {suffix}"
-    )
-
-    emit_fn("deny", reason, delta_text)
+    return True

@@ -91,7 +91,8 @@ def _read(root: Path, path: Path, session: str = SESSION, agent: str | None = No
     }
     if agent:
         payload["agent_id"] = agent
-    out = _run(READ_CACHE, root, payload, "--quiet").stdout.strip()
+    from read_delivery_fixture import finish_allowed
+    out = finish_allowed(_run(READ_CACHE, root, payload, "--quiet"), payload, _env(root)).stdout.strip()
     if not out:
         return "allow", ""
     hook = json.loads(out)["hookSpecificOutput"]
@@ -145,6 +146,8 @@ def test_reset_is_scoped_to_the_cleared_session_and_leaves_subagents(tmp_path):
     for kwargs in ({}, {"session": OTHER_SESSION}, {"agent": "agent-A"}):
         _read(tmp_path, md, **kwargs)
         assert _read(tmp_path, md, **kwargs)[0] == "deny"
+        # Complete the promised full retry before checking which ledger resets.
+        assert _read(tmp_path, md, **kwargs)[0] == "allow"
 
     _session_start(tmp_path, "clear")
 
@@ -314,6 +317,11 @@ def test_hooks_json_session_start_resets_on_clear(tmp_path, monkeypatch):
                         tmp_path / "raises.jsonl")
         assert proc.returncode == 0, proc.stderr[-2000:]
         out = proc.stdout.strip()
+        if not out:
+            from read_delivery_fixture import success
+            result = run_hook(hook_command("PostToolUse", "posttooluse_runner.py"), HREPO,
+                              success(payload), home, tmp_path / "raises.jsonl")
+            assert result.returncode == 0, result.stderr[-2000:]
         return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow") if out else "allow"
 
     assert read() == "allow"

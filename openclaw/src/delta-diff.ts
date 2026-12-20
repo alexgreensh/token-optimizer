@@ -25,6 +25,7 @@ export interface DeltaResult {
   bytes: number;
   /** True when LCS bailed out and we produced a fallback marker instead. */
   fallback: boolean;
+  truncated?: boolean;
 }
 
 /**
@@ -127,5 +128,6 @@ export function computeDelta(oldContent: string, newContent: string): DeltaResul
     body,
     bytes: body.length,
     fallback: false,
+    truncated: emitted.length !== ops.length,
   };
 }

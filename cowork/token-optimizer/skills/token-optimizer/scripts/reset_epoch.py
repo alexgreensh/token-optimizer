@@ -12,6 +12,7 @@ and read_cache.py do not grow (scripts/check_file_size.py).
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, Optional
 
@@ -56,6 +57,30 @@ class ResetEpochMixin:
     ``expected_reset_epoch``).
     """
 
+    def defer_context_reset(self, strict=False):
+        """Each request owns a marker so a drainer cannot erase a newer reset."""
+        directory = self.db_path.with_suffix(".resets")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        suffix = ".retry" if strict else ".pending"
+        (directory / (os.urandom(16).hex() + suffix)).touch(mode=0o600, exist_ok=False)
+
+    def apply_deferred_resets(self, *, guarded_write=False):
+        """Fence new connections and writers that opened before a failed clear."""
+        directory = self.db_path.with_suffix(".resets")
+        if not directory.is_dir():
+            return
+        # Explicit synchronous callers have already been told the clear
+        # failed. Preserve the old state for inspection until the next hook.
+        hook = guarded_write or self._busy_timeout_ms == 0
+        suffixes = (".pending", ".retry") if hook else (".pending",)
+        markers = [p for p in directory.iterdir() if p.suffix in suffixes]
+        if markers:
+            self.reset_context_state()
+            for path in markers:
+                path.unlink(missing_ok=True)
+        # Keep this directory. Removing it can strand a concurrent publisher
+        # between mkdir and touch, losing a reset.
+
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
         v = self.get_meta("reset_epoch")
@@ -88,6 +113,7 @@ class ResetEpochMixin:
             conn.commit()
             return True
         try:
+            self.apply_deferred_resets(guarded_write=True)
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
@@ -111,6 +137,17 @@ class ResetEpochMixin:
             if current != expected:
                 conn.rollback()
                 return False
+            # The epoch alone cannot distinguish two decisions in one context.
+            # None expects absence. A fresh revision also detects delete/reinsert.
+            if "revision" in entry or "_expected_pending" in entry:
+                previous = conn.execute(
+                    "SELECT revision, pending_read FROM file_reads WHERE file_path=?", (file_path,)
+                ).fetchone()
+                if (("revision" in entry and entry["revision"] != (previous[0] if previous else None))
+                        or ("_expected_pending" in entry and
+                            (not previous or previous[1] != entry["_expected_pending"]))):
+                    conn.rollback()
+                    return False
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
             return True
@@ -123,14 +160,16 @@ class ResetEpochMixin:
 
     def _insert_file_entry(self, conn, file_path: str, entry: dict[str, Any]) -> None:
         ranges_json = json.dumps(entry.get("ranges_seen", []))
+        revision = os.urandom(16).hex()
         conn.execute(
             """INSERT INTO file_reads
                (file_path, mtime_ns, size_bytes, ranges_seen, tokens_est,
                 read_count, content_hash, last_access,
                 last_replacement_fingerprint, last_replacement_type,
                 repeat_replacement_count, last_structure_reason,
-                last_structure_confidence, last_tool_use_id, delta_debit_tokens)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_structure_confidence, last_tool_use_id, delta_debit_tokens,
+                consecutive_denials, pending_read, recovery, revision)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(file_path) DO UPDATE SET
                  mtime_ns=excluded.mtime_ns,
                  size_bytes=excluded.size_bytes,
@@ -145,7 +184,11 @@ class ResetEpochMixin:
                  last_structure_reason=excluded.last_structure_reason,
                  last_structure_confidence=excluded.last_structure_confidence,
                  last_tool_use_id=excluded.last_tool_use_id,
-                 delta_debit_tokens=excluded.delta_debit_tokens
+                 delta_debit_tokens=excluded.delta_debit_tokens,
+                 consecutive_denials=excluded.consecutive_denials,
+                 pending_read=excluded.pending_read,
+                 recovery=excluded.recovery,
+                 revision=excluded.revision
             """,
             (
                 file_path,
@@ -163,8 +206,14 @@ class ResetEpochMixin:
                 float(entry.get("last_structure_confidence", 0.0)),
                 entry.get("last_tool_use_id", ""),
                 int(entry.get("delta_debit_tokens", 0) or 0),
+                int(entry.get("consecutive_denials", 0) or 0),
+                entry.get("pending_read", ""),
+                entry.get("recovery", ""),
+                revision,
             ),
         )
+        # A first-read preview makes a second guarded write on the same entry.
+        entry["revision"] = revision
 
 
 def refresh_message(file_path: str, written: Any) -> str:

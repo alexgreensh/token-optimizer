@@ -414,14 +414,10 @@ def _is_contextignored(file_path: str) -> bool:
 # Cache operations
 # ---------------------------------------------------------------------------
 
-def _make_store(
-    session_id: str, busy_timeout_ms: Optional[int] = None
-) -> Optional["SessionStore"]:
+def _make_store(session_id: str, busy_timeout_ms: int = 0) -> Optional["SessionStore"]:
     if SessionStore is None:
         return None
     try:
-        if busy_timeout_ms is None:
-            return SessionStore(session_id)
         return SessionStore(session_id, busy_timeout_ms=busy_timeout_ms)
     except Exception:
         return None
@@ -456,7 +452,7 @@ from compact_markers import (
     should_invalidate_for_id as _should_invalidate_for_id,
 )
 _COMPACT_SCAN_CHUNK = 1 << 20  # 1 MiB
-_COMPACT_SCAN_MAX_SECONDS = 0.25
+_COMPACT_SCAN_MAX_SECONDS = 0.015
 
 
 def _is_compact_boundary_row(line: bytes) -> bool:
@@ -497,7 +493,7 @@ def _load_compact_cursor(store: Any) -> tuple:
     return paths, seen, cm
 
 
-def _scan_for_compaction(store: Any, transcript_path: Any) -> bool:
+def _scan_for_compaction(store: Any, transcript_path: Any, *, reset=None) -> Optional[bool]:
     """Advance this session's cursor for ``transcript_path``; True when a
     compaction boundary not acted on before appeared in that file.
 
@@ -506,8 +502,7 @@ def _scan_for_compaction(store: Any, transcript_path: Any) -> bool:
     _COMPACT_SCAN_MAX_SECONDS; an unfinished scan resumes next time. Each
     transcript keeps its own offset (subagent hooks alternate paths); a
     transcript that shrank restarts from 0, and a boundary seen before never
-    counts again. Fail-open: any error returns False (status quo behaviour),
-    never raises.
+    counts again. A live scan returns None when the ledger is unsafe to use.
     """
     if store is None or not transcript_path:
         return False
@@ -554,6 +549,10 @@ def _scan_for_compaction(store: Any, transcript_path: Any) -> bool:
                 pos += len(complete)
                 if time.monotonic() - start > _COMPACT_SCAN_MAX_SECONDS:
                     break
+        # Losing a cursor update merely repeats the reset. Reversing this
+        # order could lose the only evidence of eviction on a busy store.
+        if found and reset is not None:
+            reset()
         if pos != offset or new_ids or cm_wm != orig_cm_wm:
             paths.pop(path, None)
             paths[path] = pos  # most recent last; the oldest paths drop first
@@ -573,9 +572,11 @@ def _scan_for_compaction(store: Any, transcript_path: Any) -> bool:
                 store.set_meta(_COMPACT_SCAN_META_KEY, json.dumps(payload))
             except Exception:
                 pass
+        if reset is not None and pos + len(carry) < size:
+            return None  # An unscanned chunk could contain another reset.
         return found
     except Exception:
-        return False
+        return None if reset is not None else False
 
 
 def _cache_path(session_id: str) -> Path:
@@ -1306,11 +1307,13 @@ def handle_read(hook_input: dict[str, Any], mode: str, quiet: bool) -> None:
     funnel.row["mode"] = mode if mode in READ_CACHE_MODES else "other"
     try:
         return _handle_read_impl(hook_input, mode, quiet, funnel)
+    except sqlite3.OperationalError:
+        return  # A contended store cannot safely authorize a denial.
     finally:
         funnel.finish()
         if (SNAPSHOT_DIR / "read-savings-pending").is_dir():
             import read_savings
-            read_savings.publish(TRENDS_DB, _SAVINGS_SCHEMA, _ensure_savings_columns, wait_ms=0)
+            read_savings.publish(TRENDS_DB, _SAVINGS_SCHEMA, _ensure_savings_columns)
 
 
 def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel) -> None:
@@ -1434,26 +1437,22 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         funnel.row["exit_reason"] = "store_unavailable"
         return
 
-    # Compaction resets the read ledger for this context.
-    try:
-        if _scan_for_compaction(store, hook_input.get("transcript_path")):
-            if hook_input.get("agent_id"):
-                # A subagent keeps its own context; only its read ledger follows
-                # the transcript's compaction marker.
-                store.clear_file_entries()
-            else:
-                store.reset_context_state()
-                mark_context_reset(session_id)
-            if not quiet:
-                print(
-                    f"[Read Cache] Compaction detected; reset context state for {session_id}",
-                    file=sys.stderr,
-                )
-    except Exception:
-        pass
+    def reset():
+        if hook_input.get("agent_id"):
+            store.clear_file_entries()
+        else:
+            store.reset_context_state()
+            mark_context_reset(session_id, wait=False)
+        if not quiet:
+            print(f"[Read Cache] Compaction detected for {session_id}", file=sys.stderr)
+
+    if _scan_for_compaction(store, hook_input.get("transcript_path"), reset=reset) is None:
+        return
 
     # Snapshot after compaction so guarded writes respect the reset epoch.
     reset_epoch = snapshot_reset_epoch(store)
+    if reset_epoch == "unavailable":
+        return
     try:
         entry = store.get_file_entry(file_path)
     except Exception:
@@ -1473,7 +1472,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         tokens_est = estimate_tokens_from_bytes(stat.st_size)
         entry = {
             "mtime_ns": stat.st_mtime_ns, "size_bytes": stat.st_size,
-            "ranges_seen": [], "tokens_est": 0, "read_count": 1,
+            "ranges_seen": [], "tokens_est": 0, "read_count": 1, "revision": None,
             "last_access": time.time(), "last_tool_use_id": current_tool_use_id,
             "pending_read": pending(current_tool_use_id, offset, limit, stat),
         }
@@ -1640,7 +1639,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     eligible_structure = bool(summary and summary.eligible and reason_code == "ok")
     funnel.structure(eligible_structure, reason_code)
     served = None if eligible_structure else _codemap(
-        "try_outline", file_path, entry, offset=offset, limit=limit, tokens_est=tokens_est,
+        "try_outline", file_path, entry, offset=offset, limit=limit, tokens_est=tokens_est, source=current,
         reason_code=reason_code, mode=mode, mtime_ns=current_stat.st_mtime_ns,
         max_context_chars=STRICT_ADDITIONAL_CONTEXT_CHARS if save_hook_context_enabled else MAX_ADDITIONAL_CONTEXT_CHARS)
     if served:  # Code map outline for an unchanged full re-read the skeleton path declined.
@@ -1761,16 +1760,8 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
     cache json; that would delete per-session decision/shadow telemetry on every
     reset.
 
-    Contention-safe: SessionStore connects fail-fast
-    (``busy_timeout=50ms``), so under a sibling SessionStart compact-restore or
-    PostToolUse archive write holding the same per-session sqlite write lock, a
-    bare ``clear_file_entries()`` raised ``sqlite3.OperationalError('database is
-    locked')`` BEFORE the DELETE, ``main()`` exited 0, and the silent-resurrection
-    bug returned. This path raises a per-call ``busy_timeout`` (default 5000ms,
-    tunable via ``TOKEN_OPTIMIZER_CLEAR_COMPACTED_BUSY_TIMEOUT``) so it waits out
-    a short lock within the 10s hook budget, and wraps the clear in
-    ``try/except sqlite3.OperationalError`` emitting a LOUD stderr line on
-    failure instead of a silent exit-0 no-op.
+    Defer contended clears until the next store opens. Callers specifying
+    the old synchronous timeout still receive an explicit failure on lock.
     """
     session_id = str(
         hook_input.get("agent_id") or hook_input.get("session_id") or "unknown"
@@ -1783,18 +1774,7 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
             file=sys.stderr,
         )
         return
-    # Per-call busy_timeout: wait out a sibling write lock within the hook
-    # budget instead of dying at the 50ms fail-fast default. Tunable for
-    # environments with a different hook budget.
-    try:
-        busy_timeout_ms = int(
-            os.environ.get(
-                "TOKEN_OPTIMIZER_CLEAR_COMPACTED_BUSY_TIMEOUT", "5000"
-            )
-        )
-    except ValueError:
-        busy_timeout_ms = 5000
-    store = _make_store(session_id, busy_timeout_ms=busy_timeout_ms)
+    store = _make_store(session_id)
     if store is None:
         # FAILED branches stay loud even under --quiet.
         print(
@@ -1804,28 +1784,23 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
         )
         return
     try:
-        # The per-instance busy_timeout (set on the SessionStore above) is
-        # honored by _connect() for BOTH the schema init and the DELETE, so the
-        # clear waits out a sibling write lock within the hook budget instead
-        # of dying at the 50ms fail-fast default during _init_schema.
         store.reset_context_state()
     except sqlite3.OperationalError as exc:
-        # LOUD failure: never a silent exit-0 no-op that resurrects the bug.
-        print(
-            f"[read_cache] --clear-compacted FAILED: {exc}; file_reads for "
-            f"{session_id} left intact (not cleared)",
-            file=sys.stderr,
-        )
-        return
+        strict = "TOKEN_OPTIMIZER_CLEAR_COMPACTED_BUSY_TIMEOUT" in os.environ
+        try:
+            store.defer_context_reset(strict)
+        except OSError as error:
+            print(f"[read_cache] --clear-compacted FAILED: {exc}, cannot queue: {error}", file=sys.stderr)
+            return
+        status = "FAILED" if strict else "deferred"
+        print(f"[read_cache] --clear-compacted {status}: {exc}, retry queued for {session_id}", file=sys.stderr)
+    else:
+        if not quiet:
+            print(f"[Read Cache] Reset session context state for {session_id}", file=sys.stderr)
     finally:
         store.close()
-    if not hook_input.get("agent_id"):
-        mark_context_reset(session_id)
-    if not quiet:
-        print(
-            f"[Read Cache] Reset session context state for {session_id}",
-            file=sys.stderr,
-        )
+        if not hook_input.get("agent_id"):
+            mark_context_reset(session_id, wait=False)
 
 
 def handle_clear(session_id: str, quiet: bool) -> None:

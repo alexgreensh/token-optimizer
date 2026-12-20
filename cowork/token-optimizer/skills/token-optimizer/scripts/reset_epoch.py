@@ -12,6 +12,7 @@ and read_cache.py do not grow (scripts/check_file_size.py).
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, Optional
 
@@ -55,6 +56,31 @@ class ResetEpochMixin:
     Public signatures are unchanged (``upsert_file_entry`` gains the optional
     ``expected_reset_epoch``).
     """
+
+    def defer_context_reset(self, strict=False):
+        """Each request owns a marker so a drainer cannot erase a newer reset."""
+        directory = self.db_path.with_suffix(".resets")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        suffix = ".retry" if strict else ".pending"
+        (directory / (os.urandom(16).hex() + suffix)).touch(mode=0o600, exist_ok=False)
+
+    def apply_deferred_resets(self):
+        """Run before use of a new connection. Lock failure aborts the open."""
+        directory = self.db_path.with_suffix(".resets")
+        if not directory.is_dir():
+            return
+        # Explicit synchronous callers have already been told the clear
+        # failed. Preserve the old state for inspection until the next hook.
+        suffixes = (".pending", ".retry") if self._busy_timeout_ms == 0 else (".pending",)
+        markers = [p for p in directory.iterdir() if p.suffix in suffixes]
+        if markers:
+            self.reset_context_state()
+            for path in markers:
+                path.unlink(missing_ok=True)
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
@@ -111,13 +137,15 @@ class ResetEpochMixin:
             if current != expected:
                 conn.rollback()
                 return False
-            # A late result must not consume another call's pending Read or
-            # charge its recovery twice. Compare inside the epoch transaction.
-            if "_expected_pending" in entry:
+            # The epoch alone cannot distinguish two decisions in one context.
+            # None expects absence. A fresh revision also detects delete/reinsert.
+            if "revision" in entry or "_expected_pending" in entry:
                 previous = conn.execute(
-                    "SELECT pending_read FROM file_reads WHERE file_path=?", (file_path,)
+                    "SELECT revision, pending_read FROM file_reads WHERE file_path=?", (file_path,)
                 ).fetchone()
-                if not previous or previous[0] != entry["_expected_pending"]:
+                if (("revision" in entry and entry["revision"] != (previous[0] if previous else None))
+                        or ("_expected_pending" in entry and
+                            (not previous or previous[1] != entry["_expected_pending"]))):
                     conn.rollback()
                     return False
             self._insert_file_entry(conn, file_path, entry)
@@ -132,6 +160,7 @@ class ResetEpochMixin:
 
     def _insert_file_entry(self, conn, file_path: str, entry: dict[str, Any]) -> None:
         ranges_json = json.dumps(entry.get("ranges_seen", []))
+        revision = os.urandom(16).hex()
         conn.execute(
             """INSERT INTO file_reads
                (file_path, mtime_ns, size_bytes, ranges_seen, tokens_est,
@@ -139,8 +168,8 @@ class ResetEpochMixin:
                 last_replacement_fingerprint, last_replacement_type,
                 repeat_replacement_count, last_structure_reason,
                 last_structure_confidence, last_tool_use_id, delta_debit_tokens,
-                consecutive_denials, pending_read, recovery)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                consecutive_denials, pending_read, recovery, revision)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(file_path) DO UPDATE SET
                  mtime_ns=excluded.mtime_ns,
                  size_bytes=excluded.size_bytes,
@@ -158,7 +187,8 @@ class ResetEpochMixin:
                  delta_debit_tokens=excluded.delta_debit_tokens,
                  consecutive_denials=excluded.consecutive_denials,
                  pending_read=excluded.pending_read,
-                 recovery=excluded.recovery
+                 recovery=excluded.recovery,
+                 revision=excluded.revision
             """,
             (
                 file_path,
@@ -179,8 +209,11 @@ class ResetEpochMixin:
                 int(entry.get("consecutive_denials", 0) or 0),
                 entry.get("pending_read", ""),
                 entry.get("recovery", ""),
+                revision,
             ),
         )
+        # A first-read preview makes a second guarded write on the same entry.
+        entry["revision"] = revision
 
 
 def refresh_message(file_path: str, written: Any) -> str:

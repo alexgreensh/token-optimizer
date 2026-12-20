@@ -12,7 +12,6 @@ from pathlib import Path
 import sqlite3
 import uuid
 
-BUSY_MS = 50
 _BATCH = 8
 
 
@@ -25,24 +24,69 @@ def _enqueue(directory, event):
     path.replace(path.with_suffix(".json"))
 
 
+def _integer(value):
+    return type(value) is int and -(2**63) <= value < 2**63
+
+
+def _text(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeError:
+        return False
+
+
+def _valid(event):
+    """Only replay values the SQLite bindings can represent."""
+    if not isinstance(event, dict) or not all(_text(event.get(key)) for key in
+                                             ("timestamp", "session", "model", "origin")):
+        return False
+    if "uuid" not in event or (event["uuid"] is not None and not _text(event["uuid"])):
+        return False
+    if not _integer(event.get("unjoinable")) or event["unjoinable"] not in (0, 1):
+        return False
+    if not isinstance(event.get("rows"), list) or not event["rows"]:
+        return False
+    for row in event["rows"]:
+        if not isinstance(row, list) or len(row) not in (3, 6):
+            return False
+        if not (_text(row[0]) and _integer(row[1]) and _text(row[2])):
+            return False
+        if len(row) == 6 and not (_integer(row[3]) and _integer(row[4]) and _text(row[5])):
+            return False
+    return True
+
+
+def _quarantine(path):
+    try:
+        path.replace(path.with_suffix(".invalid"))
+    except OSError:
+        pass
+
+
 def _pending(directory):
     batch = []
+    scanned = 0
     try:
         with os.scandir(directory) as tickets:
             for item in tickets:
                 if not item.name.endswith(".json") or not item.is_file(follow_symlinks=False):
                     continue
                 path = Path(item.path)
+                scanned += 1
                 try:
                     event = json.loads(path.read_text(encoding="utf-8"))
-                    if (isinstance(event, dict) and
-                            {"rows", "timestamp", "session", "uuid", "unjoinable", "model", "origin"} <= event.keys()
-                            and isinstance(event["rows"], list)
-                            and all(isinstance(row, list) and len(row) in (3, 6) for row in event["rows"])):
+                    if _valid(event):
                         batch.append((path, event))
-                except (OSError, ValueError):
-                    continue
-                if len(batch) >= _BATCH:
+                    else:
+                        _quarantine(path)
+                except (ValueError, RecursionError):
+                    _quarantine(path)
+                except OSError:
+                    pass
+                if scanned >= _BATCH:
                     break
     except OSError:
         pass
@@ -86,7 +130,7 @@ def _insert(conn, event):
         )
 
 
-def publish(db, schema, ensure_columns, event=None, *, wait_ms=BUSY_MS):
+def publish(db, schema, ensure_columns, event=None):
     """Replay on the next Read, even when that Read produces no new savings."""
     db = Path(db)
     directory = db.parent / "read-savings-pending"
@@ -97,14 +141,10 @@ def publish(db, schema, ensure_columns, event=None, *, wait_ms=BUSY_MS):
     committed = False
     try:
         db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db), timeout=BUSY_MS / 1000)
-        # Do not spend the hook's 60 ms envelope waiting for another writer.
-        # Claim the write lock immediately or queue. All subsequent work has
-        # the same 50 ms ceiling as the session store.
-        conn.execute("PRAGMA busy_timeout=0")
+        conn = sqlite3.connect(str(db), timeout=0)
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(f"PRAGMA busy_timeout={min(BUSY_MS, max(0, wait_ms))}")
         conn.execute(schema)
         ensure_columns(conn)
         if event is not None:
@@ -115,15 +155,20 @@ def publish(db, schema, ensure_columns, event=None, *, wait_ms=BUSY_MS):
                 # A concurrent drainer can have finished while we waited.
                 if not path.exists():
                     continue
-                claimed = conn.execute(
-                    "INSERT OR IGNORE INTO read_savings_receipts VALUES (?)", (path.name,)
-                )
-                if claimed.rowcount:
-                    _insert(conn, queued)
+                conn.execute("SAVEPOINT replay")
+                try:
+                    claimed = conn.execute(
+                        "INSERT OR IGNORE INTO read_savings_receipts VALUES (?)", (path.name,)
+                    )
+                    if claimed.rowcount:
+                        _insert(conn, queued)
+                except (sqlite3.IntegrityError, sqlite3.DataError, ValueError, OverflowError):
+                    conn.execute("ROLLBACK TO replay")
+                    _quarantine(path)
+                conn.execute("RELEASE replay")
         conn.commit()
         committed = True
         if batch:
-            conn.execute("PRAGMA busy_timeout=0")
             for path, _ in batch:
                 path.unlink(missing_ok=True)
             conn.executemany("DELETE FROM read_savings_receipts WHERE ticket=?",

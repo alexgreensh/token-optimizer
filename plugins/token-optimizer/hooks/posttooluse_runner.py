@@ -217,7 +217,7 @@ def _read_hook_input() -> dict:
     try:
         from hook_io import read_stdin_hook_input
 
-        return read_stdin_hook_input(_STDIN_MAX_BYTES) or {}
+        return read_stdin_hook_input(_STDIN_MAX_BYTES, allow_preview=True) or {}
     except Exception:
         return {}
 

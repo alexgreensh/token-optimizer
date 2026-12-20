@@ -20,7 +20,15 @@ _STDIN_TIMEOUT = 0.5
 _STDIN_TOTAL_CAP = 5.0
 
 
-def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_576) -> str:
+def _preview_limit(limit):
+    # Consult the opt-in only when a PostToolUse message reaches the normal
+    # cap. One source byte can occupy six bytes in JSON (a Unicode escape).
+    from big_noncode_read import MAX_BYTES, is_big_noncode_read_enabled
+    return 6 * MAX_BYTES + 262_144 if is_big_noncode_read_enabled() else limit
+
+
+def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_576,
+                        allow_preview=False) -> str:
     import time
     chunks = []
     state = {"done": False, "last": time.monotonic()}
@@ -30,12 +38,15 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
             buf = sys.stdin.buffer
             read = getattr(buf, "read1", buf.read)
             total = 0
-            while total < max_bytes:
-                chunk = read(min(65536, max_bytes - total))
+            limit = max_bytes
+            while total < limit:
+                chunk = read(min(65536, limit - total))
                 if not chunk:
                     break
                 chunks.append(chunk)
                 total += len(chunk)
+                if allow_preview and total == max_bytes:
+                    limit = _preview_limit(max_bytes)
                 state["last"] = time.monotonic()
         except Exception:
             pass
@@ -57,7 +68,7 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def read_stdin_hook_input(max_bytes: int = 1_048_576) -> dict:
+def read_stdin_hook_input(max_bytes: int = 1_048_576, *, allow_preview=False) -> dict:
     """Read JSON hook input from stdin non-blocking.
 
     Returns parsed dict or empty dict on failure.
@@ -72,7 +83,8 @@ def read_stdin_hook_input(max_bytes: int = 1_048_576) -> dict:
     """
     try:
         if sys.platform == "win32":
-            data = _read_stdin_windows(max_bytes=max_bytes)
+            data = _read_stdin_windows(max_bytes=max_bytes, allow_preview=allow_preview)
+            oversized = allow_preview and len(data.encode("utf-8")) > max_bytes
         else:
             import os
             import select
@@ -97,21 +109,27 @@ def read_stdin_hook_input(max_bytes: int = 1_048_576) -> dict:
                 # without ever blocking on a silent pipe past _STDIN_TIMEOUT.
                 chunks = []
                 total = 0
-                while total < max_bytes:
+                limit = max_bytes
+                while total < limit:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
                     if not select.select([sys.stdin], [], [], min(_STDIN_TIMEOUT, remaining))[0]:
                         break  # the host went quiet: take what arrived
-                    chunk = os.read(fd, max_bytes - total)
+                    chunk = os.read(fd, min(65536, limit - total))
                     if not chunk:
                         break  # EOF: host closed stdin, payload complete
                     chunks.append(chunk)
                     total += len(chunk)
+                    if allow_preview and total == max_bytes:
+                        limit = _preview_limit(max_bytes)
                 raw = b"".join(chunks)
             else:
                 # Non-fd stdin (e.g. a test double): no pipe to hang on.
                 raw = sys.stdin.buffer.read(max_bytes)
+                if allow_preview and len(raw) == max_bytes:
+                    raw += sys.stdin.buffer.read(_preview_limit(max_bytes) - max_bytes)
+            oversized = len(raw) > max_bytes
             # Decode from raw bytes as UTF-8 so a non-UTF-8 host locale can't
             # corrupt or crash on non-ASCII hook payloads (e.g. Hebrew cwd /
             # tool args). Mirrors the Windows path above.
@@ -127,6 +145,8 @@ def read_stdin_hook_input(max_bytes: int = 1_048_576) -> dict:
                 f"treating as empty (hook will no-op)",
                 file=sys.stderr,
             )
+            return {}
+        if oversized and parsed.get("tool_name") != "Read":
             return {}
         from runtime_env import detect_runtime
         if detect_runtime() == 'codex':

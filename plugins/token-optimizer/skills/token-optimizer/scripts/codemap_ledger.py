@@ -203,18 +203,41 @@ def note_read(file_path: str, *, now: Optional[float] = None) -> bool:
         return False
     if not ids:
         return False
+    # The resolver owns SQLite. Publish one private ticket without waiting
+    # for its writer or committing a separate transaction in the Read hook.
     try:
-        conn = _connect(timeout_ms=0)
-        try:
-            for eid in ids:
-                conn.execute("INSERT INTO codemap_reads VALUES (?,?,?)", (int(eid), str(file_path), now))
-                conn.execute("UPDATE codemap_events SET reads_after=reads_after+1 WHERE id=?", (int(eid),))
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
+        from read_savings import _enqueue
+        _enqueue(_pending_path().parent / "followups",
+                 {"ids": ids, "path": str(file_path), "ts": now})
+        return True
+    except OSError:
         return False
-    return True
+
+
+def _replay_followups(conn):
+    """Apply visible tickets before estimating avoided reads, in the same transaction."""
+    tickets = []
+    for path in (_pending_path().parent / "followups").glob("*.json"):
+        try:
+            ticket = json.loads(path.read_text(encoding="utf-8"))
+            file_path, ts = ticket["path"], float(ticket["ts"])
+            ids = [int(eid) for eid in ticket["ids"]]
+            if not isinstance(file_path, str):
+                continue
+        except (ValueError, KeyError, TypeError):
+            continue
+        for eid in ids:
+            # After a crash between commit and unlink, the same observation
+            # can reappear while its lookup is still inside the window.
+            inserted = conn.execute(
+                "INSERT INTO codemap_reads SELECT id, ?, ? FROM codemap_events "
+                "WHERE id=? AND status='pending' AND ts_epoch<=? AND ts_epoch>=? "
+                "AND NOT EXISTS (SELECT 1 FROM codemap_reads WHERE event_id=? AND path=? AND ts_epoch=?)",
+                (file_path, ts, eid, ts, ts - FOLLOWUP_WINDOW_S, eid, file_path, ts))
+            if inserted.rowcount:
+                conn.execute("UPDATE codemap_events SET reads_after=reads_after+1 WHERE id=?", (eid,))
+        tickets.append(path)
+    return tickets
 
 
 def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_WINDOW_S) -> Dict[str, int]:
@@ -226,6 +249,8 @@ def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_W
     except Exception:
         return out
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        tickets = _replay_followups(conn)
         rows = conn.execute(
             "SELECT id, session_id, answer_tokens, covered FROM codemap_events "
             "WHERE kind='lookup' AND status='pending' AND ts_epoch < ? LIMIT 500",
@@ -252,6 +277,11 @@ def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_W
         return out
     finally:
         conn.close()
+    for ticket in tickets:
+        try:
+            ticket.unlink(missing_ok=True)
+        except OSError:
+            pass
     # Net per session: lookups that did not help still cost their answers.
     for sid, (avoided, answers) in by_session.items():
         net = avoided - answers

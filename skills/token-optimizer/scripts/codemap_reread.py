@@ -58,49 +58,53 @@ def _span(line: int, end: int) -> str:
     return f"{line}-{end}" if end and end > line else f"{line}"
 
 
-def build_outline(file_path: str, max_chars: int) -> Optional[str]:
-    """Outline lines for one file from the code map (indexes just that file)."""
+def build_outline(file_path: str, max_chars: int, source: Optional[str] = None) -> Optional[str]:
+    """Render only the verified snapshot. The project index can lag edits."""
     import codemap_index as ci
     p = Path(file_path).resolve()
     root = ci.find_project_root(p)
-    idx = ci.CodeIndex.open(root)
-    try:
-        if not idx.refresh_file(p):
-            return None
-        rel = idx.rel(p)
-        row = idx.file_row(rel) if rel else None
-        if row is None or not row[6]:
-            return None
-        rows = [r for r in idx.outline(rel) if r[2] != "variable"]
-        full = [f"{'  ' * q.count('.')}{_span(ln, e)}  {sig}" for _n, q, _k, ln, e, sig in rows]
-        if sum(len(x) + 1 for x in full) <= max_chars:
-            return "\n".join(full) or None
-        # Compact form: top-level definitions with signatures, methods by name@line.
-        methods: Dict[str, list] = {}
-        for n, q, k, ln, _e, _sig in rows:
-            if k == "method" and "." in q:
-                methods.setdefault(q.rsplit(".", 1)[0], []).append(f"{n}@{ln}")
-        compact = []
-        for n, q, k, ln, e, sig in rows:
-            if "." in q:
-                continue
-            text = f"{_span(ln, e)}  {sig}"
-            if q in methods:
-                ms = methods[q]
-                text += f"  [{len(ms)} methods: " + ", ".join(ms[:6]) + (", ..." if len(ms) > 6 else "") + "]"
-            compact.append(text)
-        out, size = [], 0
-        for text in compact:
-            if size + len(text) + 1 > max_chars:
-                if len(text) > 120 and size + 125 <= max_chars:
-                    out.append(text[:110] + " ...]")
-                out.append("  ...")
-                break
-            out.append(text)
-            size += len(text) + 1
-        return "\n".join(out) or None
-    finally:
-        idx.close()
+    # Keep the fail-open contract for a broken index location. Never open
+    # or refresh SQLite on the Read path, even if another writer is active.
+    db = ci.index_path(root)
+    if db.exists() and not db.is_file():
+        return None
+    cap = ci.MAX_PY_BYTES if ci.sm.is_python_file(p) else ci.MAX_JS_BYTES
+    if source is None:
+        from read_delivery import snapshot
+        source = snapshot(p, p.stat(), cap)
+    if not source or len(source.encode("utf-8")) > cap:
+        return None
+    facts = ci.parse_file(p, root, source, definitions_only=True)
+    if not facts.parse_ok:
+        return None
+    rows = sorted((r for r in facts.defs if r[2] != "variable"), key=lambda r: r[3])
+    full = [f"{'  ' * q.count('.')}{_span(ln, e)}  {sig}" for _n, q, _k, ln, e, sig in rows]
+    if sum(len(x) + 1 for x in full) <= max_chars:
+        return "\n".join(full) or None
+    # Compact form: top-level definitions with signatures, methods by name@line.
+    methods: Dict[str, list] = {}
+    for n, q, k, ln, _e, _sig in rows:
+        if k == "method" and "." in q:
+            methods.setdefault(q.rsplit(".", 1)[0], []).append(f"{n}@{ln}")
+    compact = []
+    for n, q, k, ln, e, sig in rows:
+        if "." in q:
+            continue
+        text = f"{_span(ln, e)}  {sig}"
+        if q in methods:
+            ms = methods[q]
+            text += f"  [{len(ms)} methods: " + ", ".join(ms[:6]) + (", ..." if len(ms) > 6 else "") + "]"
+        compact.append(text)
+    out, size = [], 0
+    for text in compact:
+        if size + len(text) + 1 > max_chars:
+            if len(text) > 120 and size + 125 <= max_chars:
+                out.append(text[:110] + " ...]")
+            out.append("  ...")
+            break
+        out.append(text)
+        size += len(text) + 1
+    return "\n".join(out) or None
 
 
 def try_outline(
@@ -114,6 +118,7 @@ def try_outline(
     mode: str,
     mtime_ns: int,
     max_context_chars: int,
+    source: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Return {'reason', 'context', 'outline_tokens'} to deny with, or None to allow."""
     try:
@@ -136,7 +141,7 @@ def try_outline(
             "(no compaction since), so its outline is shown instead of a second full copy. "
             "Read with offset/limit for exact lines, Edit it directly, or Read it again for the full file."
         )
-        body = build_outline(file_path, max(200, max_context_chars - len(header) - 40))
+        body = build_outline(file_path, max(200, max_context_chars - len(header) - 40), source)
         if not body:
             return None
         context = f"{header}\n{body}"

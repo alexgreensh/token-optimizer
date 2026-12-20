@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS file_reads (
     last_structure_confidence REAL DEFAULT 0.0,
     last_tool_use_id TEXT DEFAULT '', delta_debit_tokens INTEGER NOT NULL DEFAULT 0,
     consecutive_denials INTEGER NOT NULL DEFAULT 0,
-    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT ''
+    pending_read TEXT DEFAULT '', recovery TEXT DEFAULT '', revision TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_file_reads_last_access ON file_reads(last_access DESC);
 CREATE TABLE IF NOT EXISTS tool_outputs (
@@ -207,12 +207,7 @@ class SessionStore(ResetEpochMixin):
         busy_timeout_ms: Optional[int] = None,
     ):
         self.session_id = _sanitize_session_id(session_id)
-        # Per-instance busy_timeout. Defaults to the 50ms fail-fast policy
-        # documented above (shadow mode prefers dropped writes over stalling a
-        # hook process). The compaction clear (read_cache.handle_clear_compacted)
-        # opts into a higher value so it waits out a sibling write lock on the
-        # same per-session db instead of dying at 50ms and silently no-op'ing
-        # (contention-safe follow-up).
+        # Read hooks opt out of waiting, including the cleanup guard and schema init.
         self._busy_timeout_ms = (
             50 if busy_timeout_ms is None else max(0, int(busy_timeout_ms))
         )
@@ -225,12 +220,12 @@ class SessionStore(ResetEpochMixin):
         if self._conn is not None:
             return self._conn
         self._store_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        timeout_s = max(0.05, self._busy_timeout_ms / 1000.0)
+        timeout_s = self._busy_timeout_ms / 1000.0
         self._conn = session_store_guard.connect(self, timeout_s)
         try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_ms)}")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA journal_mode=WAL")
             # The DB and its sidecars contain private cached output.
             import os as _os
             for _p in (self.db_path, self.db_path.with_suffix(".db-wal"),
@@ -241,6 +236,7 @@ class SessionStore(ResetEpochMixin):
                     pass
             self._conn.row_factory = sqlite3.Row
             self._init_schema()
+            self.apply_deferred_resets()
         except BaseException:
             self.close()
             raise
@@ -291,14 +287,7 @@ class SessionStore(ResetEpochMixin):
             return None
 
     def _ensure_tool_output_columns(self, conn: sqlite3.Connection) -> None:
-        """Add source_file_path/language/archived_from/output_text to
-        tool_outputs if absent.
-
-        Mirrors the compression_log tier-migration pattern: PRAGMA table_info
-        to introspect, then ALTER TABLE ADD COLUMN for each missing one. Safe
-        to call on every connect; idempotent (SQLite ADD COLUMN is a no-op
-        once the column exists). Never raises on a corrupt/missing table.
-        """
+        """Add missing tool output lineage columns on legacy stores."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(tool_outputs)").fetchall()}
         except sqlite3.DatabaseError:
@@ -318,7 +307,7 @@ class SessionStore(ResetEpochMixin):
                     pass
 
     def _ensure_file_reads_columns(self, conn: sqlite3.Connection) -> None:
-        """Upgrade old ledgers in place, retaining existing coverage."""
+        """Mark pre-confirmation ledger entries as untrusted."""
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(file_reads)").fetchall()}
         except sqlite3.DatabaseError:
@@ -326,6 +315,7 @@ class SessionStore(ResetEpochMixin):
         columns = dict.fromkeys(("last_tool_use_id", "recovery"), "TEXT DEFAULT ''")
         # Pre-upgrade rows may describe failed attempts. Confirm once before reuse.
         columns["pending_read"] = "TEXT DEFAULT 'legacy'"
+        columns["revision"] = "TEXT NOT NULL DEFAULT ''"
         columns.update(dict.fromkeys(("delta_debit_tokens", "consecutive_denials"), "INTEGER NOT NULL DEFAULT 0"))
         for col, decl in columns.items():
             if col not in cols:
@@ -345,10 +335,7 @@ class SessionStore(ResetEpochMixin):
                 pass
 
     def _ensure_command_streaks_columns(self, conn: sqlite3.Connection) -> None:
-        """Add fail_streak and fail_nudged_streak to command_run_streaks if
-        absent (burn nudge). Idempotent ALTER TABLE, same pattern as the
-        tool_outputs and file_reads migrations. Never raises.
-        """
+        """Upgrade legacy command streaks for the burn nudge."""
         try:
             cols = {r[1] for r in conn.execute(
                 "PRAGMA table_info(command_run_streaks)"
@@ -530,6 +517,9 @@ class SessionStore(ResetEpochMixin):
         if row is None:
             return None
         entry = dict(row)
+        if entry.get("pending_read") == "legacy":
+            entry.update(ranges_seen=[], content_hash=None, tokens_est=0)
+            return entry
         try:
             entry["ranges_seen"] = json.loads(entry["ranges_seen"])
         except (json.JSONDecodeError, TypeError):
@@ -969,7 +959,7 @@ def _context_reset_marker(session_id: str, snapshot_dir: Optional[Path] = None) 
     return base / "tool-archive" / session_id / "context_reset_at"
 
 
-def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None) -> None:
+def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None, *, wait=True) -> None:
     """Record that this session's context was emptied now (/clear or compaction).
 
     The re-fetch guard reads this to stop treating archived MCP results from
@@ -983,7 +973,7 @@ def mark_context_reset(session_id: str, snapshot_dir: Optional[Path] = None) -> 
         if marker is None:
             return
         from _measure import context_reset_marker
-        if not context_reset_marker.publish(marker, time.time()):
+        if not context_reset_marker.publish(marker, time.time(), wait=wait):
             print("[Session Store] Context reset marker not updated: lock busy", file=sys.stderr)
     except OSError as exc:
         print("[Session Store] Context reset marker not updated: " + str(exc), file=sys.stderr)

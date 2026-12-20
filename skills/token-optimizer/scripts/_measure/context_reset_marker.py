@@ -33,17 +33,18 @@ def _clean(parent):
         pass
 
 
-def publish(marker, now):
+def publish(marker, now, *, wait=True):
     # A reset (/clear, compaction) is rare, so waiting up to 2 s for a competing writer is cheap; 50 ms and 0.5 s
     # dropped a reset whenever eight writers raced on a slow-fsync disk (Windows CI), losing the newest timestamp.
     marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     root = marker.parent.parent.parent / "session-store"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stripe = hashlib.sha256(str(marker).encode("utf-8")).digest()[0] & 15
-    with _exclusive(root / (".context-reset-guard-%x" % stripe), timeout=2.0) as held:
+    with _exclusive(root / (".context-reset-guard-%x" % stripe), timeout=2.0 if wait else 0) as held:
         if not held:
             return False
-        _clean(marker.parent)
+        if wait:
+            _clean(marker.parent)
         try:
             previous = float(marker.read_text(encoding="utf-8").strip())
             if math.isfinite(previous):
@@ -55,8 +56,9 @@ def publish(marker, now):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as output:
                 output.write(repr(now))
-                output.flush()
-                os.fsync(output.fileno())
+                if wait:
+                    output.flush()
+                    os.fsync(output.fileno())
             os.replace(temporary, marker)
         finally:
             try:

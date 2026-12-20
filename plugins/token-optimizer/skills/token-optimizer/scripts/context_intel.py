@@ -281,7 +281,7 @@ def _has_error_signals(text: str) -> bool:
 
 
 def handle_post_tool_use() -> None:
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
+    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES, allow_preview=True)
     if not hook_input:
         return
 
@@ -295,7 +295,7 @@ def handle_post_tool_use() -> None:
         return
 
     try:
-        store = SessionStore(session_id)
+        store = SessionStore(session_id, busy_timeout_ms=0) if tool_name == "Read" else SessionStore(session_id)
         try:
             # Already on the successful PostToolUse path in both host runners.
             if tool_name == "Read":

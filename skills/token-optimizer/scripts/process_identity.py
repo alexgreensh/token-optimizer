@@ -4,6 +4,52 @@ import sys
 from pathlib import Path
 
 
+def ancestor_snapshot(pid, proc=Path("/proc")):
+    """Read only the ancestors used by runtime detection, up to its depth cap."""
+    snapshot = dict(disabled=False, parents={}, comms={}, cmdlines={})
+    for _ in range(40):
+        if pid <= 1 or pid in snapshot["parents"]:
+            break
+        if sys.platform.startswith("linux"):
+            folder = proc / str(pid)
+            stat = (folder / "stat").read_bytes()
+            comm, tail = stat.split(b"(", 1)[1].rsplit(b")", 1)
+            parent = int(tail.split()[1])
+            args = (folder / "cmdline").read_bytes().rstrip(b"\0").replace(b"\0", b" ")
+        elif sys.platform == "darwin":
+            parent = process_parent(pid)
+            if parent is None:
+                raise OSError("Cannot resolve ancestor")
+            comm, args = _darwin_command(pid)
+        else:
+            raise OSError("Unsupported process API")
+        snapshot["parents"][pid] = parent
+        snapshot["comms"][pid] = comm.decode("utf-8", "replace")
+        snapshot["cmdlines"][pid] = args.decode("utf-8", "replace")
+        pid = parent
+    return snapshot
+
+
+def _darwin_command(pid):
+    import ctypes
+
+    # KERN_PROCARGS2 returns argc, executable, padding, argv, then environment.
+    # Only retain argv. A truncated result must fall back to the system reader.
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t(1024 * 1024)
+    data = ctypes.create_string_buffer(size.value)
+    if ctypes.CDLL(None).sysctl(mib, 3, data, ctypes.byref(size), None, 0) or size.value < 5:
+        raise OSError("Cannot read ancestor command")
+    argc = ctypes.c_int.from_buffer(data).value
+    if not 0 < argc <= size.value:
+        raise ValueError("Invalid argument count")
+    executable, tail = data[4:size.value].split(b"\0", 1)
+    argv = tail.lstrip(b"\0").split(b"\0", argc)
+    if len(argv) != argc + 1:
+        raise ValueError("Truncated argument list")
+    return executable, b" ".join(argv[:argc])
+
+
 def process_start(pid):
     """Return a comparable stamp for this PID's current process, or None."""
     try:

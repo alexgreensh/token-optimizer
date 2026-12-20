@@ -465,6 +465,16 @@ def main() -> int:
     # Before anything imports measure.py: never compile it on the hook's
     # deadline (#264). See _measure_bytecode_ready.
     _wait = _cold_compile_wait(module_name, script_args)
+    if os.path.abspath(scripts_dir) == _plugin_scripts:
+        if module_name == "codex_hook_bridge" and script_args in (["subagent-start"], ["subagent-stop"]):
+            _wait = None  # these commands never import measure
+        elif module_name in ("measure", "read_cache"):
+            try:
+                from hook_io import empty_compaction
+                if empty_compaction(module_name, script_args):
+                    return 0
+            except Exception:
+                pass
     if _wait is not None:
         try:
             if not _measure_bytecode_ready(_plugin_scripts, _wait):

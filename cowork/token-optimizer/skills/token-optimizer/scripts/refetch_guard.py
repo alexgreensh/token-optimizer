@@ -40,7 +40,6 @@ try:
     )
     from recovery_output import is_recovery_tool
     from runtime_env import detect_runtime
-    from session_store import context_reset_at
 except Exception:
     # If our own modules can't load, never block a tool call.
     print(_NEUTRAL)
@@ -139,6 +138,11 @@ def _guard_window_seconds() -> int:
         return min(REFETCH_GUARD_WINDOW_SECONDS, max(0, int(raw))) if raw else REFETCH_GUARD_WINDOW_SECONDS
     except ValueError:
         return REFETCH_GUARD_WINDOW_SECONDS
+
+
+def context_reset_at(session_id):
+    from session_store import context_reset_at as lookup
+    return lookup(session_id)
 
 
 def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):

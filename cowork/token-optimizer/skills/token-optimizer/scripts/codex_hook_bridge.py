@@ -16,10 +16,12 @@ import sys
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, Callable
 
-import codex_session
-import measure
+_subagent_only = __name__ == "__main__" and sys.argv[1:] in (["subagent-start"], ["subagent-stop"])
+if not _subagent_only:
+    from typing import Any, Callable
+    import codex_session
+    import measure
 from hook_io import read_stdin_hook_input
 from hook_runtime import BUDGET_CODEX_SESSION_START
 
@@ -210,8 +212,18 @@ def _subagent_log_path(session_id: str | None) -> Path:
     """
     # Cap length: a crafted oversized session_id would otherwise produce a
     # filename past the OS limit, silently disabling sprawl tracking.
-    safe = (measure.sanitize_session_id(session_id) if session_id else "")[:128]
-    base = measure.QUALITY_CACHE_DIR
+    if _subagent_only:
+        from quality_cache_gate import _resolve_quality_cache_dir, _sanitize_session_id
+        from runtime_env import detect_runtime
+        base = _resolve_quality_cache_dir()
+        safe = _sanitize_session_id(str(session_id)) if session_id else ""
+        if safe.startswith("rollout-") and detect_runtime() == "codex":
+            import codex_session
+            safe = codex_session._safe_session_id(safe)
+        safe = safe[:128]
+    else:
+        safe = (measure.sanitize_session_id(session_id) if session_id else "")[:128]
+        base = measure.QUALITY_CACHE_DIR
     base.mkdir(parents=True, exist_ok=True)
     return base / f"codex-subagents-{safe or 'unknown'}.jsonl"
 

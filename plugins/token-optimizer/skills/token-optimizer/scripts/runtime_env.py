@@ -69,11 +69,9 @@ adapters grow feature-by-feature on top of it.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import os
 import re
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -87,6 +85,7 @@ def shell_path(path) -> str:
     try:
         from refetch_fingerprint import shell_path as _shell_path
     except ImportError:  # sibling module missing: the POSIX rules are still right
+        import shlex
         return shlex.quote(str(path))
     return _shell_path(str(path))
 
@@ -796,10 +795,7 @@ _PROC_SCAN_SNAPSHOT: dict | None = None
 def _load_proc_snapshot() -> dict:
     """One process-table snapshot per process, shared by all ancestor scanners.
 
-    Returns a dict with keys: disabled (bool), parents {pid: ppid},
-    comms {pid: comm}, cmdlines {pid: args}. On any ps failure the tables are
-    empty, which makes every scanner walk find nothing — the same result the
-    previous per-scanner error handling produced.
+    A hook only needs its ancestors. Other callers use the full process table.
     """
     global _PROC_SCAN_SNAPSHOT
     if _PROC_SCAN_SNAPSHOT is not None:
@@ -813,6 +809,13 @@ def _load_proc_snapshot() -> dict:
         "comms": {},
         "cmdlines": {},
     }
+    if not disabled and os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+        try:
+            from process_identity import ancestor_snapshot
+            _PROC_SCAN_SNAPSHOT = ancestor_snapshot(os.getpid())
+            return _PROC_SCAN_SNAPSHOT
+        except (ImportError, OSError, ValueError, IndexError):
+            pass
     if not disabled:
         try:
             import subprocess
@@ -896,6 +899,7 @@ def _ancestor_cache_key() -> str:
     raw = "\n".join(
         f"{name}={os.environ.get(name, '')}" for name in _ANCESTOR_CACHE_ENV_VARS
     )
+    import hashlib
     start = _parent_starttime()
     return f"{os.getppid()}:{start}:{hashlib.sha256(raw.encode('utf-8', 'replace')).hexdigest()}"
 
@@ -963,18 +967,7 @@ def _store_ancestor_negative() -> None:
 
 
 def _ancestor_in_process_tree(basenames: frozenset) -> bool:
-    """Best-effort: is one of ``basenames`` an ancestor of this process?
-
-    Used only as a fallback signal when a host CLI runs this skill without
-    exporting an identifying env var. Reads the shared one-shot process
-    snapshot (``_load_proc_snapshot``) instead of spawning its own ``ps``:
-    a process's ancestor chain is fixed for its lifetime, so one snapshot
-    per process is exact for every scanner, and the OpenCode and Copilot
-    scans no longer pay two separate spawns (hot-path latency).
-
-    Never raises and never blocks for long: disabled on Windows, behind a
-    short timeout, and skippable via TOKEN_OPTIMIZER_NO_PROC_SCAN.
-    """
+    """Check executable basenames in the shared ancestor snapshot."""
     snapshot = _load_proc_snapshot()
     if snapshot["disabled"]:
         return False
@@ -1100,24 +1093,8 @@ def _is_opencode_command(args: str) -> bool:
 
 
 def _opencode_in_process_tree() -> bool:
-    """Best-effort: is OpenCode an ancestor of this process?
-
-    Scans the parent chain using full command lines so that OpenCode launched
-    through ``node``/``bun`` is recognized, not only a bare ``opencode`` binary.
-    Reads the shared one-shot process snapshot (one ``ps`` per
-    process, shared with the Copilot scanner). A fresh NEGATIVE result is
-    persisted to a short-TTL disk cache keyed by parent pid + parent start
-    time (Linux /proc only) + signal-env signature, so subsequent hook
-    processes in the same session skip the scan entirely; only the negative
-    result is cached, so a stale entry can never flip a Claude/Codex session
-    into another runtime. On Linux the start-time binding also prevents PID
-    reuse from flipping an OpenCode session into claude: a reused PID has a
-    different incarnation and produces a different key. On non-Linux the
-    start time is unavailable cheaply; a stale entry can flip an OpenCode
-    session into claude for at most one TTL window (worst case: the pre-fix
-    claude-tier fallback). Same safety envelope as
-    ``_ancestor_in_process_tree``: disabled on Windows, behind a short timeout,
-    skippable via TOKEN_OPTIMIZER_NO_PROC_SCAN, and never raises.
+    """Inspect launcher arguments too. Only negative results enter the short
+    parent-identity cache, so no cached match can redirect a session.
     """
     if _ancestor_negative_cached():
         return False

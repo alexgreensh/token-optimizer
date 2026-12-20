@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sys
 import time
 from functools import lru_cache
@@ -84,13 +83,25 @@ def _plugin_data_env_value() -> str | None:
     return None
 
 
+@lru_cache(maxsize=8)
+def _load_version(path, version):
+    with path.open("r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def _safe_load_json(path: Path):
     """Read and parse JSON with size + recursion guards. Returns None on failure."""
     try:
         if not path.is_file():
             return None
-        if path.stat().st_size > _MAX_CONFIG_BYTES:
+        stat = path.stat()
+        if stat.st_size > _MAX_CONFIG_BYTES:
             return None
+        # Only hook processes reuse these read-only config objects. CLI
+        # callers may mutate them before writing settings.
+        if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+            return _load_version(path, (stat.st_dev, stat.st_ino, stat.st_size,
+                                        stat.st_mtime_ns, stat.st_ctime_ns))
         with path.open("r", encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError, RecursionError):
@@ -460,6 +471,7 @@ def reclaim_orphaned_plugin_data_dirs(min_age_days: int | None = None) -> list[P
                 pass
             continue
         try:
+            import shutil
             shutil.rmtree(quarantine)
             if not quarantine.exists():
                 removed.append(path)

@@ -11,13 +11,9 @@ cursor_hook_bridge._locate_measure_py / .spawn_detached / ._to_dir /
 from __future__ import annotations
 
 import json
-import logging
 import os
-import subprocess
 import sys
 import time
-
-logger = logging.getLogger(__name__)
 
 _STOP_ROLLUP_SECS = 120             # R12: at most one stop rollup per machine per 120s
 _STALE_LOCK_SECS = 7 * 24 * 3600    # sessionStart lock sweep threshold
@@ -48,15 +44,18 @@ def _spawn_rollup(locate_measure_py, spawn_detached):
     measure = locate_measure_py()
     if measure is None:
         return
+    import subprocess
     try:
         spawn_detached(
             [sys.executable, str(measure), "cursor-rollup", "--quiet"],
+            stdin=subprocess.DEVNULL,
             env=_measure_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("[cursor_hook_bridge] detached rollup spawn failed", exc_info=True)
+        import logging
+        logging.getLogger(__name__).warning("[cursor_hook_bridge] detached rollup spawn failed", exc_info=True)
 
 
 def _spawn_dashboard(locate_measure_py, spawn_detached):
@@ -66,18 +65,21 @@ def _spawn_dashboard(locate_measure_py, spawn_detached):
     measure = locate_measure_py()
     if measure is None:
         return
+    import subprocess
     try:
         spawn_detached(
             [sys.executable, str(measure), "dashboard", "--quiet"],
+            stdin=subprocess.DEVNULL,
             env=_measure_env(interactive=True),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("[cursor_hook_bridge] detached dashboard spawn failed", exc_info=True)
+        import logging
+        logging.getLogger(__name__).warning("[cursor_hook_bridge] detached dashboard spawn failed", exc_info=True)
 
 
-def _stop_rollup_due_locked(state, now, atomic_write):
+def rollup_recent(state, now):
     last = None
     try:
         if state.exists():
@@ -86,7 +88,11 @@ def _stop_rollup_due_locked(state, now, atomic_write):
                 last = float(data.get("last", 0) or 0)
     except (OSError, json.JSONDecodeError, ValueError, TypeError):
         last = None
-    if last is not None and now - last < _STOP_ROLLUP_SECS:
+    return last is not None and now - last < _STOP_ROLLUP_SECS
+
+
+def _stop_rollup_due_locked(state, now, atomic_write):
+    if rollup_recent(state, now):
         return False
     # Fail closed: if the throttle-state write fails (disk full, read-only data
     # dir), do NOT spawn — otherwise every stop would spawn a rollup+dashboard

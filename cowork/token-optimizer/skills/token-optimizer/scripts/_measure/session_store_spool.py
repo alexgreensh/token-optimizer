@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import time
 import uuid
+from itertools import islice
 from .lease_candidate_cleanup import owner_is_gone
 
 
@@ -42,6 +43,11 @@ def enqueue(store, data):
 def _enqueue(store, data):
     # The archive is already published. Its secondary search index can
     # survive a missed flush and must never hold up delivery of the pointer.
+    # Only edits are read immediately by the repeat-command guard. Other
+    # activity is consumed after drain_for_read by checkpoint/compaction,
+    # or by the existing background collection worker.
+    deferred = (data.get("kind") == "activity" and data.get("bucket") != "edit"
+                and os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
     index_only = (data.get("kind") == "tool_output" and data["values"][2] == "mcp"
                   and store._busy_timeout_ms == 0)
     directory = store._store_dir / (store.session_id + ".spool")
@@ -57,7 +63,7 @@ def _enqueue(store, data):
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
-            if not index_only:
+            if not index_only and not deferred:
                 os.fsync(handle.fileno())
         os.replace(temporary, pending)
     except BaseException:
@@ -66,6 +72,12 @@ def _enqueue(store, data):
         except OSError:
             pass
         raise
+    if deferred:
+        # Bound the queue even during long runs without a checkpoint or a
+        # collector. Leave room in the next 64-event drain for a real edit.
+        with os.scandir(directory) as entries:
+            if next(islice(entries, 31, 32), None) is None:
+                return
     try:
         conn = store._connect()
         drain(store, conn, limit=1 if index_only else 64)

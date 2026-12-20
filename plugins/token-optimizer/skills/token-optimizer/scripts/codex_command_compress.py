@@ -30,11 +30,7 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
-import uuid
 
 from bash_whitelist import has_dangerous_chars, is_auto_approvable, is_whitelisted
 
@@ -306,6 +302,12 @@ def rewrite(payload):
 
 
 def run(plan):
+    # Only the separately executed replacement needs process and file helpers.
+    import shutil
+    import subprocess
+    import tempfile
+    import uuid
+
     command = plan.get('command') if isinstance(plan, dict) else None
     # Revalidate at execution time: never turn a trusted wrapper into a generic
     # command launcher. Ineligible or non-confined commands are not executed by

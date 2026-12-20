@@ -1,16 +1,14 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards
+from . import _compat
 
 
 def _input_and_cached_read_rates(model, as_of=None):
-    """Return (input_rate, cached_read_rate) per-MTok for OpenAI/Gemini/code review
-    automatic-discount models, or None if the model isn't a priced non-Claude one.
+    """Return input and cached read rates per MTok for automatic discounts.
 
-    Used by the automatic_discount detector to price a cached-share collapse:
-    the lost cached tokens get re-billed at the full input rate instead of the
-    discounted cached rate.
+    Lost hits cost the input rate. Unpriced models and Claude return None.
     """
+    from . import dated_cards
     _measure_facade = _compat.facade()
     key = _measure_facade._normalize_openai_model_name(model)
     if key:
@@ -4950,6 +4948,7 @@ def subagent_cache_payoff(days=None, now=None, since_ts=None,
         tier = _measure_facade._load_pricing_tier()
 
         def _price(model, tokens, when):
+            from . import dated_cards
             _measure_facade = _compat.facade()
             mdl = model if _measure_facade._is_priced_model(model, tier) else _measure_facade._default_model_for_runtime()
             day = dated_cards.pricing_day(_measure_facade, mdl, when)

@@ -29,7 +29,7 @@ shopt -s execfail
 # returns (a failed exec). A successful exec never returns.
 _try_exec() {
     local script="${2-}"
-    [ "$script" != "-3" ] || script="${3-}"
+    case "$script" in -3) script="${3-}" ;; esac
     # Python exits 2 on a missing script, and a host reads 2 as "block".
     case "$script" in
         hooks/run.py|*[/\\]hooks[/\\]run.py) [ -r "$script" ] || exit 0 ;;
@@ -332,25 +332,21 @@ _cache_dir_ready() {
 # accumulated 174 files); keying on the candidate set dedupes every PATH that
 # yields the same discovery answer while still separating PATHs whose answers
 # can differ. No candidates still gets a stable key -- the direct-probe
-# fallback result is equally cacheable. Bash builtins only ([ -e ] on the
-# py* glob + [ -x -s ]): this runs on every cache HIT, so no utilities and
+# fallback result is equally cacheable. Bash builtins only (check exact
+# names with -x and -s): this runs on every cache HIT, so no utilities and
 # no subshells may be used here.
 _python_candidate_paths() {
-    local dir f base IFS=: win_exts=""
+    local dir f IFS=:
+    local -a names=(python3 python py python3.exe python.exe py.exe)
     _CAND_PATHS=""
-    if _is_msys_platform; then win_exts=1; fi
+    if _is_msys_platform; then
+        names+=(python3.bat python3.cmd python.bat python.cmd py.bat py.cmd)
+    fi
     for dir in ${PATH:-}; do
         [ -n "$dir" ] || dir="."
-        for f in "$dir"/py*; do
-            # Non-matching globs return the literal pattern; [ -e ] rejects it.
-            [ -e "$f" ] || continue
-            base=${f##*/}
-            case "$base" in
-                python3|python|py|python3.exe|python.exe|py.exe) ;;
-                python3.bat|python3.cmd|python.bat|python.cmd|py.bat|py.cmd)
-                    [ -n "$win_exts" ] || continue ;;
-                *) continue ;;
-            esac
+        # A glob scans every directory entry, even in huge bin directories.
+        for f in "${names[@]}"; do
+            f="$dir/$f"
             [ -x "$f" ] && [ -s "$f" ] || continue
             # Key on the dir once even when it holds several names: discovery's
             # answer is the dir ORDER, and which name wins inside a dir is
@@ -651,6 +647,29 @@ if [ -n "${TOKEN_OPTIMIZER_PYTHON:-}" ]; then
     # we fall through to normal discovery.
     echo "token-optimizer: TOKEN_OPTIMIZER_PYTHON=$_ov is not a working Python 3; ignoring it" >&2 || :
 fi
+
+# The common POSIX hook needs neither a discovery cache nor external tools.
+# Only shortcut when the first python3 is already in a trusted system bin.
+# Shims, overrides, Windows and arbitrary CLI commands keep the full ladder.
+case "${1-}" in
+    */hooks/run.py)
+        [ -r "$1" ] || exit 0
+        case "${OSTYPE-}" in
+            darwin*|linux*)
+                # type -P ignores exported shell functions. Discovery's trust
+                # check still applies, including on the first invocation.
+                _system_python=$(builtin type -P python3) || _system_python=""
+                case "$_system_python" in
+                    /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3)
+                        if [ -x "$_system_python" ] && [ -f "$_system_python" ] && [ -s "$_system_python" ] && _is_safe_prefix "$_system_python"; then
+                            # Keep argv intact for shims and scripts. Run the
+                            # wrapper in the same UTF-8 mode as its handlers.
+                            export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+                            _try_exec "$_system_python" "$@" || :
+                        fi ;;
+                esac ;;
+        esac ;;
+esac
 
 _setup_interpreter_cache
 _exec_cached_interpreter "$@" || :

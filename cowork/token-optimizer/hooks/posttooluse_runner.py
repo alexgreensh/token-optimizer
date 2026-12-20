@@ -653,10 +653,13 @@ def _sub_bash_compress(hook_input: dict) -> None:
 
 
 def _sub_archive_result(hook_input: dict) -> None:
-    """``archive_result.py --quiet`` (entries 2 AND 3 -- one call, see the
-    matcher block: the two registrations are the same command under two
-    disjoint matchers, so it ran at most once per tool call before too).
-    """
+    """Keep the archiver and redactor cold on provably small native results."""
+    try:
+        from hook_fastpath import below_archive_threshold
+        if below_archive_threshold(hook_input):
+            return
+    except ImportError:
+        pass
     import archive_result  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(archive_result)
@@ -672,12 +675,7 @@ def _sub_context_intel(hook_input: dict) -> None:
 
 
 def _sub_read_cache_invalidate(hook_input: dict) -> None:
-    """``read_cache.py --invalidate --quiet`` (entry 5).
-
-    Mirrors read_cache.main()'s --invalidate branch: no payload -> return, else
-    ``handle_invalidate(payload, quiet=True)``. Called directly with the shared
-    payload (the same shape sessionstart_runner uses for --clear-compacted).
-    """
+    """Invalidate edits before the next Read can run."""
     if not hook_input:
         return
     import read_cache  # noqa: PLC0415  (lazy: per-tool-call hot path)

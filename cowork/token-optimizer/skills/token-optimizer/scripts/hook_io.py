@@ -58,6 +58,45 @@ def prepare_holdout(module_name):
     return bypass_hook(_prefetched)
 
 
+COMPACT_FALLBACK = (
+    "COMPACTION GUIDANCE: Preserve code changes, key decisions, "
+    "and file paths. Discard intermediate attempts, explanations, "
+    "and verbose tool output."
+)
+
+
+def empty_compaction(module, args):
+    """Handle only the empty local store. Preserve stdin for a real lookup."""
+    global _prefetched
+    guidance = module == "measure" and args == ["dynamic-compact-instructions", "--quiet"]
+    clear = module == "read_cache" and args == ["--clear", "--quiet"]
+    if not (guidance or clear):
+        return False
+    if _prefetched is None:
+        _prefetched = _read_payload(65536 if guidance else 1_000_000)
+    import re
+    from plugin_env import resolve_snapshot_dir
+
+    sid = _prefetched.get("session_id")
+    if clear:
+        sid = str(_prefetched.get("agent_id") or sid or "").strip()
+    else:
+        sid = sid or os.environ.get("CLAUDE_SESSION_ID", "")
+    if not isinstance(sid, str) or sid == "all" or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+        return False
+    base = resolve_snapshot_dir()
+    store = base / "session-store"
+    if (store / (sid + ".db")).exists() or (store / (sid + ".spool")).exists():
+        return False
+    if guidance:
+        print(COMPACT_FALLBACK)
+    else:
+        cache = base / "read-cache"
+        if (cache / (sid + ".json")).exists() or (cache / "decisions" / (sid + ".jsonl")).exists():
+            return False
+    return True
+
+
 def _preview_limit(limit):
     # Consult the opt-in only when a PostToolUse message reaches the normal
     # cap. One source byte can occupy six bytes in JSON (a Unicode escape).

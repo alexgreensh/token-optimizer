@@ -102,3 +102,29 @@ def test_mixed_line_redacts_only_the_secret():
     out = cp.redact_credentials(line)
     assert "FAKEliteralTok77" not in out
     assert "password = ?1" in out and "user: &str" in out
+
+
+# Values shaped like code identifiers but sitting where a secret ends (end of line, no code
+# delimiter after) are secrets: an unquoted passphrase, a password that starts with &.
+@pytest.mark.parametrize("text,secret", [
+    ("password=correct_horse_battery_staple", "correct_horse_battery_staple"),
+    ("DB_SECRET=blue_sky_river\n", "blue_sky_river"),
+    ("PASSWORD=&Xy9#kL2", "&Xy9#kL2"),
+], ids=["snake-passphrase", "snake-passphrase-newline", "amp-password"])
+def test_code_shaped_secret_at_line_end_still_redacts(text, secret):
+    out = cp.redact_credentials(text)
+    assert secret not in out, out
+    assert "[CREDENTIAL REDACTED" in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "token: request_auth_token,", "token = make_auth_token(x)", "token: &'a str,", "key: &mut Vec<u8>)",
+])
+def test_code_values_followed_by_code_delimiters_stay(text):
+    assert cp.redact_credentials(text) == text
+
+
+def test_indented_yaml_secret_still_redacts():
+    text = "    environment:\n      DB_PASSWORD: some_secret_value\n"
+    out = cp.redact_credentials(text)
+    assert "some_secret_value" not in out and "[CREDENTIAL REDACTED" in out, out

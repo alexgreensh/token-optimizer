@@ -1138,6 +1138,8 @@ _PATTERN_ANCHORS = {
 # Before ':', KEY only counts in a compound (api_key, apiKey): "key: item.id" stays; KEY=v hides.
 # Python-only (tests pin them): "key" in a word (monkey=) needs a qualifier (apikey) or capital K (apiKey);
 # locator names (KEY_FILE) hold nothing; _ASSIGN_CODE_RE skips code values that broke real restores.
+# Its &ref and snake_case branches need a code delimiter after the value: an unquoted passphrase
+# (password=correct_horse_battery) or a password starting with & must still be hidden.
 # The opening quote is taken atomically (lookahead + backreference) so a rejected value is never
 # retried with the quote as part of it (that would hide max_tokens="4096"). TS engines backtrack.
 _ASSIGN_RE = re.compile(
@@ -1161,8 +1163,21 @@ _ASSIGN_LOCATOR_SUFFIX_RE = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id
                                        r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
 _ASSIGN_FMT = r"\{(?:[A-Za-z_][\w.]*(?:![rsa])?(?::[^{}\s]*)?|\{[A-Za-z_][\w.]*\})\}(?!\})"
 _ASSIGN_CODE_RE = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
-                             r"|&(?:'[A-Za-z_]\w*\s*)?[A-Za-z_\[(]|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
-                             r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?![\w$]))")
+                             r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
+                             r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
+
+# An indented line is source code, where a bare snake_case value is a variable, not a secret.
+_ASSIGN_SNAKE_EOL_RE = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
+
+
+def _assign_value_is_code(text: str, at: int) -> bool:
+    if _ASSIGN_CODE_RE.match(text, at):
+        return True
+    line_start = text.rfind("\n", 0, at) + 1
+    # '=' only: indented "KEY: value" is nested YAML (compose env blocks), where the value is the secret.
+    return (text[line_start:line_start + 1] in (" ", "\t") and text[line_start:at].rstrip(" \t\"'").endswith("=")
+            and bool(_ASSIGN_SNAKE_EOL_RE.match(text, at)))
+
 
 
 def _assign_key_before_colon_ok(text: str, start: int, head: str) -> bool:
@@ -1212,7 +1227,7 @@ def _redact_assignments(text: str) -> str:
         if m is None:
             continue
         head = m.group("head")
-        if _ASSIGN_LOCATOR_SUFFIX_RE.fullmatch(m.group("tail")) or _ASSIGN_CODE_RE.match(text, m.end("head")):
+        if _ASSIGN_LOCATOR_SUFFIX_RE.fullmatch(m.group("tail")) or _assign_value_is_code(text, m.end("head")):
             continue
         if text[start:start + 3].lower() == "key":
             if not _assign_key_before_colon_ok(text, start, head):

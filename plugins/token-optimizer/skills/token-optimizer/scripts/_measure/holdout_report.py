@@ -154,6 +154,13 @@ def _number(row, field):
     return None
 
 
+def usd_difference(before, after):
+    # Older ledger rows summed prices in transcript order. One float step
+    # between two totals cannot establish a change in cost.
+    delta = before - after
+    return 0.0 if abs(delta) <= max(math.ulp(before), math.ulp(after)) else delta
+
+
 def _totals(rows):
     out = {status: sum(row.get("status") == status for row in rows) for status in OUTCOMES}
     n = len(rows)
@@ -161,7 +168,8 @@ def _totals(rows):
                drop_rate=out["dropped"] / n if n else None)
     for key in (*COUNTS, "tokens", "elapsed_ms", "usd"):
         values = [_number(r, key) for r in rows]
-        out[key] = sum(values) if n and None not in values else None
+        total = math.fsum if key == "usd" else sum
+        out[key] = total(values) if n and None not in values else None
         if key in ("tokens", "usd"):
             out[key + "_per_attempt"] = out[key] / n if out[key] is not None else None
             out[key + "_per_success"] = (out[key] / out["success"]
@@ -198,13 +206,15 @@ def compare_pairs(attempts, resamples=BOOTSTRAP_RESAMPLES):
     for key, label in (("tokens", "token"), ("elapsed_ms", "elapsed"), ("usd", "usd")):
         values = [(_number(a, key), _number(b, key)) for a, b in pairs]
         known = [(a, b) for a, b in values if a is not None and b is not None]
-        changes = [100 * (b - a) / a for a, b in known if a > 0]
-        diffs = [a - b for a, b in known]
+        diffs = [usd_difference(a, b) if key == "usd" else a - b for a, b in known]
+        changes = [-100 * diff / a for (a, _), diff in zip(known, diffs) if a > 0]
         result["missing_" + key] = n - len(diffs)
         result[label + "_ratios"] = len(changes)
         result["median_" + label + "_change_pct"] = statistics.median(changes) if changes else None
-        result["observed_net_" + key] = sum(diffs) if diffs else None
-        result["net_" + key] = sum(diffs) if n and len(diffs) == n else None
+        total = math.fsum if key == "usd" else sum
+        observed = total(diffs) if diffs else None
+        result["observed_net_" + key] = observed
+        result["net_" + key] = observed if len(diffs) == n else None
         result[label + "_mean_savings_95"] = (bootstrap_mean(diffs, resamples)[1:]
                                              if len(diffs) >= 2 else None)
 
@@ -213,11 +223,12 @@ def compare_pairs(attempts, resamples=BOOTSTRAP_RESAMPLES):
                        if r.get("arm") == "treatment") or any(
         a.get("status") == "success" and b.get("status") in ("failure", "timeout", "abandoned")
         for a, b in pairs)
-    slower = (result["median_elapsed_change_pct"] or 0) > 0 or (result["net_elapsed_ms"] or 0) < 0
+    slower = (result["median_elapsed_change_pct"] or 0) > 0 or (result["observed_net_elapsed_ms"] or 0) < 0
     complete = (n == MIN_SESSIONS and not result["unpaired"] and not result["partial"]
                 and not result["crossovers"] and result["token_ratios"] == n
+                and not result["missing_usd"]
                 and result["elapsed_ratios"] == n and all(r.get("status") == "success" for r in rows))
-    loss = (result["net_tokens"] or 0) < 0 or (result["net_usd"] or 0) < 0
+    loss = any((result["observed_net_" + key] or 0) < 0 for key in ("tokens", "usd"))
     if loss or quality_loss:
         verdict = "harm"
     elif complete and not slower and result["token_mean_savings_95"][0] > 0:
@@ -226,6 +237,11 @@ def compare_pairs(attempts, resamples=BOOTSTRAP_RESAMPLES):
         verdict = "inconclusive"
     result.update(verdict=verdict, quality_loss=quality_loss, slower=slower)
     return result
+
+
+def _signed_usd(amount):
+    # Even one additional token can cost less than the usual display unit.
+    return format(amount, "+.4g" if 0 < abs(amount) < 0.0001 else "+.4f")
 
 
 def format_pairs(result):
@@ -244,7 +260,16 @@ def format_pairs(result):
                       "%d vs %d completed" % (on["success"], off["success"]),
                       "net {:+,} tokens".format(net) if net is not None else "net tokens unknown"])
     if result["net_usd"] is not None:
-        parts.append("net {:+.4f} API USD".format(result["net_usd"]))
+        parts.append("net %s API USD" % _signed_usd(result["net_usd"]))
+    for key, unit in (("tokens", "tokens"), ("usd", "API USD")):
+        missing = result["missing_" + key]
+        if missing:
+            measured = result["observed_net_" + key]
+            if measured is not None:
+                value = _signed_usd(measured) if key == "usd" else "{:+,}".format(measured)
+                parts.append("observed %s %s across %d/%d pairs" % (value, unit, n - missing, n))
+            elif key == "usd":
+                parts.append("net API USD unknown")
     if pct is not None:
         parts.append("median %+.3g%% tokens" % pct)
     if elapsed is not None:
@@ -280,11 +305,25 @@ def _usage_counts(usage):
     return parts
 
 
-def read_usage(paths, facade):
+def _merge_snapshot(group, key, snapshot):
+    """Streaming snapshots are cumulative, including copies in parent logs."""
+    if key not in group:
+        group[key] = snapshot
+        return
+    entry = group[key]
+    if entry["model"] != snapshot["model"]:
+        raise ValueError("Conflicting request models")
+    for field, value in snapshot["counts"].items():
+        entry["counts"][field] = max(entry["counts"][field], value)
+    entry["child"] |= snapshot["child"]
+
+
+def read_usage(paths, facade, *, include_aliases=False):
     """Offline Claude JSONL import. Never persist a path, text, argument or tool result."""
     from holdout import _digest
     from .dated_cards import utc_day
     requests, sessions = {}, set()
+    messages, aliases = {}, {}
     sources = {}
     for path in map(Path, paths):
         sources.setdefault(path, False)
@@ -310,8 +349,8 @@ def read_usage(paths, facade):
                     raise ValueError("Invalid assistant message")
                 if msg.get("model") == "<synthetic>":
                     continue
-                key = row.get("requestId") or msg.get("id")
-                if not key:
+                request, message = row.get("requestId"), msg.get("id")
+                if not request and not message:
                     raise ValueError("Missing provider request identity")
                 model = msg.get("model")
                 side = child or bool(row.get("isSidechain"))
@@ -323,19 +362,27 @@ def read_usage(paths, facade):
                         ("cache_creation_input_tokens" not in usage and not usage.get("cache_creation"))):
                     incomplete = True
                 day = utc_day(row.get("timestamp"))
-                entry = requests.setdefault(_digest(key), dict(
-                    counts=counts, day=day, model=model, child=side))
-                if entry["model"] != model:
-                    raise ValueError("Conflicting request models")
-                # Streaming snapshots are cumulative. A duplicate in the
-                # parent transcript must not bill a child or a ping twice.
-                for field, value in counts.items():
-                    entry["counts"][field] = max(entry["counts"][field], value)
-                entry["child"] |= side
+                snapshot = dict(counts=counts, day=day, model=model, child=side)
+                if request:
+                    key = _digest(request)
+                    _merge_snapshot(requests, key, snapshot)
+                    if message:
+                        aliases.setdefault(_digest(message), set()).add(key)
+                else:
+                    _merge_snapshot(messages, _digest(message), snapshot)
+
+    # A linking snapshot may come last or live in the child transcript.
+    # Preserve distinct billed retries. Never guess which retry owns an
+    # ambiguous, message-only snapshot.
+    for message, snapshot in messages.items():
+        owners = aliases.get(message, ())
+        if len(owners) > 1:
+            raise ValueError("Ambiguous provider request identity")
+        _merge_snapshot(requests, next(iter(owners), message), snapshot)
 
     totals = dict.fromkeys(("input", "output", "cache_read", "write_1h", "write_5m",
                             "write_unknown", "child_tokens", "tokens"), 0)
-    price = 0.0
+    prices = []
     for item in requests.values():
         counts = item["counts"]
         writes = counts.pop("write")
@@ -350,22 +397,27 @@ def read_usage(paths, facade):
         if item["child"]:
             totals["child_tokens"] += tokens
         model, day = item["model"], item["day"]
-        if price is None:
+        if prices is None:
             continue
         if (not day or not model or not facade or counts["write_unknown"]
                 or not facade._is_priced_model(model)):
-            price = None
+            prices = None
         else:
-            price += facade._get_model_cost(
+            prices.append(facade._get_model_cost(
                 model, counts["input"], counts["output"], counts["cache_read"], split,
                 cache_create_1h=counts["write_1h"], cache_create_5m=counts["write_5m"],
-                per_request=True, as_of=day)
+                per_request=True, as_of=day))
+    price = math.fsum(prices) if prices is not None else None
     totals.update(calls=len(requests), usd=price, first_model=first_model)
     if not requests or incomplete:
         # Absent usage or missing cache counters cannot establish a free task.
         totals = {"tokens": None, "calls": len(requests) if sessions else None,
                   "usd": None, "first_model": first_model}
-    return totals, set(requests), sessions
+    # Reserve both identifiers against replay in another job, but bill once.
+    identities = set(requests)
+    if include_aliases:
+        identities.update(aliases)
+    return totals, identities, sessions
 
 
 def trial_rows(db):

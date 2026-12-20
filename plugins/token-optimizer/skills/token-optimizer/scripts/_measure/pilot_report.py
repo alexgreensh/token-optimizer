@@ -133,6 +133,19 @@ def _capacity(before_after):
     return pct, basis
 
 
+def _shortfall(before_after):
+    """Keep the signed workload delta separate from overlapping action credits."""
+    try:
+        value = before_after.get("net_shortfall_usd")
+        if value is None:
+            value = round(float(before_after["counterfactual_monthly_usd"])
+                          - float(before_after["actual_monthly_usd"]), 2)
+        delta = float(value)
+        return delta if math.isfinite(delta) else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 _UNIT_NAMES = {"message": "message", "api_call": "API call", "output_token": "output token"}
 
 
@@ -475,7 +488,13 @@ def collect(facade=None):
     report["capacity_basis"] = basis
     report["capacity_days"] = capacity_days
     report["capacity_units"] = unit_disclosure(data.get("before_after")) if pct is not None else {}
-    state = (data.get("before_after") or {}).get("transformation_state")
+    before_after = data.get("before_after") or {}
+    state = before_after.get("transformation_state")
+    if not state and before_after.get("reason") == "net_negative":
+        state = "net_negative"
+    report["transformation_state"] = state
+    if state == "net_negative":
+        report["net_shortfall_usd"] = _shortfall(before_after)
     report["capacity_units_disagree"] = state == "methods_disagree"
     report["capacity_units_insufficient"] = state == "insufficient_coverage"
     if pct is None:
@@ -532,6 +551,15 @@ def render(report):
     version = report.get("version") or "unknown"
     install = report.get("install_date") or "date not recorded"
     lines = ["Token Optimizer %s, installed %s" % (version, install)]
+    no_workload_savings = report.get("transformation_state") == "net_negative"
+    if no_workload_savings:
+        delta = report.get("net_shortfall_usd")
+        if delta is not None and delta < 0:
+            lines.append("Whole workload cost an estimated %s above baseline for the compared period."
+                         % _money(-delta))
+        else:
+            # The dashboard also puts flat and sub-cent differences here.
+            lines.append("No whole-workload savings to report against baseline for the compared period.")
     trials = report.get("paired") or []
     if report.get("paired_unavailable"):
         lines.append("Local A/B unavailable. Check the local trial ledger.")
@@ -543,7 +571,9 @@ def render(report):
             return lines
 
     pct = report.get("capacity_pct")
-    if pct is not None:
+    if no_workload_savings:
+        lines.append("The action totals below are separate from the whole-workload comparison.")
+    elif pct is not None:
         lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
                      % (report.get("capacity_days") or 30, pct, (", per " + unit_name(report["capacity_units"]["unit"])
                              if (report.get("capacity_units") or {}).get("unit") else ""),
@@ -573,6 +603,9 @@ def render(report):
         amount = report.get(key)
         if amount is not None and amount < 0:
             lines.append("Extra cost %s: %s%s" % (window, _money(-amount), suffix))
+        elif no_workload_savings:
+            if amount is not None:
+                lines.append("Action credits %s total %s%s" % (window, _money(amount), suffix))
         else:
             lines.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
 

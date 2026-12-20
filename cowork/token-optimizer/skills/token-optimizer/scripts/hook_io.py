@@ -19,6 +19,9 @@ _STDIN_TIMEOUT = 0.5
 # _STDIN_TIMEOUT to stream on a loaded machine; reading stops only when the host
 # goes quiet or this ceiling is reached, never mid-stream at the first 0.5 s.
 _STDIN_TOTAL_CAP = 5.0
+# Prefetch runs before the dispatcher's own deadline. Leave the rest of
+# the hook budget for assignment and the handler.
+_PREFETCH_CAP = 0.010
 _prefetched = None
 _dispatched = False
 
@@ -46,7 +49,12 @@ def prepare_holdout(module_name):
         return False
     from holdout import bypass_hook
     cap = 5_242_880 + 262_144 if module_name == "posttooluse_runner" else 1_048_576
-    _prefetched = _read_payload(cap, allow_preview=module_name in ("posttooluse_runner", "context_intel"))
+    _prefetched = _read_payload(cap, allow_preview=module_name in ("posttooluse_runner", "context_intel"),
+                                total_cap=_PREFETCH_CAP)
+    if not _prefetched:
+        from holdout import mark_partial
+        mark_partial(os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB"))
+        return True
     return bypass_hook(_prefetched)
 
 
@@ -58,7 +66,7 @@ def _preview_limit(limit):
 
 
 def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_576,
-                        allow_preview=False) -> str:
+                        allow_preview=False, total_cap=_STDIN_TOTAL_CAP) -> str:
     import time
     chunks = []
     state = {"done": False, "last": time.monotonic()}
@@ -82,17 +90,18 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
             pass
         state["done"] = True
 
+    deadline = state["last"] + total_cap
     t = threading.Thread(target=_reader, daemon=True)
     t.start()
-    start = time.monotonic()
     # Keep waiting while bytes keep arriving; give up after `timeout` of silence
     # or at the total ceiling. A partial payload is not valid JSON, so a cut-off
     # read degrades to {} exactly as a timeout always did.
     while not state["done"]:
-        t.join(0.05)
         now = time.monotonic()
-        if now - state["last"] >= timeout or now - start >= _STDIN_TOTAL_CAP:
+        remaining = min(deadline, state["last"] + timeout) - now
+        if remaining <= 0:
             break
+        t.join(min(0.05, remaining))
     if not state["done"]:
         return ""
     return b"".join(chunks).decode("utf-8", errors="replace")
@@ -115,11 +124,13 @@ def read_stdin_hook_input(max_bytes: int = 1_048_576, *, allow_preview=False) ->
                   and not os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB")
                   and not os.path.isfile(trial_file(".paused")))
         if bypass_hook(payload) and not shadow:
-            return {}
+            # An empty dict means manual CLI input to read_cache --clear,
+            # which would clear every session. Stop the standalone hook here.
+            raise SystemExit(0)
     return payload
 
 
-def _read_payload(max_bytes, *, allow_preview=False):
+def _read_payload(max_bytes, *, allow_preview=False, total_cap=_STDIN_TOTAL_CAP):
     """Read JSON hook input from stdin non-blocking.
 
     Returns parsed dict or empty dict on failure.
@@ -134,18 +145,16 @@ def _read_payload(max_bytes, *, allow_preview=False):
     """
     try:
         if sys.platform == "win32":
-            data = _read_stdin_windows(max_bytes=max_bytes, allow_preview=allow_preview)
+            data = _read_stdin_windows(max_bytes=max_bytes, allow_preview=allow_preview,
+                                       total_cap=total_cap)
             oversized = allow_preview and len(data.encode("utf-8")) > max_bytes
         else:
             import os
             import select
             import time
-            # Two clocks: the first byte must arrive within _STDIN_TIMEOUT, and
-            # after that each pause may last up to _STDIN_TIMEOUT, all inside
-            # one _STDIN_TOTAL_CAP deadline set BEFORE the first select. A
-            # payload still streaming is never cut off at the first 0.5 s.
-            deadline = time.monotonic() + _STDIN_TOTAL_CAP
-            if not select.select([sys.stdin], [], [], _STDIN_TIMEOUT)[0]:
+            # First byte and subsequent chunks share one absolute deadline.
+            deadline = time.monotonic() + total_cap
+            if not select.select([sys.stdin], [], [], min(_STDIN_TIMEOUT, total_cap))[0]:
                 return {}
             try:
                 fd = sys.stdin.fileno()

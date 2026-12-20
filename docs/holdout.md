@@ -27,15 +27,19 @@ Use `success` only for a correct, completed task. Other outcomes are `failure`, 
 
 Repeat with the **next comparable task**. Never replay a live operation just to make a pair. The first assignment is random, the second gets the other arm. Pairing requires the same project directory, runtime, model, effort, family, starting context label, feature, tool and calendar week. Keep tool fixtures comparable. Use `--partial` if static setup, other plugins, external pings or missing transcripts make the comparison incomplete.
 
+**Choose both tasks before running the first.** This trial is unblinded. The first job's behavior or the unmatched result in `--pairs` can reveal the next assignment. Choosing a task after seeing that result can bias the comparison.
+
 ## Interpret the result
 
 **Net tokens = off minus on.** Negative means TO cost more. The median percentage change uses on relative to off, excluding zero denominators. Full request usage already includes injected text, previews, denials and recovery. The report counts streaming updates once per provider request. Dated API price equivalents require known rates and write durations.
 
-The JSON includes individual pairs, unpaired attempts, counts, time, spend per successful task including failures, and 95% intervals resampling whole pairs. Each group has a fixed window of 30 pairs. A positive verdict requires complete successful jobs, a positive lower bound for token savings, no cost increase, no crossover and no observed slowdown. Partial evidence can still show harm.
+The JSON includes individual pairs, unpaired attempts, counts, time, spend per successful task including failures, and 95% intervals resampling whole pairs. Each group has a fixed window of 30 pairs. A positive verdict requires complete successful jobs, prices for all 30 pairs, a positive lower bound for token savings, no cost increase, no crossover and no observed slowdown. When some pairs lack prices, the full dollar total stays unknown. An observed net loss on the priced pairs still counts as harm.
 
-**A protective pause takes effect at scoring.** A reported block or drop on treatment pauses immediately. A lost completion against a successful control or higher total tokens or API cost on a complete successful pair also pauses the tested feature. This safety rule can act on one pair. It does not establish causality.
+**A protective pause takes effect at scoring.** A reported block or drop on treatment pauses immediately. Other pauses require complete evidence for both jobs, including hooks for the tested feature. A lost completion against a successful control or higher total tokens or API cost on a successful pair pauses the feature. This safety rule can act on one pair. It does not establish causality.
 
 The pause applies to future hooks for this user and runtime. `mcp` targets only the named tool. `bash` covers Bash and PowerShell events, `read` covers Read events, and `all` covers all dispatched hooks. Feature trials enable only the selected hook group on treatment. Static instructions, installed settings and independently scheduled processes are outside the switch.
+
+If the dispatcher cannot read the pause ledger when a pause may be active, it skips optimization for that event. The original tool call proceeds unchanged.
 
 To re-enable a paused feature, use `python3 "$MEASURE" pilot-report --restore TRIAL_ID` with the 12-character ID from `--pairs`. This keeps the trial evidence.
 

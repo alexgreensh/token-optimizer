@@ -779,13 +779,27 @@ def _stop_parent(facade, pid, expected):
     return original
 
 
+def capture_args(args, hook_input):
+    """The detached capture has no stdin. Keep the host project with its transcript."""
+    args = list(args)
+    cwd = hook_input.get('cwd')
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        cwd = None
+    # Preserve the legacy SessionEnd worker when the host sent no project.
+    if not cwd and '--trigger' in args and 'end' in args:
+        return args
+    for flag, value in (('--session-id', hook_input.get('session_id')),
+                        ('--transcript-path', hook_input.get('transcript_path')), ('--cwd', cwd)):
+        if (isinstance(value, str) and value and len(value) <= 4096
+                and '\x00' not in value and not value.startswith('--')):
+            args += [flag, value]
+    return args
+
+
 def stop_flush_args(facade, args, hook_input):
     """Forward the hook payload and opt the existing worker into eligible arms."""
-    args = list(args)
+    args = capture_args(args, hook_input)
     sid, transcript = hook_input.get('session_id'), hook_input.get('transcript_path')
-    for flag, value in (('--session-id', sid), ('--transcript-path', transcript)):
-        if isinstance(value, str) and value and len(value) <= 4096 and '\x00' not in value:
-            args += [flag, value]
     try:
         now = time.time()
         if (os.name != 'posix' or '--no-defer' in args or facade._remote_lean_profile()
@@ -812,6 +826,7 @@ def flush_hook_args(facade, args):
     payload = facade._read_stdin_hook_input()
     if str(payload.get('hook_event_name', '')).lower() == 'sessionend':
         mark_ended(facade.SNAPSHOT_DIR, payload.get('session_id'))
+        return capture_args(args, payload)
     elif args[1:3] == ['--trigger', 'stop']:
         return stop_flush_args(facade, args, payload)
     return args

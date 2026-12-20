@@ -594,15 +594,14 @@ def test_session_reset_clears_read_cache_for_the_reused_id(plugin, home, tmp_pat
 def test_rotated_session_restores_from_the_old_session(plugin, home):
     old, new = "sess_rot_old1", "sess_rot_new1"
     _make_state_db(home, old, cwd="/proj")
+    _make_state_db(home, new, cwd="/proj", with_messages=False)
     subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "--runtime", "hermes",
                     "hermes-checkpoint", "--session", old, "--trigger", "auto"],
                    env=_clean_env(home), capture_output=True, text=True, timeout=120, check=True)
     plugin.on_post_compaction(session_id=new, old_session_id=old, kind="summarize", reason="overflow",
                               before_tokens=None, after_tokens=None, messages_removed=None)
-    # Delivered with the next tool result when the turn is still running.
-    out = plugin.on_transform_tool_result(tool_name="search_files", args={"pattern": "x"},
-                                          result='{"matches": []}', task_id="t", session_id=new,
-                                          tool_call_id="s1", status="ok")
+    out = plugin.on_transform_tool_result(tool_name="search_files", args={"pattern": "x"}, task_id="t",
+                                          result='{"matches": []}', session_id=new, tool_call_id="s1", status="ok")
     assert out
     assert "Refactor the parser module" in json.loads(out)["token_optimizer"]
 

@@ -280,7 +280,7 @@ def _add_pending(session_id: str, note: str) -> None:
 
 
 def _take_pending(session_id: str) -> list[str]:
-    """Pop every note waiting for this session, resolving a due restore first."""
+    """Scope recovery to the receiver even if its checkpoint predates rotation."""
     if not session_id:
         return []
     with _LOCK:
@@ -291,7 +291,8 @@ def _take_pending(session_id: str) -> list[str]:
             try:
                 text = bridge.run_measure_context(
                     ["compact-restore", "--compact"],
-                    {"session_id": restore_sid, "hook_event_name": "SessionStart", "source": "compact"},
+                    {"session_id": session_id, "restore_session_id": restore_sid,
+                     "hook_event_name": "SessionStart", "source": "compact"},
                     timeout=_CONTEXT_TIMEOUT_S,
                 )
             except Exception:
@@ -1160,11 +1161,9 @@ def on_pre_auxiliary_call(**kwargs: Any) -> None:
 def on_post_compaction(**kwargs: Any) -> None:
     """After Hermes compacts: forget pre-compaction reads, queue a restore.
 
-    The model no longer holds the files it read before the compaction, so the
-    read cache must not answer the next read with "unchanged". The checkpoint
-    restore (decisions, files, todos, next step) is delivered with the next
-    tool result or user turn. When compaction rotated the session id, the
-    restore reads the old session's checkpoints.
+    The model lost its reads. The next read must return the full file. The
+    restore arrives with the next tool result or user turn. On rotation
+    the old session owns the checkpoints and the new one owns the project.
     """
     try:
         session_id = str(kwargs.get("session_id") or "")

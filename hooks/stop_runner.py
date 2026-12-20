@@ -254,8 +254,7 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
 
     Mirrors the ``compact-capture`` dispatch (measure.py ~L42447):
       --trigger stop -> trigger="stop";
-      reads stdin for transcript_path and session_id;
-      calls compact_capture(transcript_path=..., session_id=..., trigger="stop");
+      forwards the host's transcript, session and project to capture;
       --quiet suppresses the print.
     The dispatch's own ``_install_hook_budget(8)`` is replaced by the runner's
     shared HookDeadline; the ``_HookTimeout`` / ``Exception`` catches are
@@ -266,9 +265,8 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
         return
     transcript = hook_input.get("transcript_path")
     sid = hook_input.get("session_id")
-    result = measure.compact_capture(
-        transcript_path=transcript, session_id=sid, trigger="stop"
-    )
+    project = {"cwd": hook_input["cwd"]} if hook_input.get("cwd") else {}
+    measure.compact_capture(transcript_path=transcript, session_id=sid, trigger="stop", **project)
     # --quiet: no print. The dispatch only prints when result is truthy AND
     # --quiet is NOT in args; the Stop path always has --quiet, so no print.
     # Non-quiet output (if ever needed) would go through the stdout buffer.
@@ -354,7 +352,7 @@ def _sub_session_end_flush_end(hook_input: dict) -> None:
     if budget < 0.1:
         return
     measure._dispatch_session_end_flush(
-        ["session-end-flush", "--trigger", "end", "--defer"],
+        keepwarm_safety.capture_args(["session-end-flush", "--trigger", "end", "--defer"], hook_input),
         budget_seconds=budget,
     )
 

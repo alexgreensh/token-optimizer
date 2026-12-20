@@ -133,16 +133,13 @@ def _record_hook_status(key, result):
 def _flush_capture_checkpoint(args):
     """The checkpoint step of the deferred Stop/SessionEnd flush worker.
 
-    The worker has no stdin, so the Stop runner hands it the session identity
-    the host gave the hook as ``--session-id`` / ``--transcript-path``. On Codex
-    with no identity from the host or the environment, no checkpoint is
-    written: an anonymous "unknown" file can outrank real ones on restore
-    (issue #278). Returns the checkpoint path or None.
+    Keep the host's project and session together. Anonymous Codex saves can
+    outrank real ones on restore (issue #278).
     """
     _measure_facade = _compat.facade()
     flush_trigger = "end"
-    sid = None
-    transcript = None
+    sid = transcript = None
+    project = {}
     for i, a in enumerate(args):
         if a == "--trigger" and i + 1 < len(args):
             flush_trigger = args[i + 1]
@@ -150,6 +147,8 @@ def _flush_capture_checkpoint(args):
             sid = args[i + 1]
         elif a == "--transcript-path" and i + 1 < len(args):
             transcript = args[i + 1]
+        elif a == "--cwd" and i + 1 < len(args):
+            project["cwd"] = args[i + 1]
     if (_measure_facade._use_codex_session_adapter() and not sid and not transcript
             and _measure_facade._find_current_session_jsonl() is None):
         _measure_facade._record_hook_status(
@@ -157,7 +156,7 @@ def _flush_capture_checkpoint(args):
             "skipped: the Stop hook payload and environment carried no session id")
         return None
     path = _measure_facade.compact_capture(trigger=flush_trigger, backfill_tools=True,
-                           session_id=sid, transcript_path=transcript)
+                           session_id=sid, transcript_path=transcript, **project)
     _measure_facade._record_hook_status(
         "stop_capture",
         "ok: checkpoint written" if path else "no checkpoint written (session transcript not found)")

@@ -23,6 +23,7 @@ agent's tools.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -89,6 +90,9 @@ def _connect(timeout_ms=3000) -> sqlite3.Connection:
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db), timeout=timeout_ms / 1000)
     conn.execute(f"PRAGMA busy_timeout={timeout_ms}")
+    if timeout_ms == 0:
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(codemap_failures)")}
     for column in ("stage", "code"):
@@ -214,6 +218,16 @@ def note_read(file_path: str, *, now: Optional[float] = None) -> bool:
         return False
 
 
+def _read_key(path):
+    # SQLite TEXT cannot represent the surrogate escapes Python uses for
+    # non-UTF-8 filenames. Preserve these paths losslessly as distinct BLOBs.
+    try:
+        path.encode("utf-8")
+        return path
+    except UnicodeEncodeError:
+        return path.encode("utf-8", "surrogatepass")
+
+
 def _replay_followups(conn):
     """Apply visible tickets before estimating avoided reads, in the same transaction."""
     tickets = []
@@ -221,10 +235,14 @@ def _replay_followups(conn):
         try:
             ticket = json.loads(path.read_text(encoding="utf-8"))
             file_path, ts = ticket["path"], float(ticket["ts"])
-            ids = [int(eid) for eid in ticket["ids"]]
-            if not isinstance(file_path, str):
-                continue
-        except (ValueError, KeyError, TypeError):
+            ids = ticket["ids"]
+            if (not isinstance(file_path, str) or not math.isfinite(ts) or not isinstance(ids, list)
+                    or not all(type(eid) is int and 0 < eid < 2**63 for eid in ids)):
+                raise ValueError("invalid follow-up ticket")
+            file_path = _read_key(file_path)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            from read_savings import _quarantine
+            _quarantine(path)
             continue
         for eid in ids:
             # After a crash between commit and unlink, the same observation
@@ -262,7 +280,7 @@ def resolve_pending(*, now: Optional[float] = None, window_s: float = FOLLOWUP_W
             except ValueError:
                 cov = []
             read = {r[0] for r in conn.execute("SELECT path FROM codemap_reads WHERE event_id=?", (eid,))}
-            avoided = sum(int(t) for p, t in cov if p not in read)
+            avoided = sum(int(t) for p, t in cov if _read_key(p) not in read)
             conn.execute(
                 "UPDATE codemap_events SET status='resolved', avoided_tokens=?, resolved_ts=? WHERE id=?",
                 (avoided, now, eid))

@@ -64,23 +64,22 @@ class ResetEpochMixin:
         suffix = ".retry" if strict else ".pending"
         (directory / (os.urandom(16).hex() + suffix)).touch(mode=0o600, exist_ok=False)
 
-    def apply_deferred_resets(self):
-        """Run before use of a new connection. Lock failure aborts the open."""
+    def apply_deferred_resets(self, *, guarded_write=False):
+        """Fence new connections and writers that opened before a failed clear."""
         directory = self.db_path.with_suffix(".resets")
         if not directory.is_dir():
             return
         # Explicit synchronous callers have already been told the clear
         # failed. Preserve the old state for inspection until the next hook.
-        suffixes = (".pending", ".retry") if self._busy_timeout_ms == 0 else (".pending",)
+        hook = guarded_write or self._busy_timeout_ms == 0
+        suffixes = (".pending", ".retry") if hook else (".pending",)
         markers = [p for p in directory.iterdir() if p.suffix in suffixes]
         if markers:
             self.reset_context_state()
             for path in markers:
                 path.unlink(missing_ok=True)
-        try:
-            directory.rmdir()
-        except OSError:
-            pass
+        # Keep this directory. Removing it can strand a concurrent publisher
+        # between mkdir and touch, losing a reset.
 
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
@@ -114,6 +113,7 @@ class ResetEpochMixin:
             conn.commit()
             return True
         try:
+            self.apply_deferred_resets(guarded_write=True)
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT value FROM session_meta WHERE key = 'reset_epoch'"

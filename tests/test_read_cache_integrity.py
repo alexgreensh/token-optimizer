@@ -1,9 +1,10 @@
 """Regression tests for Read delivery across resets and concurrent hooks."""
 import json
-import os
 import sqlite3
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -218,7 +219,6 @@ def test_locked_followup_is_accounted_before_resolution(hook):
 def _outline_fixture(hook, monkeypatch, tmp_path):
     cache, store, path, payload = hook
     import codemap_index as ci
-    from pathlib import Path
     source = Path(path)
     source.write_text("def currentx():\n    return 1\n" + "# pad this module for outline eligibility\n" * 300)
     baseline(hook)
@@ -271,6 +271,8 @@ def test_hook_deadline_includes_cold_store_and_locked_index(monkeypatch, tmp_pat
         start = time.monotonic()
         cache.handle_read(dict(payload, tool_use_id="locked-index"), "soft_block", True)
         assert time.monotonic() - start < 0.060
+        result = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+        assert "def currentx" in result["additionalContext"]
     finally:
         index.close()
 
@@ -322,7 +324,6 @@ def test_locked_session_start_defers_clear(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("runner", [False, True])
 def test_preview_retry_reaches_post_hook(hook, tmp_path, monkeypatch, runner):
     """The wrapper and the standalone hook must both accept the preview's full result."""
-    import subprocess
     from read_delivery import pending
     cache, store, _, payload = hook
     path = tmp_path / "large.log"
@@ -343,3 +344,32 @@ def test_preview_retry_reaches_post_hook(hook, tmp_path, monkeypatch, runner):
     assert store.get_file_entry(str(path))["recovery"] == "", proc.stderr
     with sqlite3.connect(cache.TRENDS_DB) as db:
         assert db.execute("SELECT tokens_saved FROM savings_events").fetchall() == [(-2120,)]
+
+
+def test_deferred_reset_fences_an_already_open_writer(hook, monkeypatch, tmp_path, capsys):
+    cache, store, path, payload = hook
+    baseline(hook)
+    stale = store.get_file_entry(path)
+    epoch = store.get_reset_epoch()
+    with sqlite3.connect(store.db_path) as writer, monkeypatch.context() as patch:
+        writer.execute("BEGIN IMMEDIATE")
+        patch.setattr(cache, "_make_store",
+                      lambda sid: cache.SessionStore(sid, snapshot_dir=tmp_path, busy_timeout_ms=0))
+        cache.handle_clear_compacted({"session_id": SESSION}, True)
+        writer.rollback()
+    assert store.upsert_file_entry(path, stale, expected_reset_epoch=epoch) is False
+    assert store.get_file_entry(path) is None
+    cache.handle_read(dict(payload, tool_use_id="after"), "block", True)
+    assert not capsys.readouterr().out
+
+
+def test_codemap_non_unicode_filename_cannot_stall_resolution(hook):
+    import codemap_ledger as ledger
+    now = time.time()
+    invalid = "name-\udcff.py"
+    assert ledger.log_lookup("show", 100, [(invalid, 2000), ("unread.py", 900)], now=now)
+    assert ledger.note_read(invalid, now=now + 10)
+    result = ledger.resolve_pending(now=now + 700)
+    assert result["resolved"] == 1
+    assert result["avoided_tokens"] == 900
+    assert result["booked"] == 800

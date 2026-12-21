@@ -27,7 +27,8 @@ def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = Fa
     if replace_symlink and os.name == "posix":
         # Bridge tallies and end markers need exclusive creation in the same
         # directory. Avoid loading tempfile, shutil and the compression codecs.
-        tmp_name = str(write_path.with_name(".to-" + os.urandom(12).hex()))
+        # Keep mkstemp's ".<target>." prefix so a leftover names its target.
+        tmp_name = str(write_path.with_name(f".{write_path.name}." + os.urandom(12).hex()))
         fd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     else:
         import tempfile

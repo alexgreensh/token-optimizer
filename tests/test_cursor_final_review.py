@@ -75,11 +75,11 @@ def test_cursor_state_override_uses_selected_home(tmp_path, monkeypatch):
 def test_compaction_temp_creation_failure_invalidates_store(ready, monkeypatch):
     _, _, fields = ready
     cache.evaluate(fields); cache.confirm_read(fields)
-    original = cache.tempfile.mkstemp
-    def make(*args, **kwargs):
-        if kwargs.get('prefix') == '.epoch-': raise OSError('disk full')
-        return original(*args, **kwargs)
-    monkeypatch.setattr(cache.tempfile, 'mkstemp', make)
+    original = cache._private_temp
+    def make(directory, prefix):
+        if prefix == '.epoch-': raise OSError('disk full')
+        return original(directory, prefix)
+    monkeypatch.setattr(cache, '_private_temp', make)
     cache.clear_session_reads(fields['conversation_id'])
     assert cache.evaluate(fields)['emit'] is None
 

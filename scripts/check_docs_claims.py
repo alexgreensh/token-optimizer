@@ -239,7 +239,7 @@ THRESHOLD_ONLY = {
 # (key, human label, (source file, extraction regex), doc regexes stating it)
 THRESHOLDS = [
     ("archive_auto_purge_h", "automatic archive purge window (hours)",
-     (_ARCHIVER, r"_ARCHIVE_RETENTION_HOURS_DEFAULT = (\d+)"), [
+     ("skills/token-optimizer/scripts/archive_retention.py", r"\nRETENTION_HOURS_DEFAULT = (\d+)"), [
         r"purges archives older than (\d+) hours",
         r"[Aa]utomatic purge after (\d+) hours",
         r"After (\d+) hours, applied when the hook",

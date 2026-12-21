@@ -13,8 +13,9 @@ RECORD_MAX_DAYS = 7
 
 # Plan item kinds -> the pool their dollars come from. Items of one pool are
 # separate components, so they add up; pools named together in OVERLAPS do not.
-KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'unused_mcp': 'mcp',
-             'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
+KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'trim_skill_listing': 'skills',
+             'dedupe_instructions': 'instructions',
+             'unused_mcp': 'mcp', 'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
              'autocompact_window': 'window', 'cold_guard': 'cold_fresh', 'keepwarm_auto': 'keepwarm'}
 
 # Pools that price the same tokens:
@@ -24,15 +25,15 @@ KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'unused_mcp'
 # - routing reprices the fresh input and output that the other two avoid
 OVERLAPS = {frozenset(pair) for pair in (
     ('skills', 'skill_list'),
-    ('skills', 'window'), ('mcp', 'window'), ('skill_list', 'window'),
-    ('skills', 'cold_fresh'), ('mcp', 'cold_fresh'), ('skill_list', 'cold_fresh'),
-    ('skills', 'keepwarm'), ('mcp', 'keepwarm'), ('skill_list', 'keepwarm'),
+    ('skills', 'window'), ('mcp', 'window'), ('skill_list', 'window'), ('instructions', 'window'),
+    ('skills', 'cold_fresh'), ('mcp', 'cold_fresh'), ('skill_list', 'cold_fresh'), ('instructions', 'cold_fresh'),
+    ('skills', 'keepwarm'), ('mcp', 'keepwarm'), ('skill_list', 'keepwarm'), ('instructions', 'keepwarm'),
     ('window', 'cold_fresh'), ('window', 'keepwarm'), ('cold_fresh', 'keepwarm'),
     ('routing', 'writes'), ('routing', 'stale_reads'),
 )}
 # The plan total, used when its items are unknown, can hold any plan pool.
 OVERLAPS |= {frozenset(('apply_safe', pool)) for pool in
-             ('skills', 'mcp', 'skill_list', 'window', 'cold_fresh', 'keepwarm')}
+             ('skills', 'mcp', 'skill_list', 'instructions', 'window', 'cold_fresh', 'keepwarm')}
 # That total may already add overlapping items, so it is shown but never counted.
 UNCOUNTED_POOLS = {'apply_safe'}
 

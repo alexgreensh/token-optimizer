@@ -308,3 +308,59 @@ def test_parity_sessionstart_and_userpromptsubmit_decisions(tmp_path):
     )
     assert r_f_ups.returncode == r_c_ups.returncode == 0
     assert _norm_text(r_f_ups.stdout.decode("utf-8"), fast_ctx) == _norm_text(r_c_ups.stdout.decode("utf-8"), canon_ctx)
+
+
+def test_parity_read_after_clear_and_truncating_filter_thrash(tmp_path):
+    """Fast vs canonical parity on brand-new Read after /clear and truncating-filter thrash (tail)."""
+    fast_ctx, canon_ctx = _seed_pair(tmp_path, use_snap_override=True)
+
+    # 1. /clear BEFORE any DB exists -> PreRead -> PostRead must not wipe file_reads on SessionStore sync.
+    for ctx, is_canon in ((fast_ctx, False), (canon_ctx, True)):
+        r_clr = _invoke(
+            ctx, "hooks/sessionstart_runner.py", [],
+            {"session_id": bhf.SID, "hook_event_name": "SessionStart", "source": "clear", "cwd": str(ctx["proj"])},
+            canonical=is_canon,
+        )
+        assert r_clr.returncode == 0
+        f = ctx["proj"] / bhf.FIXTURE_NAME
+        r1 = _invoke(
+            ctx, "skills/token-optimizer/scripts/read_cache.py", ["--quiet"],
+            {"session_id": bhf.SID, "tool_name": "Read", "tool_use_id": "t-postclr-1",
+             "tool_input": {"file_path": str(f)}},
+            canonical=is_canon,
+        )
+        assert r1.returncode == 0
+        r2 = _invoke(
+            ctx, "hooks/posttooluse_runner.py", [],
+            {"session_id": bhf.SID, "hook_event_name": "PostToolUse", "tool_name": "Read",
+             "tool_use_id": "t-postclr-1", "tool_input": {"file_path": str(f)},
+             "tool_response": {"content": bhf.FIXTURE_CODE}},
+            canonical=is_canon,
+        )
+        assert r2.returncode == 0
+
+    st_f = _snapshot_db_state(fast_ctx["snap"], bhf.SID)
+    st_c = _snapshot_db_state(canon_ctx["snap"], bhf.SID)
+    assert st_f["file_reads"] == st_c["file_reads"]
+    assert bhf.FIXTURE_NAME in st_f["file_reads"]
+
+    # 2. Truncating filter `tail -5 log.txt` must NOT nudge at 3 identical failures (needs 6).
+    for ctx, is_canon in ((fast_ctx, False), (canon_ctx, True)):
+        outs = []
+        for i in range(3):
+            r = _invoke(
+                ctx, "hooks/posttooluse_runner.py", [],
+                {
+                    "session_id": bhf.SID,
+                    "hook_event_name": "PostToolUseFailure",
+                    "tool_name": "Bash",
+                    "tool_use_id": f"tf-tail-{i}",
+                    "tool_input": {"command": "tail -5 app.log"},
+                    "error": "Exit code 1\nsame failure line",
+                },
+                canonical=is_canon,
+            )
+            assert r.returncode == 0
+            outs.append(r.stdout.decode("utf-8"))
+        assert outs == ["", "", ""], f"tail -5 nudged prematurely on {ctx['label']}: {outs}"
+

@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Optional
 
 _MAX_TRACKED_EDITS = 256
 _MAX_MARKER_BYTES = 65_536
+_SAFE_MARKETPLACE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def read_stdin_json(max_bytes: int = 65536) -> dict:
@@ -115,6 +119,54 @@ def markers_dir(snapshot_dir: Path, session_id: str) -> Optional[Path]:
     return Path(snapshot_dir) / "session-store" / f"{sid}.markers"
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Fsync parent directory on POSIX so atomic rename survives power loss."""
+    if os.name != "posix":
+        return
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        dfd = os.open(str(directory), flags)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _marker_lock(lock_path: Path):
+    """Serialize read-modify-write on a marker file via POSIX flock (or best-effort on Windows)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = None
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            if os.name == "posix":
+                try:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _atomic_write_json(path: Path, data: dict[str, Any], *, durable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     nonce = os.urandom(8).hex()
@@ -128,6 +180,8 @@ def _atomic_write_json(path: Path, data: dict[str, Any], *, durable: bool = Fals
                 fh.flush()
                 os.fsync(fh.fileno())
         os.replace(tmp, path)
+        if durable:
+            _fsync_dir(path.parent)
     except BaseException:
         try:
             tmp.unlink()
@@ -179,20 +233,141 @@ def publish_reset_generation(
     *,
     min_gen: int = 0,
     reason: str = "",
+    scope: str = "reads",
     durable: bool = False,
 ) -> int:
-    """Atomically advance the session's reset generation without SQLite."""
+    """Atomically and monotonically advance the session's reset generation without SQLite.
+
+    Serialized via an exclusive sidecar lock so concurrent writers can never
+    roll back a higher generation (e.g. 5 -> 6 -> 5). ``scope="context"``
+    records that a full context reset (streaks, cached_content, command_outputs,
+    hint_serves, shadow/active meta) is required at this generation.
+    """
     path = reset_marker_path(snapshot_dir, session_id)
     if path is None:
         return 0
-    current = read_reset_generation(snapshot_dir, session_id)
-    next_gen = max(current, int(min_gen)) + 1
-    _atomic_write_json(
-        path,
-        {"v": 1, "gen": next_gen, "ts": time.time(), "reason": str(reason)[:32]},
-        durable=durable,
-    )
-    return next_gen
+    with _marker_lock(path.parent / ".reset.gen.lock"):
+        prev = _read_json(path)
+        try:
+            current = int(prev.get("gen", 0))
+            if current < 0:
+                current = 0
+        except (ValueError, TypeError):
+            current = 0
+        try:
+            prev_ctx = int(prev.get("context_gen", 0))
+            if prev_ctx < 0:
+                prev_ctx = 0
+        except (ValueError, TypeError):
+            prev_ctx = 0
+        next_gen = max(current, int(min_gen)) + 1
+        ctx_gen = next_gen if scope == "context" else prev_ctx
+        _atomic_write_json(
+            path,
+            {
+                "v": 1,
+                "gen": next_gen,
+                "context_gen": ctx_gen,
+                "scope": "context" if scope == "context" else "reads",
+                "ts": time.time(),
+                "reason": str(reason)[:32],
+            },
+            durable=durable,
+        )
+        return next_gen
+
+
+# ---------------------------------------------------------------------------
+# Capture ordering generation (PreCompact / Stop / StopFailure)
+# ---------------------------------------------------------------------------
+
+def capture_marker_path(snapshot_dir: Path, session_id: str) -> Optional[Path]:
+    mdir = markers_dir(snapshot_dir, session_id)
+    return (mdir / "capture.gen") if mdir is not None else None
+
+
+def read_capture_state(snapshot_dir: Path, session_id: str) -> dict[str, Any]:
+    path = capture_marker_path(snapshot_dir, session_id)
+    if path is None:
+        return {}
+    return _read_json(path)
+
+
+def claim_capture_generation(
+    snapshot_dir: Path,
+    session_id: str,
+    *,
+    reason: str = "",
+    durable: bool = False,
+) -> int:
+    """Atomically allocate a monotonically increasing capture ordering generation."""
+    path = capture_marker_path(snapshot_dir, session_id)
+    if path is None:
+        return 0
+    with _marker_lock(path.parent / ".capture.gen.lock"):
+        prev = _read_json(path)
+        try:
+            issued = max(0, int(prev.get("issued", 0)))
+        except (ValueError, TypeError):
+            issued = 0
+        try:
+            committed = max(0, int(prev.get("committed", 0)))
+        except (ValueError, TypeError):
+            committed = 0
+        next_gen = max(issued, committed) + 1
+        _atomic_write_json(
+            path,
+            {
+                "v": 1,
+                "issued": next_gen,
+                "committed": committed,
+                "ts": time.time(),
+                "reason": str(reason)[:32],
+            },
+            durable=durable,
+        )
+        return next_gen
+
+
+def try_commit_capture_generation(
+    snapshot_dir: Path,
+    session_id: str,
+    generation: int,
+    *,
+    durable: bool = False,
+) -> bool:
+    """Commit ``generation`` iff no strictly newer capture generation has committed.
+
+    Returns False when a newer generation has already committed, preventing a
+    slow async capture from superseding a newer checkpoint.
+    """
+    path = capture_marker_path(snapshot_dir, session_id)
+    if path is None or generation <= 0:
+        return True
+    with _marker_lock(path.parent / ".capture.gen.lock"):
+        prev = _read_json(path)
+        try:
+            issued = max(0, int(prev.get("issued", 0)))
+        except (ValueError, TypeError):
+            issued = 0
+        try:
+            committed = max(0, int(prev.get("committed", 0)))
+        except (ValueError, TypeError):
+            committed = 0
+        if generation < committed:
+            return False
+        _atomic_write_json(
+            path,
+            {
+                "v": 1,
+                "issued": max(issued, generation),
+                "committed": generation,
+                "ts": time.time(),
+                "reason": str(prev.get("reason") or "")[:32],
+            },
+            durable=durable,
+        )
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -230,29 +405,30 @@ def publish_edit_marker(
     if path is None:
         return 0
     fp = fingerprint or file_fingerprint(file_path)
-    state = _read_json(path)
-    try:
-        gen = int(state.get("gen", 0)) + 1
-    except (ValueError, TypeError):
-        gen = 1
-    edits = state.get("edits")
-    if not isinstance(edits, dict):
-        edits = {}
-    entry: dict[str, Any] = {"gen": gen, "ts": time.time()}
-    if mtime_ns is not None:
-        entry["mtime_ns"] = int(mtime_ns)
-    if size_bytes is not None:
-        entry["size_bytes"] = int(size_bytes)
-    edits[fp] = entry
-    if len(edits) > _MAX_TRACKED_EDITS:
-        # Keep the newest _MAX_TRACKED_EDITS fingerprints by generation.
-        ordered = sorted(
-            edits.items(),
-            key=lambda kv: int(kv[1].get("gen", 0)) if isinstance(kv[1], dict) else 0,
-        )
-        edits = dict(ordered[-_MAX_TRACKED_EDITS:])
-    _atomic_write_json(path, {"v": 1, "gen": gen, "ts": time.time(), "edits": edits})
-    return gen
+    with _marker_lock(path.parent / ".edit.gen.lock"):
+        state = _read_json(path)
+        try:
+            gen = int(state.get("gen", 0)) + 1
+        except (ValueError, TypeError):
+            gen = 1
+        edits = state.get("edits")
+        if not isinstance(edits, dict):
+            edits = {}
+        entry: dict[str, Any] = {"gen": gen, "ts": time.time()}
+        if mtime_ns is not None:
+            entry["mtime_ns"] = int(mtime_ns)
+        if size_bytes is not None:
+            entry["size_bytes"] = int(size_bytes)
+        edits[fp] = entry
+        if len(edits) > _MAX_TRACKED_EDITS:
+            # Keep the newest _MAX_TRACKED_EDITS fingerprints by generation.
+            ordered = sorted(
+                edits.items(),
+                key=lambda kv: int(kv[1].get("gen", 0)) if isinstance(kv[1], dict) else 0,
+            )
+            edits = dict(ordered[-_MAX_TRACKED_EDITS:])
+        _atomic_write_json(path, {"v": 1, "gen": gen, "ts": time.time(), "edits": edits})
+        return gen
 
 
 def get_edit_entry(snapshot_dir: Path, session_id: str, file_path: str) -> Optional[dict[str, Any]]:
@@ -378,26 +554,95 @@ def _interpret_flag(value: object, env_truthy_value: Optional[str] = None) -> Op
     return None
 
 
+def _is_safe_plugin_subdir(candidate: Path, base: Path) -> bool:
+    """Mirror plugin_env._is_safe_subdir: real directory strictly inside base, not symlink."""
+    try:
+        if not candidate.is_dir() or candidate.is_symlink():
+            return False
+        resolved = candidate.resolve(strict=True)
+        base_resolved = base.resolve(strict=False)
+        return resolved != base_resolved and resolved.is_relative_to(base_resolved)
+    except (OSError, ValueError):
+        return False
+
+
+def _is_confined_under_home(candidate: Path, home_path: Path) -> bool:
+    """Fast under-$HOME confinement check matching runtime_env._is_safe_home_dir."""
+    try:
+        if not candidate.is_absolute() or candidate.is_symlink():
+            return False
+        resolved = candidate.resolve(strict=False)
+        home_resolved = home_path.resolve(strict=False)
+        return resolved == home_resolved or resolved.is_relative_to(home_resolved)
+    except (OSError, ValueError):
+        return False
+
+
 def fast_runtime_home(runtime: Optional[str] = None) -> Path:
-    """Resolve the active runtime config home without importing runtime_env."""
+    """Resolve the active runtime config home with canonical confinement parity.
+
+    Delegates to ``runtime_env.runtime_home_for`` whenever a home override fails
+    strict under-$HOME confinement or a default directory is a symlink, so no
+    override can ever bypass canonical confinement.
+    """
     env = os.environ
-    rt = (runtime or env.get("TOKEN_OPTIMIZER_RUNTIME", "")).strip().lower()
-    home = env.get("HOME") or os.path.expanduser("~")
+    rt = (runtime or env.get("TOKEN_OPTIMIZER_RUNTIME", "")).strip().lower() or "claude"
+    home_str = env.get("HOME") or os.path.expanduser("~")
+    home_path = Path(home_str)
     if rt == "codex":
         raw = env.get("CODEX_HOME", "").strip()
-        return Path(os.path.expanduser(raw)) if (raw and os.path.isabs(os.path.expanduser(raw))) else Path(home) / ".codex"
+        if raw:
+            cand = Path(os.path.expanduser(raw))
+            if _is_confined_under_home(cand, home_path) and cand.is_dir():
+                return cand.resolve(strict=False)
+            from runtime_env import codex_home
+            return codex_home()
+        fallback = home_path / ".codex"
+        if fallback.is_symlink():
+            from runtime_env import codex_home
+            return codex_home()
+        return fallback
     if rt == "cursor":
-        raw = env.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip() or env.get("CURSOR_HOME", "").strip()
-        return Path(os.path.expanduser(raw)) if (raw and os.path.isabs(os.path.expanduser(raw))) else Path(home) / ".cursor"
+        raw = env.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip()
+        if raw:
+            cand = Path(os.path.expanduser(raw))
+            if _is_confined_under_home(cand, home_path) and cand.is_dir():
+                return cand.resolve(strict=False)
+            from runtime_env import cursor_home
+            return cursor_home()
+        fallback = home_path / ".cursor"
+        if fallback.is_symlink():
+            from runtime_env import cursor_home
+            return cursor_home()
+        return fallback
     if rt == "antigravity":
         raw = env.get("TOKEN_OPTIMIZER_ANTIGRAVITY_HOME", "").strip()
-        return Path(os.path.expanduser(raw)) if (raw and os.path.isabs(os.path.expanduser(raw))) else Path(home) / ".gemini"
-    if rt in ("", "claude"):
+        if raw:
+            cand = Path(os.path.expanduser(raw))
+            if _is_confined_under_home(cand, home_path) and cand.is_dir():
+                return cand.resolve(strict=False)
+            from runtime_env import antigravity_home
+            return antigravity_home()
+        fallback = home_path / ".gemini"
+        if fallback.is_symlink():
+            from runtime_env import antigravity_home
+            return antigravity_home()
+        return fallback
+    if rt == "claude":
         raw = env.get("CLAUDE_CONFIG_DIR", "").strip()
-        return Path(os.path.expanduser(raw)) if (raw and os.path.isabs(os.path.expanduser(raw))) else Path(home) / ".claude"
-    # Exotic / other hosts: delegate to canonical runtime_env.
-    from runtime_env import runtime_home
-    return runtime_home()
+        if raw:
+            cand = Path(os.path.expanduser(raw))
+            if _is_confined_under_home(cand, home_path) and cand.is_dir():
+                return cand.resolve(strict=False)
+            from runtime_env import claude_home
+            return claude_home()
+        fallback = home_path / ".claude"
+        if fallback.is_symlink():
+            from runtime_env import claude_home
+            return claude_home()
+        return fallback
+    from runtime_env import runtime_home_for
+    return runtime_home_for(rt)
 
 
 def fast_settings_env_value(name: str, runtime: Optional[str] = None) -> str:
@@ -417,18 +662,93 @@ def fast_settings_env_value(name: str, runtime: Optional[str] = None) -> str:
     return ""
 
 
+def _registered_plugin_data_dirs_fast(rhome: Path) -> list[Path]:
+    base = rhome / "plugins" / "data"
+    reg_path = rhome / "plugins" / "installed_plugins.json"
+    candidates: list[Path] = []
+    try:
+        if not reg_path.is_file() or reg_path.stat().st_size > 1_048_576:
+            return candidates
+        registry = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return candidates
+    plugins = registry.get("plugins") if isinstance(registry, dict) else None
+    if not isinstance(plugins, dict):
+        return candidates
+    for key in plugins:
+        if not isinstance(key, str) or not key.startswith("token-optimizer@"):
+            continue
+        marketplace = key.split("@", 1)[1]
+        if not _SAFE_MARKETPLACE_NAME.match(marketplace):
+            continue
+        cand = base / f"token-optimizer-{marketplace}"
+        if _is_safe_plugin_subdir(cand, base):
+            candidates.append(cand)
+    return sorted(set(candidates), key=lambda p: p.name)
+
+
 def fast_snapshot_dir(runtime: Optional[str] = None) -> Path:
-    """Resolve snapshot dir without importing plugin_env/runtime_env."""
+    """Resolve snapshot dir identically to ``plugin_env.resolve_snapshot_dir()``.
+
+    Priority (matching plugin_env.py verbatim):
+      1. TOKEN_OPTIMIZER_SNAPSHOT_DIR
+      2. TOKEN_OPTIMIZER_PLUGIN_DATA (safe subdir under <rhome>/plugins/data) -> /data
+      3. CLAUDE_PLUGIN_DATA (registered identity under <rhome>/plugins/data) -> /data
+      4. installed_plugins.json registered identities -> first /data
+      5. lexical glob <rhome>/plugins/data/token-optimizer-* -> first /data
+      6. Legacy fallback: <rhome>/_backups/token-optimizer
+    """
     env = os.environ
-    for k in ("TOKEN_OPTIMIZER_SNAPSHOT_DIR",):
-        raw = env.get(k, "").strip()
-        if raw:
-            return Path(os.path.expanduser(raw))
-    for k in ("CLAUDE_PLUGIN_DATA", "TOKEN_OPTIMIZER_PLUGIN_DATA"):
-        raw = env.get(k, "").strip()
-        if raw:
-            return Path(os.path.expanduser(raw)) / "snapshots"
-    return fast_runtime_home(runtime) / "token-optimizer" / "snapshots"
+    override = env.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
+    if override:
+        return Path(os.path.expanduser(override))
+
+    rt = (runtime or env.get("TOKEN_OPTIMIZER_RUNTIME", "")).strip().lower() or "claude"
+    rhome = fast_runtime_home(rt)
+    base = rhome / "plugins" / "data"
+
+    # 1. Dedicated TOKEN_OPTIMIZER_PLUGIN_DATA (unconditional, but safe real subdir).
+    dedicated = env.get("TOKEN_OPTIMIZER_PLUGIN_DATA", "").strip()
+    if dedicated:
+        try:
+            resolved = Path(os.path.expanduser(dedicated)).resolve(strict=False)
+        except (OSError, ValueError):
+            resolved = None
+        if resolved is not None and _is_safe_plugin_subdir(resolved, base):
+            return resolved / "data"
+
+    # 2. CLAUDE_PLUGIN_DATA (identity-checked against installed_plugins.json).
+    if rt == "claude":
+        claude_pd = env.get("CLAUDE_PLUGIN_DATA", "").strip()
+        if claude_pd:
+            try:
+                resolved = Path(os.path.expanduser(claude_pd)).resolve(strict=False)
+            except (OSError, ValueError):
+                resolved = None
+            if resolved is not None and _is_safe_plugin_subdir(resolved, base):
+                registered = {p.resolve(strict=False) for p in _registered_plugin_data_dirs_fast(rhome)}
+                if resolved in registered:
+                    return resolved / "data"
+
+    # 3. installed_plugins.json discovery.
+    candidates = _registered_plugin_data_dirs_fast(rhome)
+
+    # 4. Stable lexical glob fallback across token-optimizer-* data dirs.
+    if not candidates:
+        try:
+            if base.is_dir():
+                for p in base.glob("token-optimizer-*"):
+                    if _is_safe_plugin_subdir(p, base):
+                        candidates.append(p)
+        except OSError:
+            pass
+
+    if candidates:
+        candidates.sort(key=lambda p: p.name)
+        return candidates[0] / "data"
+
+    # 5. Legacy _backups/token-optimizer fallback (matches plugin_env._LEGACY_BACKUP_DIR).
+    return rhome / "_backups" / "token-optimizer"
 
 
 def fast_v5_flag(

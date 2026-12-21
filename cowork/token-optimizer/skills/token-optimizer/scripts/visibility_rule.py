@@ -624,7 +624,6 @@ def delivery_entry(expected, rendered):
     from refetch_fingerprint import expand_command
     import time
 
-    deadline = time.monotonic() + 0.010
     key = expected.stem
     command = expand_command(key)
     before, match, after = rendered.rpartition(command)
@@ -639,6 +638,7 @@ def delivery_entry(expected, rendered):
     roots = [p / "tool-archive" for p in snapshot_dir_candidates()]
     if " --runtime " not in command and may_cross_runtimes():
         roots.extend(cross_runtime_archive_roots(roots))
+    deadline = time.monotonic() + 0.010
     path = find_entry(roots, key, session, deadline=deadline)
     if not path or not path.samefile(expected):
         return None

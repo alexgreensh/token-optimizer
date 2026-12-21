@@ -46,9 +46,12 @@ _MAIN_EVENT = sys.argv[1] if (_IS_MAIN and len(sys.argv) > 1) else ""
 if _IS_MAIN:
     def cursor_home():  # type: ignore[misc]
         raw = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip()
-        if raw and os.path.isabs(raw):
-            return Path(raw)
-        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".cursor"
+        if not raw:
+            fallback = Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".cursor"
+            if not fallback.is_symlink():
+                return fallback
+        from runtime_env import cursor_home as _canonical_cursor_home
+        return _canonical_cursor_home()
 else:
     try:
         from runtime_env import cursor_home

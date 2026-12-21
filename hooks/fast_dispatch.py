@@ -316,6 +316,32 @@ def main() -> int:
     if runtime is None:
         return _fallback_to_run(run_py, sys.argv[2:])
 
+    # Confinement guard for the active runtime's home override.
+    if runtime == "codex":
+        codex_raw = os.environ.get("CODEX_HOME", "").strip()
+        if codex_raw:
+            try:
+                home_real = os.path.realpath(_home_dir())
+                cand = os.path.expanduser(codex_raw)
+                cand_real = os.path.realpath(cand)
+                if (
+                    not os.path.isabs(cand)
+                    or os.path.islink(cand)
+                    or (cand_real != home_real and not cand_real.startswith(home_real + os.sep))
+                ):
+                    return _fallback_to_run(run_py, sys.argv[2:])
+            except OSError:
+                return _fallback_to_run(run_py, sys.argv[2:])
+    elif runtime == "claude":
+        claude_raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        if claude_raw:
+            try:
+                cand = os.path.expanduser(claude_raw)
+                if not os.path.isabs(cand) or os.path.islink(cand) or not os.path.isdir(cand):
+                    return _fallback_to_run(run_py, sys.argv[2:])
+            except OSError:
+                return _fallback_to_run(run_py, sys.argv[2:])
+
     if runtime == "claude" and _plugin_disabled_claude(_runtime_base_dir("claude")):
         return 0
 
@@ -333,7 +359,7 @@ def main() -> int:
 
     os.environ["TOKEN_OPTIMIZER_RUNTIME"] = runtime
 
-    # Holdout control-arm check (matches module_runner.prepare_holdout: 1 stat).
+    # Holdout control-arm check (matches module_runner.prepare_holdout).
     snap_env = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
     if snap_env and os.path.exists(os.path.join(snap_env, "holdout.paused")):
         return 0
@@ -341,6 +367,15 @@ def main() -> int:
         return 0
     if os.path.exists(os.path.join(_runtime_base_dir(runtime), "_backups", "token-optimizer", "holdout.paused")):
         return 0
+    if not snap_env and os.path.isfile(os.path.join(_runtime_base_dir(runtime), "plugins", "installed_plugins.json")):
+        try:
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import hook_state_markers
+            if (hook_state_markers.fast_snapshot_dir(runtime) / "holdout.paused").exists():
+                return 0
+        except Exception:
+            pass
 
     # Record parent pid/start for session-end-flush (Stop defers until flush spawn).
     if script_args[:1] == ["session-end-flush"]:

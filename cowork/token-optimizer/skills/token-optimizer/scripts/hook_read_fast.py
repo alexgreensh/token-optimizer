@@ -17,6 +17,7 @@ import os
 import stat as stat_module
 import time
 from pathlib import Path
+from typing import Any
 
 import hook_state_markers
 
@@ -37,7 +38,18 @@ def _snapshot_dir() -> Path:
 
 
 def _has_contextignore(file_path: str) -> bool:
-    """True if any ancestor directory of file_path (or cwd) holds a .contextignore."""
+    """True if global runtime .contextignore or any ancestor directory holds .contextignore.
+
+    Matches read_cache._load_contextignore_patterns() (which loads both project
+    Path('.contextignore') and runtime_home() / '.contextignore') plus ancestor
+    directories so access policy is never bypassed on the fast path.
+    """
+    try:
+        global_ignore = hook_state_markers.fast_runtime_home() / ".contextignore"
+        if global_ignore.exists():
+            return True
+    except OSError:
+        return True  # fail-safe: delegate to read_cache
     checked = set()
     for start in (os.path.dirname(file_path), os.getcwd()):
         cur = os.path.realpath(start) if start else ""
@@ -59,9 +71,8 @@ def _read_cache_disabled() -> bool:
     if raw in ("0", "false", "no", "off"):
         return True
     try:
-        home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".claude")
-        cfg_p = os.path.join(home, "token-optimizer", "config.json")
-        if os.path.isfile(cfg_p):
+        cfg_p = hook_state_markers.fast_runtime_home() / "token-optimizer" / "config.json"
+        if cfg_p.is_file():
             with open(cfg_p, "rb") as fh:
                 cfg = json.loads(fh.read().decode("utf-8", errors="replace"))
             if isinstance(cfg, dict) and cfg.get("read_cache_enabled") is False:
@@ -148,6 +159,7 @@ def _fast_create_db_and_insert(
     ticket: str,
     tpath: Any,
     marker_gen: int,
+    ctx_gen: int = 0,
 ) -> bool:
     import sqlite3
     try:
@@ -167,6 +179,11 @@ def _fast_create_db_and_insert(
                 conn.execute(
                     "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('reset_epoch', ?)",
                     (str(marker_gen),),
+                )
+            if ctx_gen > 0:
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_context_reset_applied', ?)",
+                    (str(ctx_gen),),
                 )
             if tpath and isinstance(tpath, str):
                 try:
@@ -248,11 +265,20 @@ def handle_pretool_read(script_args: list[str]) -> int:
     session_id = str(payload.get("agent_id") or payload.get("session_id") or "unknown")
     safe_sid = hook_state_markers._safe_sid(session_id) or "unknown"
     db_path = snap / "session-store" / f"{safe_sid}.db"
-    marker_gen = hook_state_markers.read_reset_generation(snap, safe_sid)
+    marker_state = hook_state_markers.read_reset_state(snap, safe_sid)
+    try:
+        marker_gen = max(0, int(marker_state.get("gen", 0)))
+    except (TypeError, ValueError):
+        marker_gen = 0
+    try:
+        ctx_gen = max(0, int(marker_state.get("context_gen", 0)))
+    except (TypeError, ValueError):
+        ctx_gen = 0
 
     # Check existing DB entry read-only first (avoids importing read_cache on first/unconfirmed reads).
     existing_row = None
     applied = 0
+    applied_ctx = 0
     db_existed = db_path.is_file()
     if db_existed:
         import sqlite3
@@ -263,7 +289,11 @@ def handle_pretool_read(script_args: list[str]) -> int:
                     "SELECT value FROM session_meta WHERE key = 'marker_reset_applied'"
                 ).fetchone()
                 applied = int(applied_r[0]) if applied_r and applied_r[0] else 0
-                if marker_gen <= applied:
+                applied_ctx_r = conn.execute(
+                    "SELECT value FROM session_meta WHERE key = 'marker_context_reset_applied'"
+                ).fetchone()
+                applied_ctx = int(applied_ctx_r[0]) if applied_ctx_r and applied_ctx_r[0] else 0
+                if marker_gen <= applied and ctx_gen <= applied_ctx:
                     existing_row = conn.execute(
                         "SELECT ranges_seen, pending_read, recovery, delta_debit_tokens, "
                         "last_tool_use_id, mtime_ns, size_bytes, revision "
@@ -291,7 +321,7 @@ def handle_pretool_read(script_args: list[str]) -> int:
     now = time.time()
 
     # Fast in-place UPDATE/INSERT when DB already exists and no marker reset is pending.
-    if db_existed and marker_gen <= applied:
+    if db_existed and marker_gen <= applied and ctx_gen <= applied_ctx:
         import sqlite3
         try:
             conn = sqlite3.connect(str(db_path), timeout=0.05)
@@ -321,7 +351,7 @@ def handle_pretool_read(script_args: list[str]) -> int:
 
     # Brand-new DB or pending marker reset: fast-create new DB directly, fall back to SessionStore on reset.
     if not db_existed and _fast_create_db_and_insert(
-        db_path, file_path, st, now, tool_use_id, ticket, payload.get("transcript_path"), marker_gen
+        db_path, file_path, st, now, tool_use_id, ticket, payload.get("transcript_path"), marker_gen, ctx_gen
     ):
         return 0
     try:

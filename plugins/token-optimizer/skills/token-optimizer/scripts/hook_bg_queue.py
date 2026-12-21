@@ -126,6 +126,21 @@ def _pending_count_at_least(directory: Path, threshold: int) -> bool:
     return False
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Fsync parent directory on POSIX so durable atomic rename survives power loss."""
+    if os.name != "posix":
+        return
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        dfd = os.open(str(directory), flags)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
 def publish_job(
     snapshot_dir: Path,
     kind: str,
@@ -172,6 +187,8 @@ def publish_job(
             if durable:
                 os.fsync(fh.fileno())
         os.replace(tmp, pending)
+        if durable:
+            _fsync_dir(qdir)
     except BaseException:
         try:
             tmp.unlink()
@@ -180,11 +197,15 @@ def publish_job(
         raise
 
     # Explicit cloud/sandbox safety or saturation fallback: drain boundedly inline
-    # so savings records survive ephemeral VM teardown and high backlogs.
+    # UNDER the worker lease so saturation drains never bypass lease serialization.
     saturated = _pending_count_at_least(qdir, HIGH_WATER)
     if _is_ephemeral_vm() or saturated:
         budget = HOOK_FALLBACK_BUDGET_S if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") else 2.0
-        drain_queue(snapshot_dir, budget_seconds=budget)
+        if _claim_worker_lease(snapshot_dir):
+            try:
+                drain_queue(snapshot_dir, budget_seconds=budget)
+            finally:
+                _release_worker_lease(snapshot_dir)
         if saturated and spawn_worker and not _is_ephemeral_vm():
             ensure_worker(snapshot_dir)
     elif spawn_worker:
@@ -526,21 +547,33 @@ def _run_worker(snapshot_dir: Path) -> int:
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
-    if not _claim_worker_lease(snapshot_dir):
-        return 0
-    try:
-        end = time.monotonic() + WORKER_MAX_RUN_SECONDS
-        while time.monotonic() < end:
-            done_q = drain_queue(snapshot_dir, budget_seconds=min(2.0, max(0.1, end - time.monotonic())))
-            try:
-                from _measure import session_store_spool
-                session_store_spool.drain_collect(snapshot_dir, seconds=0.5, max_sessions=8)
-            except Exception:
-                pass
-            if done_q == 0 and not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
-                break
-    finally:
-        _release_worker_lease(snapshot_dir)
+    end = time.monotonic() + WORKER_MAX_RUN_SECONDS
+    while time.monotonic() < end:
+        if not _claim_worker_lease(snapshot_dir):
+            return 0
+        try:
+            while time.monotonic() < end:
+                done_q = drain_queue(
+                    snapshot_dir,
+                    budget_seconds=min(2.0, max(0.1, end - time.monotonic())),
+                )
+                try:
+                    from _measure import session_store_spool
+                    session_store_spool.drain_collect(snapshot_dir, seconds=0.5, max_sessions=8)
+                except Exception:
+                    pass
+                if done_q == 0 and not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
+                    break
+        finally:
+            _release_worker_lease(snapshot_dir)
+        # Double-check AFTER releasing lease to close the race where a producer
+        # publishes between the final empty check and lease release, observes our
+        # active lease, and skips spawning a worker.
+        if not _pending_count_at_least(_queue_dir(snapshot_dir), 1):
+            break
+    else:
+        if _pending_count_at_least(_queue_dir(snapshot_dir), 1) and not _is_ephemeral_vm():
+            ensure_worker(snapshot_dir)
     return 0
 
 

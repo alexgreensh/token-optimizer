@@ -30,9 +30,19 @@ def clear_session_fast(
     *,
     snapshot_dir: Optional[Path] = None,
     reason: str = "clear",
+    scope: str = "reads",
+    agent_id: str = "",
+    durable: bool = False,
     quiet: bool = True,
 ) -> bool:
-    """Clear a single session's read cache in O(1) without opening SQLite.
+    """Clear a single session's read cache (or full context state when scope='context').
+
+    For ``scope='context'`` (``/clear`` or compaction), also publishes the MCP
+    ``context_reset_at`` marker (matching ``read_cache.handle_clear_compacted``)
+    and resets SQLite ``cached_content``, ``command_outputs``,
+    ``command_run_streaks``, ``hint_serves``, and ``shadow_fr:*``/``active_fr:*``
+    so MCP repeat pointers, command streaks, and delta baselines never survive
+    ``/clear``.
 
     Returns True when handled, False when caller must fall back to full
     ``read_cache.handle_clear`` (e.g. ``session_id == "all"`` or empty).
@@ -45,37 +55,80 @@ def clear_session_fast(
         return False
 
     snap = _snapshot_dir(snapshot_dir)
+    is_context_reset = scope == "context"
 
-    # 1. Remove legacy JSON cache and decision log files if present.
-    cache_dir = snap / "read-cache"
-    for candidate in (cache_dir / f"{safe}.json", cache_dir / "decisions" / f"{safe}.jsonl"):
+    # 1. Remove legacy JSON cache and decision log files if present (reads-clear only;
+    # --clear-compacted preserves decisions log and legacy cache per read_cache.py:1759).
+    if not is_context_reset:
+        cache_dir = snap / "read-cache"
+        for candidate in (cache_dir / f"{safe}.json", cache_dir / "decisions" / f"{safe}.jsonl"):
+            try:
+                candidate.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+
+    # 2. For full context resets (/clear / compact), invalidate MCP archive
+    # repeat evidence (context_reset_at) when not scoped to a subagent.
+    if is_context_reset and not agent_id:
         try:
-            candidate.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
-
-    # 2. Publish atomic reset-generation marker (immediately visible to SessionStore).
-    gen = hook_state_markers.publish_reset_generation(snap, safe, reason=reason)
-
-    # 3. Publish a non-blocking clear job if a SQLite store exists on disk;
-    # do not spawn a worker for every single reset if none is needed (next write
-    # or collector/worker drains lazily while the marker enforces emptiness now).
-    db_path = snap / "session-store" / f"{safe}.db"
-    if db_path.is_file():
-        try:
-            import hook_bg_queue
-            hook_bg_queue.publish_job(
-                snap,
-                "clear_session_reads",
-                {"reason": reason},
-                session_id=safe,
-                generation=gen,
-                spawn_worker=False,
-            )
+            import session_store
+            session_store.mark_context_reset(sid, snapshot_dir=snap, wait=False)
         except Exception:
             pass
+
+    # 3. Publish atomic reset-generation marker (immediately visible to SessionStore).
+    gen = hook_state_markers.publish_reset_generation(
+        snap,
+        safe,
+        reason=reason,
+        scope="context" if is_context_reset else "reads",
+        durable=durable or is_context_reset,
+    )
+
+    # 4. If a SQLite store exists on disk:
+    #    - For context resets (/clear): reset immediately (so command_run_streaks,
+    #      cached_content, command_outputs, hint_serves, shadow/active meta are
+    #      physically gone before the next hook reads them directly).
+    #    - For reads-only resets: queue a non-blocking clear job.
+    db_path = snap / "session-store" / f"{safe}.db"
+    if db_path.is_file():
+        if is_context_reset:
+            try:
+                import session_store
+                store = session_store.SessionStore(safe, snapshot_dir=snap, busy_timeout_ms=50)
+                try:
+                    store._sync_marker_reset()
+                finally:
+                    store.close()
+            except Exception:
+                try:
+                    import hook_bg_queue
+                    hook_bg_queue.publish_job(
+                        snap,
+                        "clear_session_reads",
+                        {"reason": reason, "scope": "context"},
+                        session_id=safe,
+                        generation=gen,
+                        durable=True,
+                        spawn_worker=False,
+                    )
+                except Exception:
+                    pass
+        else:
+            try:
+                import hook_bg_queue
+                hook_bg_queue.publish_job(
+                    snap,
+                    "clear_session_reads",
+                    {"reason": reason, "scope": "reads"},
+                    session_id=safe,
+                    generation=gen,
+                    spawn_worker=False,
+                )
+            except Exception:
+                pass
 
     if not quiet:
         import sys

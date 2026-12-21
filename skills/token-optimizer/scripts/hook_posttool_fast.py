@@ -168,15 +168,42 @@ def _delegate_to_runner(payload: dict[str, Any], hooks_dir: str) -> int:
     return int(posttooluse_runner.main() or 0)
 
 
+_TRUNCATING_FIRST_CMDS = frozenset({"tail", "head", "wc", "grep", "egrep", "fgrep"})
+
+
+def _can_fast_thrash(snap: str, sid: str, command: str, exit_code: int | None) -> bool:
+    """True when fast thrash path guarantees 100% parity with thrash_guard.check()."""
+    if not sid or not command or "<<" in command or "|" in command or exit_code is None:
+        return False
+    safe_sid = hook_state_markers._safe_sid(sid)
+    if not safe_sid or safe_sid != sid:
+        return False
+    stripped = command.strip()
+    if not stripped:
+        return False
+    first_tok = stripped.split(None, 1)[0].rsplit("/", 1)[-1]
+    if first_tok in _TRUNCATING_FIRST_CMDS:
+        return False
+    # If any context reset marker exists, delegate to canonical SessionStore so
+    # unapplied marker resets clear command_run_streaks before reading.
+    rstate = hook_state_markers.read_reset_state(snap, safe_sid)
+    try:
+        if int(rstate.get("context_gen", 0)) > 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code: int | None) -> str | None:
     """Lean SQLite streak tracker matching thrash_guard.check() for simple commands.
 
     Redacts commands via ``credential_patterns.redact_credentials(..., command=True)``
     BEFORE persisting to SQLite or formatting nudges (fail-closed: never stores
-    unredacted commands). Delegates piped commands or heredocs to canonical
-    ``thrash_guard.check`` to preserve truncating-filter and heredoc semantics.
+    unredacted commands). Delegates piped commands, truncating filters, heredocs,
+    unknown exit codes, or post-reset sessions to canonical ``thrash_guard.check``.
     """
-    if not sid or not command or "<<" in command or "|" in command:
+    if not _can_fast_thrash(snap, sid, command, exit_code):
         return None
     safe_sid = hook_state_markers._safe_sid(sid)
     if not safe_sid or safe_sid != sid:
@@ -188,7 +215,7 @@ def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code
         return None
     if not output or len(output) < 2:
         return None
-    is_fail = exit_code is not None and exit_code != 0
+    is_fail = exit_code != 0
 
     # Fail-closed credential redaction BEFORE any SQLite write or nudge output.
     try:
@@ -224,14 +251,23 @@ def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code
         fresh = row is None or (now - float(row[3] or 0.0)) > 1800.0
         workspace_changed = False
         if row is not None and not fresh and row[0] == out_hash:
+            last_ts = float(row[3] or 0.0)
+            # Check both fast-path edit marker (spooled edits) and SQLite activity_log.
+            estate = hook_state_markers.read_edit_state(snap, safe_sid)
             try:
-                ed = conn.execute(
-                    "SELECT 1 FROM activity_log WHERE tool_bucket = 'edit' AND timestamp > ? LIMIT 1",
-                    (float(row[3] or 0.0),),
-                ).fetchone()
-                workspace_changed = ed is not None
-            except sqlite3.Error:
-                workspace_changed = False
+                if float(estate.get("ts", 0.0) or 0.0) > last_ts:
+                    workspace_changed = True
+            except (TypeError, ValueError):
+                pass
+            if not workspace_changed:
+                try:
+                    ed = conn.execute(
+                        "SELECT 1 FROM activity_log WHERE tool_bucket = 'edit' AND timestamp > ? LIMIT 1",
+                        (last_ts,),
+                    ).fetchone()
+                    workspace_changed = ed is not None
+                except sqlite3.Error:
+                    workspace_changed = False
 
         if row is not None and row[0] == out_hash and not fresh and not workspace_changed:
             streak = int(row[1]) + 1
@@ -309,7 +345,7 @@ def _handle_failure_fast(payload: dict[str, Any]) -> int:
         snap = _snapshot_dir()
         exit_code = int(m.group(1))
         body = m.group(2) or ""
-        if "<<" not in command and "|" not in command and sid:
+        if _can_fast_thrash(snap, sid, command, exit_code):
             nudge = _fast_thrash_check(snap, sid, command, body, exit_code)
         else:
             if sid and not os.environ.get("CLAUDE_SESSION_ID"):
@@ -592,7 +628,7 @@ def main(hooks_dir: str) -> int:
                 stderr_text = tool_response.get("stderr", "") if isinstance(tool_response, dict) else ""
                 exit_code = tool_response.get("exit_code") if isinstance(tool_response, dict) else None
                 if cmd and (len(stdout_text) >= 2 or (exit_code is not None and exit_code != 0)):
-                    if "<<" not in cmd and "|" not in cmd:
+                    if _can_fast_thrash(snap, sid, cmd, exit_code):
                         _fast_thrash_check(snap, sid, cmd, stdout_text, exit_code)
                     else:
                         from thrash_guard import check as _thrash_check

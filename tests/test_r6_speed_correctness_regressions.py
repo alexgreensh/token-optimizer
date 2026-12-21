@@ -497,17 +497,66 @@ def test_p1_clear_resets_mcp_repeat_evidence_streaks_and_delta_baselines(tmp_pat
 # P1-3: Concurrent publication, lease race, saturation lease, dir fsync, capture gen
 # ---------------------------------------------------------------------------
 
-def test_p1_concurrent_reset_generation_never_rolls_back(tmp_path):
+def test_p1_concurrent_reset_generation_never_rolls_back(tmp_path, monkeypatch):
     """P1-3a: Concurrent reset generation writes must be strictly monotonic (never 5->6->5)."""
     import hook_state_markers
 
+    # Part 1: Deterministic 5->6->5 interleaving test (fails deterministically on unlocked 9bad10ce).
+    snap_det = tmp_path / "snap_det"
+    sid_det = "sess-p1-rollback"
+    for _ in range(4):
+        hook_state_markers.publish_reset_generation(snap_det, sid_det, reason="seed")
+    assert hook_state_markers.read_reset_generation(snap_det, sid_det) == 4
+
+    entered_write = threading.Event()
+    writer_b_done = threading.Event()
+    orig_write = hook_state_markers._atomic_write_json
+    first_paused = [False]
+
+    def _delayed_first_write(path, data, **kw):
+        if not first_paused[0] and path.name == "reset.gen":
+            first_paused[0] = True
+            entered_write.set()
+            # Without an exclusive lock around read-modify-write, writer B runs to
+            # completion during this window (writing 5 then 6), and writer A then
+            # overwrites reset.gen with stale 5 (reproducing 5 -> 6 -> 5).
+            # With _marker_lock, writer B blocks on flock until writer A finishes,
+            # so waiting up to 0.15s avoids deadlock and preserves 5 -> 6 -> 7.
+            writer_b_done.wait(timeout=0.15)
+        return orig_write(path, data, **kw)
+
+    monkeypatch.setattr(hook_state_markers, "_atomic_write_json", _delayed_first_write)
+    results_det: list[int] = []
+
+    def _writer_a():
+        results_det.append(hook_state_markers.publish_reset_generation(snap_det, sid_det, reason="a"))
+
+    def _writer_b():
+        entered_write.wait(timeout=2.0)
+        results_det.append(hook_state_markers.publish_reset_generation(snap_det, sid_det, reason="b1"))
+        results_det.append(hook_state_markers.publish_reset_generation(snap_det, sid_det, reason="b2"))
+        writer_b_done.set()
+
+    ta = threading.Thread(target=_writer_a)
+    tb = threading.Thread(target=_writer_b)
+    ta.start()
+    tb.start()
+    ta.join(timeout=10)
+    tb.join(timeout=10)
+    monkeypatch.setattr(hook_state_markers, "_atomic_write_json", orig_write)
+
+    assert sorted(results_det) == [5, 6, 7], f"Concurrent generations rolled back or duplicated: {results_det}"
+    assert hook_state_markers.read_reset_generation(snap_det, sid_det) == 7, (
+        f"Reset generation rolled back (expected 7, got {hook_state_markers.read_reset_generation(snap_det, sid_det)})"
+    )
+
+    # Part 2: Multi-process contention (12 workers x 3 writes = +36 -> 40).
     snap = tmp_path / "snap"
     sid = "sess-p1-race"
     for _ in range(4):
         hook_state_markers.publish_reset_generation(snap, sid, reason="seed")
     assert hook_state_markers.read_reset_generation(snap, sid) == 4
 
-    # Spawn 12 concurrent worker processes each publishing 3 generations (total +36 -> 40).
     worker = (
         f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); "
         "from pathlib import Path; import hook_state_markers; "

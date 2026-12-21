@@ -390,6 +390,28 @@ def _observe_setup_budget(hook_input: dict) -> None:
         observe_hook(hook_input, measure.TRENDS_DB)
 
 
+def _sub_skill_listing_policy(hook_input: dict) -> None:
+    """Record active session skill-listing policy receipt in <=1 ms (zero scans).
+
+    Skips importing `skill_listing_policy` entirely when opted out via env or
+    when no pre-built `policy.json` exists (<0.05 ms stat-only fast path).
+    """
+    if str(os.environ.get("TOKEN_OPTIMIZER_SKILL_LISTING_POLICY", "")).strip().lower() in ("0", "false", "off", "no"):
+        return
+    if measure.detect_runtime() != "claude":
+        return
+    snap = getattr(measure, "SNAPSHOT_DIR", None)
+    if snap is None:
+        return
+    policy_file = os.path.join(str(snap), "skill-listing-policy", "policy.json")
+    if not os.path.isfile(policy_file):
+        return
+    import skill_listing_policy  # noqa: PLC0415
+    skill_listing_policy.session_start_observe(
+        hook_input, Path(snap), config_path=getattr(measure, "CONFIG_PATH", None), runtime="claude",
+    )
+
+
 def _sub_ensure_health(hook_input: dict) -> None:
     """``measure.py ensure-health --once-mark`` (hooks.json entry 1).
 
@@ -731,6 +753,7 @@ def main() -> int:
 
     _capture("ensure-health", _sub_ensure_health, hook_input)
     _capture("setup-budget-observation", _observe_setup_budget, hook_input)
+    _capture("skill-listing-policy", _sub_skill_listing_policy, hook_input)
     _capture("quality-cache --force", _sub_quality_cache_force, hook_input)
     if is_compact:
         _capture("compact-restore --compact", _sub_compact_restore_compact,

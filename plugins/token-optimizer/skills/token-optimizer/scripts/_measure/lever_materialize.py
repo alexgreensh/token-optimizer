@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings
+from . import _compat, lever_savings, skill_listing_savings
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -395,6 +395,7 @@ def _materialize_job_in_tx(
     project = str(job.get("project") or "")
 
     l2 = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
+    l_skill = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
     if not is_subagent:
         l2 = lever_savings.record_unused_setup_session(
             facade,
@@ -403,6 +404,19 @@ def _materialize_job_in_tx(
             turns=turns,
             project=project,
             session_start_epoch=sess_start,
+            commit=False,
+        )
+        try:
+            from .setup_attachment_counter import read_transcript
+            rec_rows = list(read_transcript(tp))
+        except OSError:
+            rec_rows = []
+        l_skill = skill_listing_savings.record_session(
+            facade,
+            conn,
+            session_uuid=sid,
+            turns=turns,
+            transcript_records=rec_rows,
             commit=False,
         )
 
@@ -459,6 +473,8 @@ def _materialize_job_in_tx(
     return STATE_APPLIED, {
         "lever2_inserted": int(l2.get("inserted") or 0),
         "lever3_inserted": int(l3.get("inserted") or 0),
+        "skill_listing_inserted": int(l_skill.get("inserted") or 0),
+        "invoked_shortened": list(l_skill.get("invoked_shortened") or ()),
         "subagent_inserted": sub_inserted,
     }
 
@@ -581,6 +597,12 @@ def drain_queue(
                     pass
                 if state == STATE_APPLIED:
                     stats["applied"] += 1
+                    if detail.get("invoked_shortened"):
+                        try:
+                            import skill_listing_policy as _slp  # noqa: PLC0415
+                            _slp.build_and_publish_from_facade(facade)
+                        except Exception:
+                            pass
                 else:
                     stats["canceled"] += 1
             except sqlite3.OperationalError as exc:

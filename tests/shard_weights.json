@@ -63,6 +63,7 @@
 "tests/test_before_after_gate_words.py": 0.77,
 "tests/test_before_after_like_for_like.py": 3.35,
 "tests/test_bench_replay.py": 14.67,
+"tests/test_replay_vfs.py": 8.0,
 "tests/test_big_noncode_read.py": 1.84,
 "tests/test_big_transcripts.py": 1.31,
 "tests/test_bridges_no_window.py": 1.17,

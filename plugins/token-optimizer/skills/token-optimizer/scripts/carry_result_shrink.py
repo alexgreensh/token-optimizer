@@ -42,13 +42,13 @@ from typing import Any, Optional
 FEATURE_FILE_READ = "carry_file_read_shrink"
 FEATURE_SEARCH = "carry_search_shrink"
 
-# Size & savings thresholds.
+# Size & savings thresholds (MIN_SAVINGS_TOKENS exceeds recovery-turn allowance).
 MIN_FILE_READ_CHARS = 1200
 MIN_FILE_READ_LINES = 20
 MIN_SEARCH_CHARS = 1000
 MIN_SEARCH_LINES = 10
 MIN_SAVINGS_RATIO = 0.10
-MIN_SAVINGS_TOKENS = 80
+MIN_SAVINGS_TOKENS = 320
 
 # File-read unchanged-block matching parameters.
 WINDOW_LINES = 6
@@ -66,13 +66,19 @@ COMPOUND_MAX_FILES = 25
 _MAX_TRACKED_FILES = 48
 _MAX_WINDOWS_PER_FILE = 1024
 _MAX_SEARCH_HASHES = 2048
+_MAX_CTX_HASHES = 4096
 _INDEX_VERSION = 1
 
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _NUM_ARROW_RE = re.compile(r"^\s*(\d+)(?:\u2192|\t)(.*)$")
 _NUM_SPACE_RE = re.compile(r"^\s*(\d+)\s{2,}(.*)$")
 _SEARCH_HIT_RE = re.compile(r"^((?:[A-Za-z]:)?[^:\r\n]+):(\d+):(.*)$")
+_SEARCH_CTX_RE = re.compile(r"^((?:[A-Za-z]:)?[^:\r\n]+\.[A-Za-z0-9]{1,10})-(\d+)-(.*)$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_COMPOUND_KEYWORDS = frozenset({
+    "for", "while", "until", "if", "then", "else", "elif", "fi",
+    "do", "done", "case", "esac", "function", "select", "{", "}", "[[", "]]",
+})
 
 _FILE_READ_PRODUCERS = frozenset({"sed", "gsed", "cat", "nl", "head", "tail", "bat"})
 _FILE_READ_FILTERS = frozenset({"nl", "sed", "gsed", "head", "tail", "cat"})
@@ -201,7 +207,7 @@ def _compaction_epoch(transcript_path: str, prev_state: dict[str, Any]) -> str:
 
 def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
     path = _index_path(store_id)
-    state: dict[str, Any] = {"v": _INDEX_VERSION, "epoch": "", "files": {}, "search": []}
+    state: dict[str, Any] = {"v": _INDEX_VERSION, "gen": 0, "epoch": "", "files": {}, "search": [], "ctx": []}
     try:
         if path.is_file() and not path.is_symlink() and path.stat().st_size <= 512_000:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -214,13 +220,31 @@ def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
         # Compaction occurred: prior lines are no longer guaranteed in context!
         state["files"] = {}
         state["search"] = []
+        state["ctx"] = []
     if epoch:
         state["epoch"] = epoch
     if not isinstance(state.get("files"), dict):
         state["files"] = {}
     if not isinstance(state.get("search"), list):
         state["search"] = []
+    if not isinstance(state.get("ctx"), list):
+        state["ctx"] = []
+    if not isinstance(state.get("gen"), int):
+        state["gen"] = 0
     return state
+
+
+def _fsync_dir(directory: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        dfd = os.open(str(directory), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 def _save_index(store_id: str, state: dict[str, Any]) -> None:
@@ -231,7 +255,8 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
             os.chmod(str(path.parent), 0o700)
         except OSError:
             pass
-        # Enforce strict bounds before serializing.
+        # Enforce strict bounds and monotonic generation before serializing.
+        state["gen"] = int(state.get("gen", 0) or 0) + 1
         files = state.get("files", {})
         if len(files) > _MAX_TRACKED_FILES:
             for k in list(files.keys())[: len(files) - _MAX_TRACKED_FILES]:
@@ -242,6 +267,9 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
         srch = state.get("search", [])
         if isinstance(srch, list) and len(srch) > _MAX_SEARCH_HASHES:
             state["search"] = srch[-_MAX_SEARCH_HASHES:]
+        ctx = state.get("ctx", [])
+        if isinstance(ctx, list) and len(ctx) > _MAX_CTX_HASHES:
+            state["ctx"] = ctx[-_MAX_CTX_HASHES:]
 
         payload = json.dumps(state, separators=(",", ":"))
         fd, tmp = tempfile.mkstemp(prefix=".carry-", suffix=".tmp", dir=str(path.parent))
@@ -249,7 +277,10 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, str(path))
+            _fsync_dir(path.parent)
         except Exception:
             try:
                 os.unlink(tmp)
@@ -264,31 +295,38 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 def _split_stages(command: str) -> list[tuple[str, list[str]]] | None:
-    if not command or "\n" in command or "\r" in command:
+    if not command:
         return None
     if any(tok in command for tok in ("$(", "`", "<<", "<(", ">(")):
         return None
-    try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars="|&;")
-        lex.whitespace_split = True
-        lex.commenters = "#"
-        tokens = list(lex)
-    except ValueError:
-        return None
+    normalized = command.replace("\r\n", "\n").replace("\r", "\n")
     stages: list[tuple[str, list[str]]] = []
-    cur: list[str] = []
-    sep = ""
-    for tok in tokens:
-        if tok in ("&&", "||", ";", "|", "|&"):
-            if cur:
-                stages.append((sep, cur))
-                cur = []
-            sep = tok
+    for raw_line in normalized.split("\n"):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
             continue
-        cur.append(tok)
-    if cur:
-        stages.append((sep, cur))
-    return stages
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars="|&;")
+            lex.whitespace_split = True
+            lex.commenters = "#"
+            tokens = list(lex)
+        except ValueError:
+            return None
+        if any(t in _COMPOUND_KEYWORDS for t in tokens):
+            return None
+        cur: list[str] = []
+        sep = ";" if stages else ""
+        for tok in tokens:
+            if tok in ("&&", "||", ";", "|", "|&"):
+                if cur:
+                    stages.append((sep, cur))
+                    cur = []
+                sep = tok
+                continue
+            cur.append(tok)
+        if cur:
+            stages.append((sep, cur))
+    return stages or None
 
 
 def _strip_stage_wrappers(tokens: list[str]) -> list[str] | None:
@@ -374,14 +412,17 @@ def extract_file_read_target(command: str, cwd: str = "") -> Optional[tuple[str,
         return None
     cur_cwd = (cwd or "").replace("\\", "/")
     idx = 0
-    # Consume leading harmless cd/export prefixes.
+    # Consume leading harmless cd/export/set/assignment prefixes.
     while idx < len(stages) - 1:
         sep_next = stages[idx + 1][0]
         if sep_next not in ("&&", ";"):
             break
         cleaned = _strip_stage_wrappers(stages[idx][1])
-        if cleaned is None or not cleaned:
+        if cleaned is None:
             return None
+        if not cleaned:
+            idx += 1
+            continue
         head = cleaned[0]
         if head == "cd" and len(cleaned) == 2 and cleaned[1] != "-":
             d = cleaned[1].replace("\\", "/")
@@ -391,9 +432,17 @@ def extract_file_read_target(command: str, cwd: str = "") -> Optional[tuple[str,
         if head == "export" and len(cleaned) >= 2 and all(_ASSIGN_RE.match(t) for t in cleaned[1:]):
             idx += 1
             continue
+        if head == "set" and len(cleaned) >= 2:
+            idx += 1
+            continue
         break
 
     rem = stages[idx:]
+    # Strip trailing harmless `|| true` or `|| :` guard.
+    if len(rem) >= 2 and rem[-1][0] == "||":
+        tail_clean = _strip_stage_wrappers(rem[-1][1])
+        if tail_clean in (["true"], [":"]):
+            rem = rem[:-1]
     if not rem:
         return None
     # Remaining stages must form a single pipeline (only '|' or '|&').
@@ -477,6 +526,7 @@ def shrink_file_read_output(
     if not prev_windows:
         # First time this file is seen in this session/epoch: record and pass through verbatim!
         state["files"][file_id] = list(dict.fromkeys(cur_windows))[-_MAX_WINDOWS_PER_FILE:]
+        state["ctx"] = list(dict.fromkeys((state.get("ctx") or []) + cur_windows))[-_MAX_CTX_HASHES:]
         _save_index(store_id, state)
         return None
 
@@ -533,6 +583,7 @@ def shrink_file_read_output(
     # Merge new windows into index regardless so future reads benefit from any newly shown lines.
     merged_windows = list(dict.fromkeys((prev_list or []) + cur_windows))[-_MAX_WINDOWS_PER_FILE:]
     state["files"][file_id] = merged_windows
+    state["ctx"] = list(dict.fromkeys((state.get("ctx") or []) + cur_windows))[-_MAX_CTX_HASHES:]
     _save_index(store_id, state)
 
     if hidden_total <= 0:
@@ -550,6 +601,28 @@ def shrink_file_read_output(
 # Class 2: Bash search lossless prefix factoring + duplicate/compound shrink
 # ---------------------------------------------------------------------------
 
+_SEARCH_CMD_TOKEN_RE = re.compile(
+    r"(?:^|[;&|\n]\s*)(?:env\s+)?(?:[A-Za-z_]\w*=\S+\s+)*"
+    r"(?:(?:[a-zA-Z0-9_./-]+/)?(?:grep|ggrep|egrep|fgrep|rg|ag|ack)\b|git\s+(?:-C\s+\S+\s+)*grep\b)"
+)
+
+
+def is_search_command(command: str) -> bool:
+    """True when ``command`` actually invokes a search tool (grep/rg/ag/ack/git grep)."""
+    return bool(command and _SEARCH_CMD_TOKEN_RE.search(command))
+
+
+def _match_search_line(ln: str) -> Optional[tuple[str, int, str, str]]:
+    """Return ``(fname, lineno, sep, body)`` for ``file:line:body`` or ``file-line-body``."""
+    m = _SEARCH_HIT_RE.match(ln)
+    if m:
+        return m.group(1), int(m.group(2)), ":", m.group(3)
+    mc = _SEARCH_CTX_RE.match(ln)
+    if mc:
+        return mc.group(1), int(mc.group(2)), "-", mc.group(3)
+    return None
+
+
 def is_search_shaped_output(stdout: str, command: str = "") -> tuple[bool, bool]:
     """Return ``(is_search_shaped, is_compound_or_wrapped)`` cheaply.
 
@@ -558,12 +631,13 @@ def is_search_shaped_output(stdout: str, command: str = "") -> tuple[bool, bool]
     """
     if not stdout or len(stdout) < MIN_SEARCH_CHARS or _is_binary_like(stdout):
         return False, False
-    lines = [ln for ln in _strip_ansi(stdout).splitlines() if ln.strip()]
+    lines = [ln for ln in _strip_ansi(stdout).splitlines() if ln.strip() and ln.strip() != "--"]
     if len(lines) < MIN_SEARCH_LINES:
         return False, False
     sample = lines[:80]
-    hits = sum(1 for ln in sample if _SEARCH_HIT_RE.match(ln))
-    if hits < max(8, int(len(sample) * 0.60)):
+    colon_hits = sum(1 for ln in sample if _SEARCH_HIT_RE.match(ln))
+    ctx_hits = sum(1 for ln in sample if _SEARCH_CTX_RE.match(ln))
+    if colon_hits < 3 or (colon_hits + ctx_hits) < max(8, int(len(sample) * 0.60)):
         return False, False
     cmd = command or ""
     is_compound = any(op in cmd for op in ("&&", "||", ";", "\n", "for ", "while ")) or (
@@ -585,13 +659,13 @@ def shrink_search_output(
     *,
     store_id: str,
     transcript_path: str = "",
-    allow_cap: bool = False,
+    allow_cap: Optional[bool] = None,
 ) -> Optional[str]:
     """Reversibly shrink Bash search output via lossless path-prefix factoring,
     session duplicate-match elision, and (for compound searches) per-file capping.
 
-    Preserves every strict-critical hit (FATAL/Traceback/panic/non-zero exit)
-    and every non-match error/diagnostic line verbatim.
+    Preserves every strict-critical hit (FATAL/Traceback/panic/non-zero exit),
+    every error context line, and every non-match diagnostic line verbatim.
     """
     is_srch, is_comp = is_search_shaped_output(stdout, command)
     if not is_srch:
@@ -603,12 +677,14 @@ def shrink_search_output(
 
     # Parse into ordered per-file groups while preserving non-match lines.
     files_order: list[str] = []
-    file_hits: dict[str, list[tuple[int, str, str]]] = {}  # fname -> [(lineno, rest, raw_line)]
+    file_hits: dict[str, list[tuple[int, str, str, str]]] = {}  # fname -> [(lineno, sep, body, raw_line)]
     non_matches: list[str] = []
-    strict_crit_lines: list[str] = []
+    has_context = False
 
     for ln in raw_lines:
         if not ln.strip():
+            continue
+        if ln.strip() == "--":
             continue
         if is_search_match_line(ln):
             m = _SEARCH_HIT_RE.match(ln)
@@ -617,10 +693,17 @@ def shrink_search_output(
                 if fname not in file_hits:
                     files_order.append(fname)
                     file_hits[fname] = []
-                file_hits[fname].append((int(lno_s), body, ln))
-                if is_strict_critical_line(ln):
-                    strict_crit_lines.append(ln)
+                file_hits[fname].append((int(lno_s), ":", body, ln))
                 continue
+        mc = _SEARCH_CTX_RE.match(ln)
+        if mc:
+            fname, lno_s, body = mc.group(1), mc.group(2), mc.group(3)
+            if fname not in file_hits:
+                files_order.append(fname)
+                file_hits[fname] = []
+            file_hits[fname].append((int(lno_s), "-", body, ln))
+            has_context = True
+            continue
         non_matches.append(ln)
 
     total_matches = sum(len(v) for v in file_hits.values())
@@ -629,7 +712,13 @@ def shrink_search_output(
 
     state = _load_index(store_id, transcript_path=transcript_path)
     prev_search: set[str] = set(state.get("search", []))
-    cap_enabled = allow_cap or is_comp
+    # Explicit allow_cap=False forbids capping (e.g. explicit `| head -n N` or context searches).
+    if allow_cap is False or has_context:
+        cap_enabled = False
+    elif allow_cap is True:
+        cap_enabled = True
+    else:
+        cap_enabled = is_comp
 
     out_lines: list[str] = []
     new_hashes: list[str] = []
@@ -640,20 +729,20 @@ def shrink_search_output(
     for fname in files_order:
         hits = file_hits[fname]
         if cap_enabled and shown_files >= COMPOUND_MAX_FILES:
-            # Keep any strict-critical lines verbatim even for overflow files.
-            crit_here = [raw for _, _, raw in hits if is_strict_critical_line(raw)]
+            crit_here = [raw for _, _, _, raw in hits if is_strict_critical_line(raw)]
             hidden_here = len(hits) - len(crit_here)
             hidden_matches += hidden_here
-            loc = _format_range([lno for lno, _, raw in hits if not is_strict_critical_line(raw)])
+            loc = _format_range([lno for lno, _, _, raw in hits if not is_strict_critical_line(raw)])
             out_lines.append(f"  {fname}: {len(hits)} matches ({loc}, content omitted)")
             out_lines.extend(crit_here)
             continue
 
         shown_files += 1
-        # Check which matches were already seen verbatim in this epoch.
         seen_flags = [
-            (not is_strict_critical_line(raw)) and (_sha1_16(raw) in prev_search)
-            for _, _, raw in hits
+            (not is_strict_critical_line(raw))
+            and (not (sep == "-" and is_error_or_failure_line(raw)))
+            and (_sha1_16(raw) in prev_search)
+            for _, sep, _, raw in hits
         ]
 
         file_block: list[str] = []
@@ -662,14 +751,12 @@ def shrink_search_output(
         kept_in_file = 0
         capped_nums: list[int] = []
         while i < m_count:
-            lno, body, raw = hits[i]
-            if is_strict_critical_line(raw):
-                # Strict-critical hit ALWAYS stays verbatim in exact raw form!
+            lno, sep, body, raw = hits[i]
+            if is_strict_critical_line(raw) or (sep == "-" and is_error_or_failure_line(raw)):
                 file_block.append(raw)
                 new_hashes.append(_sha1_16(raw))
                 i += 1
                 continue
-            # Check for a contiguous run of >= MIN_DUP_MATCH_RUN already-seen matches.
             if seen_flags[i]:
                 j = i
                 while j < m_count and seen_flags[j]:
@@ -689,8 +776,7 @@ def shrink_search_output(
                 hidden_matches += 1
                 i += 1
                 continue
-            # Lossless factored match line (prefix already in file header).
-            file_block.append(f"  {lno}:{body}")
+            file_block.append(f"  {lno}{sep}{body}")
             new_hashes.append(_sha1_16(raw))
             kept_in_file += 1
             i += 1
@@ -702,6 +788,8 @@ def shrink_search_output(
 
         out_lines.append(f"{fname}:")
         out_lines.extend(file_block)
+        if has_context:
+            out_lines.append("--")
 
     # Preserve non-match lines: all errors/binaries verbatim, cap plain non-file noise.
     if non_matches:
@@ -807,7 +895,7 @@ def try_carry_search_shrink(
     store_id: str,
     exit_code: Optional[int] = 0,
     nudge: Optional[str] = None,
-    allow_cap: bool = False,
+    allow_cap: Optional[bool] = None,
 ) -> Optional[tuple[str, str]]:
     """Try Class 2 shrink. Returns ``(delivered_stdout, cleaned_orig)`` or ``None``."""
     try:

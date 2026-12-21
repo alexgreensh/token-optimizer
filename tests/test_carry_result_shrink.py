@@ -259,10 +259,10 @@ def test_bare_search_under_10pct_gets_lossless_prefix_factoring_and_repeat_dedup
     for m_idx in range(1, 4):
         assert f"  {m_idx * 10}:    res = run_step({m_idx})" in out1
 
-    # Run 2 (same session, larger per-file repeat with 8 matches): duplicate runs elided!
+    # Run 2 (same session, larger per-file repeat with 26 matches so net saving clears allowance): duplicate runs elided!
     lines_rep = [
         f"packages/enterprise/services/orchestration/pipelines/stage_01/executor_worker.py:{i * 5}:    val = step_{i}"
-        for i in range(1, 15)
+        for i in range(1, 27)
     ]
     raw_rep = "\n".join(lines_rep) + "\n"
     out_r1 = _run_hook_inproc(monkeypatch, tmp_path, "cd /repo && grep -rn step packages/ || true", raw_rep, session_id=sid, tool_use_id="tu_s2")
@@ -480,3 +480,158 @@ def test_hot_path_zero_import_on_short_bash_and_python39_compat(tmp_path):
     timings = json.loads(bres.stdout)
     assert statistics.median(timings["fr"]) < 25.0, timings["fr"]
     assert statistics.median(timings["sr"]) < 25.0, timings["sr"]
+
+
+# ---------------------------------------------------------------------------
+# Widened real-shape coverage + carry_block_shrink + escape-analysis controls
+# ---------------------------------------------------------------------------
+
+def test_cross_tool_read_seeds_bash_sed_reread_and_respects_compaction(monkeypatch, tmp_path):
+    """Read tool seeds carry-index digests so subsequent Bash sed -n re-read shrinks;
+    compaction boundary resets the index so post-compaction re-read stays verbatim."""
+    import carry_block_shrink as cbs
+
+    snap = tmp_path / "snap"
+    sid = "abababab-1111-2222-3333-444444444444"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text('{"type":"session_meta"}\n', encoding="utf-8")
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap))
+    monkeypatch.setenv("CLAUDE_SESSION_ID", sid)
+
+    raw1 = _make_source_file(160)
+    guttered1 = "\n".join(f"{i:6d}\u2192{ln}" for i, ln in enumerate(raw1.splitlines(), 1)) + "\n"
+    raw2 = _make_source_file(160, changed={80: "def process_record_item_080(ctx, payload): return ctx.v2(payload)"})
+
+    # Seed via Read PostToolUse hook input.
+    cbs.record_read_tool_output({
+        "session_id": sid,
+        "cwd": "/repo",
+        "transcript_path": str(transcript),
+        "tool_name": "Read",
+        "tool_input": {"file_path": "/repo/src/worker.py"},
+        "tool_response": guttered1,
+    })
+
+    # Follow-up Bash sed -n (multiline + || true) shrinks immediately!
+    cmd = "cd /repo\nsed -n '1,160p' src/worker.py || true"
+    out = _run_hook_inproc(monkeypatch, tmp_path, cmd, raw2, session_id=sid, cwd="/repo", transcript_path=str(transcript))
+    assert out is not None
+    assert "lines omitted" in out and "ctx.v2(payload)" in out
+
+    # Compaction resets carry-index -> next sed -n passes through verbatim!
+    with transcript.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "system", "subtype": "compact_boundary", "uuid": "cb_read_reset"}) + "\n")
+    out_post = _run_hook_inproc(monkeypatch, tmp_path, cmd, raw2, session_id=sid, cwd="/repo", transcript_path=str(transcript))
+    assert out_post is None or out_post == raw2
+
+
+def test_real_search_shapes_piped_head_and_context_C2(monkeypatch, tmp_path):
+    """Widened search shapes: `rg | head -n 80` (lossless, no cap), `cd && grep 2>/dev/null | head -n 80`,
+    and `rg -n -C 2` (context lines + `--` + verbatim error context) all shrink cleanly."""
+    sid = "cdcdcdcd-1111-2222-3333-444444444444"
+    long_search = "\n".join(
+        f"packages/enterprise/services/orchestration/pipelines/stage_{f:02d}/executor_worker.py:{m * 10}:    res = run_step_{m:02d}(ctx)"
+        for f in range(1, 21) for m in range(1, 5)
+    ) + "\n"
+
+    # 1. `rg | head -n 80` shrinks losslessly (ALL 80 matches kept, allow_cap=False!).
+    out_head = _run_hook_inproc(monkeypatch, tmp_path, "rg -n run_step packages/ | head -n 80", long_search, session_id=sid, tool_use_id="tu_h1")
+    assert out_head is not None
+    assert "more matches" not in out_head  # zero matches capped under explicit head -n!
+    assert "stage_20/executor_worker.py:" in out_head
+
+    # 2. `rg -n -C 2` with context lines and an error context line kept verbatim!
+    c2_lines = []
+    for f in range(1, 11):
+        fp = f"packages/enterprise/services/orchestration/pipelines/stage_{f:02d}/executor_worker.py"
+        for m in range(1, 4):
+            base = m * 20
+            c2_lines.append(f"{fp}-{base - 1}-    # prepare stage {f} match {m}")
+            c2_lines.append(f"{fp}:{base}:    res = dispatch_step_{m:02d}(ctx)")
+            c2_lines.append(f"{fp}-{base + 1}-    ctx.finish(res)")
+            c2_lines.append("--")
+    err_ctx = "packages/enterprise/services/orchestration/pipelines/stage_05/executor_worker.py-59-    raise TimeoutError('db stalled')"
+    c2_lines.insert(20, err_ctx)
+    c2_raw = "\n".join(c2_lines) + "\n"
+    out_c2 = _run_hook_inproc(monkeypatch, tmp_path, "cd /repo && rg -n -C 2 dispatch_step packages/ || true", c2_raw, session_id=sid, tool_use_id="tu_c2")
+    assert out_c2 is not None
+    assert len(out_c2) < len(c2_raw) * 0.65
+    assert err_ctx in out_c2
+
+
+def test_dup_block_shrink_and_mutator_escape_control(monkeypatch, tmp_path):
+    """General duplicate-block shrink fires on repeated `python3 -c`, stays verbatim on first run,
+    and NEVER fires on side-effecting mutators like `touch` or `rm`."""
+    sid = "efefefef-1111-2222-3333-444444444444"
+    raw1 = _make_source_file(150)
+    raw2 = _make_source_file(150, changed={75: "def process_record_item_075(ctx, payload): return ctx.changed(payload)"})
+    cmd = "python3 -c 'import inspect, worker; print(inspect.getsource(worker))'"
+
+    assert _run_hook_inproc(monkeypatch, tmp_path, cmd, raw1, session_id=sid, tool_use_id="tu_d1") is None
+    out2 = _run_hook_inproc(monkeypatch, tmp_path, cmd, raw2, session_id=sid, tool_use_id="tu_d2")
+    assert out2 is not None
+    assert "duplicate of earlier output" in out2 and "ctx.changed(payload)" in out2
+
+    # Escape-analysis control: mutator command MUST NEVER trigger dup_block shrink!
+    assert _run_hook_inproc(monkeypatch, tmp_path, "touch /tmp/sentinel", raw1, session_id=sid, tool_use_id="tu_d3") is None
+    assert _run_hook_inproc(monkeypatch, tmp_path, "rm -f /tmp/sentinel", raw1, session_id=sid, tool_use_id="tu_d4") is None
+
+
+def test_log_noise_shrink_passing_tests_progress_and_repeated_stack_frames(monkeypatch, tmp_path):
+    """Compound/tail-piped test logs, progress bars, and repeated stack frames shrink
+    while preserving failures, echo markers, and first stack frame verbatim."""
+    sid = "13131313-1111-2222-3333-444444444444"
+
+    # 1. Compound pytest with echo boundary
+    tlines = ["============================= test session starts ==============================", "collected 80 items"]
+    tlines += [f"tests/test_mod_{i % 5}.py::test_case_{i:03d} PASSED [{i}%]" for i in range(1, 81)]
+    tlines += ["========================= 80 passed in 2.1s =========================", "DONE"]
+    out_t = _run_hook_inproc(monkeypatch, tmp_path, "cd /repo && pytest -v tests/ && echo DONE", "\n".join(tlines) + "\n", session_id=sid, tool_use_id="tu_t1")
+    assert out_t is not None and "passing test lines omitted" in out_t and "DONE" in out_t
+
+    # 2. Compound build progress bars
+    plines = ["Starting build..."] + [f"   Compiling enterprise_crate_{i:03d} v0.{i}.0 (/repo/crates/c_{i:03d})" for i in range(1, 75)] + ["    Finished `dev` profile in 9.1s"]
+    out_p = _run_hook_inproc(monkeypatch, tmp_path, "cd /repo && cargo build 2>&1 || true", "\n".join(plines) + "\n", session_id=sid, tool_use_id="tu_p1")
+    assert out_p is not None and "progress lines omitted" in out_p and "Finished `dev`" in out_p
+
+    # 3. Repeated stack frames (keep first full frame verbatim + every ValueError line)
+    frame = [
+        '  File "/repo/packages/engine/runner.py", line 142, in execute_batch',
+        "    return self.dispatch_single(item)",
+        '  File "/repo/packages/engine/dispatcher.py", line 88, in dispatch_single',
+        "    return handler.apply(item.payload)",
+        '  File "/repo/packages/engine/handlers/tax.py", line 211, in apply',
+        '    raise ValueError(f"bad rate for {item.id}")',
+    ]
+    slines = ["Batch run:"]
+    for i in range(1, 10):
+        slines.extend([f"Item {i:03d} failed:", "Traceback (most recent call last):", *frame, f"ValueError: bad rate for item_{i:03d}"])
+    out_s = _run_hook_inproc(monkeypatch, tmp_path, "cd /repo && python3 run_batch.py || true", "\n".join(slines) + "\n", session_id=sid, tool_use_id="tu_s_stk")
+    assert out_s is not None and "repeated stack frame lines omitted" in out_s
+    assert frame[0] in out_s and "ValueError: bad rate for item_009" in out_s
+
+
+def test_allowance_trap_small_search_and_non_search_explicit_limit_controls(monkeypatch, tmp_path):
+    """Known-bad controls:
+    1. Small search saving < MIN_SAVINGS_TOKENS (would be net-negative after recovery allowance) stays raw.
+    2. `sed -n` with grep-shaped fixture text never triggers carry_search_shrink.
+    3. Carry-index generation number increments monotonically."""
+    sid = "14141414-1111-2222-3333-444444444444"
+    small_search = "\n".join(
+        f"packages/svc/stage_{i % 4:02d}/worker.py:{i * 5}:    val = compute_step_item_{i:03d}(ctx)"
+        for i in range(1, 22)
+    ) + "\n"
+    assert len(small_search) >= 1100
+    assert _run_hook_inproc(monkeypatch, tmp_path, "rg -n compute_step_item packages/", small_search, session_id=sid, tool_use_id="tu_small") is None
+
+    # Escape control: `sed -n` is NOT a search command!
+    assert _run_hook_inproc(monkeypatch, tmp_path, "sed -n '1,20p' src/app.py", small_search, session_id=sid, tool_use_id="tu_sed_n") is None
+
+    # Monotonic generation number in carry-index.
+    snap = tmp_path / "snap"
+    idx_file = snap / "carry-index" / f"{sid}.json"
+    assert idx_file.is_file()
+    g1 = json.loads(idx_file.read_text(encoding="utf-8"))["gen"]
+    _run_hook_inproc(monkeypatch, tmp_path, "sed -n '1,80p' src/x.py", _make_source_file(80), session_id=sid, tool_use_id="tu_gen2")
+    g2 = json.loads(idx_file.read_text(encoding="utf-8"))["gen"]
+    assert g2 > g1 >= 1

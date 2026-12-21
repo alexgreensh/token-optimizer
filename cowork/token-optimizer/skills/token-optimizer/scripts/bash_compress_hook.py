@@ -297,7 +297,7 @@ def _run(payload: dict) -> None:
             hook_try_cat_reread as _try_cat,
         )
         if _has_exp_lim(command):
-            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search_cmd", "log_noise"), allow_search_cap=False):
                 return
             _cov("not_read_only", "explicit_limit", text=stdout)
             if _nudge:
@@ -337,7 +337,7 @@ def _run(payload: dict) -> None:
         # is unavailable or the file path cannot be resolved on disk.
         from large_output_policy import is_deliberate_content_read as _is_delib_read
         if _is_delib_read(command):
-            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "dup_block")):
                 return
             _cov("not_read_only", "deliberate_read", text=stdout)
             if _nudge:
@@ -350,7 +350,7 @@ def _run(payload: dict) -> None:
     try:
         from post_run_classify import unsafe_compound_output
         if unsafe_compound_output(command):
-            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("search",), allow_search_cap=True):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True):
                 return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
@@ -437,7 +437,7 @@ def _run(payload: dict) -> None:
                             return
                 except Exception:
                     pass  # Fail open: raw output stands
-            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search"), allow_search_cap=True):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True):
                 return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
@@ -519,7 +519,7 @@ def _run(payload: dict) -> None:
                 pass
 
         if not comp_helped:
-            if not listing(compress_command) and _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search"), allow_search_cap=False):
+            if not listing(compress_command) and _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=False):
                 return
             if not listing(compress_command) and _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
@@ -810,7 +810,7 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
                       payload: dict, nudge: str | None, cov_fn, *,
                       exit_code: int | None = None,
                       kinds: tuple[str, ...] = ("file_read", "search"),
-                      allow_search_cap: bool = False) -> bool:
+                      allow_search_cap: bool | None = None) -> bool:
     """Reversible arrival-time shrink for top carried tool-result classes."""
     if os.environ.get("TOKEN_OPTIMIZER_CARRY_SHRINK", "1").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -830,9 +830,23 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
             if kind == "file_read":
                 res = try_carry_file_read_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge)
                 feat = FEATURE_FILE_READ
-            else:
+            elif kind in ("search", "search_cmd"):
+                if kind == "search_cmd":
+                    from carry_result_shrink import is_search_command
+                    if not is_search_command(command):
+                        continue
                 res = try_carry_search_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge, allow_cap=allow_search_cap)
                 feat = FEATURE_SEARCH
+            elif kind == "log_noise":
+                from carry_block_shrink import FEATURE_LOG_NOISE, try_carry_log_noise_shrink
+                res = try_carry_log_noise_shrink(command, stdout, payload, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_LOG_NOISE
+            elif kind == "dup_block":
+                from carry_block_shrink import FEATURE_DUP_BLOCK, try_carry_dup_block_shrink
+                res = try_carry_dup_block_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_DUP_BLOCK
+            else:
+                continue
             if res is not None:
                 delivered, clean_orig = res
                 _log_event(command, clean_orig, _delivered(delivered, nudge), feature=feat)

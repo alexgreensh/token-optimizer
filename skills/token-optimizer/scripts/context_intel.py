@@ -304,6 +304,11 @@ def handle_post_tool_use() -> None:
                     confirm_read(hook_input, store)
                 except Exception:
                     pass  # No confirmation means the next Read passes through.
+                try:
+                    from carry_block_shrink import record_read_tool_output
+                    record_read_tool_output(hook_input)
+                except Exception:
+                    pass  # Fail-open: Read digests are best-effort for Bash carry shrink.
             # Activity tracking runs on every tool call, regardless of output size
             try:
                 from activity_tracker import log_tool_use

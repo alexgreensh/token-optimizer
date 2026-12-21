@@ -18,6 +18,15 @@ import antigravity_hook_bridge as agy  # noqa: E402
 import runtime_env  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_bridge_env(tmp_path, monkeypatch):
+    """Pin bridge and runtime_env in sys.modules against earlier reloads."""
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "runtime_env", runtime_env)
+    monkeypatch.setitem(sys.modules, "antigravity_hook_bridge", agy)
+
+
 def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     """Drive consent, nudge-state (UNSENT -> NUDGED_70 -> NUDGED_85 -> SWEPT), restore, and rollup lease."""
     home = tmp_path / ".gemini"

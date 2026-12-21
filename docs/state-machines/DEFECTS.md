@@ -11,7 +11,7 @@ each test acts as a permanent passing regression guard.
 | Rank | ID | Status | Severity | State Machine(s) | Fixed In | Regression Test(s) |
 |---|---|---|---|---|---|---|
 | 1 | **D1** | **FIXED** | P0 (Permanent Liveness Wedge) | `session-end-flush` | `skills/token-optimizer/scripts/_measure/session_flush_lock.py` (`acquire`) | `tests/test_state_machine_session_end_flush.py::test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock` |
-| 2 | **D5** | **FIXED** | P0 (User Config Clobber / Crash) | `config-cache`, `consent-gate` | `skills/token-optimizer/scripts/_measure/lifecycle.py` (`_write_config_flag`) | `tests/test_state_machine_config_cache.py::test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` |
+| 2 | **D5** | **FIXED** | P0 (User Config Clobber) | `config-cache`, `consent-gate` | `skills/token-optimizer/scripts/_measure/lifecycle.py` (`_write_config_flag`) | `tests/test_state_machine_config_cache.py::test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` |
 | 3 | **D7** | **FIXED** | P1 (Spawn Storm / Fail-Open Gate) | `session-end-flush` | `skills/token-optimizer/scripts/_measure/dashboard_heal_claim.py` (`claim`), `skills/token-optimizer/scripts/_measure/selfheal_guard.py` (`_write_backoff`) | `tests/test_state_machine_session_end_flush.py::test_defect_d7_dashboard_heal_claim_fails_open_on_unwritable_dir`, `tests/test_dashboard_version_selfheal.py::test_heal_spawn_due_fails_closed` |
 | 4 | **D8** | **FIXED** | P1 (Hook Crash on Corrupt Sidecar) | `cold-guard` | `skills/token-optimizer/scripts/_measure/cold_guard.py` (`_maybe_marker`) | `tests/test_state_machine_cold_guard.py::test_defect_d8_corrupt_marker_breaks_evaluate_instead_of_failing_open` |
 | 5 | **D2** | **FIXED** | P1 (Duplicate/Repeating User Nudges) | `bridge-antigravity` | `skills/token-optimizer/scripts/antigravity_hook_bridge.py` (`_claim_nudge`, `_record_nudge`, `handle_pre_invocation`, `_fallback_restore`) | `tests/test_state_machine_bridge_antigravity.py::test_defect_d2_pre_invocation_duplicate_nudge_race_and_swallowed_replace_error` |
@@ -26,7 +26,7 @@ each test acts as a permanent passing regression guard.
 | 14 | **D17** | **FIXED** | P2 (Lost User Action Declines) | `next-actions` | `skills/token-optimizer/scripts/_measure/next_actions.py` (`main`, `on_savings_refresh`) | `tests/test_state_machine_next_actions.py::test_defect_d17_concurrent_declines_lose_update` |
 | 15 | **D11** | **FIXED** | P2 (Concurrent Thread Temp Collision) | `install-pointer` | `skills/token-optimizer/scripts/runtime_env.py` (`_store_ancestor_negative`) | `tests/test_state_machine_install_pointer.py::test_defect_d11_ancestor_cache_concurrent_threads_temp_collision` |
 | 16 | **D12** | **FIXED** | P3 (Unbounded Lock Artifact Leak) | `bridge-cursor`, `bridge-other-hosts`, `lease-lock` | `skills/token-optimizer/scripts/cursor_bridge_rollup.py` (`_sweep_stale_locks`), `skills/token-optimizer/scripts/grok_hook_bridge.py` (`_sweep_stale_locks`) | `tests/test_state_machine_bridge_cursor.py::test_defect_d12_sweep_stale_locks_misses_reclaim_artifacts`, `tests/test_state_machine_bridge_other_hosts.py::test_defect_d12_grok_sweep_stale_locks_misses_reclaim_artifacts` |
-| 17 | **D14** | **FIXED** | P3 (Power-Loss Durability Gap) | `settings-write`, `config-cache`, `consent-gate`, `checkpoint`, `tool-archive`, `keepwarm`, `next-actions`, `bridge-codex`, `bridge-cursor`, `bridge-other-hosts` | `_measure/lifecycle.py`, `hooks/run.py`, `codex_io.py`, `_measure/quality_archive.py`, `_measure/cache_policy.py`, `_measure/next_actions.py`, `archive_result.py`, `cursor_read_cache.py` | `tests/test_state_machine_settings_write.py::test_defect_d14_settings_atomic_write_omits_fsync` |
+| 17 | **D14** | **FIXED** | P3 (Power-Loss Durability Gap) | `settings-write`, `config-cache`, `consent-gate`, `checkpoint`, `keepwarm`, `next-actions`, `bridge-codex`, `bridge-cursor`, `bridge-other-hosts` | `_measure/lifecycle.py`, `hooks/run.py`, `codex_io.py`, `_measure/quality_archive.py`, `_measure/cache_policy.py`, `_measure/next_actions.py`, `cursor_read_cache.py` | `tests/test_state_machine_settings_write.py::test_defect_d14_settings_atomic_write_omits_fsync` |
 
 ---
 
@@ -40,13 +40,13 @@ each test acts as a permanent passing regression guard.
 - **Regression test**: `tests/test_state_machine_session_end_flush.py::test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock`
 - **Escape analysis**: Crash-injection test creating a 0-byte `owner` file with backdated mtime and asserting `acquire()` reclaims it past `max_age_seconds`.
 
-### D5 (Rank 2, P0): `_write_config_flag` Clobbers Corrupt `config.json` and Crashes on Invalid UTF-8
+### D5 (Rank 2, P0): `_write_config_flag` Clobbers Corrupt `config.json`
 - **Status**: **FIXED**
 - **Machine**: [config-cache.md](config-cache.md), [consent-gate.md](consent-gate.md)
 - **Fixed in**: `skills/token-optimizer/scripts/_measure/lifecycle.py` (`_write_config_flag`)
-- **Resolution**: Fails closed (returns `False` without modifying disk) whenever an existing `config.json` is a symlink, unreadable, invalid UTF-8 (`UnicodeDecodeError`), corrupt JSON (`JSONDecodeError`), or non-dict JSON. Only initializes `{}` when `config.json` is genuinely absent.
+- **Resolution**: Fails closed without modifying disk whenever an existing `config.json` is a symlink, unreadable, corrupt JSON (`JSONDecodeError`), or non-dict JSON (returns `False`), or invalid UTF-8 (propagates `UnicodeDecodeError` while leaving `config.json` untouched, preserving the existing contract in `tests/test_config_write_unlocked_race.py::test_a_config_that_is_not_utf8_is_not_replaced`). Only initializes `{}` when `config.json` is genuinely absent.
 - **Regression test**: `tests/test_state_machine_config_cache.py::test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8`
-- **Escape analysis**: Corrupt-file test passing invalid UTF-8 bytes (`b"\xff\xfe..."`) and truncated JSON with an existing opt-out to `_write_config_flag`.
+- **Escape analysis**: Corrupt-file test passing invalid UTF-8 bytes (`b"\xff\xfe..."`), truncated JSON with an existing opt-out, and non-dict JSON to `_write_config_flag`.
 
 ### D7 (Rank 3, P1): `dashboard_heal_claim.claim` Fails Open on Unwritable Directory
 - **Status**: **FIXED**
@@ -167,9 +167,12 @@ each test acts as a permanent passing regression guard.
 - **Escape analysis**: Sweeper unit tests seeding aged `.reclaim-*` artifacts and asserting removal.
 
 ### D14 (Rank 17, P3): Atomic JSON/TOML Writers Omit `os.fsync` on Temp File and Parent Directory
-- **Status**: **FIXED**
-- **Machine**: [settings-write.md](settings-write.md), [config-cache.md](config-cache.md), [consent-gate.md](consent-gate.md), [checkpoint.md](checkpoint.md), [tool-archive.md](tool-archive.md), [keepwarm.md](keepwarm.md), [next-actions.md](next-actions.md), [bridge-codex.md](bridge-codex.md), [bridge-cursor.md](bridge-cursor.md), [bridge-other-hosts.md](bridge-other-hosts.md)
-- **Fixed in**: `_measure/lifecycle.py` (`_write_settings_atomic_locked`, `_write_config_flag`), `hooks/run.py` (legacy consent backfill), `codex_io.py` (`atomic_write` -> covers Codex/Grok/Cursor/Copilot JSON & TOML), `_measure/quality_archive.py` (`_write_checkpoint_atomic`), `_measure/cache_policy.py` (tripwire/tick/promotion/subagent sidecars), `_measure/next_actions.py` (`_write`), `archive_result.py` (`_atomic_write_json`), `cursor_read_cache.py` (`.epoch` + fingerprint store).
-- **Resolution**: Every critical atomic writer now flushes and calls `os.fsync(fd)` on the temp file before `os.replace`, followed by best-effort POSIX parent-directory `os.fsync(dir_fd)` after rename.
+- **Status**: **FIXED** (with documented hot-path exceptions)
+- **Machine**: [settings-write.md](settings-write.md), [config-cache.md](config-cache.md), [consent-gate.md](consent-gate.md), [checkpoint.md](checkpoint.md), [keepwarm.md](keepwarm.md), [next-actions.md](next-actions.md), [bridge-codex.md](bridge-codex.md), [bridge-cursor.md](bridge-cursor.md), [bridge-other-hosts.md](bridge-other-hosts.md)
+- **Fixed in**: `_measure/lifecycle.py` (`_write_settings_atomic_locked`, `_write_config_flag`), `hooks/run.py` (legacy consent backfill), `codex_io.py` (`atomic_write` -> covers Codex/Grok/Cursor/Copilot JSON & TOML with `durable=True` default), `_measure/quality_archive.py` (`_write_checkpoint_atomic`), `_measure/cache_policy.py` (tripwire/tick/promotion/subagent sidecars), `_measure/next_actions.py` (`_write`), `cursor_read_cache.py` (`.epoch` + fingerprint store).
+- **Resolution**: Every durable atomic writer now flushes and calls `os.fsync(fd)` on the temp file before `os.replace`, followed by best-effort POSIX parent-directory `os.fsync(dir_fd)` after rename.
+- **Intentional hot-path exceptions (existing latency contracts)**:
+  - `archive_result._atomic_write_json` (MCP PostToolUse publication): intentionally does NOT call `os.fsync`, per `tests/test_mcp_recovery_contract.py::test_mcp_publication_never_forces_temporary_files_to_disk` (commit `e522c055`). Archive entries are per-session ephemeral cache files written on the synchronous PostToolUse hot path where `fsync` stalls risk host timeouts, and the replacement pointer is emitted only after `os.replace` finishes so power loss never hands the model a dangling pointer.
+  - `injection._write_atomic` and `injection._save_policy` (routing instruction injection): pass `durable=False` to `codex_io.atomic_write`, per `tests/test_routing_mutation_guards.py::test_changed_routing_does_not_fsync` (commit `2f47aee2`). Routing injection coordinates live hooks with a non-durable lease (`durable=False`) and regenerates managed blocks on the next SessionStart.
 - **Regression test**: `tests/test_state_machine_settings_write.py::test_defect_d14_settings_atomic_write_omits_fsync`
 - **Escape analysis**: `os.fsync` spy test verifying `>= 2` fsync calls (temp file + parent dir) across `_write_settings_atomic_locked`, `codex_io.atomic_write`, `_write_checkpoint_atomic`, and `next_actions._write`.

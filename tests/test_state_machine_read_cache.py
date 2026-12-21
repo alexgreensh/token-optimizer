@@ -14,7 +14,23 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import read_cache  # noqa: E402
+import read_delivery  # noqa: E402
+import session_store  # noqa: E402
 from session_store import SessionStore  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_read_cache_env(tmp_path, monkeypatch):
+    """Pin shared module instances so read_cache, read_delivery, and session_store stay consistent."""
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name, mod in (
+        ("session_store", session_store),
+        ("read_cache", read_cache),
+        ("read_delivery", read_delivery),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(read_cache, "SessionStore", session_store.SessionStore)
 
 
 def _make_py_file(path: Path) -> Path:
@@ -41,7 +57,6 @@ def test_reachability_all_named_states_and_escape_hatch(tmp_path, monkeypatch):
     monkeypatch.setattr(read_cache, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(read_cache, "CACHE_DIR", snap / "read-cache")
     monkeypatch.setattr(read_cache, "TRENDS_DB", snap / "trends.db")
-    import session_store
     monkeypatch.setattr(session_store, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(session_store, "SESSION_STORE_DIR", snap / "session-store")
 
@@ -51,7 +66,6 @@ def test_reachability_all_named_states_and_escape_hatch(tmp_path, monkeypatch):
     transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}}) + "\n", encoding="utf-8")
 
     # 1. UNREAD -> PENDING_READ -> CONFIRMED via read_delivery.confirm_read (PostToolUse:Read)
-    import read_delivery
     d1 = _run_read({
         "session_id": sid, "tool_name": "Read", "tool_use_id": "t1",
         "transcript_path": str(transcript),

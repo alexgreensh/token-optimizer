@@ -47,7 +47,7 @@ stateDiagram-v2
 ## Invariants
 - **I-CC1 (Isolation of returned objects)**: `config_cache.read` returns `copy.deepcopy`, so mutating the returned dict never mutates the cached value.
 - **I-CC2 (Linearizable reads after replace)**: A `read()` starting after a completed atomic file replacement observes the new file content via `(st_dev, st_ino, st_mtime_ns, st_size)`. (**Fixed in D4.**)
-- **I-CC3 (No clobber of corrupt config)**: `_write_config_flag` refuses to overwrite corrupt/non-UTF-8/non-dict/symlink `config.json` and returns `False` without crashing. (**Fixed in D5.**)
+- **I-CC3 (No clobber of corrupt config)**: `_write_config_flag` never overwrites corrupt/non-UTF-8/non-dict/symlink `config.json` (returns `False` on corrupt/non-dict/symlink/unreadable; raises `UnicodeDecodeError` while leaving the file untouched on invalid UTF-8 per `test_config_write_unlocked_race`). (**Fixed in D5.**)
 - **I-CC4 (Duplicate-key & symlink rejection for guarded mutations)**: `approval_path` rejects symlinks, non-files, non-dict JSON, and duplicate keys (`_unique_object`).
 - **I-CC5 (Single-entry bounded memory)**: `_cache` clears before inserting a new key so memory stays O(1).
 
@@ -70,5 +70,5 @@ Call `config_cache.clear()` in long-lived processes (daemon/tests) or restart th
 
 ## Defects & Verification
 - **D4 (FIXED)**: `config_cache.read` now keys on `(str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)`. Verified by passing regression test `test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
-- **D5 (FIXED)**: `_write_config_flag` fails closed (returns `False`) on corrupt JSON, invalid UTF-8, non-dict JSON, or symlink without overwriting `config.json`. Verified by passing regression test `test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
+- **D5 (FIXED)**: `_write_config_flag` fails closed without overwriting `config.json` (returns `False` on corrupt JSON, non-dict JSON, symlink, or unreadable file; propagates `UnicodeDecodeError` while leaving bytes intact on invalid UTF-8 per `test_config_write_unlocked_race`). Verified by passing regression test `test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
 - **D14 (FIXED)**: `_write_config_flag` now `os.fsync`s both the temp file and parent directory around `os.replace`.

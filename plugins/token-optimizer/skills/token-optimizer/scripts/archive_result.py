@@ -626,22 +626,21 @@ def _atomic_write_json(path: Path, payload) -> None:
     import tempfile
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive entry path")
+    # Intentional: MCP archive publication runs on the synchronous PostToolUse
+    # hot path and must never fsync temporary files (test_mcp_recovery_contract).
+    # The replacement pointer is emitted only after os.replace completes.
     fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload if isinstance(payload, str) else json.dumps(payload)); f.flush()
-            try: os.fsync(f.fileno())
-            except OSError: pass
-        os.chmod(tmp_path, 0o600); os.replace(tmp_path, path)
-        if os.name == "posix":
-            try:
-                dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                try: os.fsync(dfd)
-                finally: os.close(dfd)
-            except OSError: pass
+            f.write(payload if isinstance(payload, str) else json.dumps(payload))
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
     except Exception:
-        try: os.unlink(tmp_path)
-        except OSError: pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
         raise
 
 

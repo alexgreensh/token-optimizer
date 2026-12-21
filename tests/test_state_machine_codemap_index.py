@@ -20,6 +20,20 @@ import plugin_env  # noqa: E402
 import spawn_utils  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_codemap_env(tmp_path, monkeypatch):
+    """Keep sys.modules and HOME hermetic against earlier tests that pop/reload shared modules."""
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name, mod in (
+        ("plugin_env", plugin_env),
+        ("spawn_utils", spawn_utils),
+        ("codemap_index", codemap_index),
+        ("codemap_hint", codemap_hint),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+
 def _make_project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     proj.mkdir()

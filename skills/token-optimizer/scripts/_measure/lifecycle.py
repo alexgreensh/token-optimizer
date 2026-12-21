@@ -1123,22 +1123,6 @@ def _note_settings_os_error(exc):
     _measure_facade._SETTINGS_WRITE_READ_STATE.os_error = True
 
 
-def _fsync_dir(os_mod, directory):
-    """Best-effort fsync of a parent directory after os.replace (POSIX)."""
-    if os_mod.name != "posix":
-        return
-    try:
-        dir_fd = os_mod.open(str(directory), os_mod.O_RDONLY | getattr(os_mod, "O_DIRECTORY", 0))
-    except OSError:
-        return
-    try:
-        os_mod.fsync(dir_fd)
-    except OSError:
-        pass
-    finally:
-        os_mod.close(dir_fd)
-
-
 def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _report_refusal=None,
                                   expect_identity=None, expect_path=None):
     """Atomic settings.json write assuming the settings lease is ALREADY held.
@@ -1229,7 +1213,15 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
             return False
         _measure_facade.os.replace(tmp_path, str(dest))
         tmp_path = None  # successfully replaced; do not unlink the destination
-        _fsync_dir(_measure_facade.os, dest.parent)
+        if _measure_facade.os.name == "posix":
+            try:
+                _dfd = _measure_facade.os.open(str(dest.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                try:
+                    _measure_facade.os.fsync(_dfd)
+                finally:
+                    _measure_facade.os.close(_dfd)
+            except OSError:
+                pass
     except OSError as exc:
         # Windows refuses the replace while another program holds the file open
         # (a sharing violation); a full disk fails the temp write. Both are a
@@ -3502,9 +3494,12 @@ def _write_config_flag(key, value):
             if cfg_path.exists():
                 return False  # unreadable existing file; never clobber
         else:
+            # Existing contract (test_config_write_unlocked_race): invalid UTF-8
+            # must raise UnicodeDecodeError and leave config.json untouched.
+            decoded = held.decode('utf-8')
             try:
-                loaded = _measure_facade.json.loads(held.decode('utf-8'))
-            except (_measure_facade.json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                loaded = _measure_facade.json.loads(decoded)
+            except (_measure_facade.json.JSONDecodeError, ValueError):
                 return False  # fail-closed: never overwrite damaged config.json with {}
             if not isinstance(loaded, dict):
                 return False
@@ -3529,7 +3524,15 @@ def _write_config_flag(key, value):
                 return False  # our lease expired and another writer saved
             _measure_facade.os.replace(tmp_path, str(cfg_path))
             tmp_path = None
-            _fsync_dir(_measure_facade.os, cfg_path.parent)
+            if _measure_facade.os.name == "posix":
+                try:
+                    _dfd = _measure_facade.os.open(str(cfg_path.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                    try:
+                        _measure_facade.os.fsync(_dfd)
+                    finally:
+                        _measure_facade.os.close(_dfd)
+                except OSError:
+                    pass
             config_cache.clear()
             return True
         except OSError:

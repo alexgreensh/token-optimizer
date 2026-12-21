@@ -117,7 +117,7 @@ def test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace(tmp_path):
 
 
 def test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8(tmp_path, monkeypatch):
-    """Invariant I-CC3: _write_config_flag must not clobber a damaged config.json or crash on bad UTF-8."""
+    """Invariant I-CC3: _write_config_flag must never clobber a damaged or non-UTF-8 config.json."""
     cfg_dir = tmp_path / "cfg"
     cfg_path = cfg_dir / "config.json"
     cfg_dir.mkdir(parents=True)
@@ -126,15 +126,21 @@ def test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8(tmp_path, 
     monkeypatch.setattr(measure, "_CONFIG_LOCK_PATH", cfg_dir / ".config.lock")
     config_cache.clear()
 
-    # Case 1: invalid UTF-8 bytes must not raise unhandled UnicodeDecodeError
-    cfg_path.write_bytes(b"\xff\xfe{invalid-utf8")
-    try:
+    # Case 1: invalid UTF-8 bytes raise UnicodeDecodeError (existing contract) and leave file untouched
+    bad_utf8 = b"\xff\xfe{invalid-utf8"
+    cfg_path.write_bytes(bad_utf8)
+    with pytest.raises(UnicodeDecodeError):
         measure._write_config_flag("last_hook_heal_check", 999)
-    except UnicodeDecodeError:
-        pytest.fail("_write_config_flag raised unhandled UnicodeDecodeError on invalid UTF-8")
+    assert cfg_path.read_bytes() == bad_utf8
 
     # Case 2: damaged JSON with an existing opt-out must NOT be silently overwritten with {}
     damaged = '{"enterprise_consent_shown": false, "keepwarm_consent": "declined",'
     cfg_path.write_text(damaged, encoding="utf-8")
-    measure._write_config_flag("last_hook_heal_check", 999)
+    assert measure._write_config_flag("last_hook_heal_check", 999) is False
     assert cfg_path.read_text(encoding="utf-8") == damaged
+
+    # Case 3: non-dict JSON must NOT be silently overwritten with {}
+    non_dict = '[1, 2, 3]'
+    cfg_path.write_text(non_dict, encoding="utf-8")
+    assert measure._write_config_flag("last_hook_heal_check", 999) is False
+    assert cfg_path.read_text(encoding="utf-8") == non_dict

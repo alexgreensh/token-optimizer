@@ -18,7 +18,17 @@ from session_store import SessionStore  # noqa: E402
 import thrash_guard  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_thrash_env(tmp_path, monkeypatch):
+    """Pin session_store and thrash_guard in sys.modules so earlier reloads never split them."""
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "session_store", session_store)
+    monkeypatch.setitem(sys.modules, "thrash_guard", thrash_guard)
+
+
 def _patch_store(monkeypatch, snap: Path, sid: str) -> None:
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap))
     monkeypatch.setenv("CLAUDE_SESSION_ID", sid)
     monkeypatch.setattr(session_store, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(session_store, "SESSION_STORE_DIR", snap / "session-store")

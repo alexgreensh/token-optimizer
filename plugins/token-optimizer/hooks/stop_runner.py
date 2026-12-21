@@ -273,7 +273,16 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
     transcript = hook_input.get("transcript_path")
     sid = hook_input.get("session_id")
     project = {"cwd": hook_input["cwd"]} if hook_input.get("cwd") else {}
-    measure.compact_capture(transcript_path=transcript, session_id=sid, trigger="stop", **project)
+    _prev = vars(measure).get("hook_input", None)
+    _had = "hook_input" in vars(measure)
+    measure.hook_input = hook_input
+    try:
+        measure.compact_capture(transcript_path=transcript, session_id=sid, trigger="stop", **project)
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     # --quiet: no print. The dispatch only prints when result is truthy AND
     # --quiet is NOT in args; the Stop path always has --quiet, so no print.
     # Non-quiet output (if ever needed) would go through the stdout buffer.

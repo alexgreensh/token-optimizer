@@ -1,6 +1,27 @@
-"""Project and delivery boundaries shared by the runners and continuity engine."""
+"""Project and delivery boundaries shared by the runners and continuity engine.
+
+Durable per-session state machines owned here (under ``QUALITY_CACHE_DIR``):
+1. Launch project pin (``session-project-<safe_sid>.json``):
+   States: UNBOUND -> PINNED(project_cwd) [immutable/write-once] | INVALID (fail closed).
+   Invariant: once bound to the session's launch directory, a later tool-shell
+   ``cd`` in ``payload["cwd"]`` can never hijack the session's project.
+2. Unsolicited hint opening window (``hint-window-<safe_sid>.json``):
+   States: ABSENT -> OPEN(epoch, prompts_seen < W) -> CLOSED(epoch, W) | CORRUPT (fail closed).
+   Reset transition: ``reopen_hint_window`` on /clear or compaction advances
+   ``epoch`` monotonically (never backwards) and sets ``prompts_seen = 0``.
+"""
+from __future__ import annotations
+
+import json
+import os
 import re
 from pathlib import Path
+
+_TRANSCRIPT_HEAD_LINES = 32
+_TRANSCRIPT_HEAD_BYTES = 65536
+_TRANSCRIPT_TAIL_BYTES = 131072
+_DEFAULT_HINT_WINDOW = 2
+_MAX_HINT_WINDOW = 5
 
 
 def stop_transcript(m, session_id, cwd):
@@ -31,14 +52,415 @@ def stop_transcript(m, session_id, cwd):
     return m._confine_transcript_path(m.CLAUDE_DIR / "projects" / project / (session_id + ".jsonl"))
 
 
-def hook_directory(m, cwd, session_id=None):
-    """Old CLI dispatchers inferred cwd from transcript storage. Only trust host data."""
+def _safe_sid(m, session_id):
+    if not session_id:
+        return None
+    safe = m.sanitize_session_id(str(session_id))
+    return safe if safe and safe != "unknown" else None
+
+
+def _session_project_path(m, safe_sid):
+    return m.QUALITY_CACHE_DIR / f"session-project-{safe_sid}.json"
+
+
+def _read_session_project(m, safe_sid):
+    path = _session_project_path(m, safe_sid)
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        proj = data.get("project_cwd")
+        if project_directory(m, proj):
+            return str(proj)
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _pin_session_project(m, safe_sid, project_cwd, source):
+    """Write-once atomic publish of the session's launch project directory.
+
+    Uses unique temp + atomic hard-link on POSIX so a concurrent writer wins
+    cleanly without overwriting and readers never observe a partial file.
+    """
+    if not safe_sid or not project_directory(m, project_cwd):
+        return str(project_cwd or "")
+    target = _session_project_path(m, safe_sid)
+    existing = _read_session_project(m, safe_sid)
+    if existing:
+        return existing
+    payload = json.dumps({
+        "version": 1,
+        "session_id": safe_sid,
+        "project_cwd": str(project_cwd),
+        "source": str(source or "payload"),
+    })
+    tmp = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".session-project-{safe_sid}-{os.getpid()}-{os.urandom(4).hex()}.tmp"
+        fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        try:
+            os.link(str(tmp), str(target))
+        except FileExistsError:
+            winner = _read_session_project(m, safe_sid)
+            if winner:
+                return winner
+        except (OSError, NotImplementedError):
+            if not target.exists():
+                os.replace(str(tmp), str(target))
+                tmp = None
+            else:
+                winner = _read_session_project(m, safe_sid)
+                if winner:
+                    return winner
+    except OSError:
+        return str(project_cwd)
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return _read_session_project(m, safe_sid) or str(project_cwd)
+
+
+def _match_encoded_project_dir(m, candidate_cwd, encoded_dir):
+    """Return candidate_cwd (or its ancestor) matching Claude's encoded project dir, or ''."""
+    if not encoded_dir or not project_directory(m, candidate_cwd):
+        return ""
+    norm_encoded = re.sub(r"[^A-Za-z0-9-]", "-", str(encoded_dir))
+
+    def _matches(path_str):
+        enc = m._encode_project_dir_name(path_str)
+        return enc == encoded_dir or enc == norm_encoded
+
+    raw = str(candidate_cwd)
+    if _matches(raw):
+        return raw
+    candidates = []
+    try:
+        resolved = str(Path(raw).resolve())
+        if resolved != raw and project_directory(m, resolved):
+            if _matches(resolved):
+                return resolved
+            candidates.append(Path(resolved))
+    except (OSError, RuntimeError, ValueError):
+        pass
+    candidates.append(Path(raw))
+    for base in candidates:
+        for parent in list(base.parents)[:6]:
+            if not project_directory(m, parent):
+                break
+            if _matches(str(parent)):
+                return str(parent)
+    return ""
+
+
+def _transcript_launch_project(m, confined_path):
+    """Extract (launch_cwd, encoded_dir) from the head of a confined transcript.
+
+    O(1) bounded read (first 32 lines / 64 KB). Never raises.
+    """
+    is_codex = m._use_codex_session_adapter(confined_path)
+    encoded_dir = None
+    if not is_codex:
+        try:
+            projects_root = (m.CLAUDE_DIR / "projects").resolve()
+            rel = confined_path.resolve().relative_to(projects_root)
+            if len(rel.parts) >= 2:
+                encoded_dir = rel.parts[0]
+        except (OSError, ValueError, RuntimeError):
+            encoded_dir = None
+
+    launch_cwd = None
+    first_head_cwd = None
+    try:
+        read_bytes = 0
+        with confined_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx >= _TRANSCRIPT_HEAD_LINES or read_bytes > _TRANSCRIPT_HEAD_BYTES:
+                    break
+                read_bytes += len(line)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if is_codex:
+                    if rec.get("type") == "session_meta":
+                        meta = rec.get("payload") or {}
+                        cand = meta.get("cwd") if isinstance(meta, dict) else None
+                        if project_directory(m, cand):
+                            launch_cwd = str(cand)
+                        break
+                else:
+                    cand = rec.get("cwd")
+                    if project_directory(m, cand):
+                        if first_head_cwd is None:
+                            first_head_cwd = str(cand)
+                        if not encoded_dir:
+                            launch_cwd = str(cand)
+                            break
+                        matched = _match_encoded_project_dir(m, cand, encoded_dir)
+                        if matched:
+                            launch_cwd = matched
+                            break
+    except OSError:
+        pass
+    if launch_cwd is None and first_head_cwd is not None:
+        launch_cwd = first_head_cwd
+    return launch_cwd, encoded_dir
+
+
+def hook_directory(m, cwd, session_id=None, *, transcript_path=None, pin=True):
+    """Resolve the session's OWN launch project directory (fail closed).
+
+    Never lets a later agent tool-shell ``cd`` in ``payload["cwd"]`` override
+    the session's launch directory (from the transcript head or write-once pin).
+    When ``pin=False``, reads any existing pin or transcript launch directory
+    without committing a new write-once pin file.
+    """
     payload = vars(m).get("hook_input")
     if isinstance(payload, dict) and (not cwd or payload.get("transcript_path")):
         cwd = payload.get("cwd") or ""
+    tpath = transcript_path or (payload.get("transcript_path") if isinstance(payload, dict) else None)
     if not cwd and session_id and m.detect_runtime() == "hermes":
-        return hermes_directory(m, session_id)
+        cwd = hermes_directory(m, session_id)
+
+    safe_sid = _safe_sid(m, session_id)
+
+    # Fast path: if this session already pinned its launch project and either
+    # a non-empty cwd or a transcript is present, reuse the immutable pin
+    # without reopening the transcript.
+    if safe_sid and (cwd or tpath):
+        pinned = _read_session_project(m, safe_sid)
+        if pinned:
+            return pinned
+
+    # Authoritative transcript launch project (Codex session_meta.cwd or Claude
+    # first record cwd / encoded project dir).
+    if tpath:
+        confined = m._confine_transcript_path(tpath)
+        if confined is not None:
+            launch_cwd, encoded_dir = _transcript_launch_project(m, confined)
+            if launch_cwd:
+                return _pin_session_project(m, safe_sid, launch_cwd, "transcript") if pin else launch_cwd
+            if encoded_dir:
+                matched = _match_encoded_project_dir(m, cwd, encoded_dir)
+                if matched:
+                    return _pin_session_project(m, safe_sid, matched, "payload") if pin else matched
+                # Payload cwd contradicts the transcript's own project dir: fail closed.
+                return ""
+
+    if pin and safe_sid and project_directory(m, cwd):
+        source = "hermes" if m.detect_runtime() == "hermes" else "payload"
+        return _pin_session_project(m, safe_sid, cwd, source)
     return cwd
+
+
+def _hint_window_limit(m):
+    try:
+        raw = m._int_env("TOKEN_OPTIMIZER_UNSOLICITED_HINT_WINDOW", _DEFAULT_HINT_WINDOW)
+    except Exception:
+        raw = _DEFAULT_HINT_WINDOW
+    return max(1, min(_MAX_HINT_WINDOW, int(raw)))
+
+
+def _hint_window_path(m, safe_sid):
+    return m.QUALITY_CACHE_DIR / f"hint-window-{safe_sid}.json"
+
+
+def _write_hint_window_atomic(path, epoch, prompts_seen):
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.parent / f".{path.name}-{os.getpid()}-{os.urandom(4).hex()}.tmp"
+        fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "version": 1,
+                    "epoch": int(epoch),
+                    "prompts_seen": int(prompts_seen),
+                }))
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        os.replace(str(tmp), str(path))
+        tmp = None
+    except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _read_hint_window(path):
+    """Return ('absent', 0, 0), ('ok', epoch, prompts_seen), or ('corrupt', 0, 0)."""
+    try:
+        if path.is_symlink():
+            return "corrupt", 0, 0
+        if not path.exists():
+            return "absent", 0, 0
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return "corrupt", 0, 0
+        epoch = data.get("epoch")
+        seen = data.get("prompts_seen")
+        if (isinstance(epoch, bool) or isinstance(seen, bool)
+                or not isinstance(epoch, int) or not isinstance(seen, int)
+                or epoch < 0 or seen < 0):
+            return "corrupt", 0, 0
+        return "ok", epoch, seen
+    except (OSError, ValueError, TypeError):
+        return "corrupt", 0, 0
+
+
+def _transcript_user_turns_since_compact(m, confined_path):
+    """Count real user prompts since the last compaction boundary in the tail.
+
+    Bounded to the last 128 KB so cold-start mid-session detection is O(1).
+    Excludes tool_result-only user records and harness notifications.
+    """
+    is_codex = m._use_codex_session_adapter(confined_path)
+    try:
+        size = confined_path.stat().st_size
+        start = max(0, size - _TRANSCRIPT_TAIL_BYTES)
+        with confined_path.open("rb") as fh:
+            fh.seek(start)
+            raw = fh.read(_TRANSCRIPT_TAIL_BYTES)
+    except OSError:
+        return 0
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    turns = 0
+    harness = getattr(m, "_HARNESS_TASK_PREFIXES", ())
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if is_codex:
+            rtype = rec.get("type")
+            payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+            ptype = payload.get("type")
+            if rtype == "compacted" or (rtype == "event_msg" and ptype in (
+                    "context_compacted", "compaction", "compact_boundary")):
+                turns = 0
+            elif rtype == "event_msg" and ptype == "user_message":
+                msg = str(payload.get("message") or "").strip()
+                if msg and not (harness and msg.startswith(harness)):
+                    turns += 1
+        else:
+            if rec.get("isSidechain"):
+                continue
+            rtype = rec.get("type")
+            if (rtype == "system" and rec.get("subtype") in ("compact_boundary", "microcompact_boundary")) or rec.get("isCompactSummary") is True:
+                turns = 0
+            elif rtype == "user":
+                msg = rec.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                text = ""
+                if isinstance(content, str):
+                    text = content.strip()
+                elif isinstance(content, list):
+                    parts = [
+                        str(b.get("text") or "").strip()
+                        for b in content
+                        if isinstance(b, dict) and b.get("type") == "text"
+                    ]
+                    text = " ".join(p for p in parts if p).strip()
+                while text.startswith("<system-reminder>"):
+                    end = text.find("</system-reminder>")
+                    text = "" if end < 0 else text[end + len("</system-reminder>"):].strip()
+                if text and not (harness and text.startswith(harness)):
+                    turns += 1
+    return turns
+
+
+def consume_hint_window(m, session_id, *, resume=False, transcript_path=None):
+    """Advance and check the per-session opening window for unsolicited hints.
+
+    Returns True when this turn may evaluate unsolicited hints, False when
+    closed. Explicit resume requests bypass the gate (always True) while still
+    advancing the turn counter so later unsolicited turns know the session is
+    active. Corrupt state fails closed for unsolicited hints.
+    """
+    safe_sid = _safe_sid(m, session_id)
+    if not safe_sid:
+        return bool(resume)
+    window = _hint_window_limit(m)
+    path = _hint_window_path(m, safe_sid)
+    state, epoch, seen = _read_hint_window(path)
+    if state == "corrupt":
+        return bool(resume)
+    if state == "absent":
+        payload = vars(m).get("hook_input")
+        tpath = transcript_path or (payload.get("transcript_path") if isinstance(payload, dict) else None)
+        if tpath:
+            confined = m._confine_transcript_path(tpath)
+            if confined is not None:
+                prior_turns = _transcript_user_turns_since_compact(m, confined)
+                if prior_turns > window:
+                    _write_hint_window_atomic(path, 0, window)
+                    return bool(resume)
+    if seen >= window:
+        return bool(resume)
+    _write_hint_window_atomic(path, epoch, min(window, seen + 1))
+    return True
+
+
+def reopen_hint_window(m, session_id):
+    """Re-open the unsolicited hint window after /clear or compaction.
+
+    Advances the monotonic ``epoch`` counter and resets ``prompts_seen`` to 0.
+    Never raises.
+    """
+    try:
+        safe_sid = _safe_sid(m, session_id)
+        if not safe_sid:
+            return
+        path = _hint_window_path(m, safe_sid)
+        state, epoch, _ = _read_hint_window(path)
+        if state == "ok":
+            next_epoch = epoch + 1
+        elif state == "corrupt":
+            # Heal above any prior small counter so epoch never rolls back.
+            import time
+            next_epoch = max(1, int(time.time()))
+        else:
+            next_epoch = 1
+        _write_hint_window_atomic(path, next_epoch, 0)
+    except Exception:
+        pass
 
 
 def hermes_directory(m, session_id):

@@ -51,6 +51,10 @@ FEATURES = (
     ("pipe_compress", "Bash pipelines", "compression_events", "feature", ("pipe_compress",), False),
     ("bash_reread_unchanged", "Bash unchanged file re-reads", "compression_events", "feature", ("bash_reread_unchanged",), False),
     ("large_output_policy", "Large Bash output policy", "compression_events", "feature", ("large_output_policy",), False),
+    ("carry_file_read_shrink", "Bash unchanged file-read carry shrink", "compression_events", "feature", ("carry_file_read_shrink",), False),
+    ("carry_search_shrink", "Bash search carry shrink", "compression_events", "feature", ("carry_search_shrink",), False),
+    ("carry_dup_block_shrink", "Bash duplicate-block carry shrink", "compression_events", "feature", ("carry_dup_block_shrink",), False),
+    ("carry_log_noise_shrink", "Bash log-noise carry shrink", "compression_events", "feature", ("carry_log_noise_shrink",), False),
     ("checkpoint_restore", "Checkpoint restore", "savings_events", "event_type", ("checkpoint_restore",), False),
     ("resume_lean", "Lean resume", "savings_events", "event_type", ("resume_lean",), False),
 )

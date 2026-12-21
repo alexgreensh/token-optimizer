@@ -640,6 +640,7 @@ def cleanup_archives_if_due(
     lock_kwargs: dict[str, Any] = {"acquire_timeout": 0, "durable": False}
     if reserving:
         lock_kwargs["cohort_throttle"] = False
+        lock_kwargs["reclaim_released"] = True
     lock = lock_cls(snap / ".archive-cleanup.lease", **lock_kwargs)
     if not lock.acquire():
         return False
@@ -798,7 +799,7 @@ def _write_entry_leased(
         return False
     session_lock = lock_cls(
         lock_path_fn(archive_dir.parent, session_id),
-        acquire_timeout=0, cohort_throttle=False, durable=False,
+        acquire_timeout=0, cohort_throttle=False, reclaim_released=True, durable=False,
     )
     if not session_lock.acquire():
         return False
@@ -931,7 +932,7 @@ def protect_existing_entry(
             return False
         session_lock = ar.LeaseLock(
             ar._session_lock_path(archive_dir.parent, session_id),
-            acquire_timeout=0, cohort_throttle=False, durable=False,
+            acquire_timeout=0, cohort_throttle=False, reclaim_released=True, durable=False,
         )
         if not session_lock.acquire():
             return False

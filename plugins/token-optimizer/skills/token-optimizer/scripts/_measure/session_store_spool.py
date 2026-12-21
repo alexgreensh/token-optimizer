@@ -301,6 +301,12 @@ def drain_collect(snapshot_dir, seconds=0.5, max_sessions=8):
                 count += 1
     except OSError:
         pass
+    if time.monotonic() < deadline:
+        try:
+            from . import lever_materialize
+            lever_materialize.drain_queue_from_snapshot(snapshot_dir, deadline=deadline)
+        except Exception:
+            pass
 
 
 def _cleanup_interrupted(entry):

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 
 HIGH_QUOTA_EFFORT_LEVELS = frozenset(("xhigh", "max"))
 VERBOSITY_NUDGE_OFTEN_THRESHOLD = 5
@@ -677,6 +678,151 @@ def audit_output_style(facade, trends: dict | None = None, threshold: int = VERB
 
 
 # ---------------------------------------------------------------------------
+# 7. Exact cross-layer duplicate paragraphs across instruction files
+# ---------------------------------------------------------------------------
+
+def audit_instruction_duplicates(components: dict, facade) -> list[dict]:
+    """Flag exact duplicate paragraphs repeated across loaded instruction layers."""
+    if not isinstance(components, dict):
+        return []
+    scripts_dir = str(Path(__file__).resolve().parent.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import instruction_audit as ia  # noqa: PLC0415
+    except Exception:
+        return []
+
+    layer_files: list[dict] = []
+    seen_real: set[Path] = set()
+    ordered_keys = sorted(
+        k for k in components
+        if (k.startswith("claude_md") or k == "claude_local_md")
+        and isinstance(components.get(k), dict)
+        and components[k].get("exists")
+        and components[k].get("path")
+    )
+    # Canonical precedence: global -> home -> ancestor/project -> local.
+    def _rank(key: str) -> tuple[int, str]:
+        if key == "claude_md_global":
+            return (0, key)
+        if key == "claude_md_home":
+            return (1, key)
+        if key == "claude_local_md":
+            return (3, key)
+        return (2, key)
+
+    for key in sorted(ordered_keys, key=_rank):
+        p = Path(str(components[key]["path"]))
+        if not p.is_file():
+            continue
+        try:
+            real = p.resolve()
+        except OSError:
+            real = p
+        if real in seen_real:
+            continue
+        loaded = ia.read_text_and_bytes(p)
+        if loaded is None:
+            continue
+        seen_real.add(real)
+        raw_bytes, text = loaded
+        layer = (
+            "global" if key == "claude_md_global"
+            else "home" if key == "claude_md_home"
+            else "project_local" if key == "claude_local_md"
+            else "project"
+        )
+        layer_files.append({
+            "layer": layer, "path": str(p), "real_path": str(real),
+            "is_symlink": p.is_symlink(), "mutable": ia.is_regular_non_symlink(p),
+            "lines": len(text.splitlines()), "loaded_lines": len(text.splitlines()),
+            "tokens": ia.estimate_tokens_text(facade, text),
+            "sha256": ia.sha256_bytes(raw_bytes), "raw_bytes": raw_bytes, "text": text,
+        })
+
+    if len(layer_files) < 2:
+        return []
+    groups, per_file = ia.find_cross_layer_duplicates(layer_files, facade=facade)
+    dup_tok = sum(v["duplicate_tokens"] for v in per_file.values())
+    dup_paras = sum(v["duplicate_paragraphs"] for v in per_file.values())
+    if dup_tok <= 0 or dup_paras <= 0:
+        return []
+    affected = [p for p, v in per_file.items() if v["duplicate_paragraphs"] > 0]
+    return [{
+        "kind": "instruction_layer_duplicates",
+        "severity": "medium",
+        "bucket": "quick",
+        "duplicate_paragraphs": dup_paras,
+        "duplicate_tokens": dup_tok,
+        "affected_files": affected,
+        "duplicate_groups": len(groups),
+        "title": f"Exact Duplicate Instruction Paragraphs ({dup_paras} para, ~{dup_tok:,} tok/req)",
+        "markdown": (
+            f"**Remove {dup_paras} exact-duplicate paragraph(s) across instruction layers "
+            f"(~{dup_tok:,} tokens/request, zero loss)**: "
+            f"Identical paragraphs are loaded in multiple always-on instruction files ({len(affected)} target file(s)). "
+            "Run `python3 measure.py instruction-audit` to see the per-file priced-units breakdown, "
+            "or `python3 measure.py apply-safe` to preview and remove redundant copies with backup and undo."
+        ),
+        "coach_detail": f"{dup_paras} exact-duplicate paragraph(s) (~{dup_tok:,} tokens/request) repeated across instruction layers.",
+        "coach_fix": "Run measure.py instruction-audit and measure.py apply-safe to remove exact duplicates with backup/undo.",
+    }]
+
+
+# ---------------------------------------------------------------------------
+# 8. Flapping / late-connecting MCP servers breaking cross-session cache reuse
+# ---------------------------------------------------------------------------
+
+def audit_mcp_cache_stability(facade, days: int = 30) -> list[dict]:
+    """Flag flapping or late-connecting MCP servers breaking cross-session cache reuse."""
+    scripts_dir = str(Path(__file__).resolve().parent.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import mcp_cache_stability as mcs  # noqa: PLC0415
+        files = [Path(row[0]) for row in facade._find_all_jsonl_files(days=days)]
+    except Exception:
+        return []
+    if len(files) < 2:
+        return []
+    try:
+        state_path = (facade.SNAPSHOT_DIR / mcs.STATE_FILENAME) if getattr(facade, "SNAPSHOT_DIR", None) else None
+        analysis = mcs.analyze_user_sessions(files, price_fn=mcs._facade_price_fn(facade), state_path=state_path)
+    except Exception:
+        return []
+    unstable = [
+        s for s in analysis.get("servers") or ()
+        if s.get("state") in ("FLAPPING_SET", "LATE_CONNECT", "TOOL_DRIFT", "INSTRUCTIONS_DRIFT")
+        and float(s.get("lost_reuse_units") or 0.0) > 0.0
+    ]
+    if not unstable:
+        return []
+    tot_u = sum(float(s["lost_reuse_units"]) for s in unstable)
+    tot_usd = sum(float(s["lost_reuse_usd"]) for s in unstable)
+    top = ", ".join(f"{_clean_label(s['server'], facade)} ({s['state'].lower()})" for s in unstable[:5])
+    more = f" (+{len(unstable) - 5} more)" if len(unstable) > 5 else ""
+    return [{
+        "kind": "mcp_cache_instability",
+        "severity": "medium",
+        "bucket": "quick",
+        "servers": unstable[:10],
+        "lost_reuse_units": round(tot_u, 2),
+        "lost_reuse_usd": round(tot_usd, 4),
+        "title": f"Flapping/Drifting MCP Servers ({len(unstable)} breaking cache reuse)",
+        "markdown": (
+            f"**Stabilize {len(unstable)} MCP server(s) breaking prompt-cache reuse ({top}{more})**: "
+            f"MCP server-set flapping, late connects, or schema/instruction drift forced cross-session "
+            f"prefix rewrites costing ~{tot_u:,.0f} reference units (~${tot_usd:.2f} est. API equiv.). "
+            "Run `python3 measure.py mcp-stability` for the per-server breakdown, or "
+            "`python3 measure.py apply-safe` to disable unused flapping servers with backup and undo."
+        ),
+        "coach_detail": f"{len(unstable)} MCP server(s) ({top}{more}) broke warm cache reuse (~{tot_u:,.0f} units, ~${tot_usd:.2f}).",
+        "coach_fix": "Run measure.py mcp-stability and stabilize unused flapping servers via measure.py apply-safe.",
+    }]
+
+
+# ---------------------------------------------------------------------------
 # Integration entrypoints for audit.py
 # ---------------------------------------------------------------------------
 
@@ -692,6 +838,8 @@ def append_claude_recommendations(components, trends, quick, medium, deep, habit
     for fn, args in (
         (audit_claude_effort, (components, facade)),
         (audit_monorepo_claude_md, (components, facade)),
+        (audit_instruction_duplicates, (components, facade)),
+        (audit_mcp_cache_stability, (facade,)),
         (audit_output_style, (facade, trends)),
     ):
         try:
@@ -717,6 +865,8 @@ def append_coach_findings(components, trends, is_claude, is_codex, patterns_good
         runners = (
             (audit_claude_effort, (components, facade)),
             (audit_monorepo_claude_md, (components, facade)),
+            (audit_instruction_duplicates, (components, facade)),
+            (audit_mcp_cache_stability, (facade,)),
             (audit_output_style, (facade, trends)),
         )
     elif is_codex:

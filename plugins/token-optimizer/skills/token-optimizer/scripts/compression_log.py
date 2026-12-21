@@ -133,6 +133,7 @@ def log_compression_event(
     detail: str | None = None,
     original_tokens: int | None = None,
     compressed_tokens: int | None = None,
+    idempotency_key: str | None = None,
 ) -> None:
     """Write one compression_events row. Fail-open: never raises.
 
@@ -202,6 +203,25 @@ def log_compression_event(
                 has_origin = False
         origin_cols = ", origin" if has_origin else ""
         origin_mark = ", ?" if has_origin else ""
+        has_idem = False
+        if idempotency_key:
+            has_idem = "backfill_key" in cols
+            if not has_idem:
+                try:
+                    conn.execute("ALTER TABLE compression_events ADD COLUMN backfill_key TEXT")
+                    has_idem = True
+                except sqlite3.Error:
+                    has_idem = False
+            if has_idem:
+                try:
+                    conn.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_compression_events_backfill_key "
+                        "ON compression_events (backfill_key) WHERE backfill_key IS NOT NULL"
+                    )
+                except sqlite3.Error:
+                    has_idem = False
+        idem_cols = ", backfill_key" if has_idem else ""
+        idem_mark = ", ?" if has_idem else ""
         values = (datetime.now().isoformat(), session_id, session_uuid, feature, command_pattern,
                   original_tokens, compressed_tokens, ratio,
                   1 if quality_preserved else 0,
@@ -209,12 +229,15 @@ def log_compression_event(
                   detail, resolved_model, safe_tier)
         if has_origin:
             values = values + (_run_origin(),)
+        if has_idem:
+            values = values + (str(idempotency_key),)
+        insert_verb = "INSERT OR IGNORE" if has_idem else "INSERT"
         conn.execute(
-            "INSERT INTO compression_events "
+            insert_verb + " INTO compression_events "
             "(timestamp, session_id, session_uuid, feature, command_pattern, original_tokens, "
             "compressed_tokens, compression_ratio, quality_preserved, verified, detail, model, tier"
-            + origin_cols + ") "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" + origin_mark + ")",
+            + origin_cols + idem_cols + ") "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" + origin_mark + idem_mark + ")",
             values,
         )
         conn.commit()

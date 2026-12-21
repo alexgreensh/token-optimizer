@@ -278,7 +278,7 @@ _RUNNER_DEADLINE = None  # type: measure.HookDeadline | None
 _RUNNER_TOTAL_BUDGET = 15.0
 # Time kept back from an in-scan bound for scoring, the cache write and the
 # envelope after the scan stops.
-_SCAN_RESERVE_S = 1.5
+_SCAN_RESERVE_S = 2.0
 # A REFRESH scan (a score already exists) refuses more than this many unread
 # bytes up front (env override; 0 disables): the session keeps its last score
 # instead of blocking a prompt on a doomed read. A BOOTSTRAP scan (no cache yet)
@@ -408,6 +408,54 @@ def _sub_cold_guard(hook_input: dict):
     return None
 
 
+def _sub_task_boundary_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_TASK_BOUNDARY_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode not in ("warn", "ask"):
+        if str(measure._read_config_flag("task_boundary_guard_mode", "off")).strip().lower() not in ("warn", "ask"):
+            return None
+    import task_boundary_guard  # noqa: PLC0415
+
+    def _save_ckpt(tpath, sid):
+        with redirect_stdout(io.StringIO()):
+            ckpt = measure.compact_capture(transcript_path=str(tpath), session_id=sid)
+            return bool(ckpt and measure._checkpoint_has_restorable_body(ckpt))
+
+    result = task_boundary_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+        checkpoint_saver=_save_ckpt,
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    elif result["kind"] == "block":
+        return result["text"]
+    return None
+
+
+def _sub_attachment_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_ATTACHMENT_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode != "warn":
+        if str(measure._read_config_flag("attachment_guard_mode", "off")).strip().lower() != "warn":
+            return None
+    import attachment_guard  # noqa: PLC0415
+
+    result = attachment_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    return None
+
+
 def _sub_quality_cache_warn(hook_input: dict) -> None:
     """``quality-cache --warn --quiet`` (always runs). Mirrors __main__ L40696."""
     budget = _runner_budget(8)
@@ -455,12 +503,20 @@ def _sub_prompt_continuity(hook_input: dict) -> None:
     sid = hook_input.get("session_id")
     cwd = hook_input.get("cwd")
     hint = ""
+    _had_hook_input = "hook_input" in vars(measure)
+    _prev_hook_input = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
     try:
         hint = measure._continuity_prompt_hint(
             prompt_text=prompt_text, session_id=sid, cwd=cwd
         )
     except Exception:
         hint = ""
+    finally:
+        if _had_hook_input:
+            measure.hook_input = _prev_hook_input
+        else:
+            vars(measure).pop("hook_input", None)
     hint = (hint or "").strip()
     if hint:
         print(
@@ -792,6 +848,11 @@ def main() -> int:
         answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
         _clear_runner_deadline()
         return 0
+    if reason := _capture("task-boundary-guard", _sub_task_boundary_guard, hook_input):
+        answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
+        _clear_runner_deadline()
+        return 0
+    _capture("attachment-guard", _sub_attachment_guard, hook_input)
 
     # 1-3: always-on subcommands. Ordering: the cheap,
     # user-visible subcommands (prompt-continuity, verbosity-steer) run BEFORE

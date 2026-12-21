@@ -1608,11 +1608,6 @@ def main():
             _measure_facade.sid = _measure_facade.hook_input.get("session_id")
             _measure_facade.cwd = _measure_facade.hook_input.get("cwd")
             _measure_facade.transcript_path = _measure_facade.hook_input.get("transcript_path")
-            if not _measure_facade.cwd and _measure_facade.transcript_path:
-                try:
-                    _measure_facade.cwd = str(_measure_facade.Path(_measure_facade.transcript_path).parent)
-                except TypeError:
-                    _measure_facade.cwd = None
             _measure_facade.hint = ""
             try:
                 _measure_facade.hint = _measure_facade._continuity_prompt_hint(prompt_text=_measure_facade.prompt_text, session_id=_measure_facade.sid, cwd=_measure_facade.cwd)
@@ -2167,7 +2162,7 @@ def main():
             finally:
                 _measure_facade.e = None
                 del _measure_facade.e
-    elif _measure_facade.args[0] in poc_commands.COMMANDS:
+    elif poc_commands.has_command(_measure_facade.args[0]):
         _measure_facade.sys.exit(poc_commands.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "plugin-cleanup":
         from . import apply_safe

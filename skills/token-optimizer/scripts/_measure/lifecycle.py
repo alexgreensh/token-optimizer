@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, consent_inherited, dashboard_history, session_store_spool
+from . import _compat, consent_inherited, dashboard_history, lever_materialize, session_store_spool
 
 def _settings_lock(user_initiated=None):
     """Bounded portable lease for settings.json writes.
@@ -180,6 +180,10 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
     old_budget = _measure_facade._install_hook_budget(budget_seconds)
     _flush_result = "error: stopped early"
     try:
+        try:
+            lever_materialize.enqueue_from_flush_args(_measure_facade, args)
+        except Exception:
+            pass
         if _measure_facade._report_work.explicit_hook():
             # No refresh took place, so leave the next worker's throttle untouched.
             _measure_facade._flush_capture_checkpoint(args)
@@ -270,6 +274,10 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
                 _measure_facade._prune_trends_db()
             except Exception:
                 pass
+        try:
+            session_store_spool.drain_collect(_measure_facade.SNAPSHOT_DIR, seconds=1.0)
+        except Exception:
+            pass
     except _measure_facade._HookTimeout:
         _flush_result = "timed out: refresh hit its time budget and resumes next turn"
     except Exception as exc:

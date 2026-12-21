@@ -1,5 +1,7 @@
 """Dispatch for the POC savings commands. One lazy import per command."""
 import importlib
+import os
+import sys
 
 COMMANDS = {
     "counted-total": "counted_headline",
@@ -10,10 +12,27 @@ COMMANDS = {
     "next": "next_actions",
 }
 
+EXTERNAL_COMMANDS = {
+    "instruction-audit": "instruction_audit",
+    "mcp-stability": "mcp_cache_stability",
+}
+
+
+def has_command(cmd):
+    return cmd in COMMANDS or cmd in EXTERNAL_COMMANDS
+
+
 def run(facade, args):
     """Run args[0]. Returns an exit code. Never raises."""
     try:
-        module = importlib.import_module("." + COMMANDS[args[0]], __package__)
+        cmd = args[0]
+        if cmd in EXTERNAL_COMMANDS:
+            scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            module = importlib.import_module(EXTERNAL_COMMANDS[cmd])
+        else:
+            module = importlib.import_module("." + COMMANDS[cmd], __package__)
         return int(module.main(facade, list(args[1:])) or 0)
     except Exception as err:
         print("Token Optimizer: {} failed ({}).".format(args[0], type(err).__name__))

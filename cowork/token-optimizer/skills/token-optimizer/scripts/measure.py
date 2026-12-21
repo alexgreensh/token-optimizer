@@ -6755,7 +6755,7 @@ _LEGACY_SAVINGS_LABELS = {
     # was answered from the archive instead of re-running the tool.
     "tool_archive_refetch_block": "Re-fetches answered from archive",
     # keepwarm: cache rewrites avoided by keeping the prompt cache warm.
-    "keepwarm": "Cache kept warm",
+    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]",
 }
 
 # v5 Active Compression categories — stored in compression_events and
@@ -6806,7 +6806,7 @@ _V5_COMPRESSION_LABELS = {
     # errors and the summary line.
     "build_output_compress": "Build output compression",
     # Codex sessions: command output compressed by the Codex hook path.
-    "codex_command_compress": "Command output (Codex)", "mod_clean": "Clean-up from the Claude Code mod", "mod_clean_first": "Clean-up first from the Claude Code mod", "cmd_git_diff_stat": "Git diff --stat compression", "cmd_git_ls": "Git ls-files/ls-tree compression", "cmd_gh_log": "GitHub Actions log compression", "cmd_gh_list": "GitHub CLI list compression", "cmd_terraform": "Terraform/OpenTofu plan compression", "cmd_kubectl_describe": "kubectl describe compression", "cmd_pkg_install": "Package installer compression", "cmd_mypy": "mypy output compression", "big_read_preview": "Big non-code read previews", "pipe_compress": "Bash pipelines", "bash_reread_unchanged": "Bash unchanged file re-reads", "large_output_policy": "Large Bash output policy",
+    "codex_command_compress": "Command output (Codex)", "mod_clean": "Clean-up from the Claude Code mod", "mod_clean_first": "Clean-up first from the Claude Code mod", "cmd_git_diff_stat": "Git diff --stat compression", "cmd_git_ls": "Git ls-files/ls-tree compression", "cmd_gh_log": "GitHub Actions log compression", "cmd_gh_list": "GitHub CLI list compression", "cmd_terraform": "Terraform/OpenTofu plan compression", "cmd_kubectl_describe": "kubectl describe compression", "cmd_pkg_install": "Package installer compression", "cmd_mypy": "mypy output compression", "big_read_preview": "Big non-code read previews", "pipe_compress": "Bash pipelines", "bash_reread_unchanged": "Bash unchanged file re-reads", "large_output_policy": "Large Bash output policy", "carry_file_read_shrink": "Bash unchanged file-read carry shrink", "carry_search_shrink": "Bash search carry shrink", "carry_dup_block_shrink": "Bash duplicate-block carry shrink", "carry_log_noise_shrink": "Bash log-noise carry shrink",
 }
 
 # compression_events features that are bookkeeping, shadow measurement, or a
@@ -6891,7 +6891,7 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
      "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
-     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block"})
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))

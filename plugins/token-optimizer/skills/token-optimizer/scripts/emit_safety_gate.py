@@ -30,6 +30,7 @@ QUALITY_CLASSES = (VISIBLE_OK, RECOVERABLE_DECLARED, UNDECLARED_HIDDEN, CRITICAL
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CD_PREFIX_RE = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*)+")
 _SEARCH_MATCH_LINE_RE = re.compile(r"^(?:[A-Za-z]:)?[\w./@+-]+\.[A-Za-z0-9]{1,10}:\d+[:\-]")
+_SEARCH_CTX_LINE_RE = re.compile(r"^((?:[A-Za-z]:)?[\w./@+-]+\.[A-Za-z0-9]{1,10})-(\d+)-(.*)$")
 _PLAIN_PATH_LINE_RE = re.compile(r"^(?:[A-Za-z]:)?[\w./@+-]+/[\w./@+-]+\.[A-Za-z0-9]{1,10}$")
 _SEARCH_TOOL_DIAG_RE = re.compile(r"^(?:grep|rg|egrep|fgrep|git|find|ag):\s+", re.I)
 _EXPAND_CMD_RE = re.compile(
@@ -148,7 +149,7 @@ def _is_search_context(feature: str, tool_name: str, command: str, comp_clean: s
 
 
 _TOKEN_RE = re.compile(r"[^\s,;:'\"()\[\]{}]+")
-_LINENO_TOKEN_RE = re.compile(r"(?:^|[:\s])(\d+):|:(\d+)\b")
+_LINENO_TOKEN_RE = re.compile(r"(?:^|[:\s])(\d+)[:\-]|:(\d+)\b")
 
 
 def _build_comp_index(comp_clean: str, feature: str) -> dict:
@@ -211,6 +212,17 @@ def _line_is_visible(
             parts = line.split(":", 2)
             if len(parts) == 3:
                 fname, lineno, body = parts[0], parts[1], parts[2].strip()
+                base = fname.rsplit("/", 1)[-1]
+                if (fname in tokens or base in tokens) and lineno in comp_index["lineno_lines"]:
+                    if not body:
+                        return True
+                    body_key = body[:40].lower()
+                    if any(body_key in cand for cand in comp_index["lineno_lines"][lineno]):
+                        return True
+        if is_search:
+            mc = _SEARCH_CTX_LINE_RE.match(line)
+            if mc:
+                fname, lineno, body = mc.group(1), mc.group(2), mc.group(3).strip()
                 base = fname.rsplit("/", 1)[-1]
                 if (fname in tokens or base in tokens) and lineno in comp_index["lineno_lines"]:
                     if not body:

@@ -8,6 +8,7 @@ import math
 import os
 import re
 import runpy
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -15,9 +16,20 @@ import time
 from pathlib import Path
 
 SCRIPTS = Path("skills/token-optimizer/scripts")
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 # Use a single yardstick even when a candidate changes its estimator.
-estimate = runpy.run_path(str(Path(__file__).resolve().parents[1] / SCRIPTS / "token_estimate.py"))[
+estimate = runpy.run_path(str(_REPO_ROOT / SCRIPTS / "token_estimate.py"))[
     "estimate_tokens"]
+_COMPACT_MOD = runpy.run_path(str(_REPO_ROOT / SCRIPTS / "compact_markers.py"))
+_compact_boundary_id = _COMPACT_MOD["compact_boundary_id"]
+_should_invalidate_for_id = _COMPACT_MOD["should_invalidate_for_id"]
+try:
+    from scripts import replay_vfs as _replay_vfs
+except ImportError:
+    _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+    if _SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPTS_DIR)
+    import replay_vfs as _replay_vfs
 SESSION = "045b9650-e37a-42a4-8ad4-68ba4270c352"
 SAFE_KEY = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}")
 
@@ -68,6 +80,8 @@ class Call:
     args: dict
     result: object = None
     error: bool = False
+    cwd: str = ""
+    compact_before: int = 0
 
 
 def blocks(row):
@@ -93,11 +107,28 @@ def codex_input(block):
         if isinstance(args, str):
             args = json.loads(args or "{}")
     name = name.removeprefix("functions.")
-    if name in ("exec_command", "shell_command", "shell"):
-        command = args.get("cmd", args.get("command", ""))
+    base_name = name.removeprefix("container.")
+    if base_name in ("exec_command", "exec", "shell_command", "shell", "local_shell"):
+        command = args.get("cmd")
+        if command is None:
+            command = args.get("command")
+        if command is None:
+            command = args.get("argv")
+        if command is None:
+            command = args.get("script", "")
         if isinstance(command, list):
-            command = command[-1] if "-lc" in command else " ".join(command)
-        return "Bash", dict(args, command=command)
+            parts = [str(x) for x in command]
+            flag_idx = next(
+                (i for i, tok in enumerate(parts[:-1]) if tok in ("-c", "-lc", "-cl", "-ec", "-elc")),
+                None,
+            )
+            command = parts[flag_idx + 1] if flag_idx is not None else shlex.join(parts)
+        elif not isinstance(command, str):
+            command = str(command or "")
+        out = dict(args, command=command)
+        if not out.get("workdir") and isinstance(out.get("cwd"), str) and out["cwd"]:
+            out["workdir"] = out["cwd"]
+        return "Bash", out
     return name, args
 
 
@@ -110,11 +141,28 @@ def read_run(path):
     events = []
     runtime = None
     number = 0
+    last_cwd = ""
+    compact_count = 0
+    seen_cb = []
+    cm_watermark = [0, 0, 0]
     with checked(path).open(encoding="utf-8-sig") as lines:
-        for line in lines:
+        for lineno, line in enumerate(lines, 1):
             if not line.strip():
                 continue
-            for host, block in blocks(json.loads(line)):
+            bid = _compact_boundary_id(line.encode("utf-8", errors="replace"), f"l{lineno}")
+            if bid and _should_invalidate_for_id(bid, seen_cb, [], cm_watermark):
+                seen_cb.append(bid)
+                compact_count += 1
+            row = json.loads(line)
+            if isinstance(row, dict):
+                row_cwd = row.get("cwd")
+                if isinstance(row_cwd, str) and row_cwd.strip():
+                    last_cwd = row_cwd.strip()
+                elif row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+                    pcwd = row["payload"].get("cwd")
+                    if isinstance(pcwd, str) and pcwd.strip():
+                        last_cwd = pcwd.strip()
+            for host, block in blocks(row):
                 kind = block.get("type")
                 start = kind in ("tool_use", "function_call", "custom_tool_call", "local_shell_call")
                 if not start and kind not in ("tool_result", "function_call_output", "custom_tool_call_output"):
@@ -134,7 +182,14 @@ def read_run(path):
                     if not isinstance(name, str) or not name or not isinstance(args, dict):
                         raise ValueError("invalid call")
                     number += 1
-                    call = Call(number, key, name, args)
+                    call_cwd = ""
+                    if name == "Bash":
+                        wd = args.get("workdir") or args.get("cwd")
+                        if isinstance(wd, str) and wd.strip():
+                            call_cwd = wd.strip()
+                    if not call_cwd:
+                        call_cwd = last_cwd
+                    call = Call(number, key, name, args, cwd=call_cwd, compact_before=compact_count)
                     pending[key] = call
                 else:
                     # Real logs hold results whose call was compacted away or
@@ -180,6 +235,8 @@ class Hooks:
         self.runtime = runtime
         self.snap = home / "state"
         self.snap.mkdir(mode=0o700)
+        (home / "codex").mkdir(mode=0o700, exist_ok=True)
+        (home / "claude").mkdir(mode=0o700, exist_ok=True)
         self.env = dict(HOME=str(home), USERPROFILE=str(home), TMPDIR=str(home),
                         CODEX_HOME=str(home / "codex"), CLAUDE_CONFIG_DIR=str(home / "claude"),
                         CLAUDE_PLUGIN_ROOT=str(self.tree), CLAUDE_PROJECT_DIR=str(home),
@@ -190,9 +247,28 @@ class Hooks:
         if runtime == "codex":
             self.env["TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT"] = "1"
         self.files = {}
+        self.vfs = _replay_vfs.ReplayVFS(home / "vfs")
+        self.transcript = home / "session.jsonl"
+        self.transcript.write_text('{"type":"session_meta"}\n', encoding="utf-8")
+        try:
+            os.chmod(str(self.transcript), 0o600)
+        except OSError:
+            pass
+        self.compactions_written = 0
         self.offset = 0
         self.started = set()
         self.times = defaultdict(list)
+
+    def _sync_compactions(self, call):
+        while self.compactions_written < call.compact_before:
+            self.compactions_written += 1
+            marker = json.dumps({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "uuid": f"cb_{self.compactions_written}",
+            })
+            with self.transcript.open("a", encoding="utf-8") as fh:
+                fh.write(marker + "\n")
 
     def invoke(self, script, args, data=b""):
         program = checked(self.tree / script)
@@ -200,29 +276,52 @@ class Hooks:
             raise ValueError("missing entry point")
         return subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c",
                                BOOTSTRAP, str(program), *args], env=self.env, cwd=self.home,
-                              input=data, capture_output=True, timeout=30)
+                              input=data, capture_output=True, timeout=60)
 
     def inputs(self, call, start):
         args = call.args.copy()
-        # Never stat a recorded path. Keep Read identity and mtime stable
-        # across repeats, and give invalidations the very same stand-in.
+        # Never stat a recorded host path. Serve a per-session Virtual File System
+        # reconstructed strictly from in-session Read/Write/Edit/MultiEdit/cat
+        # observations, failing closed when content is unknown.
         if call.name in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit"):
+            if start and call.name == "Read":
+                self.vfs.prepare_read(call.args, render(call.result), call.error, call.cwd)
+            elif not start and not call.error:
+                if call.name == "Write":
+                    self.vfs.apply_write(call.args, call.cwd)
+                elif call.name == "Edit":
+                    self.vfs.apply_edit_call(call.args, call.cwd)
+                elif call.name == "MultiEdit":
+                    self.vfs.apply_multiedit_call(call.args, call.cwd)
+                elif call.name == "NotebookEdit":
+                    for field in ("file_path", "notebook_path"):
+                        if call.args.get(field):
+                            self.vfs.invalidate(call.args[field], call.cwd)
             for field in ("file_path", "notebook_path"):
                 original = args.get(field)
                 if not original:
                     continue
-                suffix = Path(original).suffix
-                if not re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", suffix):
-                    suffix = ".txt"
-                file = self.files.setdefault(original, self.home / f"file{len(self.files)}{suffix}")
-                args[field] = str(file)
-                if start and call.name == "Read" and not call.error:
-                    body = render(call.result).encode()
-                    if not file.exists() or file.read_bytes() != body:
-                        file.write_bytes(body)
+                _, vfs_path = self.vfs.map_vpath(original, call.cwd)
+                self.files[original] = vfs_path
+                args[field] = str(vfs_path)
+        elif call.name == "Bash":
+            if not start and not call.error:
+                self.vfs.observe_bash_post(
+                    str(call.args.get("command") or ""),
+                    render(call.result),
+                    call.cwd,
+                    call.error,
+                    self.runtime,
+                )
+            cmd = args.get("command")
+            if isinstance(cmd, str) and cmd:
+                args["command"] = self.vfs.rewrite_bash_command(cmd, call.cwd)
+        elif call.name == "apply_patch" and not start and not call.error:
+            self.vfs.invalidate_all()
         return args
 
     def event(self, start, call):
+        self._sync_compactions(call)
         event = "PreToolUse" if start else ("PostToolUseFailure" if call.error else "PostToolUse")
         args = []
         if start:
@@ -235,8 +334,10 @@ class Hooks:
             args = ["--quiet"]
         else:
             script = Path("hooks/posttooluse_runner.py")
+        mapped_cwd = str(self.vfs.ensure_cwd(call.cwd))
         payload = dict(tool_use_id=call.key, tool_name=call.name, tool_input=self.inputs(call, start),
-                       hook_event_name=event, session_id=SESSION, cwd=str(self.home))
+                       hook_event_name=event, session_id=SESSION, cwd=mapped_cwd,
+                       transcript_path=str(self.transcript))
         if not start:
             if call.error:
                 payload.update(error=render(call.result), is_error=True)

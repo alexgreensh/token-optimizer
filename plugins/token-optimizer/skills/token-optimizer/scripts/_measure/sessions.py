@@ -4492,6 +4492,22 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 conn.execute("DELETE FROM session_log_aliases WHERE jsonl_path = ?", (str(filepath),))
 
             _measure_facade._report_work.remember(conn, filepath, collection_started, stamp)
+            if not rebuild:
+                try:
+                    from . import lever_materialize
+                    _argv = getattr(_measure_facade.sys, "argv", ()) or ()
+                    _is_stop = ("--trigger" in _argv and "stop" in _argv)
+                    if not _is_stop or (_measure_facade.time.time() - float(mtime or 0)) >= 300:
+                        lever_materialize.enqueue_session(
+                            _measure_facade.SNAPSHOT_DIR,
+                            session_uuid=session_uuid or str(filepath.stem),
+                            transcript_path=filepath,
+                            project=project_name or "",
+                            is_subagent=bool(parsed.get("is_sidechain")),
+                            trigger="collect",
+                        )
+                except Exception:
+                    pass
             new_count += 1
             if not rebuild:  # Release the writer before the next parse or cooling pause.
                 try:
@@ -4561,6 +4577,14 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                     else _measure_facade.time.monotonic() + budgets["counted_seconds"]))
             except Exception:
                 pass
+        try:
+            from . import lever_materialize
+            lever_materialize.drain_queue(
+                _measure_facade, conn, limit=32,
+                deadline=_measure_facade.time.monotonic() + (10.0 if drain == "full" else 2.0),
+            )
+        except Exception:
+            pass
         # ATOMICITY INVARIANT: _rebuild_aggregate_tables does DELETE-then-reINSERT and must
         # NOT commit internally. The whole wipe+rebuild is one transaction that commits only on
         # the next line, so a _HookTimeout (BaseException) mid-rebuild rolls back cleanly and the

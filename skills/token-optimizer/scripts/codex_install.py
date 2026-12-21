@@ -356,18 +356,7 @@ def _hook_command(script: str, *args: str, redirect_quiet: bool = False,
             f'set "{k}={v}" && ' for k, v in extra_env.items()
         )
         if _SEMVER_DIR_RE.match(root.name):
-            # CMD needs a Windows-native counterpart to the POSIX runtime
-            # resolver below. cmd.exe parses a /C command line ONCE, before
-            # anything on it runs, so neither %VAR% nor a same-line !VAR!
-            # (setlocal does not apply outside batch files) can carry the
-            # resolved version into the runner path (issue #180). The command
-            # instead invokes the readable launcher file installed next to the
-            # version dirs by quoted path (issue #183: the base64 -c bootstrap
-            # tripped generic-loader antivirus signatures) -- the launcher
-            # resolves the newest semver install in the Python process we are
-            # already launching, which removes the nested-quoting and
-            # console-codepage problems entirely. Audit by reading the file;
-            # legacy base64 commands still decode via --decode-launcher.
+            # Marketplace root: invoke readable windows-launcher.py next to version dirs.
             return _windows_launcher_command(
                 root, script, args, extra_env, silent=redirect_quiet)
         # Development checkout (non-semver root): run the checkout's own
@@ -391,30 +380,35 @@ def _hook_command(script: str, *args: str, redirect_quiet: bool = False,
     redirect = " >/dev/null 2>&1" if redirect_quiet else ""
     _posix_env = " ".join(f"{k}={shlex.quote(v)}" for k, v in extra_env.items())
     _posix_env_prefix = f"{_posix_env} " if _posix_env else ""
+    _direct_py = (
+        'if [ -z "${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}" ] '
+        '&& [ -r "$F" ]; then '
+        '_i=$IFS; _p=""; IFS=:; for _d in ${PATH:-}; do [ -n "$_d" ] || _d=.; '
+        '[ -x "$_d/python3" ] && [ ! -d "$_d/python3" ] && _p="$_d/python3" && break; done; IFS=$_i; '
+        'case "$_p" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) '
+        f'[ -f "$_p" ] && [ -s "$_p" ] && TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}PYTHONUTF8=1 PYTHONIOENCODING=utf-8 '
+        f'exec "$_p" -S -I -X utf8 "$F" "$P" {command_args}{redirect} ;; esac; fi; '
+    )
     if _SEMVER_DIR_RE.match(root.name):
-        # Marketplace install: prefer the atomic sibling version pointer (zero
-        # forks / zero dir scan); fall back to semver scan only if stale/absent.
         base = shlex.quote(str(root.parent))
         ptr = shlex.quote(str(root.parent / ".token-optimizer-current"))
         fallback = shlex.quote(str(root) + "/")
         command = (
-            f"{_BASH_RESOLVER_PREFIX}"
             f'R=""; [ -r {ptr} ] && IFS= read -r R < {ptr}; '
             f'[ -n "$R" ] && [ -r "${{R}}hooks/python-launcher.sh" ] && [ -r "${{R}}hooks/run.py" ] || '
             f'R="$(ls -d {base}/*/ 2>/dev/null | grep -E \'/[0-9]+[.][0-9]+[.][0-9]+/$\' | sort -V | tail -n 1)"; '
             f'[ -n "$R" ] || R={fallback}; '
-            f'T="${{R}}hooks/python-launcher.sh"; P="${{R}}hooks/run.py"; '
-            f'[ -r "$T" ] && [ -r "$P" ] || exit 0; '
-            f'TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" "$T" "$P" {command_args}{redirect}'
-            f"{_BASH_RESOLVER_SUFFIX}"
+            f'T="${{R}}hooks/python-launcher.sh"; P="${{R}}hooks/run.py"; F="${{R}}hooks/fast_dispatch.py"; '
+            f'[ -r "$T" ] && [ -r "$P" ] || exit 0; {_direct_py}'
+            f'{_BASH_RESOLVER_PREFIX}TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" "$T" "$P" {command_args}{redirect}{_BASH_RESOLVER_SUFFIX}'
         )
     else:
         launcher = shlex.quote(str(root / "hooks" / "python-launcher.sh"))
         runner = shlex.quote(str(root / "hooks" / "run.py"))
+        fast = shlex.quote(str(root / "hooks" / "fast_dispatch.py"))
         command = (
-            f"{_BASH_RESOLVER_PREFIX}"
-            f'[ -r {launcher} ] && [ -r {runner} ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" {launcher} {runner} {command_args}'
-            f"{redirect}{_BASH_RESOLVER_SUFFIX}"
+            f'T={launcher}; P={runner}; F={fast}; [ -r "$T" ] && [ -r "$P" ] || exit 0; {_direct_py}'
+            f'{_BASH_RESOLVER_PREFIX}TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" "$T" "$P" {command_args}{redirect}{_BASH_RESOLVER_SUFFIX}'
         )
     return command
 

@@ -60,6 +60,18 @@
     "PostToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/archive_result.py --quiet >/dev/null 2>&1"
    ],
    [
@@ -210,6 +222,18 @@
     "PreToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/bash_hook.py --quiet"
    ],
    [
@@ -294,6 +318,18 @@
     "SessionStart",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py session-start"
    ],
    [
@@ -373,6 +409,18 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; [ -r /TOSENTD/devroot/hooks/python-launcher.sh ] && [ -r /TOSENTD/devroot/hooks/run.py ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
    ],
    [
     "Stop",
@@ -474,6 +522,18 @@
     "SubagentStart",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start"
    ],
    [
@@ -534,6 +594,18 @@
     "SubagentStop",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1"
    ],
    [
@@ -589,6 +661,18 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; [ -r /TOSENTD/devroot/hooks/python-launcher.sh ] && [ -r /TOSENTD/devroot/hooks/run.py ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -680,6 +764,18 @@
     "PostToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/archive_result.py --quiet >/dev/null 2>&1"
    ],
    [
@@ -830,6 +926,18 @@
     "PreToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/bash_hook.py --quiet"
    ],
    [
@@ -914,6 +1022,18 @@
     "SessionStart",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py session-start"
    ],
    [
@@ -993,6 +1113,18 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; [ -r /TOSENTD/devroot/hooks/python-launcher.sh ] && [ -r /TOSENTD/devroot/hooks/run.py ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
    ],
    [
     "Stop",
@@ -1094,6 +1226,18 @@
     "SubagentStart",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start"
    ],
    [
@@ -1154,6 +1298,18 @@
     "SubagentStop",
     "",
     "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1"
    ],
    [
@@ -1209,6 +1365,18 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; [ -r /TOSENTD/devroot/hooks/python-launcher.sh ] && [ -r /TOSENTD/devroot/hooks/run.py ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "T=/TOSENTD/devroot/hooks/python-launcher.sh; P=/TOSENTD/devroot/hooks/run.py; F=/TOSENTD/devroot/hooks/fast_dispatch.py; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -1348,6 +1516,18 @@
     "PostToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/archive_result.py --quiet' >/dev/null 2>&1"
    ],
    [
@@ -1474,6 +1654,18 @@
     "PreToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/bash_hook.py --quiet'"
    ],
    [
@@ -1553,6 +1745,18 @@
     "",
     "command",
     "bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py session-start"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -1654,6 +1858,18 @@
     "Stop",
     "",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/measure.py session-end-flush --trigger stop --quiet --defer' >/dev/null 2>&1"
    ],
    [
@@ -1726,6 +1942,18 @@
     "SubagentStart",
     "",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start'"
    ],
    [
@@ -1781,6 +2009,18 @@
     "",
     "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -1853,6 +2093,18 @@
     "",
     "command",
     "bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -1968,6 +2220,18 @@
     "PostToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/archive_result.py --quiet' >/dev/null 2>&1"
    ],
    [
@@ -2094,6 +2358,18 @@
     "PreToolUse",
     "Bash",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/bash_hook.py --quiet'"
    ],
    [
@@ -2173,6 +2449,18 @@
     "",
     "command",
     "bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py session-start"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/sessionstart_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -2274,6 +2562,18 @@
     "Stop",
     "",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/measure.py session-end-flush --trigger stop --quiet --defer' >/dev/null 2>&1"
    ],
    [
@@ -2346,6 +2646,18 @@
     "SubagentStart",
     "",
     "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "bash -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; TOKEN_OPTIMIZER_RUNTIME=codex exec bash \"${R}hooks/python-launcher.sh\" \"${R}hooks/run.py\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start'"
    ],
    [
@@ -2401,6 +2713,18 @@
     "",
     "command",
     "TOKEN_OPTIMIZER_RUNTIME=codex bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1 ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -2473,6 +2797,18 @@
     "",
     "command",
     "bash '/TOSENT P/token-optimizer/9.99.999/hooks/python-launcher.sh' '/TOSENT P/token-optimizer/9.99.999/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; F=\"${R}hooks/fast_dispatch.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "T='/TOSENT D/devroot/hooks/python-launcher.sh'; P='/TOSENT D/devroot/hooks/run.py'; F='/TOSENT D/devroot/hooks/fast_dispatch.py'; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; if [ -z \"${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}\" ] && [ -r \"$F\" ]; then _i=$IFS; _p=\"\"; IFS=:; for _d in ${PATH:-}; do [ -n \"$_d\" ] || _d=.; [ -x \"$_d/python3\" ] && [ ! -d \"$_d/python3\" ] && _p=\"$_d/python3\" && break; done; IFS=$_i; case \"$_p\" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) [ -f \"$_p\" ] && [ -s \"$_p\" ] && TOKEN_OPTIMIZER_RUNTIME=codex PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec \"$_p\" -S -I -X utf8 \"$F\" \"$P\" hooks/userpromptsubmit_runner.py ;; esac; fi; for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -5978,6 +6314,27 @@
   "5.13.64",
   "5.13.65",
   "5.13.66",
-  "5.13.67"
+  "5.13.67",
+  "5.13.68",
+  "5.13.69",
+  "5.13.70",
+  "5.13.71",
+  "5.13.72",
+  "5.13.73",
+  "5.13.74",
+  "5.13.75",
+  "5.13.76",
+  "5.13.77",
+  "5.13.78",
+  "5.13.79",
+  "5.13.80",
+  "5.13.81",
+  "5.13.82",
+  "5.13.83",
+  "5.13.84",
+  "5.13.85",
+  "5.13.86",
+  "5.13.87",
+  "5.13.88"
  ]
 }

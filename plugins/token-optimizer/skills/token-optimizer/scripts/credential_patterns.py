@@ -16,153 +16,101 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from credential_url_patterns import URL_CREDENTIAL_PATTERNS, restore_placeholders, LinePattern
+from credential_url_patterns import URL_CREDENTIAL_SPECS, compile_url_spec, restore_placeholders, LinePattern
 
-# (label, compiled_regex) pairs. Label is used in redaction placeholders.
-CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
-    ("AWS access key",          re.compile(r"AKIA[0-9A-Z]{16}")),
-    # Anthropic first so a sk-ant- key keeps its own label; the generic sk- class
-    # carries "_" and "-" (sk-proj-..., sk-ant-api03-...) exactly like the TS engines.
-    ("Anthropic key",           re.compile(r"sk-ant-[a-zA-Z0-9_\-]{20,}")),
-    ("OpenAI/Anthropic key",    re.compile(r"sk-[a-zA-Z0-9_\-]{20,}")),
-    ("GitHub PAT classic",      re.compile(r"ghp_[a-zA-Z0-9]{36}")),
-    ("GitHub OAuth token",      re.compile(r"gho_[a-zA-Z0-9]{36}")),
-    ("GitHub user-to-server token", re.compile(r"ghu_[a-zA-Z0-9]{36}")),
-    ("GitHub server token",     re.compile(r"ghs_[a-zA-Z0-9]{36}")),
-    ("GitHub refresh token",    re.compile(r"ghr_[a-zA-Z0-9]{36}")),
-    ("GitHub fine-grained PAT", re.compile(r"github_pat_[a-zA-Z0-9_]{20,}")),
-    ("npm token",               re.compile(r"npm_[a-zA-Z0-9]{36}")),
-    # Current Slack shapes: long dash-separated bodies (xoxb-1-2-<24 secret>),
-    # app-level tokens, and incoming-webhook URLs (the URL path IS the secret).
-    # Listed before the short legacy rows so the whole token is claimed, not just
-    # its numeric head. The legacy rows below still catch bodies under 20 characters.
-    ("Slack token",             re.compile(r"xox[bpa]-[0-9A-Za-z\-]{20,}")),
-    ("Slack app-level token",   re.compile(r"xapp-\d-[A-Z0-9]+-\d+-[0-9a-f]+")),
-    ("Slack webhook URL",       re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+")),
-    ("Slack bot token",         re.compile(r"xoxb-[0-9]+-[a-zA-Z0-9]+")),
-    ("Slack user token",        re.compile(r"xoxp-[0-9]+-[a-zA-Z0-9]+")),
-    ("Slack app token",         re.compile(r"xoxa-[0-9]+-[a-zA-Z0-9]+")),
-    ("Stripe live key",         re.compile(r"sk_live_[a-zA-Z0-9]{24,}")),
-    ("Stripe test key",         re.compile(r"sk_test_[a-zA-Z0-9]{24,}")),
-    ("Stripe restricted key",   re.compile(r"rk_live_[a-zA-Z0-9]{24,}")),
-    ("HuggingFace token",       re.compile(r"hf_[a-zA-Z0-9]{34}")),
-    # GitLab: personal/project/group access (glpat), deploy (gldt), runner (glrt),
-    # CI build (glcbt), pipeline trigger (glptt), feed (glft), incoming mail (glimt),
-    # agent for Kubernetes (glagent), SCIM (glsoat). Newer "routable" tokens carry
-    # dots (glpat-<body>.01.<suffix>), so the body class includes ".".
-    ("GitLab token",            re.compile(r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat)-[a-zA-Z0-9_.\-]{20,}")),
-    # M-16: negative lookahead so the Bearer pattern doesn't re-match text
-    # inside its own redaction placeholder [CREDENTIAL REDACTED: Bearer token].
-    # The lookahead checks the text BEFORE Bearer, but Python regex doesn't
-    # support variable-width lookbehinds. Instead, redact_credentials protects
-    # placeholders with a sentinel before running patterns. The lookahead here
-    # is a defense-in-depth for direct pattern.search() callers.
-    # Same rule as the TS engines (keep the four in step). 16-character floor, and the value
-    # must look like a token: a digit, a token punctuation mark, an interior capital, or a
-    # run of 24+ plain letters (no English word is that long). "the bearer of bad news" and
-    # "Bearer responsibilities" are prose. Only the word "bearer" is case-insensitive; the
-    # interior-capital test must not be.
-    ("Bearer token",            re.compile(
+# (label, kind, args, anchors_lower) specs compiled lazily per pattern on first hit.
+_CREDENTIAL_SPECS = (
+    ("AWS access key", "regex", (r"AKIA[0-9A-Z]{16}", 0), ("akia",)),
+    ("Anthropic key", "regex", (r"sk-ant-[a-zA-Z0-9_\-]{20,}", 0), ("sk-ant-",)),
+    ("OpenAI/Anthropic key", "regex", (r"sk-[a-zA-Z0-9_\-]{20,}", 0), ("sk-",)),
+    ("GitHub PAT classic", "regex", (r"ghp_[a-zA-Z0-9]{36}", 0), ("ghp_",)),
+    ("GitHub OAuth token", "regex", (r"gho_[a-zA-Z0-9]{36}", 0), ("gho_",)),
+    ("GitHub user-to-server token", "regex", (r"ghu_[a-zA-Z0-9]{36}", 0), ("ghu_",)),
+    ("GitHub server token", "regex", (r"ghs_[a-zA-Z0-9]{36}", 0), ("ghs_",)),
+    ("GitHub refresh token", "regex", (r"ghr_[a-zA-Z0-9]{36}", 0), ("ghr_",)),
+    ("GitHub fine-grained PAT", "regex", (r"github_pat_[a-zA-Z0-9_]{20,}", 0), ("github_pat_",)),
+    ("npm token", "regex", (r"npm_[a-zA-Z0-9]{36}", 0), ("npm_",)),
+    ("Slack token", "regex", (r"xox[bpa]-[0-9A-Za-z\-]{20,}", 0), ("xoxb-", "xoxp-", "xoxa-")),
+    ("Slack app-level token", "regex", (r"xapp-\d-[A-Z0-9]+-\d+-[0-9a-f]+", 0), ("xapp-",)),
+    ("Slack webhook URL", "regex", (r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+", 0), ("hooks.slack.com/services/",)),
+    ("Slack bot token", "regex", (r"xoxb-[0-9]+-[a-zA-Z0-9]+", 0), ("xoxb-",)),
+    ("Slack user token", "regex", (r"xoxp-[0-9]+-[a-zA-Z0-9]+", 0), ("xoxp-",)),
+    ("Slack app token", "regex", (r"xoxa-[0-9]+-[a-zA-Z0-9]+", 0), ("xoxa-",)),
+    ("Stripe live key", "regex", (r"sk_live_[a-zA-Z0-9]{24,}", 0), ("sk_live_",)),
+    ("Stripe test key", "regex", (r"sk_test_[a-zA-Z0-9]{24,}", 0), ("sk_test_",)),
+    ("Stripe restricted key", "regex", (r"rk_live_[a-zA-Z0-9]{24,}", 0), ("rk_live_",)),
+    ("HuggingFace token", "regex", (r"hf_[a-zA-Z0-9]{34}", 0), ("hf_",)),
+    ("GitLab token", "regex", (r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat)-[a-zA-Z0-9_.\-]{20,}", 0),
+     ("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glimt-", "glagent-", "glsoat-")),
+    ("Bearer token", "regex", (
         r"\b(?i:bearer)\s+"
         r"(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[A-Za-z][A-Z])|[A-Za-z]{24})"
-        r"[A-Za-z0-9._~+/=-]{16,}\b")),
-    ("Google API key",          re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
-    ("Google OAuth token",      re.compile(r"ya29\.[0-9A-Za-z_\-]{20,}")),
-    # Linear on adversarial input. The old form rescanned a long base64url run from every
-    # "eyJ" inside it (4 s at 100 KB). The first segment may not contain another "eyJ"
-    # (a JWT header never does), so each start stops at the next candidate. The pattern
-    # still opens with the literal, so clean text keeps the engine's fast prefix scan,
-    # and a JWT glued to other characters (MEDX-123456-eyJ..., xeyJ...) still matches.
-    ("JWT",                     re.compile(
+        r"[A-Za-z0-9._~+/=-]{16,}\b", 0), ("bearer",)),
+    ("Google API key", "regex", (r"AIza[0-9A-Za-z_\-]{35}", 0), ("aiza",)),
+    ("Google OAuth token", "regex", (r"ya29\.[0-9A-Za-z_\-]{20,}", 0), ("ya29.",)),
+    ("JWT", "regex", (
         r"eyJ(?:(?!eyJ)[A-Za-z0-9_\-]){10,}"
-        r"\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
-    # Whole block: the key body is the secret, the BEGIN line is not. A block
-    # with no END (cut by a length limit, or still being typed) runs to the end
-    # of the text so a truncated body is never left behind.
-    ("PEM private key",         re.compile(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")),
-    *URL_CREDENTIAL_PATTERNS,
-    # M-12: mysql -p<password> (inline password after -p with no space).
-    # The -p flag is special: the password immediately follows with no = or space.
-    # N-3: re.I so "MySQL -pSECRET" (capitalized client name, as MySQL ships
-    # it) is redacted too; the anchor gate already lowercases, so gating is
-    # unaffected.
-    ("MySQL password flag",     LinePattern(re.compile(
+        r"\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}", 0), ("eyj",)),
+    ("PEM private key", "regex", (
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", 0), ("-----begin",)),
+    *URL_CREDENTIAL_SPECS,
+    ("MySQL password flag", "line", (
         r"(?P<keep>\bmysql\s+.*?(?<!\S)(?-i:-p)\s*)(?!-)(?!\[CREDENTIAL REDACTED:)"
-        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
-        re.I,
-    ), r"\bmysql\s+")),
-    # M-12: PGPASSWORD=, MYSQL_PWD=, and similar *_PASSWORD= / *_PWD= env assignments.
-    # These appear as shell command prefixes (FOO=bar cmd ...) or in config output.
-    ("Database env password",   re.compile(
+        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)", r"\bmysql\s+", re.I), ("mysql",)),
+    ("Database env password", "regex", (
         r"(?P<keep>\b(?:PGPASSWORD|MYSQL_PWD|REDIS_PASSWORD|MONGO_PASSWORD|DB_PASSWORD"
         r"|DATABASE_PASSWORD|PGPASSWD)=(?P<oq>[\"\'])?)(?!\[CREDENTIAL REDACTED:)"
-        # An opened quote runs to its twin (a value with spaces is one secret);
-        # an unquoted value stops at whitespace or a quote.
-        r"(?(oq)(?:(?!(?P=oq))[^\n])+|[^\s\"'\n]+)",
-        re.I,
-    )),
-    # M-12: AWS secret access key (40-char base64). Distinct from the access key
-    # (AKIA prefix). Secret keys are mixed-case base64, 40 chars, no prefix.
-    # Use a context prefix to avoid false positives on random 40-char base64
-    # strings. No trailing \b because the secret may end with = or + (non-word).
-    ("AWS secret key",          re.compile(
+        r"(?(oq)(?:(?!(?P=oq))[^\n])+|[^\s\"'\n]+)", re.I),
+     ("password=", "pwd=", "passwd=")),
+    ("AWS secret key", "regex", (
         r"(?P<keep>\b(?:aws_secret_access_key|aws_secret|secret_access_key|SecretAccessKey)[\"\'\s:=]+)"
-        r"(?!\[CREDENTIAL REDACTED:)[A-Za-z0-9/+=]{40}",
-        re.I,
-    )),
-    # Inline CLI password flags. Two patterns:
-    # (a) Long forms (--password=V, --password V, --passwd=V, --passcode=V,
-    #     --auth-token=V) — unambiguous, always redact.
-    # (b) Short forms (-p V, -a V) restricted to known password-carrying
-    #     commands (sshpass, mysql, mariadb, redis-cli) to avoid false
-    #     positives on -p port/plugin/preserve flags in other commands.
-    # The named `keep` group captures the flag (+ command context for short
-    # forms) so redaction preserves it and blanks only the value.
-    ("CLI password flag (long)", re.compile(
+        r"(?!\[CREDENTIAL REDACTED:)[A-Za-z0-9/+=]{40}", re.I),
+     ("aws_secret", "secret_access_key", "secretaccesskey")),
+    ("CLI password flag (long)", "regex", (
         r"(?P<keep>(?:--password|--passwd|--passcode|--auth-token)(?![\w-])(?:\s*=\s*|\s+))"
         r"(?!-)(?!\[CREDENTIAL REDACTED:)"
-        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
-        re.I,
-    )),
-    ("CLI password flag (short)", LinePattern(re.compile(
+        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)", re.I),
+     ("--password", "--passwd", "--passcode", "--auth-token")),
+    ("CLI password flag (short)", "line", (
         r"(?P<keep>sshpass\b.*?(?<!\S)(?-i:-p)\s*"
         r"|redis-cli\b.*?(?<!\S)(?-i:-a)\s+"
         r"|mariadb\b.*?(?<!\S)(?-i:-p)\s*)"
         r"(?!-)(?!\[CREDENTIAL REDACTED:)"
-        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)",
-        re.I,
-    ))),
-]
+        r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)", r"(?:sshpass|redis-cli|mariadb)\b", re.I),
+     ("sshpass", "mariadb", "redis-cli")),
+)
 
-# Bare compiled patterns list for backward compat with bash_compress.py
-PATTERNS_ONLY: List["re.Pattern[str]"] = [pat for _, pat in CREDENTIAL_PATTERNS]
+_COMPILED_SPECS: Dict[int, "re.Pattern[str]"] = {}
 
-# ---------------------------------------------------------------------------
-# H-8: fast pre-check for credential redaction.
-#
-# The old redact_credentials ran 23 sequential re.sub() calls on the full
-# text unconditionally: 97ms for 10K lines, 675ms for 50K lines, even when
-# the text contained NO credentials (the common case for command output).
-# Python's re engine uses backtracking, not a DFA, so combining all
-# patterns into a single alternation is actually SLOWER (154ms for 10K
-# clean lines) due to the complex NFA state per character.
-#
-# The fix: a fast prefix scan using simple string containment checks
-# before any regex runs. If none of the credential prefixes appear in the
-# text, skip all 23 re.sub() calls entirely. This makes clean text O(n)
-# with a tiny constant (a single str.find pass per prefix), while text
-# with credentials still gets the full sequential redaction (correctness
-# preserved, no regex complexity change).
-#
-# The prefix list is derived from the literal prefixes of each pattern:
-# "AKIA", "sk-", "ghp_", "gho_", "ghs_", "ghr_", "github_pat_", "npm_",
-# "xoxb-", "xoxp-", "xoxa-", "sk_live_", "rk_live_", "hf_", "gl*-", "Bearer",
-# "AIza", "ya29.", "eyJ", "-----BEGIN", and the URL scheme prefixes for
-# database/basic-auth URIs. The URL auth param pattern has no single
-# literal prefix (it matches parameter names), so we check for "=" as a
-# coarse pre-filter — but only if other prefixes didn't already match.
-# ---------------------------------------------------------------------------
+
+def _compile_spec(idx: int):
+    pat = _COMPILED_SPECS.get(idx)
+    if pat is None:
+        _, kind, args, _ = _CREDENTIAL_SPECS[idx]
+        if kind == "regex":
+            pat = re.compile(args[0], args[1])
+        elif kind == "line":
+            pat = LinePattern(args[0], args[1], flags=args[2])
+        else:
+            pat = compile_url_spec(kind, args)
+        _COMPILED_SPECS[idx] = pat
+    return pat
+
+
+def _get_credential_patterns() -> List[Tuple[str, "re.Pattern[str]"]]:
+    return [(_CREDENTIAL_SPECS[i][0], _compile_spec(i)) for i in range(len(_CREDENTIAL_SPECS))]
+
+
+def matching_patterns(text: str) -> List["re.Pattern[str]"]:
+    """Return ONLY compiled built-in patterns whose literal anchor appears in text."""
+    lowered = text.lower()
+    out = []
+    for i, (_, _, _, anchors) in enumerate(_CREDENTIAL_SPECS):
+        if any(a in lowered for a in anchors):
+            out.append(_compile_spec(i))
+    return out
+
+# H-8: fast prefix pre-check for credential redaction (C-level str.find before regex).
 _CREDENTIAL_PREFIXES: Tuple[str, ...] = (
     "AKIA", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
     "npm_", "xoxb-", "xoxp-", "xoxa-", "xapp-", "sk_live_", "sk_test_", "rk_live_", "hf_",
@@ -262,11 +210,73 @@ _CUSTOM_MAX_LABEL_CHARS = 60
 # remainder get one more pass).
 _CUSTOM_PROBE_TIMEOUT_SECONDS = 2.0
 _CUSTOM_PROBE_MAX_PASSES = 3
-# Characters that would break the "[CREDENTIAL REDACTED: <label>]" placeholder
-# (and _PLACEHOLDER_RE, which stops at "]") or the one-line archive format.
-_LABEL_UNSAFE_RE = re.compile(r"[\]\[\x00-\x1f\x7f]")
+_LAZY_CACHE: Dict[str, object] = {}
 
-_BUILTIN_KEYS = frozenset((pat.pattern, pat.flags) for _, pat in CREDENTIAL_PATTERNS)
+
+def _get_lazy_re(name: str):
+    obj = _LAZY_CACHE.get(name)
+    if obj is not None:
+        return obj
+    if name == "_LABEL_UNSAFE_RE":
+        obj = re.compile(r"[\]\[\x00-\x1f\x7f]")
+    elif name == "_PLACEHOLDER_RE":
+        obj = re.compile(r"\[CREDENTIAL REDACTED: [^\]]{1,256}\]")
+    elif name == "_ASSIGN_RE":
+        obj = re.compile(
+            r"(?P<head>(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL)(?:e?s)?(?![A-Za-z])"
+            r"(?=(?P<tail>[A-Za-z0-9_.-]{0,80}))(?P=tail)[\"']?[ \t]*[=:][ \t]*(?=(?P<oq>[\"']?))(?P=oq))"
+            r"(?![=>:])(?!(?<=\")\"|(?<=')')(?!\"\"|'')"
+            r"(?!\x00)(?!\[(?:CREDENTIAL )?REDACTED)"
+            r"(?!-?\d{1,6}(?:[.,]\d+)?[kKmM%]?[\"']?(?![\w$]))"
+            r"(?!(?:true|false|yes|no|on|off|null|none|nil|undefined)[\"']?(?![\w$]))"
+            r"(?!(?:string|number|boolean|bool|str|int|float|any|unknown|object|void)(?![\w$]))"
+            r"(?![A-Za-z_][\w.]*[(\[])(?!\$[{(])(?!\$[A-Z_][A-Z0-9_]*(?![\w$]))"
+            r"(?:(?<=\")[^\"\n]+(?=\")|(?<=')[^'\n]+(?=')|\S+)", re.I)
+    elif name == "_ASSIGN_KEYWORD_RE":
+        obj = re.compile("|".join(_ASSIGN_KEYWORDS), re.I)
+    elif name == "_ASSIGN_LOCATOR_SUFFIX_RE":
+        obj = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|"
+                         r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
+    elif name == "_ASSIGN_CODE_RE":
+        obj = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
+                         r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
+                         r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
+    elif name == "_ASSIGN_SNAKE_EOL_RE":
+        obj = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
+    elif name == "_USER_FLAG_RE":
+        obj = re.compile(r"(?<![\w-])(-u|-U|--user|--proxy-user)(\s+|=)?(" + _ARG + ")")
+    elif name == "_SECRET_FLAG_RE":
+        obj = re.compile(
+            r"(?<![\w-])(--(?:password|passwd|pass|pwd|passphrase|secret|client-secret|token|auth-token|"
+            r"access-token|api-key|apikey|api_key))(\s+|=)(?!-)(" + _ARG + ")", re.I)
+    elif name == "_URL_USERINFO_RE":
+        obj = re.compile(r"(://)[^\s/\"':@]+:[^\s/\"']*@")
+    elif name == "_BARE_USERINFO_RE":
+        obj = re.compile(r"(?<![\w/@.:+\\-])[\w.+-]+:[^\s/\\@\"':]+@(?!sha\d+:)(?=[A-Za-z0-9])")
+    elif name == "_PIPED_ECHO_RE":
+        obj = re.compile(
+            r"(?<![\w/.-])(echo|printf)(\s+(?:-[A-Za-z]+\s+)*)"
+            r"((?:\"[^\"]*\"|'[^']*'|[^|;&\n\"'])+?)(\s*)\|(?!\|)")
+    elif name == "_NET_USE_PW_BEFORE_RE":
+        obj = re.compile(r"(\bnet\s+use\s+(?:[A-Za-z]:\s+|\*\s+)?\\\\\S+\s+)(?![/*-])(\S+)(?=\s|$)", re.I)
+    elif name == "_NET_USE_PW_AFTER_RE":
+        obj = re.compile(r"(\bnet\s+use\b[^|;&\n]*?/user:\S+\s+)(?![/*-])(\S+)", re.I)
+    elif name == "_WIN_USER_RE":
+        obj = re.compile(r"(/user:)\S+", re.I)
+    elif name == "_WIN_PASS_RE":
+        obj = re.compile(r"(/(?:pass|password|passwd|pwd):)\S+", re.I)
+    else:
+        raise KeyError(name)
+    _LAZY_CACHE[name] = obj
+    return obj
+
+
+def _get_builtin_keys():
+    keys = _LAZY_CACHE.get("_BUILTIN_KEYS")
+    if keys is None:
+        keys = frozenset((pat.pattern, pat.flags) for _, pat in _get_credential_patterns())
+        _LAZY_CACHE["_BUILTIN_KEYS"] = keys
+    return keys
 
 
 class RedactionConfigError(RuntimeError):
@@ -353,7 +363,7 @@ def _resolve_custom_patterns_path() -> Tuple[Optional[Path], bool, Optional[str]
 def _clean_label(raw: object) -> str:
     if not isinstance(raw, str):
         return _CUSTOM_DEFAULT_LABEL
-    label = _LABEL_UNSAFE_RE.sub("", raw).strip()
+    label = _get_lazy_re("_LABEL_UNSAFE_RE").sub("", raw).strip()
     label = " ".join(label.split())[:_CUSTOM_MAX_LABEL_CHARS].strip()
     return label or _CUSTOM_DEFAULT_LABEL
 
@@ -635,7 +645,7 @@ def _compile_custom_entry(entry: object, index: int, state: _CustomPatternState,
         _reject_entry(state, f"{where}: {broad}")
         return
     key = (pat.pattern, pat.flags)
-    if key in _BUILTIN_KEYS or key in seen:
+    if key in _get_builtin_keys() or key in seen:
         state.duplicates += 1
         return
     seen.add(key)
@@ -1030,34 +1040,33 @@ def reset_custom_patterns_cache() -> None:
 
 
 def scan_for_credentials(text: str) -> List[Tuple[str, str, int]]:
-    """Scan text for credentials. Returns [(label, matched_text, line_number), ...].
-
-    Matching is per line and mirrors redact_credentials ordering: custom
-    patterns claim each line first, then the built-ins. Text already inside a
-    ``[CREDENTIAL REDACTED: ...]`` placeholder is skipped for both, so a label
-    or marker inside a placeholder never produces a phantom hit.
-    """
+    """Scan text for credentials. Returns [(label, matched_text, line_number), ...]."""
     state = _custom_state()
     _raise_if_inactive(state)
-    ordered = list(state.patterns) + CREDENTIAL_PATTERNS
+    lowered_all = text.lower()
+    active_builtins = [
+        (_CREDENTIAL_SPECS[i][0], _compile_spec(i))
+        for i, (_, _, _, anchors) in enumerate(_CREDENTIAL_SPECS)
+        if any(a in lowered_all for a in anchors)
+    ]
+    ordered = list(state.patterns) + active_builtins
+    if not ordered:
+        return []
+    ph_re = _get_lazy_re("_PLACEHOLDER_RE") if "[CREDENTIAL REDACTED:" in text else None
     results = []
     for line_num, line in enumerate(text.splitlines()):
-        # Split the line on placeholders and scan only the gaps.
         last = 0
         segments = []
-        for m in _PLACEHOLDER_RE.finditer(line):
-            if m.start() > last:
-                segments.append(line[last:m.start()])
-            # A forged "[CREDENTIAL REDACTED: <real secret>]" can hide a
-            # credential in the label slot — scan the interior too. A hit whose
-            # label equals the whole interior is the placeholder's own label
-            # describing itself, never a phantom hit.
-            interior = m.group(0)[len("[CREDENTIAL REDACTED: "):-1]
-            for label, pat in ordered:
-                m2 = pat.search(interior)
-                if m2 and not (label == interior and m2.group() == interior):
-                    results.append((label, m2.group(), line_num))
-            last = m.end()
+        if ph_re is not None and "[CREDENTIAL REDACTED:" in line:
+            for m in ph_re.finditer(line):
+                if m.start() > last:
+                    segments.append(line[last:m.start()])
+                interior = m.group(0)[len("[CREDENTIAL REDACTED: "):-1]
+                for label, pat in ordered:
+                    m2 = pat.search(interior)
+                    if m2 and not (label == interior and m2.group() == interior):
+                        results.append((label, m2.group(), line_num))
+                last = m.end()
         if last < len(line):
             segments.append(line[last:])
         for segment in segments:
@@ -1068,16 +1077,6 @@ def scan_for_credentials(text: str) -> List[Tuple[str, str, int]]:
     return results
 
 
-# M-16: regex to find already-redacted placeholders so they can be protected
-# from re-matching during a second redaction pass.
-# The interior is a label (60 characters at most, see _CUSTOM_MAX_LABEL_CHARS), so the
-# bound is generous. Unbounded, an unclosed "[CREDENTIAL REDACTED: " rescanned to the end
-# of the text from every start (quadratic). An over-long interior is not a placeholder:
-# it is scanned like any other text, so it cannot smuggle a secret.
-_PLACEHOLDER_RE = re.compile(r"\[CREDENTIAL REDACTED: [^\]]{1,256}\]")
-# The sentinel carries a per-call random nonce (see _new_placeholder_sentinel):
-# input that happens to contain a fixed sentinel string could otherwise be
-# swapped for a protected placeholder, shifting every placeholder after it.
 _PLACEHOLDER_SENTINEL_PREFIX = "\x00\x01REDACTED"
 
 
@@ -1136,41 +1135,21 @@ _PATTERN_ANCHORS = {
 # (password=correct_horse_battery) or a password starting with & must still be hidden.
 # The opening quote is taken atomically (lookahead + backreference) so a rejected value is never
 # retried with the quote as part of it (that would hide max_tokens="4096"). TS engines backtrack.
-_ASSIGN_RE = re.compile(
-    r"(?P<head>(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL)(?:e?s)?(?![A-Za-z])"
-    r"(?=(?P<tail>[A-Za-z0-9_.-]{0,80}))(?P=tail)[\"']?[ \t]*[=:][ \t]*(?=(?P<oq>[\"']?))(?P=oq))"
-    r"(?![=>:])(?!(?<=\")\"|(?<=')')(?!\"\"|'')"
-    r"(?!\x00)(?!\[(?:CREDENTIAL )?REDACTED)"
-    r"(?!-?\d{1,6}(?:[.,]\d+)?[kKmM%]?[\"']?(?![\w$]))"
-    r"(?!(?:true|false|yes|no|on|off|null|none|nil|undefined)[\"']?(?![\w$]))"
-    r"(?!(?:string|number|boolean|bool|str|int|float|any|unknown|object|void)(?![\w$]))"
-    r"(?![A-Za-z_][\w.]*[(\[])(?!\$[{(])(?!\$[A-Z_][A-Z0-9_]*(?![\w$]))"
-    r"(?:(?<=\")[^\"\n]+(?=\")|(?<=')[^'\n]+(?=')|\S+)",
-    re.I)
 _ASSIGN_KEYWORDS = ("key", "token", "secret", "password", "passwd", "pwd", "credential")
-_ASSIGN_KEYWORD_RE = re.compile("|".join(_ASSIGN_KEYWORDS), re.I)
 _ASSIGN_PLACEHOLDER = "[CREDENTIAL REDACTED: Secret assignment]"
 _ASSIGN_QUALIFIERS = ("api", "access", "auth", "secret", "private", "public", "client", "session", "refresh",
                       "bearer", "app", "db", "user", "admin", "root", "master", "signing", "encryption",
                       "license", "ssh", "gpg", "jwt", "oauth", "service", "webhook")
-_ASSIGN_LOCATOR_SUFFIX_RE = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|"
-                                       r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
 _ASSIGN_FMT = r"\{(?:[A-Za-z_][\w.]*(?:![rsa])?(?::[^{}\s]*)?|\{[A-Za-z_][\w.]*\})\}(?!\})"
-_ASSIGN_CODE_RE = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
-                             r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
-                             r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
-
-# An indented line is source code, where a bare snake_case value is a variable, not a secret.
-_ASSIGN_SNAKE_EOL_RE = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
 
 
 def _assign_value_is_code(text: str, at: int) -> bool:
-    if _ASSIGN_CODE_RE.match(text, at):
+    if _get_lazy_re("_ASSIGN_CODE_RE").match(text, at):
         return True
     line_start = text.rfind("\n", 0, at) + 1
     # '=' only: indented "KEY: value" is nested YAML (compose env blocks), where the value is the secret.
     return (text[line_start:line_start + 1] in (" ", "\t") and text[line_start:at].rstrip(" \t\"'").endswith("=")
-            and bool(_ASSIGN_SNAKE_EOL_RE.match(text, at)))
+            and bool(_get_lazy_re("_ASSIGN_SNAKE_EOL_RE").match(text, at)))
 
 
 
@@ -1187,7 +1166,7 @@ def _next_keyword(text: str, low: Optional[str], pos: int, nxt: Dict[str, int]) 
     """Span of the next keyword at or after pos. With a lowercase twin of the text,
     str.find per keyword (each cached until passed); otherwise the regex."""
     if low is None:
-        m = _ASSIGN_KEYWORD_RE.search(text, pos)
+        m = _get_lazy_re("_ASSIGN_KEYWORD_RE").search(text, pos)
         return (m.start(), m.end()) if m else None
     best = -1
     best_kw = ""
@@ -1207,6 +1186,10 @@ def _redact_assignments(text: str) -> str:
     nxt = {kw: (low.find(kw) if low is not None else -1) for kw in _ASSIGN_KEYWORDS}
     if low is not None and all(v == -1 for v in nxt.values()):
         return text
+    if "=" not in text and ":" not in text:
+        return text
+    assign_re = _get_lazy_re("_ASSIGN_RE")
+    loc_re = _get_lazy_re("_ASSIGN_LOCATOR_SUFFIX_RE")
     out: List[str] = []
     copied = 0
     pos = 0
@@ -1217,11 +1200,11 @@ def _redact_assignments(text: str) -> str:
             break
         start = span[0]
         pos = start + 1
-        m = _ASSIGN_RE.match(text, start)
+        m = assign_re.match(text, start)
         if m is None:
             continue
         head = m.group("head")
-        if _ASSIGN_LOCATOR_SUFFIX_RE.fullmatch(m.group("tail")) or _assign_value_is_code(text, m.end("head")):
+        if loc_re.fullmatch(m.group("tail")) or _assign_value_is_code(text, m.end("head")):
             continue
         if text[start:start + 3].lower() == "key":
             if not _assign_key_before_colon_ok(text, start, head):
@@ -1238,43 +1221,7 @@ def _redact_assignments(text: str) -> str:
     return "".join(out)
 
 
-# ---------------------------------------------------------------------------
-# Command-syntax secrets: credentials that sit in a shell command's own grammar
-# rather than in a token shape (curl -u user:pass, --token VALUE, user:pass@host
-# with no scheme, echo SECRET | docker login, Windows net use / cmdkey).
-#
-# These rules are only safe on COMMAND text. In free output they would rewrite
-# prose ("mailto:me@x.com", "echo hi | wc"), so redact_credentials runs them
-# only when the caller says command=True. The same rules serve
-# deterministic_candidates (via scrub_command_syntax), so there is one copy.
-# ---------------------------------------------------------------------------
 _ARG = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"']+)"
-# curl -u user:pass, --user user:pass, --proxy-user ... (value must contain a colon,
-# and not be a bare uid:gid like docker's `-u 1000:1000`)
-_USER_FLAG_RE = re.compile(r"(?<![\w-])(-u|-U|--user|--proxy-user)(\s+|=)?(" + _ARG + ")")
-_SECRET_FLAG_RE = re.compile(
-    r"(?<![\w-])(--(?:password|passwd|pass|pwd|passphrase|secret|client-secret|token|auth-token|"
-    r"access-token|api-key|apikey|api_key))(\s+|=)(?!-)(" + _ARG + ")",
-    re.I,
-)
-# scheme://user:pass@host (any scheme: ftp, ssh, amqp, https...). Greedy to the last
-# `@` before the path, so a password containing `@` is covered whole.
-_URL_USERINFO_RE = re.compile(r"(://)[^\s/\"':@]+:[^\s/\"']*@")
-# user:pass@host with no scheme (rsync, scp, git remotes). Docker digest refs
-# (image:tag@sha256:...) and Windows paths are not credentials.
-_BARE_USERINFO_RE = re.compile(r"(?<![\w/@.:+\\-])[\w.+-]+:[^\s/\\@\"':]+@(?!sha\d+:)(?=[A-Za-z0-9])")
-# echo/printf <anything> | cmd : the piped argument is, in practice, the secret that
-# the next command reads from stdin. Flags (-n, -e) survive; quoted args may hold `|`.
-_PIPED_ECHO_RE = re.compile(
-    r"(?<![\w/.-])(echo|printf)(\s+(?:-[A-Za-z]+\s+)*)"
-    r"((?:\"[^\"]*\"|'[^']*'|[^|;&\n\"'])+?)(\s*)\|(?!\|)"
-)
-# Windows: `net use [dev:] \\srv\share [password] [/user:name]` and `... /user:name password`,
-# `cmdkey /pass:...`. `*` (prompt for the password) is not a secret.
-_NET_USE_PW_BEFORE_RE = re.compile(r"(\bnet\s+use\s+(?:[A-Za-z]:\s+|\*\s+)?\\\\\S+\s+)(?![/*-])(\S+)(?=\s|$)", re.I)
-_NET_USE_PW_AFTER_RE = re.compile(r"(\bnet\s+use\b[^|;&\n]*?/user:\S+\s+)(?![/*-])(\S+)", re.I)
-_WIN_USER_RE = re.compile(r"(/user:)\S+", re.I)
-_WIN_PASS_RE = re.compile(r"(/(?:pass|password|passwd|pwd):)\S+", re.I)
 
 
 class CommandMarks:
@@ -1295,22 +1242,32 @@ _REDACT_MARKS = CommandMarks(
 
 
 def scrub_command_syntax(text: str, marks: "CommandMarks" = _REDACT_MARKS) -> str:
-    """Blank credentials that live in a command's syntax (see block comment above)."""
+    """Blank credentials that live in a command's syntax (lazily compiles per category)."""
     def _user_flag_sub(m: "re.Match[str]") -> str:
         value = m.group(3).strip("\"'")
         if ":" not in value or re.fullmatch(r"\d+:\d+", value):
             return m.group(0)
         return f"{m.group(1)}{m.group(2) or ''}{marks.creds}"
 
-    text = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{marks.creds}@", text)
-    text = _PIPED_ECHO_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{marks.arg}{m.group(4)}|", text)
-    text = _USER_FLAG_RE.sub(_user_flag_sub, text)
-    text = _SECRET_FLAG_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{marks.secret}", text)
-    text = _NET_USE_PW_BEFORE_RE.sub(lambda m: f"{m.group(1)}{marks.secret}", text)
-    text = _NET_USE_PW_AFTER_RE.sub(lambda m: f"{m.group(1)}{marks.secret}", text)
-    text = _WIN_PASS_RE.sub(lambda m: f"{m.group(1)}{marks.secret}", text)
-    text = _WIN_USER_RE.sub(lambda m: f"{m.group(1)}{marks.user}", text)
-    text = _BARE_USERINFO_RE.sub(lambda m: f"{marks.creds}@", text)
+    low = text.lower()
+    if "://" in text and "@" in text:
+        text = _get_lazy_re("_URL_USERINFO_RE").sub(lambda m: f"{m.group(1)}{marks.creds}@", text)
+    if "|" in text and ("echo" in text or "printf" in text):
+        text = _get_lazy_re("_PIPED_ECHO_RE").sub(lambda m: f"{m.group(1)}{m.group(2)}{marks.arg}{m.group(4)}|", text)
+    if "-u" in text or "-U" in text or "--user" in text or "--proxy-user" in text:
+        text = _get_lazy_re("_USER_FLAG_RE").sub(_user_flag_sub, text)
+    if "--" in text:
+        text = _get_lazy_re("_SECRET_FLAG_RE").sub(lambda m: f"{m.group(1)}{m.group(2)}{marks.secret}", text)
+    if "net" in low and ("\\\\" in text or "/user:" in low):
+        text = _get_lazy_re("_NET_USE_PW_BEFORE_RE").sub(lambda m: f"{m.group(1)}{marks.secret}", text)
+        text = _get_lazy_re("_NET_USE_PW_AFTER_RE").sub(lambda m: f"{m.group(1)}{marks.secret}", text)
+    if "/" in text and ":" in text:
+        if "/pass" in low or "/pwd:" in low:
+            text = _get_lazy_re("_WIN_PASS_RE").sub(lambda m: f"{m.group(1)}{marks.secret}", text)
+        if "/user:" in low:
+            text = _get_lazy_re("_WIN_USER_RE").sub(lambda m: f"{m.group(1)}{marks.user}", text)
+    if "@" in text and ":" in text:
+        text = _get_lazy_re("_BARE_USERINFO_RE").sub(lambda m: f"{marks.creds}@", text)
     return text
 
 
@@ -1401,57 +1358,82 @@ def redact_credentials(text: str, *, command: bool = False) -> str:
     # self-matching label is "Bearer token", which substitutes to itself) while
     # a smuggled secret collapses to e.g. "GitHub PAT classic".
     placeholders = []
-    ordered = list(state.patterns) + CREDENTIAL_PATTERNS
-    sentinel = _new_placeholder_sentinel(text)
-
-    def _clean_interior(ph):
-        interior = ph[len("[CREDENTIAL REDACTED: "):-1]
-        if _text_may_contain_credentials(interior):
-            for label, pat in ordered:
-                interior = pat.sub(
-                    lambda m, lbl=label: (
-                        m.group(0) if m.start() == m.end() else lbl
-                    ),
-                    interior,
-                )
-        return "[CREDENTIAL REDACTED: " + interior + "]"
-
-    def _save_placeholder(m):
-        placeholders.append(_clean_interior(m.group(0)))
-        return sentinel
+    sentinel = ""
     if "[CREDENTIAL REDACTED:" in text:
-        text = _PLACEHOLDER_RE.sub(_save_placeholder, text)
+        sentinel = _new_placeholder_sentinel(text)
+        def _clean_interior(ph):
+            interior = ph[len("[CREDENTIAL REDACTED: "):-1]
+            if _text_may_contain_credentials(interior):
+                low_i = interior.lower()
+                ordered = list(state.patterns) + [
+                    (_CREDENTIAL_SPECS[i][0], _compile_spec(i))
+                    for i, (_, _, _, anc) in enumerate(_CREDENTIAL_SPECS)
+                    if any(a in low_i for a in anc)
+                ]
+                for label, pat in ordered:
+                    interior = pat.sub(
+                        lambda m, lbl=label: (m.group(0) if m.start() == m.end() else lbl),
+                        interior,
+                    )
+            return "[CREDENTIAL REDACTED: " + interior + "]"
 
-    # H-8: fast path — skip all regex work if no credential prefix is present.
+        def _save_placeholder(m):
+            placeholders.append(_clean_interior(m.group(0)))
+            return sentinel
+        text = _get_lazy_re("_PLACEHOLDER_RE").sub(_save_placeholder, text)
+
+    # H-8: compile and run ONLY built-in patterns whose literal anchor appears in text.
     lowered = text.lower()
-    for label, pat in CREDENTIAL_PATTERNS:
-        anchors = _PATTERN_ANCHORS.get(label)
-        if anchors and not any(a in lowered for a in anchors):
+    for i, (label, _, _, anchors) in enumerate(_CREDENTIAL_SPECS):
+        if not any(a in lowered for a in anchors):
             continue
-        text = _sub_with_placeholder(pat, label, text)
+        text = _sub_with_placeholder(_compile_spec(i), label, text)
 
-    # Command-syntax shapes (command text only), then generic NAME=value /
-    # NAME: value secrets. Both run after the specific shapes so a labelled
-    # placeholder from a rule above is never overwritten.
     if command:
         text = scrub_command_syntax(text)
     text = _redact_assignments(text)
 
-    # M-16: restore protected placeholders.
-    return restore_placeholders(text, sentinel, placeholders)
+    if placeholders:
+        return restore_placeholders(text, sentinel, placeholders)
+    return text
 
 
 def _redact_custom(text: str, custom: List[Tuple[str, "re.Pattern[str]"]]) -> str:
+    has_ph = "[CREDENTIAL REDACTED:" in text
+    ph_re = _get_lazy_re("_PLACEHOLDER_RE") if has_ph else None
     for label, pat in custom:
+        if ph_re is None and "[CREDENTIAL REDACTED:" not in text:
+            text = _sub_with_placeholder(pat, label, text)
+            continue
+        if ph_re is None:
+            ph_re = _get_lazy_re("_PLACEHOLDER_RE")
         parts = []
         last = 0
-        for m in _PLACEHOLDER_RE.finditer(text):
+        for m in ph_re.finditer(text):
             parts.append(_sub_with_placeholder(pat, label, text[last:m.start()]))
             parts.append(m.group(0))
             last = m.end()
         parts.append(_sub_with_placeholder(pat, label, text[last:]))
         text = "".join(parts)
     return text
+
+
+def __getattr__(name: str):
+    if name == "CREDENTIAL_PATTERNS":
+        return _get_credential_patterns()
+    if name == "PATTERNS_ONLY":
+        return [_compile_spec(i) for i in range(len(_CREDENTIAL_SPECS))]
+    if name == "_BUILTIN_KEYS":
+        return _get_builtin_keys()
+    if name in (
+        "_LABEL_UNSAFE_RE", "_PLACEHOLDER_RE", "_ASSIGN_RE", "_ASSIGN_KEYWORD_RE",
+        "_ASSIGN_LOCATOR_SUFFIX_RE", "_ASSIGN_CODE_RE", "_ASSIGN_SNAKE_EOL_RE",
+        "_USER_FLAG_RE", "_SECRET_FLAG_RE", "_URL_USERINFO_RE", "_BARE_USERINFO_RE",
+        "_PIPED_ECHO_RE", "_NET_USE_PW_BEFORE_RE", "_NET_USE_PW_AFTER_RE",
+        "_WIN_USER_RE", "_WIN_PASS_RE",
+    ):
+        return _get_lazy_re(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def redact_credentials_deep(value):

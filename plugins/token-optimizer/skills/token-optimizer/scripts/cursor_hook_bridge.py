@@ -73,14 +73,18 @@ def spawn_detached(argv, **popen_kwargs):
     return spawn(argv, **popen_kwargs)
 
 
-try:
-    # Both rewrite and accounting need the same capability check.
-    if __name__ != "__main__" or sys.argv[1:2] in (["preToolUse"], ["postToolUse"]):
-        import bash_hook as _bash_hook
-    else:
-        _bash_hook = None
-except ImportError:  # pragma: no cover
-    _bash_hook = None  # type: ignore[assignment]
+_BASH_HOOK_UNSET = object()
+_bash_hook = _BASH_HOOK_UNSET
+if not _IS_MAIN:
+    try: import bash_hook as _bash_hook
+    except ImportError: _bash_hook = None  # type: ignore[assignment]
+
+def _get_bash_hook():
+    global _bash_hook
+    if _bash_hook is _BASH_HOOK_UNSET:
+        try: import bash_hook as _bh; _bash_hook = _bh
+        except ImportError: _bash_hook = None
+    return _bash_hook
 
 try:
     if not _IS_MAIN or _MAIN_EVENT not in ("afterShellExecution", "subagentStop"):
@@ -106,7 +110,7 @@ try:
     if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "postToolUse", "preCompact"):
         import cursor_bridge_checkpoint
         from cursor_bridge_checkpoint import _RESTORE_MAX_BYTES
-    if not _IS_MAIN or _MAIN_EVENT in ("preToolUse", "postToolUse"):
+    if not _IS_MAIN or _MAIN_EVENT == "postToolUse":
         import cursor_bridge_rewrite
     if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "stop", "sessionEnd"):
         import cursor_bridge_rollup
@@ -452,7 +456,7 @@ def _compression_enabled():
     if os.name == "nt":
         return False
     return (
-        _bash_hook is not None
+        _get_bash_hook() is not None
         and _COMPRESS_AVAILABLE
         and os.environ.get("TOKEN_OPTIMIZER_BASH_COMPRESS", "").strip() != "0"
     )
@@ -618,7 +622,7 @@ def handle_pre_tool_use(payload):
         if isinstance(command, str) and 0 < len(command) <= _MAX_REWRITE_COMMAND_BYTES:
             # The rewrite is emitted with permission "allow", so it is limited
             # to commands that cannot write, delete or run other programs.
-            if _bash_hook._is_auto_approvable(command):
+            if _get_bash_hook()._is_auto_approvable(command):
                 from adapter_bash_compress import build_command
                 rewritten = build_command("cursor", command, fields["conversation_id"])
                 if rewritten:
@@ -709,7 +713,10 @@ def _pending_rewrite_path(fields):
 
 
 def _stage_pending_rewrite(fields, rewritten):
-    # seam wrapper: _to_dir + _atomic_write_json resolved from bridge globals at call time
+    global cursor_bridge_rewrite
+    if cursor_bridge_rewrite is None:
+        import cursor_bridge_rewrite as _cbr
+        cursor_bridge_rewrite = _cbr
     return cursor_bridge_rewrite._stage_pending_rewrite(
         fields, rewritten, to_dir=_to_dir(), atomic_write=_atomic_write_json)
 

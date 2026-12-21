@@ -21,28 +21,52 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
-try:
-    from credential_patterns import redact_credentials as _redact_creds_shared
-    from credential_patterns import RedactionConfigError, pop_redaction_warning
-except ImportError:
-    _redact_creds_shared = None
-    RedactionConfigError = None
-    pop_redaction_warning = None
-from hook_io import read_stdin_hook_input
-from hook_runtime import LeaseLock
-from plugin_env import resolve_snapshot_dir, snapshot_dir_candidates
+_UNSET = object()
+_redact_creds_shared = _UNSET
+RedactionConfigError = pop_redaction_warning = None
+
+def _load_cred_helpers():
+    global _redact_creds_shared, RedactionConfigError, pop_redaction_warning
+    if _redact_creds_shared is _UNSET:
+        try:
+            from credential_patterns import RedactionConfigError as _RCE, pop_redaction_warning as _prw, redact_credentials as _rc
+            _redact_creds_shared, RedactionConfigError, pop_redaction_warning = _rc, _RCE, _prw
+        except ImportError:
+            _redact_creds_shared = RedactionConfigError = pop_redaction_warning = None
+    return _redact_creds_shared
+
+def read_stdin_hook_input(max_bytes: int = 5_505_024):
+    from hook_io import read_stdin_hook_input as _r; return _r(max_bytes)
+
+def LeaseLock(*args, **kwargs):
+    from hook_runtime import LeaseLock as _LL; return _LL(*args, **kwargs)
+
+def resolve_snapshot_dir():
+    try: from hook_state_markers import fast_snapshot_dir; return fast_snapshot_dir()
+    except Exception: from plugin_env import resolve_snapshot_dir as _r; return _r()
+
+def snapshot_dir_candidates():
+    from plugin_env import snapshot_dir_candidates as _s; return _s()
+
+def detect_runtime() -> str:
+    rt = os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip().lower()
+    if rt in ("claude", "codex", "cursor", "antigravity", "hermes", "copilot", "grok"): return rt
+    from runtime_env import detect_runtime as _d; return _d()
+
+def settings_env_value(name: str) -> str:
+    try: from hook_state_markers import fast_settings_env_value; return fast_settings_env_value(name)
+    except Exception: from runtime_env import settings_env_value as _s; return _s(name)
+
+
 from refetch_fingerprint import (
     ARGS_HASH_KEY, archive_key, archive_session, expand_command,
     is_archive_exempt as _is_archive_exempt, is_live_state_tool, pinned_key, tool_fingerprint, unique_location,
 )
 from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_RESULT_HARM_PCT, is_recovery_output
-from runtime_env import detect_runtime, settings_env_value
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -84,24 +108,10 @@ _SAVINGS_DB_TIMEOUT_SECONDS = 0
 _SAVINGS_DB_BUSY_TIMEOUT_MS = 0
 _DEFAULT_SAVINGS_COST_PER_MTOK = 3.0  # Sonnet input rate; safe fallback for hook-only pricing.
 _HOOK_INPUT_COST_PER_MTOK = {
-    "gpt-6-astra": 10.0,
-    "gpt-5.6-sol": 5.0,
-    "gpt-5.6-terra": 2.0,
-    "gpt-5.6-luna": 0.20,
-    "gpt-5.6": 5.0,
-    "gpt-5.5-pro": 30.0,
-    "gpt-5.1-codex-mini": 0.25,
-    "gpt-4o-mini": 0.15,
-    "gpt-5-codex": 1.25,
-    "gpt-5.1-codex": 1.25,
-    "gpt-5.2-codex": 1.75,
-    "gpt-5.3-codex": 1.75,
-    "gpt-5-mini": 0.25,
-    "gpt-5-nano": 0.05,
-    "gpt-5": 1.25,
-    "gpt-5.4": 2.5,
-    "gpt-5.5": 5.0,
-    "gpt-4o": 2.5,
+    "gpt-6-astra": 10.0, "gpt-5.6-sol": 5.0, "gpt-5.6-terra": 2.0, "gpt-5.6-luna": 0.20,
+    "gpt-5.6": 5.0, "gpt-5.5-pro": 30.0, "gpt-5.1-codex-mini": 0.25, "gpt-4o-mini": 0.15,
+    "gpt-5-codex": 1.25, "gpt-5.1-codex": 1.25, "gpt-5.2-codex": 1.75, "gpt-5.3-codex": 1.75,
+    "gpt-5-mini": 0.25, "gpt-5-nano": 0.05, "gpt-5": 1.25, "gpt-5.4": 2.5, "gpt-5.5": 5.0, "gpt-4o": 2.5,
 }
 
 # gpt-5.6-sol promotional pricing (date-gated). OpenAI documents the $4/$20 rate
@@ -109,27 +119,29 @@ _HOOK_INPUT_COST_PER_MTOK = {
 # holds the STANDARD input rate ($5); while the promo window is open we swap the
 # promo rate in so hook savings dollars stay accurate today AND flip back
 # automatically after 2026-11-21. Mirrors measure.py _apply_gpt56_sol_promo_pricing.
-_GPT56_SOL_PROMO_UNTIL = datetime(2026, 11, 21, tzinfo=timezone.utc)
+_GPT56_SOL_PROMO_UNTIL_YMD = (2026, 11, 21)
 
 
 def _apply_gpt56_sol_promo_pricing(as_of=None):
     """Swap the gpt-5.6-sol hook input rate to the promotional rate while active (idempotent)."""
     override = os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF")
-    if as_of is None and override:
-        try:
-            as_of = datetime.strptime(override, "%Y-%m-%d")
-        except ValueError:
-            as_of = None
-    d = as_of or datetime.now(timezone.utc)
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    if d < _GPT56_SOL_PROMO_UNTIL:
-        _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = 4.0
-        _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = 4.0
-        return True
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = 5.0
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = 5.0
-    return False
+    if as_of is None and not override:
+        active = time.gmtime()[:3] < _GPT56_SOL_PROMO_UNTIL_YMD
+    else:
+        from datetime import datetime, timezone
+        if as_of is None and override:
+            try:
+                as_of = datetime.strptime(override, "%Y-%m-%d")
+            except ValueError:
+                as_of = None
+        d = as_of or datetime.now(timezone.utc)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        active = d < datetime(2026, 11, 21, tzinfo=timezone.utc)
+    rate = 4.0 if active else 5.0
+    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = rate
+    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = rate
+    return active
 
 
 _apply_gpt56_sol_promo_pricing()
@@ -196,16 +208,10 @@ def _archive_dir_for_session(session_id: str) -> Path:
 
 
 def _redact_credentials(text: str, *, command: bool = False) -> str:
-    """Replace credential-matching substrings before archiving.
-
-    Prefers credential_patterns.redact_credentials (labeled placeholders like
-    [CREDENTIAL REDACTED: AWS access key]). Falls back to _TOKEN_PATTERNS
-    from bash_compress with generic [REDACTED] if the shared module is
-    unavailable. command=True marks shell command text, which also gets the
-    command-syntax rules (curl -u user:pass, --token VALUE, user:pass@host...).
-    """
-    if _redact_creds_shared is not None:
-        return _redact_creds_shared(text, command=command)
+    """Replace credential-matching substrings before archiving."""
+    fn = _load_cred_helpers()
+    if fn is not None:
+        return fn(text, command=command)
     from bash_compress import _TOKEN_PATTERNS
     for pattern in _TOKEN_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
@@ -426,6 +432,7 @@ def _drop_index(session_dir, evicted=None):
     db = session_dir.parent.parent / "session-store" / (session_dir.name + ".db")
     if db.parent.is_symlink() or db.is_symlink() or not db.is_file():
         return
+    import sqlite3
     from contextlib import closing
     try:
         from hook_state_markers import sqlite_file_uri; conn_uri = sqlite_file_uri(db, "rw")
@@ -634,6 +641,8 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
     """Log savings without importing measure.py or waiting on a locked dashboard DB."""
     if tokens_saved <= 0 and not refetch:
         return
+    import sqlite3
+    from datetime import datetime
     conn: sqlite3.Connection | None = None
     try:
         SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1059,7 +1068,7 @@ def archive_original(content: str, session_id: str | None, key: str,
                 "original_chars": len(content),
                 "tokens_est": int(len(safe_response) / CODE_CHARS_PER_TOKEN),
                 "truncated": False,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
                 "archived_from": "compress_with_preservation",
             }
             _mark_session_active(archive_dir)
@@ -1424,7 +1433,7 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
     raw_tool_use_id = tool_use_id
     host_key = tool_use_id = _safe_archive_key(tool_use_id)
 
-    now = datetime.now(timezone.utc)
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
 
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
@@ -1438,7 +1447,7 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
         "original_chars": original_char_count,
         "tokens_est": token_est,
         "truncated": truncated,
-        "timestamp": now.isoformat(),
+        "timestamp": now_iso,
         "archived_from": "PostToolUse",
     }
     # Redact credential patterns before writing to disk.

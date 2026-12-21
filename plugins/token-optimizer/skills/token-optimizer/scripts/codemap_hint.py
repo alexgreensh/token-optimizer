@@ -285,14 +285,16 @@ def subagent_payload(hook_input: dict) -> dict | None:
 
 def main() -> int:
     try:
-        from hook_io import read_stdin_hook_input
-        hook_input = read_stdin_hook_input() or {}
+        import hook_state_markers
+        hook_input = hook_state_markers.read_stdin_json(65536) or {}
     except Exception:
         try:
             hook_input = json.loads(sys.stdin.read() or "{}")
         except Exception:
             hook_input = {}
     if not isinstance(hook_input, dict):
+        return 0
+    if str(hook_input.get("agent_type") or "") in SKIP_AGENT_TYPES or not hook_input.get("cwd"):
         return 0
     payload = subagent_payload(hook_input)
     if payload:

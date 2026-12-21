@@ -185,6 +185,50 @@ def _delegate_to_runner(payload: dict[str, Any], hooks_dir: str) -> int:
 
 
 _TRUNCATING_FIRST_CMDS = frozenset({"tail", "head", "wc", "grep", "egrep", "fgrep"})
+_CMD_SECRET_MARKERS = (
+    "=", ":", "@", "|", "--", "-u", "-p", "-a",
+    "akia", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+    "npm_", "xox", "xapp-", "sk_live_", "sk_test_", "rk_live_", "hf_",
+    "glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glimt-",
+    "glagent-", "glsoat-", "bearer", "aiza", "ya29.", "eyj", "-----begin",
+    "aws_secret", "secret_access_key", "secretaccesskey", "net ",
+    "[credential redacted:",
+)
+
+
+def _custom_redaction_configured() -> bool:
+    """Fail-closed check: True if custom redact-patterns.json exists or is configured."""
+    if os.environ.get("TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE", "").strip():
+        return True
+    try:
+        rhome = hook_state_markers.fast_runtime_home()
+        if (rhome / "token-optimizer" / "redact-patterns.json").exists():
+            return True
+        sp = rhome / "settings.json"
+        if sp.is_file():
+            with open(sp, "rb") as fh:
+                if b"TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE" in fh.read(65536):
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _command_may_have_secrets(cmd: str) -> bool:
+    """Conservative stdlib pre-check before importing credential_patterns.
+
+    Fail-closed: returns True if any custom pattern file is configured or any
+    literal marker of any built-in/command-syntax/assignment pattern appears.
+    """
+    if _custom_redaction_configured():
+        return True
+    if "-U" in cmd:
+        return True
+    low = cmd.lower()
+    for marker in _CMD_SECRET_MARKERS:
+        if marker in low:
+            return True
+    return False
 
 
 def _can_fast_thrash(snap: str, sid: str, command: str, exit_code: int | None) -> bool:
@@ -234,11 +278,14 @@ def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code
     is_fail = exit_code != 0
 
     # Fail-closed credential redaction BEFORE any SQLite write or nudge output.
-    try:
-        from credential_patterns import redact_credentials
-        safe_command = redact_credentials(cmd_norm, command=True)[:500]
-    except Exception:
-        return None
+    if _command_may_have_secrets(cmd_norm):
+        try:
+            from credential_patterns import redact_credentials
+            safe_command = redact_credentials(cmd_norm, command=True)[:500]
+        except Exception:
+            return None
+    else:
+        safe_command = cmd_norm[:500]
 
     cmd_hash = hashlib.sha256(cmd_norm.encode("utf-8", "replace")).hexdigest()
     out_hash = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()
@@ -350,17 +397,22 @@ def _handle_failure_fast(payload: dict[str, Any]) -> int:
     try:
         if str(payload.get("tool_name") or "") not in ("Bash", "PowerShell"):
             return 0
-        m = _get_re("failure").match(str(payload.get("error") or ""))
-        if m is None:
+        raw_err = str(payload.get("error") or "")
+        if not raw_err.startswith("Exit code "):
             return 0
+        rest = raw_err[10:]
+        nl = rest.find("\n")
+        head = rest if nl == -1 else rest[:nl]
+        if not head.isdigit():
+            return 0
+        exit_code = int(head)
+        body = "" if nl == -1 else rest[nl + 1:]
         tool_input = payload.get("tool_input")
         command = str((tool_input if isinstance(tool_input, dict) else {}).get("command") or "")
         if not command:
             return 0
         sid = str(payload.get("session_id") or "")
         snap = _snapshot_dir()
-        exit_code = int(m.group(1))
-        body = m.group(2) or ""
         if _can_fast_thrash(snap, sid, command, exit_code):
             nudge = _fast_thrash_check(snap, sid, command, body, exit_code)
         else:
@@ -661,6 +713,61 @@ def _handle_mcp_posttool(snap: str, sid: str, payload: dict[str, Any], tool_name
 
 
 def _handle_bash_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
+    # Gate before importing bash_compress_hook / bash_compress / visibility_rule:
+    # small clean Bash outputs (<100 chars, no stderr/error/holdout/subagent)
+    # cannot compress or archive; handle thrash + activity directly in stdlib.
+    tool_input = payload.get("tool_input")
+    cmd = str(tool_input.get("command", "")) if isinstance(tool_input, dict) else ""
+    resp = payload.get("tool_response")
+    if (
+        isinstance(resp, dict)
+        and not payload.get("is_error")
+        and not payload.get("agent_id")
+        and not os.environ.get("TOKEN_OPTIMIZER_HOLDOUT", "").strip()
+        and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()
+        and not resp.get("interrupted", False)
+        and not resp.get("isImage", False)
+        and not any(resp.get(k) for k in ("is_error", "isError", "error", "cursor", "structuredContent", "binary"))
+    ):
+        stdout = resp.get("stdout", "") or ""
+        stderr = resp.get("stderr", "") or ""
+        ec = None
+        ec_ok = True
+        for k in ("exit_code", "exitCode", "returncode"):
+            st = resp.get(k)
+            if st is not None:
+                try:
+                    ec = int(st)
+                except (TypeError, ValueError):
+                    ec_ok = False
+                    break
+                if ec:
+                    break
+        if (
+            ec_ok
+            and ec in (None, 0)
+            and isinstance(stdout, str)
+            and isinstance(stderr, str)
+            and not stderr
+            and len(stdout) < 100
+            and _below_archive_threshold(payload)
+            and (not cmd or not stdout or len(stdout) < 2 or _can_fast_thrash(snap, sid, cmd, ec))
+        ):
+            if cmd and len(stdout) >= 2 and _can_fast_thrash(snap, sid, cmd, ec):
+                try:
+                    nudge = _fast_thrash_check(snap, sid, cmd, stdout, ec)
+                    if nudge:
+                        print(json.dumps({
+                            "hookSpecificOutput": {
+                                "hookEventName": "PostToolUse",
+                                "additionalContext": nudge,
+                                "updatedToolOutput": resp,
+                            }
+                        }))
+                except Exception:
+                    pass
+            return _run_intel_or_activity(snap, sid, payload, "Bash", _classify_tool("Bash", cmd), has_err, None, hooks_dir)
+
     try:
         import bash_compress_hook
         bash_compress_hook.run_payload(payload)
@@ -675,8 +782,6 @@ def _handle_bash_posttool(snap: str, sid: str, payload: dict[str, Any], has_err:
             pass
     store = _reuse_matching_store(holder, sid)
     try:
-        tool_input = payload.get("tool_input")
-        cmd = str(tool_input.get("command", "")) if isinstance(tool_input, dict) else ""
         return _run_intel_or_activity(snap, sid, payload, "Bash", _classify_tool("Bash", cmd), has_err, store, hooks_dir)
     finally:
         if store is not None:
@@ -815,5 +920,18 @@ def main(hooks_dir: str) -> int:
     # 5. PostToolUse Read: synchronous archive (when >= 4096) + delivery confirmation + activity/intel.
     if tool_name == "Read":
         return _handle_read_posttool(snap, sid, payload, has_err, hooks_dir)
+
+    # 6. Any other small unhandled tool: spool activity without importing posttooluse_runner.
+    if small_resp and _below_archive_threshold(payload):
+        if sid:
+            if not _spool_record_direct(snap, sid, {
+                "kind": "activity",
+                "tool_name": tool_name[:64],
+                "bucket": _classify_tool(tool_name),
+                "has_error": has_err,
+                "timestamp": time.time(),
+            }):
+                return _delegate_to_runner(payload, hooks_dir)
+        return 0
 
     return _delegate_to_runner(payload, hooks_dir)

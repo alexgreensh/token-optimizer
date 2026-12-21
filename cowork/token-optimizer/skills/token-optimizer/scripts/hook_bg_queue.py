@@ -26,7 +26,6 @@ import sys
 import time
 from itertools import islice
 from pathlib import Path
-from typing import Any, Callable, Optional
 
 QUEUE_VERSION = 1
 HIGH_WATER = 32

@@ -110,31 +110,7 @@ def matching_patterns(text: str) -> List["re.Pattern[str]"]:
             out.append(_compile_spec(i))
     return out
 
-# ---------------------------------------------------------------------------
-# H-8: fast pre-check for credential redaction.
-#
-# The old redact_credentials ran 23 sequential re.sub() calls on the full
-# text unconditionally: 97ms for 10K lines, 675ms for 50K lines, even when
-# the text contained NO credentials (the common case for command output).
-# Python's re engine uses backtracking, not a DFA, so combining all
-# patterns into a single alternation is actually SLOWER (154ms for 10K
-# clean lines) due to the complex NFA state per character.
-#
-# The fix: a fast prefix scan using simple string containment checks
-# before any regex runs. If none of the credential prefixes appear in the
-# text, skip all 23 re.sub() calls entirely. This makes clean text O(n)
-# with a tiny constant (a single str.find pass per prefix), while text
-# with credentials still gets the full sequential redaction (correctness
-# preserved, no regex complexity change).
-#
-# The prefix list is derived from the literal prefixes of each pattern:
-# "AKIA", "sk-", "ghp_", "gho_", "ghs_", "ghr_", "github_pat_", "npm_",
-# "xoxb-", "xoxp-", "xoxa-", "sk_live_", "rk_live_", "hf_", "gl*-", "Bearer",
-# "AIza", "ya29.", "eyJ", "-----BEGIN", and the URL scheme prefixes for
-# database/basic-auth URIs. The URL auth param pattern has no single
-# literal prefix (it matches parameter names), so we check for "=" as a
-# coarse pre-filter — but only if other prefixes didn't already match.
-# ---------------------------------------------------------------------------
+# H-8: fast prefix pre-check for credential redaction (C-level str.find before regex).
 _CREDENTIAL_PREFIXES: Tuple[str, ...] = (
     "AKIA", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
     "npm_", "xoxb-", "xoxp-", "xoxa-", "xapp-", "sk_live_", "sk_test_", "rk_live_", "hf_",

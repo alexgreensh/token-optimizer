@@ -148,3 +148,57 @@ def test_step2_lazy_regex_zero_compiles_on_import_and_clean_text():
     assert info["n_one"] <= 3, f"expected <=3 regexes compiled for AWS key, got {info['n_one']}"
     assert info["out_ok"] and info["red_ok"]
 
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX direct-exec launcher test")
+def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path):
+    """hooks.json skips bash on trusted POSIX PATH, and falls back to python-launcher.sh on override/PYTHONPATH/Windows/custom shim."""
+    cfg = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    cmd = cfg["hooks"]["CwdChanged"][0]["hooks"][0]["command"]
+    assert "fast_dispatch.py" in cmd and "python-launcher.sh" in cmd
+
+    # Build a tiny fake plugin with fast_dispatch + python-launcher.sh to prove which branch executes.
+    plugin = tmp_path / "plugin"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "hooks" / "fast_dispatch.py").write_text("print('DIRECT_FAST_DISPATCH')\n", encoding="utf-8")
+    (plugin / "hooks" / "run.py").write_text("print('RUN_PY')\n", encoding="utf-8")
+    launcher = plugin / "hooks" / "python-launcher.sh"
+    launcher.write_text("#!/usr/bin/env bash\necho 'FALLBACK_LAUNCHER'\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    base_env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(plugin)}
+
+    # 1. Clean trusted POSIX PATH -> takes DIRECT_FAST_DISPATCH without invoking bash!
+    p1 = subprocess.run(["/bin/sh", "-c", cmd], env=base_env, capture_output=True, text=True, timeout=10)
+    assert p1.returncode == 0 and p1.stdout.strip() == "DIRECT_FAST_DISPATCH", (p1.stdout, p1.stderr)
+
+    # 2. TOKEN_OPTIMIZER_PYTHON set -> falls back to python-launcher.sh
+    p2 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "TOKEN_OPTIMIZER_PYTHON": sys.executable},
+                        capture_output=True, text=True, timeout=10)
+    assert p2.returncode == 0 and p2.stdout.strip() == "FALLBACK_LAUNCHER"
+
+    # 3. PYTHONPATH set -> falls back to python-launcher.sh
+    p3 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "PYTHONPATH": str(tmp_path)},
+                        capture_output=True, text=True, timeout=10)
+    assert p3.returncode == 0 and p3.stdout.strip() == "FALLBACK_LAUNCHER"
+
+    # 4. Windows env (WINDIR set) -> falls back to python-launcher.sh
+    p4 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "WINDIR": "C:\\Windows"},
+                        capture_output=True, text=True, timeout=10)
+    assert p4.returncode == 0 and p4.stdout.strip() == "FALLBACK_LAUNCHER"
+
+    # 5. Custom shim python3 first on PATH -> falls back to python-launcher.sh
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim_py = shim_dir / "python3"
+    shim_py.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim_py.chmod(0o755)
+    p5 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "PATH": f"{shim_dir}:{os.environ['PATH']}"},
+                        capture_output=True, text=True, timeout=10)
+    assert p5.returncode == 0 and p5.stdout.strip() == "FALLBACK_LAUNCHER"
+
+    # 6. Missing CLAUDE_PLUGIN_ROOT -> fail-open exit 0
+    p6 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "CLAUDE_PLUGIN_ROOT": str(tmp_path / "gone")},
+                        capture_output=True, text=True, timeout=10)
+    assert p6.returncode == 0 and p6.stdout.strip() == ""
+
+

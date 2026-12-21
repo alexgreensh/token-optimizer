@@ -110,7 +110,7 @@ class Entry:
         if self.harness == "copilot":
             return ("copilot", self.command.rsplit(" ", 1)[-1])
         scripts = [s for s in re.findall(r"((?:hooks|skills)/[A-Za-z0-9_./-]+\.py)", self.command)
-                   if not s.endswith("hooks/run.py")]
+                   if not s.endswith(("hooks/run.py", "hooks/fast_dispatch.py"))]
         assert scripts, f"cannot find the dispatched script in {self.command[:200]!r}"
         return ("module", Path(scripts[0]).stem)
 

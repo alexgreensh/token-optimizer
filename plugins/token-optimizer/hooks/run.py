@@ -705,6 +705,12 @@ def main() -> int:
         _apply_bytecode_prefix(_pycache_prefix)
     except Exception:
         _pycache_prefix = None
+    if sys.argv[1:2] == ["hooks/hook_worker.py"]:  # hook_client.pl only, never a manifest
+        if os.name != "posix" or __name__ != "__main__" or len(sys.argv) != 4:
+            return 0
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import hook_worker
+        return hook_worker.serve(*sys.argv[2:])
     if __name__ == "__main__":
         os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"] = repr(_STARTED_WALL)
     if _plugin_disabled_by_host():

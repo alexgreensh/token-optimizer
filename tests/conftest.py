@@ -74,6 +74,10 @@ if os.environ.get("TO_TEST_KEEP_HOST_ENV", "") not in ("1", "true", "yes"):
 if os.environ.get("TO_TEST_RUNTIME"):
     os.environ["TOKEN_OPTIMIZER_RUNTIME"] = os.environ["TO_TEST_RUNTIME"]
 
+# Tests that fire the manifest take the ordinary path, so none leaves a warm
+# worker behind. TOKEN_OPTIMIZER_HOOK_WORKER=1 runs the suite through the worker.
+os.environ.setdefault("TOKEN_OPTIMIZER_HOOK_WORKER", "0")
+
 # Real-home protection (see tests/_home_guard.py). This MUST run at conftest
 # import, before any test module imports a product script that caches
 # HOME-derived paths at import time.

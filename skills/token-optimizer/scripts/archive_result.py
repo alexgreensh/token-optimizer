@@ -629,31 +629,28 @@ def _atomic_write_json(path: Path, payload) -> None:
     fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload if isinstance(payload, str) else json.dumps(payload))
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+            f.write(payload if isinstance(payload, str) else json.dumps(payload)); f.flush()
+            try: os.fsync(f.fileno())
+            except OSError: pass
+        os.chmod(tmp_path, 0o600); os.replace(tmp_path, path)
+        if os.name == "posix":
+            try:
+                dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try: os.fsync(dfd)
+                finally: os.close(dfd)
+            except OSError: pass
     except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        try: os.unlink(tmp_path)
+        except OSError: pass
         raise
 
 
 def _append_manifest_line(path: Path, payload: dict) -> None:
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive manifest path")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(str(path), flags, 0o600)
-    try:
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload) + "\n")
-        os.chmod(path, 0o600)
-    except Exception:
-        raise
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f: f.write(json.dumps(payload) + "\n")
+    os.chmod(path, 0o600)
 
 
 # ---------------------------------------------------------------------------

@@ -376,7 +376,21 @@ def _check_consent(plugin_root: Path | None = None) -> bool:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as tf:
                     json.dump(config, tf, indent=2)
+                    tf.flush()
+                    try:
+                        os.fsync(tf.fileno())
+                    except OSError:
+                        pass
                 os.replace(tmp, str(config_path))
+                if os.name == "posix":
+                    try:
+                        dfd = os.open(str(config_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                        try:
+                            os.fsync(dfd)
+                        finally:
+                            os.close(dfd)
+                    except OSError:
+                        pass
             except Exception:
                 try:
                     os.unlink(tmp)

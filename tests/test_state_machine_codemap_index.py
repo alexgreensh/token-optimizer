@@ -129,10 +129,6 @@ def test_invalid_transitions_and_corrupt_index_recovery(tmp_path, monkeypatch):
     assert row and row[0] == "1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D15: codemap_hint.warm_index uses non-atomic lock.exists() + lock.write_text(), allowing concurrent hooks to spawn duplicate codemap indexers",
-)
 def test_defect_d15_warm_index_concurrent_duplicate_spawn(tmp_path, monkeypatch):
     """Invariant I-CM1: two concurrent warm_index() calls on an absent index must spawn at most 1 background build."""
     snap = tmp_path / "snap"
@@ -170,10 +166,6 @@ def test_defect_d15_warm_index_concurrent_duplicate_spawn(tmp_path, monkeypatch)
     assert len(spawns) == 1, f"Expected at most 1 indexer spawn, got {len(spawns)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D16: codemap_hint.warm_index writes .building before spawn_detached and never unlinks it when spawn fails, wedging warm-up for 300s",
-)
 def test_defect_d16_failed_spawn_leaks_building_lock(tmp_path, monkeypatch):
     """Invariant I-CM2 (Liveness): if spawn_detached fails (returns None), warm_index must unlink .building so the next hook can retry."""
     snap = tmp_path / "snap"

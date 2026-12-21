@@ -83,4 +83,4 @@ Self-heals via generation-pinned reclaim on the next `acquire()` and periodic sw
 
 ## Defects & Verification
 - Verified by [test_state_machine_lease_lock.py](../../tests/test_state_machine_lease_lock.py).
-- Note: `cursor_bridge_rollup._sweep_stale_locks` omits `.*.reclaim-*` cleanup (tracked under `bridge-cursor` as **D12** in [DEFECTS.md](DEFECTS.md)).
+- **D12 (FIXED)**: `cursor_bridge_rollup._sweep_stale_locks` and `grok_hook_bridge._sweep_stale_locks` now sweep `.*.lock.reclaim-*` and `.*.lock.stale-*` artifacts alongside `*.lock` and `.*.lock.candidate-*`.

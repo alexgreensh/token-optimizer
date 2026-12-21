@@ -19,7 +19,7 @@
 2. `LOCKED`: `.session-end-flush.guard` flocked + `.session-end-flush.lock/owner` holds `"<live_pid> <32hex>"`.
 3. `STALE_DEAD_OWNER`: `.session-end-flush.lock/owner` holds valid `"<dead_pid> <32hex>"`; next `acquire()` unlinks `owner`, `rmdir`s lock dir, and re-creates cleanly.
 4. `STALE_NO_OWNER`: `.session-end-flush.lock/` exists without `owner` (crash between `mkdir` and `write_text`); reclaimable once `age > max_age_seconds` (120s).
-5. `DEADLOCKED_CORRUPT_OWNER`: `.session-end-flush.lock/owner` exists with empty/truncated/malformed content. **Permanent deadlock: see Defect D1.**
+5. `STALE_CORRUPT_OWNER`: `.session-end-flush.lock/owner` exists with empty/truncated/malformed content; reclaimable once `max(marker_mtime, owner_mtime)` ages past `max_age_seconds` (120s). (Fixed in **D1**; `owner` is also now published atomically via `.owner.<pid>.<nonce>.tmp` + `os.replace`.)
 
 ### 2. Initial Deep Backfill
 `UNBACKFILLED` -> `ATTEMPTING_1..4` -> `BACKFILL_DONE` (either completed cleanly OR reached `attempts >= 5`, retiring unconditionally even under `_HookTimeout`).
@@ -58,11 +58,11 @@ stateDiagram-v2
 ```
 
 ## Invariants
-- **I-SEF1 (Crash-recoverable flush lock)**: A worker killed at ANY step of `session_flush_lock.acquire()` must be reclaimable once the owner dies or `max_age_seconds` elapses; no crash may permanently wedge future flushes. **VIOLATED: see Defect D1.**
+- **I-SEF1 (Crash-recoverable flush lock)**: A worker killed at ANY step of `session_flush_lock.acquire()` is reclaimable once the owner dies or `max_age_seconds` elapses; no crash can permanently wedge future flushes. (**Fixed in D1.**)
 - **I-SEF2 (Bounded deep backfill)**: `.initial-backfill-attempts` increments BEFORE `collect_sessions` so even `_HookTimeout` (a `BaseException`) advances toward the 5-attempt retirement cap.
 - **I-SEF3 (Attempt-time throttle)**: `.last-session-end-refresh` is consumed at attempt time so a timed-out flush still suppresses re-runs for 2 minutes.
-- **I-SEF4 (Fail-closed self-heal claim on storage errors)**: `dashboard_heal_claim.claim()` must return `False` when the data dir is unwritable/degraded so hooks cannot enter a detached spawn storm. **VIOLATED: see Defect D7.**
-- **I-SEF5 (Atomic self-heal backoff write)**: `selfheal_guard._write_backoff` should publish atomically so readers never observe partial state. **VIOLATED: see Defect D7** (uses direct `write_text`).
+- **I-SEF4 (Fail-closed self-heal claim on storage errors)**: `dashboard_heal_claim.claim()` returns `False` when the data dir is unwritable/degraded so hooks cannot enter a detached spawn storm. (**Fixed in D7.**)
+- **I-SEF5 (Atomic self-heal backoff write)**: `selfheal_guard._write_backoff` publishes atomically via `mkstemp` + `fsync` + `os.replace` so readers never observe partial state. (**Fixed in D7.**)
 - **I-SEF6 (Token-verified status-bar handoff)**: `status_bar_lock.adopt()` and `release()` check the 32-hex token under striped flock so a slow child cannot release a newer holder's lock.
 
 ## Crash Behavior at Each Write Step
@@ -87,5 +87,5 @@ stateDiagram-v2
 If `.session-end-flush.lock/` is wedged by a corrupt `owner` (Defect **D1**), remove `<SNAPSHOT_DIR>/.session-end-flush.lock`. To force an immediate self-heal retry, remove `dashboard.heal.backoff` and `dashboard.hook.backoff`.
 
 ## Defects & Verification
-- **D1** (`session_flush_lock.acquire` permanently deadlocks on empty/corrupted `owner` file, bypassing `max_age_seconds`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).
-- **D7** (`dashboard_heal_claim.claim` returns `True` on `OSError` causing spawn storm on degraded/read-only `SNAPSHOT_DIR`, and `selfheal_guard._write_backoff` uses non-atomic `write_text`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).
+- **D1 (FIXED)**: `session_flush_lock.acquire` now falls back to `max(marker_mtime, owner_mtime)` against `max_age_seconds` on corrupt/empty `owner` files and publishes `owner` atomically. Verified by passing regression test `test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).
+- **D7 (FIXED)**: `dashboard_heal_claim.claim` now fails closed (`return False`) on `OSError` / guard acquisition failure, and `selfheal_guard._write_backoff` publishes atomically with `fsync` + `os.replace`. Verified by passing regression test `test_defect_d7_dashboard_heal_claim_fails_open_on_unwritable_dir` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).

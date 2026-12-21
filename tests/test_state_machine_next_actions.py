@@ -139,10 +139,6 @@ def test_concurrency_refresh_lock_single_flight(tmp_path, monkeypatch):
     assert len(spawns) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D17: next_actions decline/restore does an unlocked read-modify-write on next_declined.json, losing concurrent user declines",
-)
 def test_defect_d17_concurrent_declines_lose_update(tmp_path, monkeypatch):
     """Invariant I-NA3: two concurrent decline commands must preserve both declined action IDs."""
     snap = tmp_path / "snap"

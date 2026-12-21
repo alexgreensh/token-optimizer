@@ -90,4 +90,4 @@ Explicit `python3 read_cache.py --clear` resets the session ledger cleanly. Dele
 
 ## Defects & Verification
 - Verified by [test_state_machine_read_cache.py](../../tests/test_state_machine_read_cache.py).
-- Note: Inherits `reset_epoch` corruption ABA rollback (**D10** in [DEFECTS.md](DEFECTS.md)).
+- **D10 (FIXED)**: `reset_epoch.bump_reset_epoch` now heals corrupted `reset_epoch` values to a strictly higher monotonic nanosecond floor instead of rolling back to `1`.

@@ -66,19 +66,19 @@ stateDiagram-v2
 - **I-TC3 (First-write-wins holdout assignment)**: `holdout_fallback.claim` returns the existing valid arm under striped flock; an assigned session never flips between `control` and `treatment`.
 - **I-TC4 (Sweep only committed holdouts)**: `holdout_fallback.sweep` unlinks `<sid>.json` ONLY when `age >= 30d` AND `trends.db` `holdout_sessions` confirms the identical arm.
 - **I-TC5 (Codemap replay idempotency)**: `_replay_followups` checks `NOT EXISTS (SELECT 1 FROM codemap_reads WHERE event_id=? AND path=? AND ts_epoch=?)` so crashing between commit and ticket unlink never double-counts reads.
-- **I-TC6 (Concurrent-safe `codemap/pending.json` writes)**: Concurrent `log_lookup` calls must not collide on a shared temp filename or drop each other's pending paths. **VIOLATED: see Defect D6.**
+- **I-TC6 (Concurrent-safe `codemap/pending.json` writes)**: Concurrent `log_lookup` calls stage to unique `tempfile.mkstemp` files before `os.replace`, preventing shared temp-file collisions. (**Fixed in D6.**)
 - **I-TC7 (FixtureScan tamper/mutation rejection)**: If a transcript's size, mtime, or SHA-256 changes during scanning, `FixtureScan.calls` returns `None` and writes nothing to `compression_fixture_scan_progress`.
 
 ## Crash Behavior at Each Write Step
 1. **Crash in `upgrade_drain_control._write_marker`**: Uses `mkstemp` + `fsync` + `os.link`/`os.replace`; dead-PID temps older than 24h are cleaned by `_clean_temporaries`.
 2. **Crash in `holdout_fallback.claim`**: `O_EXCL` temp + `fsync` + `os.replace`; dead-PID `.candidate-*.tmp` older than 24h swept by `sweep`.
 3. **Crash in `codemap_ledger.resolve_pending` after `conn.commit()`, before ticket unlink**: Next `resolve_pending` replays tickets idempotently via `NOT EXISTS` guard and unlinks them cleanly.
-4. **Crash in `codemap_ledger._write_pending`**: Uses fixed non-unique `pending.tmp` without lock or `fsync` (**Defect D6**).
+4. **Crash in `codemap_ledger._write_pending`**: Uses unique `tempfile.mkstemp` + `os.replace` with `finally` orphan cleanup (**Fixed in D6**).
 
 ## Concurrency Behavior
 - **Two `collect_sessions` / drain workers**: `SessionLogConnection` uses bounded savepoint retries (`session_write`, 300ms budget) and `CollectionConnection` defers busy writes cleanly to the next pass.
 - **Two concurrent `holdout_fallback.claim` calls**: Serialized by 16-stripe `.guard-<0..f>` OS flock.
-- **Two concurrent `codemap_ledger.log_lookup` calls**: Race on unlocked read-modify-write of `codemap/pending.json` and collide on shared `pending.tmp` (**Defect D6**).
+- **Two concurrent `codemap_ledger.log_lookup` calls**: Each writer uses a unique `mkstemp` temp file before `os.replace` (**Fixed in D6**).
 
 ## Lifecycle Events
 - **`/clear` & compaction**: Untouched; `trends.db` tracks historical sessions and rollups.
@@ -89,4 +89,4 @@ stateDiagram-v2
 `trends.db` uses WAL mode and self-recovers on next open. Corrupt `codemap/followups/*.json` tickets are quarantined automatically by `read_savings._quarantine`. Deleting `connector-records-v1.db` forces clean rebuild.
 
 ## Defects & Verification
-- **D6** (`codemap_ledger._write_pending` uses shared fixed `pending.tmp` filename and unlocked RMW): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_trends_cursors.py](../../tests/test_state_machine_trends_cursors.py).
+- **D6 (FIXED)**: `codemap_ledger._write_pending` now uses `tempfile.mkstemp` + `os.replace` with `finally` cleanup. Verified by passing regression test `test_defect_d6_codemap_write_pending_fixed_temp_collision` in [test_state_machine_trends_cursors.py](../../tests/test_state_machine_trends_cursors.py).

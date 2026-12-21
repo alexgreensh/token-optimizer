@@ -62,12 +62,12 @@ stateDiagram-v2
 - **I-BO1 (Devin fail-closed consent & private-path confinement)**: `devin_state.private_path` enforces `no_symlinks` on every path component; `consent_ok()` requires a regular non-symlink `consent.json` and `install_settled()` fails closed (`InstallBusy`) when `pending-install.json` exists or `install.lock` is held.
 - **I-BO2 (Grok fail-closed stop rollup throttle)**: `_stop_rollup_due_locked` spawns only if `_atomic_write_json` succeeds.
 - **I-BO3 (Hermes non-sticky negative locator cache & live re-stat)**: `_locate_measure_py` never caches `None` and re-verifies `is_file()` on cached paths; multi-profile `active_hermes_home()` isolates profile state.
-- **I-BO4 (Grok stale lock sweep gap)**: `grok_hook_bridge._sweep_stale_locks` sweeps `*.lock` and `.*.lock.candidate-*`, omitting `.*.lock.reclaim-*` (same pattern as Cursor **D12**).
+- **I-BO4 (Complete Grok stale lock sweep)**: `grok_hook_bridge._sweep_stale_locks` sweeps all LeaseLock artifacts (`*.lock`, `.*.lock.candidate-*`, `.*.lock.reclaim-*`, `.*.lock.stale-*`). (**Fixed in D12.**)
 - **I-BO5 (Copilot/Grok fail-open exit 0)**: All bridge handlers catch unexpected exceptions and exit 0 so host tool loops never wedge.
 
 ## Crash Behavior at Each Write Step
 1. **Devin crash mid-install**: `pending-install.json` stays on disk; `devin_state.install_settled()` blocks normal capture until recovery runs, and `devin_install` recovers cleanly on re-run.
-2. **Copilot/Grok crash during `inflight-<sid>.json` write**: Atomic `os.replace` via `codex_io` preserves prior tally (omits `fsync`, see **D14**).
+2. **Copilot/Grok crash during `inflight-<sid>.json` write**: Atomic `os.replace` via `codex_io.atomic_write` with `os.fsync` on temp file and parent dir preserves prior tally (**Fixed in D14**).
 3. **Hermes crash during `hook-delivery.json`**: Uses temp + `os.replace` + `O_DIRECTORY` `fsync`.
 
 ## Concurrency Behavior
@@ -85,5 +85,5 @@ stateDiagram-v2
 For Devin `INSTALL_PENDING_RECOVERY`, re-run `devin-install` or `devin-uninstall` (or `devin-uninstall --purge`). For Copilot/Grok, corrupt `inflight-*.json` or `capabilities.json` self-recovers on next event.
 
 ## Defects & Verification
-- Verified by [test_state_machine_bridge_other_hosts.py](../../tests/test_state_machine_bridge_other_hosts.py).
-- Note: `grok_hook_bridge._sweep_stale_locks` shares the `.*.reclaim-*` sweep omission noted in **D12** ([DEFECTS.md](DEFECTS.md)).
+- **D12 (FIXED)**: `grok_hook_bridge._sweep_stale_locks` now sweeps `*.lock`, `.*.lock.candidate-*`, `.*.lock.reclaim-*`, and `.*.lock.stale-*`. Verified by passing regression test `test_defect_d12_grok_sweep_stale_locks_misses_reclaim_artifacts` in [test_state_machine_bridge_other_hosts.py](../../tests/test_state_machine_bridge_other_hosts.py).
+- **D14 (FIXED)**: `codex_io.atomic_write` now `os.fsync`s temp files and parent dirs around `os.replace`.

@@ -59,7 +59,7 @@ stateDiagram-v2
 - **I-CG6 (No stderr pollution)**: Unexpected errors in `_check_consent` append to `consent_diagnostics.log` (256 KB cap), never stderr.
 
 ## Crash Behavior at Each Write Step
-1. **Crash during legacy backfill temp write in `run._check_consent`**: `mkstemp` temp file `.tmp` is unlinked in `except`; `config.json` remains `LEGACY_V5_WELCOME` and next hook retries. No `os.fsync` is called on the backfill temp file (see **D14**).
+1. **Crash during legacy backfill temp write in `run._check_consent`**: `mkstemp` temp file `.tmp` is `os.fsync`ed before `os.replace` and parent dir is `os.fsync`ed after rename (**Fixed in D14**); unlinked in `except` on failure so `config.json` remains `LEGACY_V5_WELCOME` and next hook retries.
 2. **Crash during `consent_diagnostics.log` truncation**: Truncation reads last 256 KB and calls `path.write_bytes(data)` directly (non-atomic, diagnostic log only).
 3. **Crash during `ensure-health` bootstrap**: In `userpromptsubmit_runner.py`, `_sub_ensure_health` unlinks its `once-ensure-health-<sid>.json` marker on exception so the next prompt retries.
 
@@ -77,4 +77,5 @@ Run `python3 measure.py consent --grant` to restore `CONSENTED`, or `python3 mea
 
 ## Defects & Verification
 - Verified by [test_state_machine_consent_gate.py](../../tests/test_state_machine_consent_gate.py).
-- Note: `_write_config_flag` corrupt-config overwrite / `UnicodeDecodeError` crash affects `config.json` integrity (see **D5** in [DEFECTS.md](DEFECTS.md)), and `run._check_consent` lacks `fsync` on legacy backfill (see **D14**).
+- **D5 (FIXED)**: `_write_config_flag` fails closed on corrupt JSON / invalid UTF-8 without clobbering `config.json`.
+- **D14 (FIXED)**: `run._check_consent` legacy backfill now `os.fsync`s the temp file and parent directory around `os.replace`.

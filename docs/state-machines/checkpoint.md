@@ -58,17 +58,17 @@ stateDiagram-v2
 - **I-CP3 (Confinement of hook-supplied transcript paths)**: An unconfined `transcript_path` returns `None` and never falls through to transcript inference (only internal `_trusted_transcript` bypasses).
 - **I-CP4 (Sanitized trigger naming)**: `_sanitize_trigger` constrains trigger suffix to safe characters (fallback `auto`), preventing path traversal.
 - **I-CP5 (Atomic checkpoint publish)**: `_write_checkpoint_atomic` writes via `mkstemp` + `os.replace`.
-- **I-CP6 (Unique temp file for resumable flag)**: `_write_resumable_flag` should not collide on a fixed temp filename under concurrent writers. **VIOLATED: see Defect D6** (uses fixed `p.with_suffix(".json.tmp")`).
+- **I-CP6 (Unique temp file for resumable flag)**: `_write_resumable_flag` stages writes via `tempfile.mkstemp` in `QUALITY_CACHE_DIR` before `Path.replace`, avoiding fixed temp collisions. (**Fixed in D6.**)
 
 ## Crash Behavior at Each Write Step
-1. **Crash during `_write_checkpoint_atomic` before `os.replace`**: Temp file unlinked or orphaned; no torn `.md` published. (Omits `os.fsync`; see **D14**.)
+1. **Crash during `_write_checkpoint_atomic` before `os.replace`**: Temp file unlinked or orphaned; no torn `.md` published. Temp file and parent dir are `os.fsync`ed around `os.replace` (**Fixed in D14**).
 2. **Crash between `.md` write and `.json` sidecar write**: Restore handles missing/corrupt sidecar gracefully by checking `## ` sections in `.md`.
-3. **Crash during `_write_resumable_flag`**: Shared fixed temp file `resumable-<sid>.json.tmp` can collide if two processes update concurrently (**D6**); flag is advisory UI only.
+3. **Crash during `_write_resumable_flag`**: Unique `mkstemp` temp file is unlinked in `finally` (**Fixed in D6**); flag is advisory UI only.
 
 ## Concurrency Behavior
 - **Two sessions**: Disjoint `<sid>-*` filenames.
 - **Two captures for one session in same second with same trigger**: Atomic `os.replace` on `<sid>-<ts>[-trigger].md` leaves one complete file with equivalent tail state; different triggers use distinct suffixes.
-- **Concurrent `_write_resumable_flag`**: Unlocked RMW on shared `.json.tmp` path (Defect **D6**).
+- **Concurrent `_write_resumable_flag`**: Each writer stages to its own `mkstemp` temp file before atomic `Path.replace` (**Fixed in D6**).
 
 ## Lifecycle Events
 - **`/clear`**: `SessionStart(source=clear)` clears resume dedup markers (`_clear_resume_dedup_markers`) and does NOT auto-restore (deliberate fresh start).
@@ -80,5 +80,5 @@ stateDiagram-v2
 Corrupt checkpoints fail `_checkpoint_has_restorable_body` and are skipped in favor of earlier valid checkpoints. `resumable-<sid>.json` is non-authoritative and safe to delete.
 
 ## Defects & Verification
-- **D6** (fixed non-unique temp filename `p.with_suffix(".json.tmp")` in `_write_resumable_flag`, same class as `codemap_ledger._write_pending`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_checkpoint.py](../../tests/test_state_machine_checkpoint.py).
-- Note: `_write_checkpoint_atomic` omits `os.fsync` (tracked under **D14**).
+- **D6 (FIXED)**: `_write_resumable_flag` now uses `tempfile.mkstemp` + `Path.replace` with `finally` cleanup. Verified by passing regression test `test_defect_d6_resumable_flag_uses_fixed_shared_temp_file` in [test_state_machine_checkpoint.py](../../tests/test_state_machine_checkpoint.py).
+- **D14 (FIXED)**: `_write_checkpoint_atomic` now `os.fsync`s temp file and parent dir around `os.replace`.

@@ -149,10 +149,6 @@ def test_reconcile_uninstall_protects_live_daemon(tmp_path, monkeypatch):
     assert "other-plugin@mkt" in after
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D11: runtime_env._store_ancestor_negative uses a shared per-PID temp filename without O_EXCL or lock, causing concurrent threads to collide and drop entries",
-)
 def test_defect_d11_ancestor_cache_concurrent_threads_temp_collision(tmp_path, monkeypatch):
     """Invariant I-IP7: concurrent writers to ancestor-scan-v2.json must not collide on temp file or lose entries."""
     cache_path = tmp_path / "ancestor-scan-v2.json"

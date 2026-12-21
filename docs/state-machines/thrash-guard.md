@@ -59,7 +59,7 @@ stateDiagram-v2
 - **I-TG4 (Prompt-injection safe label)**: `_sanitize_label` strips backticks and collapses newlines before formatting the nudge.
 - **I-TG5 (Invalid session ID rejected)**: Invalid `CLAUDE_SESSION_ID` or `store_id` returns `None` immediately rather than silently creating ephemeral fallback DBs.
 - **I-TG6 (Subagent isolation with shared workspace edit visibility)**: Streaks live in `SessionStore(store_id)` while edit detection queries bare `SessionStore(session_id)`'s `activity_log`.
-- **I-TG7 (Atomic streak read-modify-write)**: Concurrent runs of the same command should serialize their read-compute-upsert without dropping increments. **PARTIALLY VIOLATED under lock contention: see Defect D13.**
+- **I-TG7 (Atomic streak read-modify-write)**: Concurrent runs of the same command serialize their read-compute-upsert without dropping increments; if `BEGIN IMMEDIATE` fails under contention, `_atomic_streak_upsert` executes a single-statement SQL `INSERT ... ON CONFLICT(command_hash) DO UPDATE` against the live committed row. (**Fixed in D13.**)
 
 ## Crash Behavior at Each Write Step
 1. **Crash before `upsert_command_streak` commits**: SQLite rolls back; prior streak row stands.
@@ -67,7 +67,7 @@ stateDiagram-v2
 
 ## Concurrency Behavior
 - **Two sessions / main vs. subagent**: Separate DB files (`<store_id>.db`), zero contention.
-- **Two concurrent Bash PostToolUse hooks in same session**: `thrash_guard.check` attempts `BEGIN IMMEDIATE` before reading `prior`, **but catches and ignores `OperationalError` (`except Exception: pass`)** and proceeds unlocked (Defect **D13**). Under busy DB contention, two concurrent writers can read the same `streak` and overwrite each other's increment.
+- **Two concurrent Bash PostToolUse hooks in same session**: `thrash_guard.check` acquires `BEGIN IMMEDIATE` before reading `prior`; if `BEGIN IMMEDIATE` fails under contention, it falls back to `_atomic_streak_upsert` (single-statement SQL `ON CONFLICT DO UPDATE`) so no concurrent increment is lost (**Fixed in D13**).
 
 ## Lifecycle Events
 - **`/clear` & compaction**: `SessionStore.reset_context_state()` deletes `command_run_streaks` in the same transaction as `file_reads`.
@@ -78,4 +78,4 @@ stateDiagram-v2
 Self-healing via 1,800s staleness window, workspace edit resets, and `/clear`/compaction resets.
 
 ## Defects & Verification
-- **D13** (`thrash_guard.check` swallows `BEGIN IMMEDIATE` failure and proceeds with unlocked read-modify-write, dropping increments under write contention): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_thrash_guard.py](../../tests/test_state_machine_thrash_guard.py).
+- **D13 (FIXED)**: When `BEGIN IMMEDIATE` fails under lock contention, `thrash_guard.check` executes `_atomic_streak_upsert` (`INSERT ... ON CONFLICT(command_hash) DO UPDATE`) against the live committed row instead of an unlocked `INSERT OR REPLACE`. Verified by passing regression test `test_defect_d13_unlocked_rmw_when_begin_immediate_fails` in [test_state_machine_thrash_guard.py](../../tests/test_state_machine_thrash_guard.py).

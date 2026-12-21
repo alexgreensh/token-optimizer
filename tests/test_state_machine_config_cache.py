@@ -98,10 +98,6 @@ def test_concurrency_config_flag_writes_preserve_both_keys(tmp_path, monkeypatch
     assert data.get("k1") == 1 and data.get("k2") == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D4: config_cache.read keys only on (path, mtime_ns, size) without st_ino, returning stale data after a same-size same-mtime atomic replace",
-)
 def test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace(tmp_path):
     """Invariant I-CC2: a reader starting after an atomic os.replace must observe the new content."""
     config_cache.clear()
@@ -120,10 +116,6 @@ def test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace(tmp_path):
     assert config_cache.read(cfg, json) == {"a": 2}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D5: _write_config_flag treats corrupt JSON as {} and overwrites all user flags, and raises unhandled UnicodeDecodeError on invalid UTF-8",
-)
 def test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8(tmp_path, monkeypatch):
     """Invariant I-CC3: _write_config_flag must not clobber a damaged config.json or crash on bad UTF-8."""
     cfg_dir = tmp_path / "cfg"

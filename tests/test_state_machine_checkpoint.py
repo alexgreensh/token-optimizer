@@ -103,10 +103,6 @@ def test_atomic_checkpoint_write_crash_preserves_prior(tmp_path, monkeypatch):
     assert list(tmp_path.glob(".checkpoint-*.md")) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D6: _write_resumable_flag writes to a fixed shared p.with_suffix('.json.tmp') path without lock or mkstemp, colliding under concurrent writers",
-)
 def test_defect_d6_resumable_flag_uses_fixed_shared_temp_file(tmp_path, monkeypatch):
     """Invariant I-CP6: _write_resumable_flag must use a unique per-write temp file (not fixed .json.tmp)."""
     q_dir = tmp_path / "qcache"

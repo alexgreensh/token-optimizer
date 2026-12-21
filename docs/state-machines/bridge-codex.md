@@ -58,7 +58,7 @@ stateDiagram-v2
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `_record_subagent_event`**: Single small `O_APPEND` `os.write` is atomic on local POSIX filesystems; any partial line is ignored by `_open_subagent_count`.
-2. **Crash during `codex_io.atomic_write` before `os.replace`**: Temp `.config.toml.<rand>` is unlinked in `except BaseException` (or orphaned on SIGKILL); `config.toml` untouched. Note: `codex_io.atomic_write` omits `os.fsync` (see **D14**).
+2. **Crash during `codex_io.atomic_write` before `os.replace`**: Temp `.config.toml.<rand>` is unlinked in `except BaseException` (or orphaned on SIGKILL); `config.toml` untouched. `codex_io.atomic_write` flushes and `os.fsync`s the temp file before `os.replace` and `os.fsync`s the parent directory after rename (**Fixed in D14**).
 3. **Crash during `edit_install_config` after `prepare()` creates prompt file, before `config.toml` replace**: `rollback()` removes the prepared file only if `unchanged()` still holds and no competing config references it.
 
 ## Concurrency Behavior
@@ -76,4 +76,4 @@ Delete `codex-subagents-<sid>.jsonl` to reset the live sprawl counter. Corrupt `
 
 ## Defects & Verification
 - Verified by [test_state_machine_bridge_codex.py](../../tests/test_state_machine_bridge_codex.py).
-- Note: `codex_io.atomic_write` omits `os.fsync` before `os.replace` (tracked under **D14** in [DEFECTS.md](DEFECTS.md)).
+- **D14 (FIXED)**: `codex_io.atomic_write` now `os.fsync`s the temp file and parent directory around `os.replace`.

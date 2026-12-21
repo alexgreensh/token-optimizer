@@ -105,10 +105,6 @@ def test_crash_truncated_failed_marker_is_fail_open(tmp_path, monkeypatch):
     assert module_runner._compile_failed_for(str(failed), measure_src) is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D9: _take_compile_lock unlinks stale lock by pathname without inode verification, so a second racer can delete the first winner's fresh lock and both acquire",
-)
 def test_defect_d9_concurrent_stale_lock_takeover_single_winner(tmp_path, monkeypatch):
     """Invariant I-CCG3: two contenders taking over the same stale lock must yield at most 1 winner."""
     lock = tmp_path / module_runner._COLD_COMPILE_LOCK
@@ -134,3 +130,31 @@ def test_defect_d9_concurrent_stale_lock_takeover_single_winner(tmp_path, monkey
     winner_b = module_runner._take_compile_lock(str(lock))
     # Both Racer A and Racer B must NOT win simultaneously!
     assert (int(winner_a["got"]) + int(bool(winner_b))) == 1
+
+
+def test_d9_rename_interleaving_restores_winner_fresh_lock(tmp_path, monkeypatch):
+    """Non-vacuous check on the new hardlink-pin + rename path: if Racer A replaces the stale lock right before Racer B renames, Racer B restores A's fresh lock and returns False."""
+    lock = tmp_path / module_runner._COLD_COMPILE_LOCK
+    lock.write_text("99999 0.0\n", encoding="utf-8")
+    stale_t = time.time() - (module_runner._COLD_COMPILE_LOCK_STALE_S + 30.0)
+    os.utime(lock, (stale_t, stale_t))
+
+    real_rename = os.rename
+    interleaved = {"done": False, "a_ino": None}
+
+    def racer_rename(src, dst):
+        if str(src) == str(lock) and not interleaved["done"]:
+            interleaved["done"] = True
+            # Racer A removes stale lock and installs a brand-new fresh lock before Racer B renames!
+            os.unlink(lock)
+            fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.write(fd, b"12345 9999999999.0\n")
+            os.close(fd)
+            interleaved["a_ino"] = os.stat(lock).st_ino
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", racer_rename)
+    assert module_runner._take_compile_lock(str(lock)) is False
+    assert interleaved["done"] is True
+    # Racer A's fresh lock must still be intact at `lock` with the exact same inode!
+    assert lock.exists() and os.stat(lock).st_ino == interleaved["a_ino"]

@@ -67,18 +67,18 @@ stateDiagram-v2
 ## Invariants
 - **I-NA1 (Single-flight background refresh)**: At most one `--refresh-cache` worker holds `next_refresh.lock` at a time; POSIX FD inheritance closes the spawn-to-acquire gap.
 - **I-NA2 (Validated action IDs)**: Only IDs in `IDS = ('apply_safe', 'cold_fresh', 'skill_list', 'writes', 'stale_reads', 'routing')` can be declined or restored; unknown IDs exit 2 without touching disk.
-- **I-NA3 (No lost decline/restore updates)**: Concurrent `decline`/`restore` updates to `next_declined.json` (and `next_action_history.json`) must not lose updates. **VIOLATED — see D17 in [DEFECTS.md](DEFECTS.md).**
+- **I-NA3 (No lost decline/restore updates)**: Concurrent `decline`/`restore` updates to `next_declined.json` and `on_savings_refresh` updates to `next_action_history.json` serialize under `_exclusive()` sidecar locks so updates are never lost. (**Fixed in D17.**)
 - **I-NA4 (Atomic 0600 JSON replacement)**: `_write()` stages into a `0600` temp file in the target directory, replaces via `os.replace`, and unlinks the temp file in `finally` on failure.
 - **I-NA5 (Fail-open corrupt JSON reads)**: Corrupt or non-dict `next_report.json`, `next_declined.json`, `next_apply_plan.json`, or `next_action.json` returns `{}` and degrades to `PREPARING` / `None`.
 
 ## Crash Behavior at Each Write Step
-1. **Crash during `_write()` before `os.replace`**: Prior JSON file stays intact; `finally` cleans temp file (or if `SIGKILL`, leaves a harmless `.next_*.json*` temp file). Note: `_write()` does not call `os.fsync` on the file or parent directory (see **D14**).
+1. **Crash during `_write()` before `os.replace`**: Prior JSON file stays intact; `finally` cleans temp file (or if `SIGKILL`, leaves a harmless `.next_*.json*` temp file). `_write()` flushes and `os.fsync`s the temp file before `os.replace` and `os.fsync`s the parent directory after rename (**Fixed in D14**).
 2. **Crash during POSIX `_start_refresh` after `spawn_detached`**: Child holds the inherited `flock` FD; if child crashes, kernel releases lock immediately.
 3. **Crash during Windows handoff**: `next_refresh_pid.json` verifies `(pid, process_start(pid))` and expires after `WINDOWS_HANDOFF_SECONDS=30`.
 
 ## Concurrency Behavior
 - **Two sessions**: Background refresh is single-flight via `next_refresh.lock`.
-- **Two concurrent `decline`/`restore` invocations**: Unlocked `_read()` -> mutate -> `_write()` on `next_declined.json` loses one update (**D17**). Same unlocked RMW exists for `next_action_history.json` in `on_savings_refresh`.
+- **Two concurrent `decline`/`restore` invocations**: Serialized under `_exclusive(directory / '.next_declined.lock')`; `on_savings_refresh` similarly serializes `next_action_history.json` under `_exclusive(directory / '.next_action_history.lock')` (**Fixed in D17**).
 
 ## Lifecycle Events
 - **`/clear` & Compaction**: Untouched (user-level 30-day recommendations).
@@ -89,6 +89,5 @@ stateDiagram-v2
 Deleting `next_report.json`, `next_apply_plan.json`, or `next_action.json` is safe and rebuilds on the next `measure.py next` or savings refresh. Deleting `next_declined.json` restores all hidden actions.
 
 ## Defects & Verification
-- **D17** ([DEFECTS.md](DEFECTS.md)): Unlocked read-modify-write on `next_declined.json` loses concurrent declines.
-- Note: `_write()` omits `os.fsync` before `os.replace` (tracked under **D14** in [DEFECTS.md](DEFECTS.md)).
-- Verified by [test_state_machine_next_actions.py](../../tests/test_state_machine_next_actions.py).
+- **D17 (FIXED)**: `decline`/`restore` and `on_savings_refresh` now guard `next_declined.json` and `next_action_history.json` with `_exclusive()`. Verified by passing regression test `test_defect_d17_concurrent_declines_lose_update` in [test_state_machine_next_actions.py](../../tests/test_state_machine_next_actions.py).
+- **D14 (FIXED)**: `next_actions._write()` now `os.fsync`s the temp file and parent directory around `os.replace`.

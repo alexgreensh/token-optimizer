@@ -277,7 +277,7 @@ def _take_compile_lock(lock: str):
     """True: this hook owns the compile. False: another hook's compile is
     running. None: no lock can be made here (read-only cache dir), so the
     caller compiles inline as before. A lock past its stale age is taken over
-    once."""
+    once via inode-verified hardlink-pin + rename (D9)."""
     import time
 
     for _attempt in range(2):
@@ -285,15 +285,59 @@ def _take_compile_lock(lock: str):
             fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             try:
-                age = time.time() - os.path.getmtime(lock)
-            except OSError:
+                st = os.stat(lock)
+            except FileNotFoundError:
                 continue  # released between the two calls: try again
-            if age < _COLD_COMPILE_LOCK_STALE_S:
-                return False
-            try:
-                os.unlink(lock)
             except OSError:
                 return False
+            if time.time() - st.st_mtime < _COLD_COMPILE_LOCK_STALE_S:
+                return False
+            claim = f"{lock}.reclaim-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}"
+            try:
+                os.link(lock, claim)
+            except FileExistsError:
+                return False  # another contender already claimed this stale inode
+            except OSError:
+                # Filesystems without hard links: best-effort stale unlink.
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    return False
+                continue
+            try:
+                claimed = os.stat(claim)
+                if not os.path.samestat(os.stat(lock), claimed):
+                    return False
+                if time.time() - claimed.st_mtime < _COLD_COMPILE_LOCK_STALE_S:
+                    return False
+                victim = f"{lock}.stale-{os.urandom(8).hex()}"
+                os.rename(lock, victim)
+                try:
+                    ours = os.path.samestat(os.stat(victim), claimed)
+                except OSError:
+                    ours = False
+                if not ours:
+                    # A racing winner replaced lock right before our rename: put it back.
+                    try:
+                        os.link(victim, lock)
+                    except OSError:
+                        pass
+                    try:
+                        os.unlink(victim)
+                    except OSError:
+                        pass
+                    return False
+                try:
+                    os.unlink(victim)
+                except OSError:
+                    pass
+            except OSError:
+                return False
+            finally:
+                try:
+                    os.unlink(claim)
+                except OSError:
+                    pass
             continue
         except OSError:
             return None

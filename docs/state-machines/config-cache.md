@@ -6,7 +6,7 @@
   - Config file: `<plugin_data>/config/config.json` or `<runtime_home>/token-optimizer/config.json`.
   - Write lease: `<config_dir>/.config.lease` (`LeaseLock`, `acquire_timeout=0.075`, `reclaim_released=True`).
   - Temp file: `<config_dir>/.config-<rand>.json`.
-  - In-process caches: `config_cache._cache` (single-entry dict keyed by `(str(path), st_mtime_ns, st_size)`), `plugin_env._load_version` (`lru_cache(maxsize=8)` keyed by `(path, (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns))`).
+  - In-process caches: `config_cache._cache` (single-entry dict keyed by `(str(path), st_dev, st_ino, st_mtime_ns, st_size)`), `plugin_env._load_version` (`lru_cache(maxsize=8)` keyed by `(path, (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns))`).
   - ContextVars: `_tier` (`status_bar_pricing_tier`), `_skip_scan` (`status_bar_skip_cache_scan`).
 - **Writers**: `lifecycle._write_config_flag`, `config_cache.clear`, `config_cache.read` (populates `_cache`).
 - **Readers**: `config_cache.read`, `config_cache.approval_path`, `config_cache.check_path`, `plugin_env.is_v5_flag_enabled`.
@@ -15,7 +15,7 @@
 ## States
 1. `EMPTY`: `_cache` has no entry.
 2. `CACHED_FRESH`: `_cache` holds a parsed dict matching the current file's `(path, mtime_ns, size)` AND real file content.
-3. `CACHED_STALE`: `_cache` holds a parsed dict whose key `(path, mtime_ns, size)` matches a newly replaced file (same size and same mtime tick, different inode/content). **Invalid state reachable via Defect D4.**
+3. `CACHED_STALE`: Unreachable since **D4** added `(st_dev, st_ino)` to the cache key.
 4. `INVALIDATED`: `config_cache.clear()` ran (or read encountered `OSError`/`ValueError`/`TypeError`), returning `_cache` to `EMPTY`.
 5. `ON_DISK_VALID`: `config.json` is a regular JSON object file.
 6. `ON_DISK_CORRUPT`: `config.json` contains malformed JSON or invalid UTF-8 bytes.
@@ -46,14 +46,14 @@ stateDiagram-v2
 
 ## Invariants
 - **I-CC1 (Isolation of returned objects)**: `config_cache.read` returns `copy.deepcopy`, so mutating the returned dict never mutates the cached value.
-- **I-CC2 (Linearizable reads after replace)**: A `read()` starting after a completed atomic file replacement MUST observe the new file content. **VIOLATED: see Defect D4** (`st_ino` / `st_dev` omitted from cache key).
-- **I-CC3 (No clobber of corrupt config)**: `_write_config_flag` must never interpret a corrupt/damaged `config.json` as `{}` and overwrite unrelated user flags, nor crash unhandled on non-UTF-8 bytes. **VIOLATED: see Defect D5.**
+- **I-CC2 (Linearizable reads after replace)**: A `read()` starting after a completed atomic file replacement observes the new file content via `(st_dev, st_ino, st_mtime_ns, st_size)`. (**Fixed in D4.**)
+- **I-CC3 (No clobber of corrupt config)**: `_write_config_flag` refuses to overwrite corrupt/non-UTF-8/non-dict/symlink `config.json` and returns `False` without crashing. (**Fixed in D5.**)
 - **I-CC4 (Duplicate-key & symlink rejection for guarded mutations)**: `approval_path` rejects symlinks, non-files, non-dict JSON, and duplicate keys (`_unique_object`).
 - **I-CC5 (Single-entry bounded memory)**: `_cache` clears before inserting a new key so memory stays O(1).
 
 ## Crash Behavior at Each Write Step
 1. **Crash before `os.replace` in `_write_config_flag`**: Temp `.config-*.json` is removed by `finally` (or left orphaned on SIGKILL); `config.json` stays intact.
-2. **Crash during `os.replace` or power loss**: `_write_config_flag` omits `os.fsync` on both the temp file and parent directory (see **D14**).
+2. **Crash during `os.replace` or power loss**: `_write_config_flag` flushes and `os.fsync`s the temp file before `os.replace` and `os.fsync`s the parent directory after rename (**Fixed in D14**).
 3. **Callable updater race**: When `callable(value)` is passed to `_write_config_flag`, it checks `config_cache.raw(CONFIG_PATH) != held` before `os.replace` and aborts if the lease expired and another writer saved.
 
 ## Concurrency Behavior
@@ -69,5 +69,6 @@ stateDiagram-v2
 Call `config_cache.clear()` in long-lived processes (daemon/tests) or restart the process. If `config.json` is damaged, repair or delete it manually (next valid write recreates it cleanly).
 
 ## Defects & Verification
-- **D4** (`config_cache.read` omits `st_ino`/`st_dev` -> stale read on same-size same-mtime atomic replace): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
-- **D5** (`_write_config_flag` overwrites corrupt JSON with `{key: value}` wiping all user flags, and raises unhandled `UnicodeDecodeError` on invalid UTF-8): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
+- **D4 (FIXED)**: `config_cache.read` now keys on `(str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)`. Verified by passing regression test `test_defect_d4_stale_read_on_same_size_same_mtime_atomic_replace` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
+- **D5 (FIXED)**: `_write_config_flag` fails closed (returns `False`) on corrupt JSON, invalid UTF-8, non-dict JSON, or symlink without overwriting `config.json`. Verified by passing regression test `test_defect_d5_write_config_flag_corrupt_clobber_and_invalid_utf8` in [test_state_machine_config_cache.py](../../tests/test_state_machine_config_cache.py).
+- **D14 (FIXED)**: `_write_config_flag` now `os.fsync`s both the temp file and parent directory around `os.replace`.

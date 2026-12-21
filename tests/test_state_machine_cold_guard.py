@@ -134,10 +134,6 @@ def test_concurrency_publish_races_emit_at_most_once(tmp_path, monkeypatch):
     assert results.count(False) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D8: cold_guard._maybe_marker catches only FileNotFoundError, so a corrupt marker raises unhandled JSONDecodeError out of evaluate()",
-)
 def test_defect_d8_corrupt_marker_breaks_evaluate_instead_of_failing_open(tmp_path, monkeypatch):
     """Invariant I-CLG6: a corrupt marker file must degrade cleanly (PASS or heal) instead of raising JSONDecodeError."""
     snap = tmp_path / "snap"

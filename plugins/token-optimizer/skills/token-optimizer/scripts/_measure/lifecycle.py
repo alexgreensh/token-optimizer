@@ -1123,6 +1123,22 @@ def _note_settings_os_error(exc):
     _measure_facade._SETTINGS_WRITE_READ_STATE.os_error = True
 
 
+def _fsync_dir(os_mod, directory):
+    """Best-effort fsync of a parent directory after os.replace (POSIX)."""
+    if os_mod.name != "posix":
+        return
+    try:
+        dir_fd = os_mod.open(str(directory), os_mod.O_RDONLY | getattr(os_mod, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os_mod.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os_mod.close(dir_fd)
+
+
 def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _report_refusal=None,
                                   expect_identity=None, expect_path=None):
     """Atomic settings.json write assuming the settings lease is ALREADY held.
@@ -1185,6 +1201,11 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
         with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
             f.write(_measure_facade.json.dumps(settings_data, indent=2, ensure_ascii=False)
                     .replace("\n", eol) + eol)
+            f.flush()
+            try:
+                _measure_facade.os.fsync(f.fileno())
+            except OSError:
+                pass
         if dest_mode is None:
             # Created from nothing: mkstemp gave 0600, but a fresh settings.json
             # should follow the umask like any file the user's tools create.
@@ -1208,6 +1229,7 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
             return False
         _measure_facade.os.replace(tmp_path, str(dest))
         tmp_path = None  # successfully replaced; do not unlink the destination
+        _fsync_dir(_measure_facade.os, dest.parent)
     except OSError as exc:
         # Windows refuses the replace while another program holds the file open
         # (a sharing violation); a full disk fails the temp write. Both are a
@@ -3467,17 +3489,26 @@ def _write_config_flag(key, value):
     try:
         _measure_facade.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
-        return
+        return False
     with _measure_facade._config_lock() as acquired:
         if not acquired:
-            return
+            return False
         from . import config_cache
-        cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
-        try:
-            loaded = _measure_facade.json.loads(held.decode('utf-8'))
-            cfg = loaded if isinstance(loaded, dict) else {}
-        except (_measure_facade.json.JSONDecodeError, AttributeError):
-            pass
+        cfg_path = _measure_facade.CONFIG_PATH
+        if cfg_path.is_symlink():
+            return False
+        cfg, held = {}, config_cache.raw(cfg_path)
+        if held is None:
+            if cfg_path.exists():
+                return False  # unreadable existing file; never clobber
+        else:
+            try:
+                loaded = _measure_facade.json.loads(held.decode('utf-8'))
+            except (_measure_facade.json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                return False  # fail-closed: never overwrite damaged config.json with {}
+            if not isinstance(loaded, dict):
+                return False
+            cfg = loaded
         config_cache.put(cfg, key, value)
         tmp_path = None
         try:
@@ -3489,13 +3520,20 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
-            if callable(value) and config_cache.raw(_measure_facade.CONFIG_PATH) != held:
-                return  # our lease expired and another writer saved
-            _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
-            config_cache.clear()
+                f.flush()
+                try:
+                    _measure_facade.os.fsync(f.fileno())
+                except OSError:
+                    pass
+            if callable(value) and config_cache.raw(cfg_path) != held:
+                return False  # our lease expired and another writer saved
+            _measure_facade.os.replace(tmp_path, str(cfg_path))
             tmp_path = None
+            _fsync_dir(_measure_facade.os, cfg_path.parent)
+            config_cache.clear()
+            return True
         except OSError:
-            pass
+            return False
         finally:
             if tmp_path is not None:
                 try:

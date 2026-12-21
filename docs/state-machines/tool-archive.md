@@ -62,7 +62,7 @@ stateDiagram-v2
 - **I-TA6 (Private permissions)**: Archive dirs are 0o700; entries, manifests, and `.active` are 0o600.
 
 ## Crash Behavior at Each Write Step
-1. **Crash during `_atomic_write_json` before `os.replace`**: Temp `.<key>.json.*.tmp` unlinked in `except` (or orphaned on SIGKILL); no partial JSON published. Note: `_atomic_write_json` omits `os.fsync` before `os.replace` (see **D14**).
+1. **Crash during `_atomic_write_json` before `os.replace`**: Temp `.<key>.json.*.tmp` is `os.fsync`ed before `os.replace` and parent directory is `os.fsync`ed after rename (**Fixed in D14**); unlinked in `except` on failure so no partial JSON is published.
 2. **Crash after entry write, before manifest append / verification**: Rollback helper `_rollback_entry` restores prior bytes or unlinks the new file on caught errors; on SIGKILL, entry exists without manifest line (harmless: `expand` still works, `refetch_guard` ignores it).
 3. **Crash holding `.{sid}.lease` or `.archive-cleanup.lease`**: Reclaimed after `lease_seconds + reclaim_grace` (10.25s); orphan candidates swept after 10.25s and reclaim claims after 300s by `sweep_stale_lock_candidates`.
 4. **Crash during `.archive-cleanup.last` update**: Next cleanup sees missing/stale cache and recomputes exact usage from disk.
@@ -81,4 +81,4 @@ Self-healing via `cleanup_old_archives` and `sweep_stale_lock_candidates`. Delet
 
 ## Defects & Verification
 - Verified by [test_state_machine_tool_archive.py](../../tests/test_state_machine_tool_archive.py).
-- Note: `_atomic_write_json` and `prune_session_entries` manifest rewrite omit `os.fsync` (tracked under **D14** in [DEFECTS.md](DEFECTS.md)).
+- **D14 (FIXED)**: `archive_result._atomic_write_json` now `os.fsync`s the temp file and parent directory around `os.replace`.

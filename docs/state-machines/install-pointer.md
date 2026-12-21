@@ -66,17 +66,17 @@ stateDiagram-v2
 - **I-IP4 (Live-daemon uninstall protection)**: `reconcile_uninstall` never marks our `installed_plugins.json` key stale while a verified `token-optimizer-daemon` responds on the daemon port (unless `daemon_already_stopped=True`).
 - **I-IP5 (Opt-in orphan reclamation)**: Orphaned plugin data dirs are NEVER deleted unless `TOKEN_OPTIMIZER_RECLAIM_ORPHANED_DATA=1` and minimum age `>= 7` days.
 - **I-IP6 (Locator safety)**: Cursor's `_locate_measure_py` refuses symlinks and requires filename `measure.py`.
-- **I-IP7 (Safe ancestor-cache temp naming)**: `_store_ancestor_negative` must not collide across concurrent threads in the same process. **VIOLATED: see Defect D11.**
+- **I-IP7 (Safe ancestor-cache temp naming)**: `_store_ancestor_negative` serializes concurrent threads with a lock and writes via `O_CREAT|O_EXCL` with a per-write `os.urandom(8).hex()` nonce. (**Fixed in D11.**)
 
 ## Crash Behavior at Each Write Step
 1. **Crash after `os.rename(path, quarantine)` and before `rmtree`**: Original pathname is free for any fresh install; `.reclaiming-*` sits harmlessly outside the `token-optimizer-*` glob (manual cleanup or later sweep).
 2. **Crash after backup in `install_reconcile`, before `rmtree`**: Backup persists under `_backups/token-optimizer/<ts>/`; next `ensure-health` retries reconcile idempotently.
 3. **Crash during `reconcile_uninstall` `_atomic_write_json`**: Temp `.tmp-*.json` unlinked in `finally`; backup copy already saved.
-4. **Crash during `_store_ancestor_negative`**: Uses per-PID temp name `.ancestor-scan-v2.json.<pid>.tmp` (not unique per thread, no `O_EXCL`, no `fsync`).
+4. **Crash during `_store_ancestor_negative`**: Uses `O_CREAT|O_EXCL` temp file `.ancestor-scan-v2.json.<pid>.<16hex>.tmp` serialized under a thread lock with `except` cleanup (**Fixed in D11**).
 
 ## Concurrency Behavior
 - **Concurrent reinstall during orphan reclamation**: Atomic rename to `quarantine` + post-rename revalidation guarantees a concurrent reinstall creating a new directory at `path` is never deleted.
-- **Concurrent threads updating `ancestor-scan-v2.json`**: Two threads in one process share the same `.ancestor-scan-v2.json.<pid>.tmp` filename and perform unlocked read-modify-write (see **D11**).
+- **Concurrent threads updating `ancestor-scan-v2.json`**: Serialized by `_ANCESTOR_WRITE_LOCK` and unique `O_CREAT|O_EXCL` nonce temp filenames (**Fixed in D11**).
 
 ## Lifecycle Events
 - **`/clear` & compaction**: Untouched.
@@ -87,4 +87,4 @@ stateDiagram-v2
 If a quarantine `.reclaiming-*` dir remains after a crash, remove it once verified unused. If `ancestor-scan-v2.json` is corrupt, `_load_ancestor_entries()` returns `{}` automatically (self-healing).
 
 ## Defects & Verification
-- **D11** (`runtime_env._store_ancestor_negative` uses non-unique per-PID temp file and unlocked RMW): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_install_pointer.py](../../tests/test_state_machine_install_pointer.py).
+- **D11 (FIXED)**: `runtime_env._store_ancestor_negative` now uses a thread lock and `O_CREAT|O_EXCL` temp files with a unique random nonce. Verified by passing regression test `test_defect_d11_ancestor_cache_concurrent_threads_temp_collision` in [test_state_machine_install_pointer.py](../../tests/test_state_machine_install_pointer.py).

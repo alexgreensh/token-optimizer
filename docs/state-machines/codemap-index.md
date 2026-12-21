@@ -15,7 +15,7 @@
 ### Per-Project Index (`<hash>.db` + `<hash>.building`)
 1. `INDEX_ABSENT`: Neither `<hash>.db` nor fresh `<hash>.building` exists.
 2. `BUILDING`: `<hash>.building` exists with `mtime < LOCK_FRESH_S` (300 s); detached `codemap.py refresh` is expected to build `<hash>.db`.
-3. `BUILDING_STUCK`: `<hash>.building` was written before a failed `spawn_detached` and never unlinked (**DEFECT D16**), blocking retries for 300 s.
+3. `BUILDING_STUCK`: Eliminated (**Fixed in D16**): failed `spawn_detached` immediately unlinks `<hash>.building`.
 4. `INDEX_COMPLETE`: `<hash>.db` exists with `meta.schema == SCHEMA_VERSION ("2")` and `meta.complete == "1"`.
 5. `INDEX_CORRUPT_DISCARDED`: Corrupt SQLite DB inside `codemap/` fails open, is unlinked via `_discard_index_file` (with `-wal`/`-shm`), and rebuilt by `open_synced()`.
 
@@ -31,7 +31,7 @@
 
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
-| `INDEX_ABSENT` | `SessionStart` / `SubagentStart` -> `warm_index(root)` | `v5_codemap` enabled, project has code, no fresh `.building` | Write `.building` (**non-atomic — D15**), `spawn_detached(codemap.py refresh)` | `BUILDING` (or `BUILDING_STUCK` on spawn failure — **D16**) |
+| `INDEX_ABSENT` | `SessionStart` / `SubagentStart` -> `warm_index(root)` | `v5_codemap` enabled, project has code, no fresh `.building` | Atomically claim `.building` via `O_CREAT \| O_EXCL` (**Fixed in D15**), `spawn_detached(codemap.py refresh)`; unlink `.building` on spawn failure (**Fixed in D16**) | `BUILDING` (or `INDEX_ABSENT` on spawn failure) |
 | `BUILDING` | Detached `codemap.py refresh` completes | Within `BUILD_BUDGET_S`/`MAX_FILES`/`MAX_DB_BYTES` | Commit SQLite tables + `meta.complete='1'`, unlink `.building` | `INDEX_COMPLETE` |
 | `BUILDING` | Lock ages past `LOCK_FRESH_S` (300 s) | `now - mtime >= 300` | Next `warm_index` overwrites `.building` and respawns | `BUILDING` |
 | `INDEX_COMPLETE` | `session_text(hook_input)` | `hint-<sha256>` absent (`open("x")` succeeds) | Create marker, emit `[Token Optimizer] Code map: ...` | `HINT_SENT_DEDUPED` |
@@ -56,20 +56,20 @@ stateDiagram-v2
 ```
 
 ## Invariants
-- **I-CM1 (Single background indexer per project)**: Concurrent `warm_index()` calls on an absent index must spawn at most one detached `codemap.py refresh` process. **VIOLATED — see D15 in [DEFECTS.md](DEFECTS.md).**
-- **I-CM2 (Liveness on spawn failure)**: If `spawn_detached()` returns `None` or raises, `warm_index()` must unlink `.building` so subsequent hooks can retry immediately. **VIOLATED — see D16 in [DEFECTS.md](DEFECTS.md).**
+- **I-CM1 (Single background indexer per project)**: Concurrent `warm_index()` calls on an absent index claim `.building` atomically via `O_CREAT|O_EXCL` (with inode-verified stale reclaim), spawning at most one detached `codemap.py refresh` process. (**Fixed in D15.**)
+- **I-CM2 (Liveness on spawn failure)**: If `spawn_detached()` returns `None` or raises, `warm_index()` immediately unlinks `.building` so subsequent hooks can retry. (**Fixed in D16.**)
 - **I-CM3 (At-most-once hint per session/subagent)**: `hint-<sha256>` is created with `open("x")` (`O_CREAT|O_EXCL`), guaranteeing at-most-once hint delivery even under concurrent hooks.
 - **I-CM4 (Safe root & discard boundaries)**: Home directory, filesystem root, and non-code directories never index (`_project_root` returns `None`); `_discard_index_file` only unlinks `.db` files directly inside `codemap/`; `_clean_old_indexes` uses `dir_fd` + `O_NOFOLLOW` + inode verification so symlinks can never be followed or unlinked outside `codemap/`.
 - **I-CM5 (Fail-open queries)**: Every query or hint error catches exceptions and degrades to `""` / normal reads.
 
 ## Crash Behavior at Each Write Step
-1. **Crash after writing `.building`, before `spawn_detached` completes**: `.building` stays on disk for 300 s (`LOCK_FRESH_S`), suppressing warm-up until TTL expires (**D16**).
+1. **Failure during `spawn_detached`**: `warm_index()` unlinks `.building` immediately (**Fixed in D16**); a hard `SIGKILL` between claim and spawn self-recovers after 300 s (`LOCK_FRESH_S`).
 2. **Crash mid-index build in `open_synced`**: SQLite transaction rolls back; `meta.complete` stays absent/`"0"`, so `session_text` suppresses the hint and the next build resumes cleanly.
 3. **Crash leaving corrupt `.db`**: Next `open_synced` catches `sqlite3.DatabaseError`, calls `_discard_index_file`, and rebuilds from scratch.
 
 ## Concurrency Behavior
 - **Two sessions in different projects**: Disjoint `<hash>.db`, `<hash>.building`, and `hint-<sha256>` files; daily legacy cleanup serialized via `flock` on `.legacy-cleanup-timestamp`.
-- **Two hooks in the same project (`SessionStart` + `SubagentStart`)**: `hint-<sha256>` is race-free (`open("x")`), but `warm_index()` checks `lock.exists()` then calls `lock.write_text()`, allowing both hooks to spawn concurrent indexers (**D15**).
+- **Two hooks in the same project (`SessionStart` + `SubagentStart`)**: Both `hint-<sha256>` (`open("x")`) and `.building` (`_claim_building_lock` via `O_CREAT|O_EXCL` + hardlink-pin stale reclaim) allow strictly one winner (**Fixed in D15**).
 
 ## Lifecycle Events
 - **`/clear` & Compaction**: Index `<hash>.db` is project-scoped and remains valid (re-sweeps changed files on query); `hint-<sha256>` stays scoped to `session_id`.
@@ -80,6 +80,5 @@ stateDiagram-v2
 Deleting `<SNAPSHOT_DIR>/codemap/` is completely safe: indexes rebuild lazily on next `SessionStart` or `codemap` query, and `hint-*` markers recreate cleanly.
 
 ## Defects & Verification
-- **D15** ([DEFECTS.md](DEFECTS.md)): Non-atomic `lock.exists()` + `lock.write_text()` in `warm_index()` permits duplicate indexer spawns.
-- **D16** ([DEFECTS.md](DEFECTS.md)): Failed `spawn_detached` in `warm_index()` leaks `.building` for 300 s.
-- Verified by [test_state_machine_codemap_index.py](../../tests/test_state_machine_codemap_index.py).
+- **D15 (FIXED)**: `_claim_building_lock` in `codemap_hint.py` uses `O_CREAT|O_EXCL` + hardlink-pin stale reclaim. Verified by passing regression test `test_defect_d15_warm_index_concurrent_duplicate_spawn` in [test_state_machine_codemap_index.py](../../tests/test_state_machine_codemap_index.py).
+- **D16 (FIXED)**: `warm_index()` unlinks `.building` immediately when `spawn_detached` returns `None` or raises. Verified by passing regression test `test_defect_d16_failed_spawn_leaks_building_lock` in [test_state_machine_codemap_index.py](../../tests/test_state_machine_codemap_index.py).

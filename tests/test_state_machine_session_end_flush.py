@@ -104,10 +104,6 @@ def test_concurrency_flush_lock_single_winner(tmp_path):
     assert sum(1 for h in handles if h is not None) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D1: session_flush_lock.acquire permanently deadlocks forever when .session-end-flush.lock/owner is truncated or corrupt (ignores max_age_seconds)",
-)
 def test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock(tmp_path):
     """Invariant I-SEF1: a crash leaving a truncated/empty owner file must be reclaimable once max_age_seconds passes."""
     snap = tmp_path / "snap"
@@ -128,10 +124,6 @@ def test_defect_d1_truncated_owner_permanently_deadlocks_flush_lock(tmp_path):
         session_flush_lock.release(handle)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D7: dashboard_heal_claim.claim returns True on OSError (unwritable SNAPSHOT_DIR), causing a detached self-heal spawn storm",
-)
 def test_defect_d7_dashboard_heal_claim_fails_open_on_unwritable_dir(tmp_path):
     """Invariant I-SEF4: claim() must fail CLOSED (False) when SNAPSHOT_DIR is unwritable/degraded."""
     blocker = tmp_path / "not-a-dir"

@@ -1034,7 +1034,24 @@ def _keepwarm_write_tick_stamp(payload, now=None):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -2862,7 +2879,24 @@ def _keepwarm_write_promotion_sidecar(decision, now=None):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -3815,7 +3849,24 @@ def _write_keepwarm_tripwire_sidecar(mode, strikes, ratio, health, now=None,
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)
@@ -4357,7 +4408,24 @@ def _subagent_cache_write_json_atomic(path, record, prefix):
                 _measure_facade.os.fchmod(fd, 0o600)
             with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as fh:
                 _measure_facade.json.dump(record, fh)
+                fh.flush()
+                try:
+                    _measure_facade.os.fsync(fh.fileno())
+                except OSError:
+                    pass
             _measure_facade.os.replace(tmp_name, str(path))
+            if _measure_facade.os.name == "posix":
+                try:
+                    dfd = _measure_facade.os.open(
+                        str(path.parent),
+                        _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                    )
+                    try:
+                        _measure_facade.os.fsync(dfd)
+                    finally:
+                        _measure_facade.os.close(dfd)
+                except OSError:
+                    pass
         except Exception:
             try:
                 _measure_facade.os.unlink(tmp_name)

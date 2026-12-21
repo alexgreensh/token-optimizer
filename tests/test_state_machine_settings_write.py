@@ -137,10 +137,6 @@ def test_provenance_concurrent_writers_lose_no_records(tmp_path):
     assert prov.proof(c2[3], c2[:3]) == "ledger"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D14: _write_settings_atomic_locked (and other JSON atomic writers) omit os.fsync on temp file and parent directory before/after os.replace",
-)
 def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
     """Crash consistency invariant: atomic replace must fsync temp file before rename (and parent dir after)."""
     claude_dir = tmp_path / ".claude"
@@ -167,3 +163,22 @@ def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
     assert len(fsync_calls) >= 2, (
         f"Expected fsync on temp file + parent dir around os.replace, got {len(fsync_calls)} calls"
     )
+
+    # Also verify fsync on codex_io.atomic_write, _write_config_flag, _write_checkpoint_atomic, and next_actions._write
+    import codex_io
+    from _measure import next_actions
+    for label, fn in (
+        ("codex_io.atomic_write", lambda: codex_io.atomic_write(tmp_path / "codex.toml", "a = 1\n")),
+        ("_write_checkpoint_atomic", lambda: (
+            monkeypatch.setattr(measure, "CHECKPOINT_DIR", tmp_path / "cp"),
+            measure._write_checkpoint_atomic(tmp_path / "cp" / "c.md", "# ok\n"),
+        )),
+        ("next_actions._write", lambda: next_actions._write(tmp_path / "na.json", {"ok": True})),
+    ):
+        fsync_calls.clear()
+        monkeypatch.setattr(os, "fsync", spy_fsync)
+        try:
+            fn()
+        finally:
+            monkeypatch.setattr(os, "fsync", real_fsync)
+        assert len(fsync_calls) >= 2, f"{label} expected >=2 fsync calls, got {len(fsync_calls)}"

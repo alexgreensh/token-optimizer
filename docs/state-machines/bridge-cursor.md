@@ -76,11 +76,11 @@ stateDiagram-v2
 - **I-BC3 (No raw paths or secrets in fingerprint store)**: Keys are `sha256(agent):sha256(path)`; cached content passes through `_redact_for_storage` (fail-closed to hash-only); legacy raw-path keys are dropped on load.
 - **I-BC4 (Symlink replacement safety)**: All data-dir JSON writes pass `replace_symlink=True` and `_load_tally`/`_epoch`/`_load_store` reject symlinks.
 - **I-BC5 (Paired rewrite accounting)**: `postToolUse` classifies Shell rewrites (`honoured`/`ignored`) only by byte-for-byte comparison against the staged `pending-rewrites/<sid>--<tuid>.json` file, then unlinks it.
-- **I-BC6 (Complete stale lock sweep)**: `_sweep_stale_locks` should clean all aged LeaseLock artifacts (`*.lock`, `.*.candidate-*`, `.*.reclaim-*`, `.*.stale-*`). **VIOLATED: see Defect D12** (`.*.reclaim-*` and `.*.stale-*` are not matched by `_sweep_stale_locks`).
+- **I-BC6 (Complete stale lock sweep)**: `_sweep_stale_locks` cleans all aged LeaseLock artifacts (`*.lock`, `.*.lock.candidate-*`, `.*.lock.reclaim-*`, `.*.lock.stale-*`). (**Fixed in D12.**)
 
 ## Crash Behavior at Each Write Step
-1. **Crash during `_update_tally` / `_save_store`**: Atomic `os.replace` ensures prior JSON stays valid (no `fsync`; see **D14**).
-2. **Crash holding `.locks/<sid>.lock` or `.stop-rollup.lock`**: Reclaimed after lease expiry; however, if killed mid-reclaim, `.locks/.*.reclaim-*` is never swept by `_sweep_stale_locks` (**Defect D12**).
+1. **Crash during `_update_tally` / `_save_store`**: Atomic `os.replace` with `os.fsync` on temp file and parent dir ensures prior JSON stays durable (**Fixed in D14**).
+2. **Crash holding `.locks/<sid>.lock` or `.stop-rollup.lock`**: Reclaimed after lease expiry; any crash-abandoned `.candidate-*`, `.reclaim-*`, or `.stale-*` artifacts are swept after `_STALE_LOCK_SECS` (**Fixed in D12**).
 3. **Crash leaving corrupt `read-fingerprints/<sid>.json`**: `_load_store` raises `ValueError` (caught by `evaluate()` -> returns `None`, fail-open), leaving read cache inert for that session until `preCompact` advances `.epoch` (or manual delete).
 
 ## Concurrency Behavior
@@ -97,4 +97,5 @@ stateDiagram-v2
 Delete `<cursor>/token-optimizer/read-fingerprints/<sid>.json` or `.stop-rollup-last.json` to reset cleanly. Sweep `.locks/` manually if crash-leaked `.reclaim-*` files accumulate (**D12**).
 
 ## Defects & Verification
-- **D12** (`cursor_bridge_rollup._sweep_stale_locks` omits `.*.reclaim-*` and `.*.stale-*` patterns, leaking crash-abandoned reclaim claims forever): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_bridge_cursor.py](../../tests/test_state_machine_bridge_cursor.py).
+- **D12 (FIXED)**: `cursor_bridge_rollup._sweep_stale_locks` now sweeps `*.lock`, `.*.lock.candidate-*`, `.*.lock.reclaim-*`, and `.*.lock.stale-*`. Verified by passing regression test `test_defect_d12_sweep_stale_locks_misses_reclaim_artifacts` in [test_state_machine_bridge_cursor.py](../../tests/test_state_machine_bridge_cursor.py).
+- **D14 (FIXED)**: `cursor_read_cache` and `codex_io.atomic_write` now `os.fsync` temp files and parent dirs around `os.replace`.

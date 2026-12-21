@@ -29,12 +29,16 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _read(path):
+def _read_json(path):
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError, UnicodeError):
         return {}
+
+
+def _read(path):
+    return _read_json(path)
 
 
 def _write(path, value):
@@ -45,9 +49,23 @@ def _write(path, value):
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass
         if not hasattr(os, 'fchmod'):
             os.chmod(name, 0o600)
         os.replace(name, path)
+        if os.name == 'posix':
+            try:
+                dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -361,13 +379,19 @@ def main(facade, args):
         if len(args) != 2 or args[1] not in IDS:
             print('Unknown action. Run measure.py next --all.')
             return 2
-        path = Path(facade.SNAPSHOT_DIR) / 'next_declined.json'
-        declined = _read(path)
-        if args[0] == 'decline':
-            declined[args[1]] = _now().date().isoformat()
-        else:
-            declined.pop(args[1], None)
-        _write(path, declined)
+        directory = Path(facade.SNAPSHOT_DIR)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / 'next_declined.json'
+        _read(path)
+        with _exclusive(directory / '.next_declined.lock', timeout=5.0) as held:
+            if not held:
+                return 1
+            declined = _read_json(path)
+            if args[0] == 'decline':
+                declined[args[1]] = _now().date().isoformat()
+            else:
+                declined.pop(args[1], None)
+            _write(path, declined)
         print('{} {}.'.format('Hidden' if args[0] == 'decline' else 'Restored', args[1]))
         return 0
     if any(arg not in ('--json', '--all') for arg in args):
@@ -416,29 +440,33 @@ def on_savings_refresh(facade, summary):
     result = _build(facade, summary, now.isoformat(), True, plan=plan)
     action = next((item for item in result['actions'] if item['bound'] == 'firm' and item['net_usd_month'] is not None), None)
     directory = Path(facade.SNAPSHOT_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
     history_path = directory / 'next_action_history.json'
-    history = _read(history_path)
-    output = {}
-    if action and action['net_usd_month'] >= 5:
-        ident, amount = action['id'], action['net_usd_month']
-        record = history.get(ident, {})
-        try:
-            first = datetime.fromisoformat(record['first_seen'])
-            age = (now - first).total_seconds() / 86400
-            old_amount = float(record['net_usd_month'])
-        except (KeyError, ValueError, TypeError):
-            age, old_amount = 0, amount
-            record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
-        if amount >= 2 * old_amount or age >= 37:
-            record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
-            age = 0
-        history[ident] = record
-        if age < 7:
-            short = '+${:,.0f}/mo ready: /token-optimizer:next'.format(amount)
-            output = {'id': ident, 'short': short[:40], 'net_usd_month': amount,
-                      'first_seen': record['first_seen'], 'computed_at': now.isoformat()}
-    _write(history_path, history)
-    _write(directory / 'next_action.json', output)
+    with _exclusive(directory / '.next_action_history.lock', timeout=5.0) as held:
+        if not held:
+            return
+        history = _read_json(history_path)
+        output = {}
+        if action and action['net_usd_month'] >= 5:
+            ident, amount = action['id'], action['net_usd_month']
+            record = history.get(ident, {})
+            try:
+                first = datetime.fromisoformat(record['first_seen'])
+                age = (now - first).total_seconds() / 86400
+                old_amount = float(record['net_usd_month'])
+            except (KeyError, ValueError, TypeError):
+                age, old_amount = 0, amount
+                record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
+            if amount >= 2 * old_amount or age >= 37:
+                record = {'first_seen': now.isoformat(), 'net_usd_month': amount}
+                age = 0
+            history[ident] = record
+            if age < 7:
+                short = '+${:,.0f}/mo ready: /token-optimizer:next'.format(amount)
+                output = {'id': ident, 'short': short[:40], 'net_usd_month': amount,
+                          'first_seen': record['first_seen'], 'computed_at': now.isoformat()}
+        _write(history_path, history)
+        _write(directory / 'next_action.json', output)
 
 
 def status_action(facade, session_id):

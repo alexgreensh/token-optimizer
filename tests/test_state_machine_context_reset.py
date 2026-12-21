@@ -115,10 +115,6 @@ def test_concurrency_archive_reset_marker_monotonic(tmp_path):
     assert context_reset_marker.latest(marker) == 2500.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D10: bump_reset_epoch uses CAST(CAST(value AS INTEGER) + 1 AS TEXT), healing corrupt reset_epoch down to '1' and allowing ABA collision with a stale epoch-1 writer",
-)
 def test_defect_d10_corrupt_epoch_heal_aba_rollback(tmp_path):
     """Invariant I-CR2: reset_epoch must never move backwards or accept a stale pre-corruption epoch-1 writer."""
     snap = tmp_path / "snap"

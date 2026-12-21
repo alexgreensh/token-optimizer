@@ -1395,6 +1395,7 @@ def _write_resumable_flag(sid, checkpoint_path, relevant=None):
     p = _measure_facade._resumable_flag_path(sid)
     if p is None:
         return
+    tmp_path = None
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         import time as _t
@@ -1403,11 +1404,21 @@ def _write_resumable_flag(sid, checkpoint_path, relevant=None):
         payload = _measure_facade.json.dumps({"checkpoint": str(checkpoint_path),
                               "ts": int(_t.time() * 1000),
                               "relevant": bool(relevant)})
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(p)
+        tmp_fd, tmp_path = _measure_facade.tempfile.mkstemp(
+            dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp"
+        )
+        with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        _measure_facade.Path(tmp_path).replace(p)
+        tmp_path = None
     except Exception:
         pass
+    finally:
+        if tmp_path is not None:
+            try:
+                _measure_facade.os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _clear_resumable_flag(sid):

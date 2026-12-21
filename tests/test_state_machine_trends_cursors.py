@@ -138,10 +138,6 @@ def test_codemap_ledger_lifecycle_and_replay_idempotency(tmp_path, monkeypatch):
     assert res2["booked"] == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D6: codemap_ledger._write_pending uses a fixed shared pending.tmp path without lock or mkstemp",
-)
 def test_defect_d6_codemap_write_pending_fixed_temp_collision(tmp_path, monkeypatch):
     """Invariant I-TC6: _write_pending must use a unique per-write temp file (not shared pending.tmp)."""
     snap = tmp_path / "snap"

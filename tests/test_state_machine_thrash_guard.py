@@ -91,10 +91,6 @@ def test_invalid_session_id_and_short_output_fail_open(tmp_path, monkeypatch):
     assert thrash_guard.check("ls", "x", now=100.0) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D13: thrash_guard.check catches and ignores BEGIN IMMEDIATE lock errors, proceeding with an unlocked read-modify-write that loses increments under contention",
-)
 def test_defect_d13_unlocked_rmw_when_begin_immediate_fails(tmp_path, monkeypatch):
     """Invariant I-TG7: when BEGIN IMMEDIATE fails due to write contention, thrash_guard must not silently overwrite another writer's newer streak."""
     snap = tmp_path / "snap"

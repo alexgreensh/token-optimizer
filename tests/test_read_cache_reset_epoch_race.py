@@ -185,10 +185,14 @@ def test_corrupt_current_epoch_drops_and_next_reset_heals(store):
     ok = store.upsert_file_entry("/repo/c.py", _entry(), expected_reset_epoch=0)
     assert ok is False
     assert store.get_file_entry("/repo/c.py") is None
-    # The next reset heals the value to a clean integer and the guard re-engages.
+    # The next reset heals the value to a strictly higher monotonic integer
+    # (never back down to 1, preventing ABA collision with a stale epoch-1
+    # writer; D10) and the guard re-engages.
     store.reset_context_state()
-    assert store.get_reset_epoch() == 1
-    ok = store.upsert_file_entry("/repo/c.py", _entry(), expected_reset_epoch=1)
+    healed = store.get_reset_epoch()
+    assert healed > 1
+    assert store.upsert_file_entry("/repo/c.py", _entry(), expected_reset_epoch=1) is False
+    ok = store.upsert_file_entry("/repo/c.py", _entry(), expected_reset_epoch=healed)
     assert ok is True
     assert store.get_file_entry("/repo/c.py") is not None
 

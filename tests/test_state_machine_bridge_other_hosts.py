@@ -123,10 +123,6 @@ def test_devin_install_settled_consent_and_metrics(tmp_path, monkeypatch):
     assert summary.get("events", 0) >= 1 or summary.get("total_events", 0) >= 1 or summary
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D12: grok_hook_bridge._sweep_stale_locks only globs *.lock and .*.lock.candidate-*, leaking aged .*.lock.reclaim-* artifacts forever",
-)
 def test_defect_d12_grok_sweep_stale_locks_misses_reclaim_artifacts(tmp_path, monkeypatch):
     """Invariant I-BO4: grok_hook_bridge._sweep_stale_locks must clean aged .reclaim-* files too."""
     home = tmp_path / ".grok"

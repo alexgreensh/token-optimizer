@@ -66,7 +66,7 @@ stateDiagram-v2
 - **I-SW6 (Non-regular file protection)**: `_read_regular` uses `stat` + `O_NONBLOCK` + `fstat` so a FIFO or device at the ledger path never hangs a hook.
 
 ## Crash Behavior at Each Write Step
-1. **Crash in `_write_settings_atomic_locked` before `os.replace`**: Temp `.settings-*.json` is cleaned in `finally` (or left orphaned on SIGKILL); `settings.json` unchanged. Note: `_write_settings_atomic_locked` does not call `os.fsync` before `os.replace` (see **D14**).
+1. **Crash in `_write_settings_atomic_locked` before `os.replace`**: Temp `.settings-*.json` is cleaned in `finally` (or left orphaned on SIGKILL); `settings.json` unchanged. Temp file and parent directory are `os.fsync`ed around `os.replace` (**Fixed in D14**).
 2. **Crash after `settings.json` replace, before `record_written`**: Settings updated; if the hook was a shipped template, template proof still covers it; if non-template, healer conservatively keeps (`UNPROVEN`).
 3. **Crash in `hook_provenance._update` after `_write_atomic` and before unlinking `.pending/*`**: Pending files remain; next `_update` idempotently merges via `setdefault` and unlinks them.
 
@@ -83,4 +83,4 @@ If `settings.json` was externally damaged, restore from `settings_heal/highwater
 
 ## Defects & Verification
 - Verified by [test_state_machine_settings_write.py](../../tests/test_state_machine_settings_write.py).
-- Note: `_write_settings_atomic_locked` omits `os.fsync` before `os.replace` (tracked under **D14** in [DEFECTS.md](DEFECTS.md)).
+- **D14 (FIXED)**: `_write_settings_atomic_locked` (and all other critical atomic JSON/TOML writers) now `os.fsync` the temp file before `os.replace` and parent directory after rename. Verified by passing regression test `test_defect_d14_settings_atomic_write_omits_fsync`.

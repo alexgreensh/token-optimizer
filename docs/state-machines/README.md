@@ -8,8 +8,8 @@ invariants, crash behavior, concurrency behavior, lifecycle handling (`/clear`,
 compaction, `SessionEnd`, `uninstall`), and recovery rules.
 
 Any flag combination or on-disk shape outside a machine's named states is a bug.
-Confirmed invariant failures on current code are tracked in [DEFECTS.md](DEFECTS.md)
-with strict `xfail(strict=True)` reproductions.
+All 17 defects found during mapping are resolved and tracked in [DEFECTS.md](DEFECTS.md)
+with permanent passing regression tests.
 
 ## 1. Inventory (25 State Machines)
 
@@ -102,4 +102,4 @@ flowchart LR
 1. **Fail-open on hot hooks, fail-closed on safety gates**: PreToolUse/PostToolUse/Stop hooks exit 0 on storage errors rather than wedging the host. Safety gates (keepwarm tripwire on corrupt sidecar, Antigravity/Cursor rollup throttle on write failure, settings key-loss guard, hook provenance deletion gate) fail closed.
 2. **Redaction before persistence**: Every user/tool payload written to `tool-archive`, `session-store`, `checkpoints`, `thrash-guard`, and `bridge-cursor` passes through `credential_patterns.redact_credentials` before hitting disk.
 3. **Uninstall preservation**: `measure.py cleanup --confirm` removes daemons, host hook entries, stale manifest keys, and derived `connector-records-v1.db`. User session data (`trends.db`, `checkpoints/`, `quality-cache`, `session-store/`, `tool-archive/`) is preserved by design until explicit purge.
-4. **Defects register**: See [DEFECTS.md](DEFECTS.md) for all confirmed invariant violations ranked by user harm, each backed by a strict `xfail(strict=True)` test.
+4. **Defects register**: See [DEFECTS.md](DEFECTS.md) for all 17 resolved defects ranked by user harm, each backed by a permanent passing regression test.

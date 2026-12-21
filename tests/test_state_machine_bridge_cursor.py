@@ -113,10 +113,6 @@ def test_reachability_cursor_read_cache_and_rollup_fail_closed(tmp_path, monkeyp
     assert cursor_bridge_rollup._stop_rollup_due_locked(state, 1050.0, lambda p, o: True) is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D12: cursor_bridge_rollup._sweep_stale_locks only globs *.lock and .*.lock.candidate-*, leaking aged .*.lock.reclaim-* artifacts forever",
-)
 def test_defect_d12_sweep_stale_locks_misses_reclaim_artifacts(tmp_path):
     """Invariant I-BC6: _sweep_stale_locks must clean aged LeaseLock .reclaim-* and .stale-* files too."""
     to_dir = tmp_path / "to"

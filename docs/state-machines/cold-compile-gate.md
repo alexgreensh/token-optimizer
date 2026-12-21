@@ -53,7 +53,7 @@ stateDiagram-v2
 ## Invariants
 - **I-CCG1 (Complete readiness)**: `_measure_bytecode_ready` never returns `ready() == True` until every file in `_runtime_sources(measure.py)` has a valid `.pyc` header.
 - **I-CCG2 (Bounded hook wait)**: A hook never waits longer than `wait_s` (overridable via `TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S`; negative disables gate).
-- **I-CCG3 (Single compiler under stale takeover)**: At most one detached compiler should be spawned when taking over a stale lock. **VIOLATED: see Defect D9.**
+- **I-CCG3 (Single compiler under stale takeover)**: At most one detached compiler is spawned when taking over a stale lock, enforced by inode-verified hardlink-pin + rename + `os.samestat` verification. (**Fixed in D9.**)
 - **I-CCG4 (No retry loop on broken source)**: Once `.failed` records the exact `_source_set_key`, hooks stop spawning failing background compilers until sources change.
 - **I-CCG5 (Symlink/FIFO safety on temp marker)**: `_warn_readonly_scripts_dir_once` uses `unlink` + `O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK` and 0o600 permissions.
 
@@ -64,7 +64,7 @@ stateDiagram-v2
 
 ## Concurrency Behavior
 - **Two sessions / two hooks on cold cache**: First hook acquires `.lock` via `O_CREAT|O_EXCL` and spawns compiler; second hook sees `FileExistsError` with `age < 120s` and polls `ready()` without spawning.
-- **Race on stale lock takeover (Defect D9)**: Two hooks observing `age >= 120s` concurrently both call `os.unlink(lock)` unconditionally; Hook B can unlink Hook A's newly created lock and spawn a second compiler.
+- **Race on stale lock takeover**: `_take_compile_lock` pins the stale inode via hardlink and verifies `os.samestat` after `os.rename(lock, victim)`, restoring a racing winner's fresh lock via `os.link` if moved (**Fixed in D9**).
 
 ## Lifecycle Events
 - **`/clear`, compaction, `SessionEnd`**: Untouched; cache is per-install and per-interpreter.
@@ -74,4 +74,4 @@ stateDiagram-v2
 Self-heals within 120s if a compiler is hard-killed. Setting `TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S=-1` bypasses the gate and compiles inline. Deleting `.token-optimizer-compile.lock` and `.token-optimizer-compile.failed` resets the gate immediately.
 
 ## Defects & Verification
-- **D9** (`_take_compile_lock` unvalidated stale-lock `os.unlink` race): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_cold_compile_gate.py](../../tests/test_state_machine_cold_compile_gate.py).
+- **D9 (FIXED)**: `_take_compile_lock` now uses hardlink-pin + unique rename + `os.samestat` verification (restoring a racing winner's lock if moved). Verified by passing regression tests `test_defect_d9_concurrent_stale_lock_takeover_single_winner` and `test_d9_rename_interleaving_restores_winner_fresh_lock` in [test_state_machine_cold_compile_gate.py](../../tests/test_state_machine_cold_compile_gate.py).

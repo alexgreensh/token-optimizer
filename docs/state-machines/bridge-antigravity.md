@@ -71,18 +71,18 @@ stateDiagram-v2
 
 ## Invariants
 - **I-BA1 (Always valid JSON, always exit 0)**: Every event handler emits at most one JSON object and exits 0; `pre-tool-use` always carries `"decision": "ask"` (never omits `"decision"`, which `agy` treats as deny).
-- **I-BA2 (At-most-once nudge per threshold per conversation)**: Each threshold (`70`, `85`, `restore`) must emit at most once per conversation, even under concurrent `pre-invocation` hooks or replace failure. **VIOLATED: see Defect D2.**
-- **I-BA3 (Single-winner stop rollup per 30s window)**: Concurrent `stop` hooks inside a 30s window must spawn at most one `antigravity-rollup` + `dashboard` pair. **VIOLATED: see Defect D3.**
+- **I-BA2 (At-most-once nudge per threshold per conversation)**: Each threshold (`70`, `85`, `restore`) emits at most once per conversation via locked `_claim_nudge`, failing closed on persistence `OSError`. (**Fixed in D2.**)
+- **I-BA3 (Single-winner stop rollup per 30s window)**: Concurrent `stop` hooks serialize via `_claim_rollup_lease` under `.rollup.lease.lock`, spawning at most one `antigravity-rollup` + `dashboard` pair per 30s window. (**Fixed in D3.**)
 - **I-BA4 (Fail-closed stop throttle on degraded dir)**: When `rollup.lease` cannot be touched, `handle_stop` spawns 0 processes (K3).
 - **I-BA5 (Zero untrusted restore text injection)**: `_restore_reply` emits only the hardcoded constant `_RESTORE_INCOMPLETE_TEXT` and gates on SHA-256 `workspace_id`.
 
 ## Crash Behavior at Each Write Step
-1. **Crash during `_record_nudge` before `os.replace`**: Temp `.nudge.*.tmp` unlinked on `OSError` (or orphaned on SIGKILL; ignored by `*.json` sweep). If `os.replace` raises `OSError`, `_record_nudge` swallows it silently instead of returning `False` or raising, causing `_fallback_restore` and `handle_pre_invocation` to emit without recording (**Defect D2**).
+1. **Crash during `_claim_nudge` before `os.replace`**: Temp `.nudge.*.tmp` unlinked on `OSError` (or orphaned on SIGKILL; ignored by `*.json` sweep). If `os.replace` raises `OSError`, `_claim_nudge` returns `False` so `handle_pre_invocation` and `_fallback_restore` fail closed without emitting a repeating nudge (**Fixed in D2**).
 2. **Crash during `_touch_rollup_lease`**: Returns `False`, failing closed cleanly.
 
 ## Concurrency Behavior
-- **Two concurrent `pre-invocation` hooks for same conversation (Defect D2)**: `_nudge_already_sent` runs OUTSIDE the flock, and `_record_nudge` only locks the RMW without returning whether the key was newly claimed; both callers emit duplicate nudges.
-- **Two concurrent `stop` hooks (Defect D3)**: `_rollup_lease_held` and `_touch_rollup_lease` have no serialization lock; both observe `FREE` and both spawn rollup + dashboard pairs.
+- **Two concurrent `pre-invocation` hooks for same conversation**: Serialized by `_claim_nudge` under `flock` on `.<cid>.json.lock`; only the first winner persists and emits (**Fixed in D2**).
+- **Two concurrent `stop` hooks**: Serialized by `_claim_rollup_lease` under `flock` on `.rollup.lease.lock`; at most one rollup + dashboard pair spawns per 30s window (**Fixed in D3**).
 
 ## Lifecycle Events
 - **`/clear` & compaction**: Fresh conversation gets a new `conversationId` -> fresh `nudge-state/<cid>.json`.
@@ -93,5 +93,5 @@ stateDiagram-v2
 Fail-closed state on degraded dir is non-sticky: restoring directory writability lets the next `stop` succeed immediately. Stale `nudge-state/*.json` files self-sweep after 7 days.
 
 ## Defects & Verification
-- **D2** (`handle_pre_invocation` check-then-record race outside flock + `_record_nudge` silently swallowing `os.replace` `OSError` causing duplicate/repeating nudges and fallback restores): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_bridge_antigravity.py](../../tests/test_state_machine_bridge_antigravity.py).
-- **D3** (`handle_stop` check-then-touch race on `rollup.lease` allows concurrent stops to duplicate-spawn): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_bridge_antigravity.py](../../tests/test_state_machine_bridge_antigravity.py).
+- **D2 (FIXED)**: `_claim_nudge` now holds an exclusive lock across check-and-record and returns `False` on `OSError`. Verified by passing regression test `test_defect_d2_pre_invocation_duplicate_nudge_race_and_swallowed_replace_error` in [test_state_machine_bridge_antigravity.py](../../tests/test_state_machine_bridge_antigravity.py).
+- **D3 (FIXED)**: `_claim_rollup_lease` now serializes check-and-touch under `.rollup.lease.lock`. Verified by passing regression test `test_defect_d3_concurrent_stop_duplicate_rollup_spawn` in [test_state_machine_bridge_antigravity.py](../../tests/test_state_machine_bridge_antigravity.py).

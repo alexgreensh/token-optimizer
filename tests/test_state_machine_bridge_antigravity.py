@@ -85,10 +85,6 @@ def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     assert len(spawns) == 2  # fail closed on unwritable dir
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D2: antigravity handle_pre_invocation checks _nudge_already_sent outside flock and _record_nudge swallows os.replace OSError, allowing duplicate/repeating nudges",
-)
 def test_defect_d2_pre_invocation_duplicate_nudge_race_and_swallowed_replace_error(tmp_path, monkeypatch):
     """Invariant I-BA2: concurrent pre-invocation hooks must emit at most one nudge, and a failed replace must not emit."""
     home = tmp_path / ".gemini"
@@ -127,11 +123,13 @@ def test_defect_d2_pre_invocation_duplicate_nudge_race_and_swallowed_replace_err
     emitted = [o for o in outputs if o]
     assert len(emitted) == 1, f"Expected at most 1 nudge, got {len(emitted)}"
 
+    # Second half of D2: failed os.replace must fail closed (emit nothing), never repeat
+    cid2 = "22222222-2222-3333-4444-555555555555"
+    monkeypatch.setattr(agy, "_nudge_already_sent", real_check)
+    monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError("ro fs")))
+    assert agy.handle_pre_invocation({"conversationId": cid2}) == {}
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT D3: antigravity handle_stop has no lock around _rollup_lease_held + _touch_rollup_lease, allowing concurrent stops to spawn duplicate rollup+dashboard pairs",
-)
+
 def test_defect_d3_concurrent_stop_duplicate_rollup_spawn(tmp_path, monkeypatch):
     """Invariant I-BA3: two concurrent stops must spawn at most one rollup+dashboard pair (2 spawns, not 4)."""
     home = tmp_path / ".gemini"

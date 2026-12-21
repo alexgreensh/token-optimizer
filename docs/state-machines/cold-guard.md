@@ -22,7 +22,7 @@ Per `(session_id, gap_key)` where `gap_key = str(last_assistant_ts)`:
 6. `RESOLVED_FRESH`: After 600s, no continuation in original transcript and a unique sibling transcript in the same project matches `prompt_fingerprint` within `[told_at, told_at + 600]`; records `fresh_session_id` and `handover` usage.
 7. `RESOLVED_UNKNOWN`: After 600s, neither original continuation nor unique fresh match found (including ambiguous two-session match).
 8. `PRUNED`: Marker mtime older than 14 days (`_RETENTION`); unlinked under `.markers.lease` (up to 50 per pass).
-9. `CORRUPT_MARKER`: Existing `<sha256>.json` contains invalid JSON or non-dict. **Unhandled in `_maybe_marker`: see Defect D8.**
+9. `CORRUPT_MARKER`: Existing `<sha256>.json` contains invalid JSON, invalid UTF-8, or non-dict; `_maybe_marker` catches `(OSError, ValueError, UnicodeError)` and degrades cleanly to `{}` (**Fixed in D8**).
 
 ## Transitions
 
@@ -60,7 +60,7 @@ stateDiagram-v2
 - **I-CLG3 (No hold without verified restorable checkpoint)**: `kind="block"` is set ONLY after `compact_capture` returns a checkpoint passing `_checkpoint_has_restorable_body`; timeout falls back to `warn`.
 - **I-CLG4 (Full POSIX crash durability)**: `_write_marker` executes temp `mkstemp` -> `json.dump` -> `flush` -> `os.fsync(fd)` -> `os.replace` -> `os.fsync(dir_fd)`.
 - **I-CLG5 (No double-counting credits)**: `estimate()` excludes sessions already credited by checkpoint restore, `mod_fresh_receipts`, or lean resume, and deduplicates by `fresh_session_id`.
-- **I-CLG6 (Graceful degradation on corrupt marker)**: A corrupt marker file on disk must fail open cleanly (`_PASS`) rather than raising unhandled `JSONDecodeError` out of `evaluate()`. **VIOLATED: see Defect D8.**
+- **I-CLG6 (Graceful degradation on corrupt marker)**: A corrupt marker file on disk fails open cleanly (`_maybe_marker` returns `{}`) rather than raising unhandled `JSONDecodeError` out of `evaluate()`. (**Fixed in D8.**)
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `_write_marker` before `os.replace`**: Temp `.marker-*` unlinked in `finally` (or orphaned on SIGKILL, ignored by `_MARKER_NAME` 64-hex regex); previous marker intact.
@@ -82,4 +82,4 @@ stateDiagram-v2
 Expired markers self-prune after 14 days. If a marker is corrupt (Defect **D8**), manual deletion of `<SNAPSHOT_DIR>/cold-guard/<sha256>.json` restores guard operation immediately.
 
 ## Defects & Verification
-- **D8** (`cold_guard._maybe_marker` only catches `FileNotFoundError`, so a corrupt marker raises unhandled `JSONDecodeError`/`ValueError` out of `evaluate()`, permanently disabling cold-guard for that session until 14-day pruning): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_cold_guard.py](../../tests/test_state_machine_cold_guard.py).
+- **D8 (FIXED)**: `cold_guard._maybe_marker` now catches `(OSError, ValueError, UnicodeError)` and degrades cleanly to `{}`. Verified by passing regression test `test_defect_d8_corrupt_marker_breaks_evaluate_instead_of_failing_open` in [test_state_machine_cold_guard.py](../../tests/test_state_machine_cold_guard.py).

@@ -18,7 +18,7 @@
 1. `EPOCH_0`: No reset has occurred (`reset_epoch` row absent; reads as `0`).
 2. `EPOCH_N`: `N >= 1` context resets have committed; every pre-reset writer holding `< N` is rejected.
 3. `DEFERRED_RESET_PENDING`: A reset could not acquire SQLite immediately and dropped a `.pending`/`.retry` marker in `<sid>.resets/`; next connection or guarded write applies `reset_context_state()` before proceeding.
-4. `EPOCH_CORRUPT`: External corruption wrote a non-integer value into `session_meta.reset_epoch`. Guarded writes DROP (return `False`, fail-open); next `bump_reset_epoch` CASTs it to `'1'` (see **Defect D10**).
+4. `EPOCH_CORRUPT`: External corruption wrote a non-integer value into `session_meta.reset_epoch`. Guarded writes DROP (return `False`, fail-open); next `bump_reset_epoch` heals to a strictly higher monotonic floor `>= max(time.time_ns(), 1_000_000_000)` (**Fixed in D10**).
 
 ### Archive Reset Marker (`.context-reset-<sid>`)
 1. `NO_RESET`: Marker and `.pending/` absent; `latest()` returns `0.0`.
@@ -48,12 +48,12 @@ stateDiagram-v2
     EPOCH_N --> DEFERRED_RESET_PENDING: "reset locked -> defer_context_reset()"
     DEFERRED_RESET_PENDING --> EPOCH_N: "apply_deferred_resets() [N -> N+1]"
     EPOCH_N --> EPOCH_CORRUPT: "external non-integer write"
-    EPOCH_CORRUPT --> EPOCH_N: "next reset_context_state() heals to 1 (D10 ABA)"
+    EPOCH_CORRUPT --> EPOCH_N: "next reset_context_state() heals to monotonic ns floor (D10 fixed)"
 ```
 
 ## Invariants
 - **I-CR1 (No post-reset resurrection)**: A writer that snapshotted epoch `E` before a reset (`E -> E+1`) can never commit a `file_reads` row after the reset.
-- **I-CR2 (Strictly monotonic generation)**: `reset_epoch` must never move backwards across any transition. **VIOLATED under external corruption: see Defect D10** (`CAST('junk' AS INTEGER) + 1 = 1 < prior_epoch`, allowing ABA collision).
+- **I-CR2 (Strictly monotonic generation)**: `reset_epoch` never moves backwards across any transition; external corruption heals to a strictly higher monotonic nanosecond floor instead of rolling back to `1`. (**Fixed in D10.**)
 - **I-CR3 (Monotonic archive reset timestamp)**: `context_reset_marker.publish` always writes `max(now, previous, pending)` so `.context-reset-<sid>` never moves backwards.
 - **I-CR4 (Fail-open on unreadable archive reset marker)**: Corrupt marker or `>= 64` pending tickets returns `math.inf` so `refetch_guard` never falsely suppresses a legitimate re-fetch.
 - **I-CR5 (Structured compaction marker parsing)**: `compact_boundary_id` parses JSON lines and inspects structured fields (`compact_boundary`, `microcompact_boundary`, `isCompactSummary`, `context_management`), so reading source files that quote marker strings never triggers false resets.
@@ -79,4 +79,4 @@ stateDiagram-v2
 Deferred `.resets/` markers and `.pending/*.reset` tickets self-drain automatically. Corrupt `reset_epoch` fails open (drops guarded writes) until the next reset heals it to `'1'`.
 
 ## Defects & Verification
-- **D10** (`bump_reset_epoch` `CAST(CAST(value AS INTEGER) + 1 AS TEXT)` heals corrupted `reset_epoch` down to `'1'`, enabling ABA collision with a stale epoch-1 writer): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_context_reset.py](../../tests/test_state_machine_context_reset.py).
+- **D10 (FIXED)**: `bump_reset_epoch` now validates integer strings and heals corrupted `reset_epoch` values to a strictly higher monotonic floor `max(time.time_ns(), _LAST_HEAL_EPOCH + 1, 1_000_000_000)`. Verified by passing regression test `test_defect_d10_corrupt_epoch_heal_aba_rollback` in [test_state_machine_context_reset.py](../../tests/test_state_machine_context_reset.py).

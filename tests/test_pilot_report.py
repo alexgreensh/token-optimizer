@@ -246,7 +246,7 @@ def test_dashboard_window_is_fetched_once_when_seven_days(measure, monkeypatch):
     assert calls == [7]
 
 
-def test_worst_case_report_collapses_lower_priority_lines_to_keep_all_four_levers():
+def test_worst_case_report_collapses_lower_priority_lines_to_keep_every_lever():
     report = {
         "version": "5.13.88",
         "install_date": "2026-10-01",
@@ -275,9 +275,11 @@ def test_worst_case_report_collapses_lower_priority_lines_to_keep_all_four_lever
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert lines[-4:] == [
+    assert lines[-6:] == [
         "Tool-result shrink: not measured yet",
         "Unused-setup trims: not measured yet",
         "Cache-write & breaks: not measured yet",
         "Keep-warm: not measured yet",
+        "Shared session listings: not measured yet",
+        "Unused prompt guesses: not measured yet",
     ]

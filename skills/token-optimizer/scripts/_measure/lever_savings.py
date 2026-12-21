@@ -25,6 +25,8 @@ Levers:
      (parity with `scripts/oracle_cache_ttl.py::_eval_keepwarm`).
   5. `shared_prefix` (estimated): session listings read from the shared system
      prompt instead of rewritten (see `shared_prefix_savings`).
+  6. `suggestion_pause` (estimated): next-prompt guesses not made for a person who
+     never uses them (see `suggestion_savings`).
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -50,7 +52,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import shared_prefix_savings, structural_ledger, structural_value
+from . import shared_prefix_savings, structural_ledger, structural_value, suggestion_savings
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -68,14 +70,16 @@ EVENT_KEEPWARM = "keepwarm_estimated"
 # never double-counts compression_events + counted_reread, unused_setup_trim never
 # double-counts structural_savings, and cache_* stay in the estimated tier.
 EVENT_SHARED_PREFIX = shared_prefix_savings.EVENT
-POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK, EVENT_SHARED_PREFIX)
-LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm", "shared_prefix")
+EVENT_SUGGESTION = suggestion_savings.EVENT
+POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK, EVENT_SHARED_PREFIX, EVENT_SUGGESTION)
+LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm", "shared_prefix", "suggestion_pause")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
     "shared_prefix": shared_prefix_savings.LABEL,
+    "suggestion_pause": suggestion_savings.LABEL,
 }
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
@@ -83,6 +87,7 @@ PILOT_LABELS = {
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
     "shared_prefix": shared_prefix_savings.LABEL,
+    "suggestion_pause": suggestion_savings.LABEL,
 }
 NOT_MEASURED = "not measured yet"
 CACHE_BREAK_BASELINE_FILE = "cache_break_baseline.json"
@@ -890,11 +895,10 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             cost_saved_usd=_finite_float((kw or {}).get("cost_saved_usd")) if kw_ev > 0 else None,
             extra=kw_extra or None,
         ),
-        "shared_prefix": _lever_entry(
-            "shared_prefix", tier="estimated", events=agg[EVENT_SHARED_PREFIX]["events"],
-            tokens_saved=agg[EVENT_SHARED_PREFIX]["tokens"],
-            cost_saved_usd=agg[EVENT_SHARED_PREFIX]["usd"] if agg[EVENT_SHARED_PREFIX]["events"] > 0 else None,
-        ),
+        **{key: _lever_entry(
+            key, tier="estimated", events=agg[et]["events"], tokens_saved=agg[et]["tokens"],
+            cost_saved_usd=agg[et]["usd"] if agg[et]["events"] > 0 else None,
+        ) for key, et in (("shared_prefix", EVENT_SHARED_PREFIX), ("suggestion_pause", EVENT_SUGGESTION))},
     }
 
 

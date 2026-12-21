@@ -4,11 +4,12 @@
 // Off switch: TOKEN_OPTIMIZER_SHARED_PREFIX=0 (also false, off, no).
 import type { EngineInterface, On } from 'claude-code'
 import {
-  CAS_TRIES, LISTINGS, SECTION_ID,
+  LISTINGS, SECTION_ID,
   hasRefs, listingText, onCompaction, onRow, refsForSession, refsForSetup, sectionText, setupKey, shapeBook, takesPart, textsOf, withSession, withSetup,
   type Book, type Listing, type Thread,
 } from '../src/prefix.ts'
 import { switchedOff } from '../src/switches.ts'
+import { editStored } from './host.ts'
 
 const BOOK = 'shared-prefix'
 /** Below this much hook time left, answer plainly rather than risk a section the engine did not take. */
@@ -19,16 +20,7 @@ let thread: Thread | null = null
 let deciding: { id: string; done: Promise<Thread> } | null = null
 
 /** Applies `change` to the stored book, last writer never losing another session's entry. */
-async function editBook($: EngineInterface, change: (book: Book) => Book): Promise<boolean> {
-  for (let i = 0; i < CAS_TRIES; i++) {
-    const held = await $.store.get(BOOK, { isVersioned: true })
-    const book = shapeBook(held.value)
-    const next = change(book)
-    if (next === book) return true
-    if ((await $.store.set(BOOK, next, { ifVersion: held.version })).isSet) return true
-  }
-  return false
-}
+const editBook = ($: EngineInterface, change: (book: Book) => Book) => editStored($, BOOK, shapeBook, change)
 
 /** What a decision reads, all asked for at once. */
 interface Facts { isOff: boolean; book: Book; isFresh: boolean; cwd: string }

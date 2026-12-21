@@ -46,7 +46,9 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
+import { toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
+import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
@@ -482,14 +484,6 @@ async function releaseCall($: EngineInterface, mine: { kind: 'compact' | 'clear'
 }
 
 // ---- buttons ----
-
-function toast($: EngineInterface, text: string): void {
-  try {
-    $.ui.toast(text)
-  } catch {
-    // A toast that cannot show is not worth failing a press over.
-  }
-}
 
 async function setUi($: EngineInterface, fn: (ui: UiState) => UiState): Promise<void> {
   await attempt(() => update($, uiAtom, cur => fn(cur ?? initialUi())), undefined)
@@ -1104,9 +1098,11 @@ export const register: Register = on => {
   enabled = animate = true
   hoverCards = savingsChip = true
   registerSharedPrefix(on)
+  registerSuggestionPause(on)
 
   on('session.start', async ($, e, next) => {
     void primeSharedPrefix($)
+    if (e.isInteractive) void settleSkipped($, dataIo($))
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     if (active) await start($)
@@ -1154,6 +1150,7 @@ export const register: Register = on => {
 
   // The hand-off joins the first prompt the person sends, once.
   on('prompt.submit', async ($, e, next) => {
+    void noteTyped($, e)
     if (!active || !attachesHandoff(e.origin?.kind) || takingHandoff) return next(e)
     // One prompt at a time takes it here, even if two are submitted at once.
     takingHandoff = true

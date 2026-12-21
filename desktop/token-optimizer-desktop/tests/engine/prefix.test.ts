@@ -1,8 +1,9 @@
 // The shared-prefix hooks against the engine's own dispatch: what the main
 // conversation, a subagent, a resume and the off switch are each sent.
-import { expect, mock, test, type Engine } from 'claude-code/testing'
+import { expect, mock, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { test } from './world.ts'
 import { SECTION_ID } from '../../src/prefix.ts'
 
 const wrap = (text: string) => `<system-reminder>\n${text}\n</system-reminder>`

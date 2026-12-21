@@ -29,7 +29,7 @@
 //      back in words, once, in the last listing row.
 //   I6 rows are left out only while listings are being announced (session start,
 //      after a compaction). Later rows are news and always go out whole.
-// LIVENESS: no waits and no retries beyond CAS_TRIES; every path ends in the
+// LIVENESS: no waits and no retries beyond three tries at the store; every path ends in the
 //   engine's own answer. FAIL-CLOSED: doubt means PLAIN, never a missing row.
 
 export const LISTINGS = ['agent_listing_delta', 'mcp_instructions_delta', 'skill_listing'] as const
@@ -43,7 +43,6 @@ export const SECTION_HEAD = '# Session listings\nIf a later message gives one of
 export const MAX_TEXT = 60_000
 export const MAX_SETUPS = 12
 export const MAX_SESSIONS = 60
-export const CAS_TRIES = 3
 const VERSION = 1
 
 export interface Book {

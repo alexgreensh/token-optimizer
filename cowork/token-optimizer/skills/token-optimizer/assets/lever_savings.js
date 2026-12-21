@@ -13,7 +13,8 @@ function leverSavingsHtml(data) {
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
-    { key: 'shared_prefix', label: 'Shared session listings', defTier: 'estimated' }
+    { key: 'shared_prefix', label: 'Shared session listings', defTier: 'estimated' },
+    { key: 'suggestion_pause', label: 'Unused prompt guesses', defTier: 'estimated' }
   ];
   function fmtUsd(v) {
     var n = Number(v);

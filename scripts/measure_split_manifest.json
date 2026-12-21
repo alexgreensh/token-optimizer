@@ -27647,7 +27647,8 @@
     "consent_inherited",
     "lever_savings",
     "lever_materialize",
-    "shared_prefix_savings"
+    "shared_prefix_savings",
+    "suggestion_savings"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

@@ -145,3 +145,30 @@ def test_uninstall_finishes_when_the_user_already_deleted_settings(lever):
     res = slp.cleanup_preview_and_revert(lever["measure"])
     assert res["errors"] == [] and not slp.policy_dir(lever["snap_dir"]).exists()
     assert not lever["user_settings"].exists()
+
+
+def test_room_refilled_by_the_host_is_not_credited(lever):
+    """The host fills a fixed budget: text we free comes back as longer neighbours.
+
+    KNOWN-BAD CONTROL: fails when the growth of entries we did not change is not subtracted.
+    """
+    def listing(owned_text, neighbour_text):
+        lines = [f"- {n}{owned_text}" for n in OWNED] + [f"- kept-{i}: {neighbour_text}" for i in range(2)]
+        return {"type": "attachment", "timestamp": _ts(31),
+                "attachment": {"type": "skill_listing", "isInitial": True, "content": "\n".join(lines)}}
+
+    turns = [_turn(30, first=True), _turn(29)]
+    lever["record"]("before", turns, [listing(f": {DESC}", DESC[:30])])
+    slp.apply_policy(lever["measure"], automatic=False, cwd=lever["work_dir"])
+
+    # Half the freed text went to the two kept skills, whose descriptions had been cut.
+    _start(lever, "refilled")
+    res = lever["record"]("refilled", turns, [listing("", DESC[:75])])
+    cost = slp.estimate_tokens_fast
+    freed = sum(cost(f"- {n}: {DESC}") - cost(f"- {n}") for n in OWNED)
+    refilled = sum(cost(f"- kept-{i}: {DESC[:75]}") - cost(f"- kept-{i}: {DESC[:30]}") for i in range(2))
+    assert refilled > 20 and res["tokens_saved"] == 2 * (freed - refilled)
+
+    # All of it went back: nothing was saved, nothing is credited.
+    _start(lever, "all-refilled")
+    assert lever["record"]("all-refilled", turns, [listing("", DESC * 2)])["inserted"] == 0

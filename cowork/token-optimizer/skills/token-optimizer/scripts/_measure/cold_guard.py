@@ -780,6 +780,28 @@ def on_savings_refresh(facade, summary):
 
     now = time.time()
     resolve(facade, now)
+    if (Path(facade.SNAPSHOT_DIR) / "task-boundary").is_dir():
+        try:
+            import task_boundary_guard  # noqa: PLC0415
+            task_boundary_guard.resolve(
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
+    if (Path(facade.SNAPSHOT_DIR) / "attachment-guard").is_dir():
+        try:
+            import attachment_guard  # noqa: PLC0415
+            attachment_guard.resolve(
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
     previous = summary.get(ESTIMATE_KEY)
     current = estimate(
         facade, days=summary.get("period_days"), since=savings_story.install_anchor(), now=now,

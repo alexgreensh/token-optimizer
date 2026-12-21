@@ -39,7 +39,6 @@ except ImportError:
     _redact_creds_shared = None
     RedactionConfigError = None
     pop_redaction_warning = None
-from bash_compress import _TOKEN_PATTERNS
 from hook_io import read_stdin_hook_input
 from hook_runtime import LeaseLock
 from plugin_env import resolve_snapshot_dir, snapshot_dir_candidates
@@ -236,6 +235,7 @@ def _redact_credentials(text: str, *, command: bool = False) -> str:
     """
     if _redact_creds_shared is not None:
         return _redact_creds_shared(text, command=command)
+    from bash_compress import _TOKEN_PATTERNS
     for pattern in _TOKEN_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     return text
@@ -457,7 +457,8 @@ def _drop_index(session_dir, evicted=None):
         return
     from contextlib import closing
     try:
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)) as conn, conn:
+        from hook_state_markers import sqlite_file_uri; conn_uri = sqlite_file_uri(db, "rw")
+        with closing(sqlite3.connect(conn_uri, uri=True, timeout=0)) as conn, conn:
             if evicted is None:
                 # First-read skeletons share this table but have their own lifetime.
                 conn.execute("DELETE FROM tool_outputs WHERE archived_from IN ('PostToolUse','codex-session-backfill')")
@@ -1591,10 +1592,8 @@ def archive_result(quiet: bool = False) -> None:
         lineage_language = None
         if lineage_source_file:
             try:
-                from structure_map import detect_structure_language
-                lineage_language = detect_structure_language(lineage_source_file)
-            except Exception:
-                lineage_language = None
+                from hook_state_markers import detect_language_fast; lineage_language = detect_language_fast(lineage_source_file)
+            except Exception: lineage_language = None
         store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
         store.insert_tool_output(
             tool_use_id=tool_use_id,

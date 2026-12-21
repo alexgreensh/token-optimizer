@@ -124,12 +124,37 @@ def _bytecode_prefix_for(plugin_root: Path) -> str | None:
         return None
 
 
+def _preserve_stdlib_pyc() -> None:
+    """Keep precompiled stdlib .pyc active when sys.pycache_prefix is set."""
+    _be = sys.modules.get("_frozen_importlib_external")
+    if _be is None or getattr(_be, "_to_stdlib_pyc_wrapped", False):
+        return
+    orig = _be.cache_from_source
+    stdlib_root = os.path.dirname(os.__file__) + os.sep
+    def _cfs(path, *args, **kwargs):
+        if sys.pycache_prefix and isinstance(path, str) and path.startswith(stdlib_root):
+            saved, sys.pycache_prefix = sys.pycache_prefix, None
+            try:
+                cand = orig(path, *args, **kwargs)
+            finally:
+                sys.pycache_prefix = saved
+            if os.path.isfile(cand):
+                return cand
+        return orig(path, *args, **kwargs)
+    _be._to_stdlib_pyc_wrapped = True
+    _be.cache_from_source = _cfs
+    _iu = sys.modules.get("importlib.util")
+    if _iu is not None:
+        _iu.cache_from_source = _cfs
+
+
 def _apply_bytecode_prefix(prefix: str | None, child_env: dict | None = None) -> None:
     """Point this process (sys.pycache_prefix) and the hook child (env) at
     ``prefix``. A no-op for None. Never raises."""
     if not prefix:
         return
     try:
+        _preserve_stdlib_pyc()
         sys.pycache_prefix = prefix
         if child_env is not None:
             child_env[_PYCACHE_PREFIX_ENV] = prefix
@@ -624,6 +649,7 @@ def _background_job(script_rel, args, runtime):
 _INLINE = {
     "hooks/posttooluse_runner.py", "hooks/sessionstart_runner.py",
     "hooks/userpromptsubmit_runner.py", "hooks/stop_runner.py",
+    "hooks/precompact_runner.py",
     "skills/token-optimizer/scripts/read_cache.py",
     "skills/token-optimizer/scripts/refetch_guard.py",
     "skills/token-optimizer/scripts/codemap_hint.py",
@@ -750,18 +776,8 @@ def main() -> int:
     except (OSError, ValueError):
         return 0
 
-    # Use the interpreter that ran this wrapper so we inherit the correct
-    # Python across macOS/Linux/Windows without relying on PATH.
-    #
-    # Dispatch through module_runner.py rather than running script_path
-    # directly: CPython never caches __pycache__ bytecode for a script run as
-    # __main__, only for imported modules, so a direct `python script_path`
-    # recompiles the target from source on every single hook invocation. For
-    # measure.py (~2.7 MB) that is 1.7 s on a fast Mac and 20+ s on some
-    # Windows machines (#264), paid on every call. module_runner.py runs it as
-    # a module instead, so the import system's normal bytecode cache applies,
-    # and moves the one cold compile off the hook's deadline. See
-    # module_runner.py.
+    # Dispatch through module_runner.py so CPython caches __pycache__ bytecode
+    # for the target module instead of recompiling it as __main__ every call.
     module_runner = Path(__file__).resolve().parent / "module_runner.py"
     cmd = [sys.executable, str(module_runner), str(script_path.parent), script_path.stem, *script_args]
 
@@ -771,25 +787,9 @@ def main() -> int:
     # can't run -> flags never written -> plugin permanently inert).
     exempt_commands = {"ensure-health", "consent", "v5"}
     is_exempt = any(arg in exempt_commands for arg in script_args[:2])
-    # The consolidated UserPromptSubmit runner is dispatched as
-    # `run.py hooks/userpromptsubmit_runner.py` with NO trailing args, so
-    # script_args=[] and the exempt_commands check above never matches it. The
-    # runner contains the ensure-health bootstrap itself, so it MUST be let
-    # through this consent gate even when consent is False; the runner then
-    # makes the per-subcommand consent decision internally (ensure-health
-    # bootstraps the flags, the other five skip until consent is True). Without
-    # this exemption the runner is never dispatched when consent is False ->
-    # ensure-health never fires -> v5_welcome_shown / enterprise_consent_shown
-    # never written -> consent False FOREVER -> all six subcommands permanently
-    # dead. Latent on native Claude Code (SessionStart bootstraps consent
-    # out-of-band), FATAL on Cowork (no SessionStart hook).
-    # Same reasoning for the consolidated SessionStart dispatcher. Before
-    # consolidation the `ensure-health --once-mark` SessionStart entry matched
-    # exempt_commands on its literal arg and bootstrapped the consent flags;
-    # the runner is dispatched as `run.py hooks/sessionstart_runner.py` with no
-    # args, so it must be let through here and makes the per-subcommand consent
-    # decision internally (ensure-health bootstraps, the other four skip until
-    # consent is True).
+    # Consolidated UserPromptSubmit/SessionStart runners carry no distinguishing
+    # argv, so exempt them here and let each runner apply per-subcommand consent
+    # (ensure-health bootstraps consent flags; other subcommands stay dark).
     if script_rel in ("hooks/userpromptsubmit_runner.py",
                       "hooks/sessionstart_runner.py"):
         is_exempt = True

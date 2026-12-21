@@ -251,7 +251,8 @@ def learned(root, tool, *, legacy_pair=None):
         return True
     import sqlite3
     try:
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+        from hook_state_markers import sqlite_file_uri
+        with closing(sqlite3.connect(sqlite_file_uri(db, "ro"), uri=True, timeout=0)) as conn:
             if conn.execute("SELECT 1 FROM live WHERE tool=?", (tool,)).fetchone():
                 return True
             if legacy_pair is None:

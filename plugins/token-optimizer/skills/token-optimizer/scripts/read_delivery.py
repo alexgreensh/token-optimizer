@@ -193,8 +193,11 @@ def _confirm(store, payload, sid, output, args):
         store.delete_cached_content(path)
         cached = None
     if full and info.st_size <= MAX_CONTENT_CACHE_BYTES and is_delta_eligible(path):
-        from plugin_env import is_v5_flag_enabled
-        if not cached and is_v5_flag_enabled("v5_delta_mode", "TOKEN_OPTIMIZER_READ_CACHE_DELTA", default=True):
+        try:
+            from hook_state_markers import fast_v5_flag as _v5_flag
+        except ImportError:
+            from plugin_env import is_v5_flag_enabled as _v5_flag
+        if not cached and _v5_flag("v5_delta_mode", "TOKEN_OPTIMIZER_READ_CACHE_DELTA", default=True):
             from credential_patterns import redact_credentials
             safe = redact_credentials(text)
             if safe is not None:

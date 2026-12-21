@@ -87,7 +87,11 @@ if [ "$#" -ge 2 ] && [ -z "${TOKEN_OPTIMIZER_PYTHON:-}" ]; then
                         /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3)
                             if [ -f "$_fp_py" ] && [ -s "$_fp_py" ]; then
                                 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+                                _fp_fast="${1%/*}/fast_dispatch.py"
                                 if [ -z "${PYTHONPATH:-}" ] && [ -z "${PYTHONSTARTUP:-}" ]; then
+                                    if [ -r "$_fp_fast" ]; then
+                                        _try_exec "$_fp_py" -S -I -X utf8 "$_fp_fast" "$@" || :
+                                    fi
                                     _try_exec "$_fp_py" -S -I -X utf8 "$@" || :
                                 else
                                     _try_exec "$_fp_py" -X utf8 "$@" || :

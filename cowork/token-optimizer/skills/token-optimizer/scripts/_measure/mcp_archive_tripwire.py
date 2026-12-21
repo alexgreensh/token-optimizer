@@ -68,7 +68,8 @@ def demoted(db, tool):
     if not db.exists():
         return False
     try:
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+        from hook_state_markers import sqlite_file_uri
+        with closing(sqlite3.connect(sqlite_file_uri(db, "ro"), uri=True, timeout=0)) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_archive_net_demotions'").fetchone():
                 return False
             return bool(conn.execute("SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?", (tool,)).fetchone())

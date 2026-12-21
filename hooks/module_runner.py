@@ -520,6 +520,16 @@ def main() -> int:
                     return 0
             except Exception:
                 pass
+            # Constant-time session read-cache clear (CwdChanged / --clear)
+            # without importing read_cache.py or opening SQLite.
+            if (module_name == "read_cache" and "--clear" in script_args
+                    and os.environ.get("TOKEN_OPTIMIZER_LEGACY_FAST_RESET", "") != "1"):
+                try:
+                    import hook_fast_reset
+                    if hook_fast_reset.handle_cli_clear(script_args):
+                        return 0
+                except Exception:
+                    pass
             # Lean PreCompact guidance: handle populated stores directly without
             # importing measure.py or waiting on the measurement compiler.
             if (module_name == "measure" and script_args[:1] == ["dynamic-compact-instructions"]

@@ -80,13 +80,90 @@ class ResetEpochMixin:
         # between mkdir and touch, losing a reset.
         return bool(markers)
 
+    def _marker_reset_generation(self) -> int:
+        try:
+            import hook_state_markers
+            return hook_state_markers.read_reset_generation(self._store_dir.parent, self.session_id)
+        except Exception:
+            return 0
+
+    def _applied_marker_gen(self, conn=None) -> int:
+        try:
+            if conn is not None:
+                row = conn.execute(
+                    "SELECT value FROM session_meta WHERE key = 'marker_reset_applied'"
+                ).fetchone()
+                v = row[0] if row else None
+            else:
+                v = self.get_meta("marker_reset_applied")
+            return int(v) if v is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _marker_reset_pending(self) -> bool:
+        mgen = self._marker_reset_generation()
+        if mgen <= 0:
+            return False
+        if not self.db_path.exists():
+            return True
+        return mgen > self._applied_marker_gen()
+
+    def _sync_marker_reset(self, conn=None) -> bool:
+        """Apply any unapplied fast reset-generation marker to SQLite."""
+        mgen = self._marker_reset_generation()
+        if mgen <= 0:
+            return False
+        own_tx = conn is None
+        c = self._connect() if conn is None else conn
+        try:
+            if own_tx:
+                c.execute("BEGIN IMMEDIATE")
+            applied = self._applied_marker_gen(c)
+            if mgen <= applied:
+                if own_tx:
+                    c.rollback()
+                return False
+            row = c.execute(
+                "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
+            ).fetchone()
+            try:
+                db_epoch = int(row[0]) if row and row[0] is not None else 0
+            except (TypeError, ValueError):
+                db_epoch = 0
+            new_epoch = db_epoch + (mgen - applied)
+            c.execute("DELETE FROM file_reads")
+            c.execute(
+                "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('reset_epoch', ?)",
+                (str(new_epoch),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_reset_applied', ?)",
+                (str(mgen),),
+            )
+            if own_tx:
+                c.commit()
+            return True
+        except Exception:
+            if own_tx:
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
+            raise
+
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
         v = self.get_meta("reset_epoch")
         try:
-            return int(v) if v is not None else 0
+            db_epoch = int(v) if v is not None else 0
         except (TypeError, ValueError):
-            return 0
+            db_epoch = 0
+        mgen = self._marker_reset_generation()
+        if mgen > 0:
+            applied = self._applied_marker_gen()
+            if mgen > applied:
+                return db_epoch + (mgen - applied)
+        return db_epoch
 
     def upsert_file_entry(
         self,
@@ -110,12 +187,14 @@ class ResetEpochMixin:
         """
         conn = self._connect()
         if expected_reset_epoch is None:
+            self._sync_marker_reset()
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
             return True
         try:
             self.apply_deferred_resets(guarded_write=True)
             conn.execute("BEGIN IMMEDIATE")
+            self._sync_marker_reset(conn)
             row = conn.execute(
                 "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
             ).fetchone()

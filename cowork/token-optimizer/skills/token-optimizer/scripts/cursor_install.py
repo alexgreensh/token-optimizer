@@ -77,6 +77,8 @@ _PAYLOAD_MODULES = (
     "command_filters.py",
     "_tomli.py",
     "hook_io.py",
+    "hook_state_markers.py",
+    "hook_checkpoint_fast.py",
     "plugin_env.py",
     "runtime_env.py",
     # codex_io supplies atomic_write_json — without it the bridge's tally and

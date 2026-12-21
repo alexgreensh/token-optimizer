@@ -1,27 +1,38 @@
 """Read a process creation stamp without launching a command."""
 
+import os
 import sys
-from functools import lru_cache
-from pathlib import Path
+
+_DARWIN_API = None
 
 
-def ancestor_snapshot(pid, proc=Path("/proc")):
+def ancestor_snapshot(pid, proc=None):
     """Read only the ancestors used by runtime detection, up to its depth cap."""
+    proc_root = "/proc" if proc is None else str(proc)
     snapshot = dict(disabled=False, parents={}, comms={}, cmdlines={})
     for _ in range(40):
         if pid <= 1 or pid in snapshot["parents"]:
             break
         if sys.platform.startswith("linux"):
-            folder = proc / str(pid)
-            stat = (folder / "stat").read_bytes()
+            folder = os.path.join(proc_root, str(pid))
+            with open(os.path.join(folder, "stat"), "rb") as fh:
+                stat = fh.read()
             comm, tail = stat.split(b"(", 1)[1].rsplit(b")", 1)
             parent = int(tail.split()[1])
-            args = (folder / "cmdline").read_bytes().rstrip(b"\0").replace(b"\0", b" ")
+            with open(os.path.join(folder, "cmdline"), "rb") as fh:
+                args = fh.read().rstrip(b"\0").replace(b"\0", b" ")
         elif sys.platform == "darwin":
             parent = process_parent(pid)
             if parent is None:
+                if snapshot["parents"]:
+                    break  # Reached root/system boundary above the user's process tree.
                 raise OSError("Cannot resolve ancestor")
-            comm, args = _darwin_command(pid)
+            try:
+                comm, args = _darwin_command(pid)
+            except OSError:
+                if snapshot["parents"]:
+                    break
+                raise
         else:
             raise OSError("Unsupported process API")
         snapshot["parents"][pid] = parent
@@ -58,7 +69,8 @@ def process_start(pid):
         if not 0 < pid < 2**31:
             return None
         if sys.platform.startswith("linux"):
-            stat = Path(f"/proc/{pid}/stat").read_text()
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
+                stat = fh.read()
             # The executable name can itself contain spaces and parentheses.
             return stat.rsplit(")", 1)[1].split()[19]
         if sys.platform == "darwin":
@@ -76,7 +88,8 @@ def process_parent(pid):
     """Read the kernel's parent PID without starting ps in a Stop hook."""
     try:
         if sys.platform.startswith("linux"):
-            stat = Path(f"/proc/{int(pid)}/stat").read_text()
+            with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as fh:
+                stat = fh.read()
             return int(stat.rsplit(")", 1)[1].split()[1])
         if sys.platform == "darwin":
             info = _darwin_info(int(pid))
@@ -86,9 +99,11 @@ def process_parent(pid):
     return None
 
 
-@lru_cache(maxsize=1)
 def _darwin_api():
     """Reuse the ABI definition across ancestors, never the PID's contents."""
+    global _DARWIN_API
+    if _DARWIN_API is not None:
+        return _DARWIN_API
     import ctypes
 
     class ProcBSDInfo(ctypes.Structure):
@@ -99,7 +114,8 @@ def _darwin_api():
 
     proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
     proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
-    return ProcBSDInfo, proc_pidinfo
+    _DARWIN_API = (ProcBSDInfo, proc_pidinfo)
+    return _DARWIN_API
 
 
 def _darwin_info(pid):

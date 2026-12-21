@@ -28,12 +28,12 @@ _MODE_PRESERVE_HINTS = {
 
 def _checkpoints_dir() -> Path:
     try:
-        from plugin_env import resolve_plugin_data_dir
-        from runtime_env import detect_runtime, runtime_home_for
-        data = resolve_plugin_data_dir()
-        if data is not None:
-            return data / "checkpoints"
-        return runtime_home_for(detect_runtime()) / "token-optimizer" / "checkpoints"
+        for k in ("CLAUDE_PLUGIN_DATA", "TOKEN_OPTIMIZER_PLUGIN_DATA"):
+            raw = os.environ.get(k, "").strip()
+            if raw:
+                return Path(os.path.expanduser(raw)) / "checkpoints"
+        import hook_state_markers
+        return hook_state_markers.fast_runtime_home() / "token-optimizer" / "checkpoints"
     except Exception:
         return Path.home() / ".claude" / "token-optimizer" / "checkpoints"
 
@@ -150,14 +150,118 @@ def _build_anchor_state(store: Any, intel_events: list[dict[str, Any]]) -> dict[
     return anchor
 
 
+class _DirectReadStore:
+    """Zero-import read-only SessionStore view for PreCompact when no spool files are pending."""
+
+    def __init__(self, db_path: Path, snap: Path, safe_sid: str) -> None:
+        import sqlite3
+        import hook_state_markers
+        self._db_path = db_path
+        self._conn = sqlite3.connect(hook_state_markers.sqlite_file_uri(db_path, "ro"), uri=True, timeout=0.05)
+        self._conn.row_factory = sqlite3.Row
+        self._meta: dict[str, Optional[str]] = {}
+        for row in self._conn.execute("SELECT key, value FROM session_meta"):
+            self._meta[str(row["key"])] = row["value"]
+        applied = int(self._meta.get("marker_reset_applied") or 0)
+        self._reset_pending = hook_state_markers.read_reset_generation(snap, safe_sid) > applied
+
+    def get_meta(self, key: str) -> Optional[str]:
+        return self._meta.get(key)
+
+    def set_meta(self, key: str, value: str) -> None:
+        if self._meta.get(key) == value:
+            return
+        self._meta[key] = value
+        import sqlite3
+        try:
+            w = sqlite3.connect(str(self._db_path), timeout=0.05)
+            try:
+                w.execute("PRAGMA busy_timeout=50")
+                w.execute("INSERT OR REPLACE INTO session_meta (key, value) VALUES (?, ?)", (key, value))
+                w.commit()
+            finally:
+                w.close()
+        except sqlite3.Error:
+            pass
+
+    def was_file_edited(self, file_path: str) -> bool:
+        import hashlib
+        fp = hashlib.sha256(file_path.encode("utf-8")).hexdigest()
+        return self._meta.get("checkpoint_edit:" + fp) == "1"
+
+    def get_recent_file_reads(self, limit: int = 10, min_read_count: int = 2) -> list[dict[str, Any]]:
+        if self._reset_pending:
+            return []
+        rows = self._conn.execute(
+            "SELECT file_path, read_count, last_access FROM file_reads WHERE read_count >= ? ORDER BY last_access DESC LIMIT ?",
+            (min_read_count, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_high_value_outputs(self, min_tokens: int = 500, limit: int = 5) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT tool_name, command_or_path, output_tokens_est FROM tool_outputs WHERE output_tokens_est >= ? ORDER BY output_tokens_est DESC LIMIT ?",
+            (min_tokens, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_intel_events(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT tool_name, summary, output_chars, timestamp FROM context_intel_events ORDER BY timestamp DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        if not rows:
+            return []
+        import path_privacy
+        return path_privacy.shown_rows(rows, "summary")
+
+    def get_all_file_entries(self) -> dict[str, dict[str, Any]]:
+        if self._reset_pending:
+            return {}
+        rows = self._conn.execute("SELECT file_path, tokens_est, read_count FROM file_reads").fetchall()
+        return {str(r["file_path"]): {"tokens_est": r["tokens_est"], "read_count": r["read_count"]} for r in rows}
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+
+
+def _open_compact_store(session_id: str) -> Any:
+    """Open fast direct SQLite RO view when spool is empty; fall back to SessionStore."""
+    try:
+        import hook_state_markers
+        snap = hook_state_markers.fast_snapshot_dir()
+        safe_sid = hook_state_markers._safe_sid(session_id) or "unknown"
+        ss_dir = snap / "session-store"
+        db_path = ss_dir / f"{safe_sid}.db"
+        spool_dir = ss_dir / f"{safe_sid}.spool"
+        has_pending = False
+        if spool_dir.is_dir():
+            try:
+                with os.scandir(spool_dir) as it:
+                    for entry in it:
+                        if entry.name.endswith(".pending"):
+                            has_pending = True
+                            break
+            except OSError:
+                has_pending = True
+        if not has_pending:
+            if not db_path.is_file():
+                return None  # brand-new empty session: static fallback directly
+            return _DirectReadStore(db_path, snap, safe_sid)
+    except Exception:
+        pass
+    from session_store import SessionStore
+    store = SessionStore(session_id)
+    from _measure import session_store_spool
+    session_store_spool.drain_for_read(store)
+    return store
+
+
 def dynamic_compact_instructions(session_id: Optional[str] = None) -> None:
     """Print session-aware compaction guidance without importing measure.py."""
-    try:
-        from session_store import SessionStore
-    except ImportError:
-        print(_STATIC_COMPACT_FALLBACK)
-        return
-
     if not session_id:
         session_id = os.environ.get("CLAUDE_SESSION_ID", "")
     if not session_id:
@@ -165,14 +269,15 @@ def dynamic_compact_instructions(session_id: Optional[str] = None) -> None:
         return
 
     try:
-        store = SessionStore(session_id)
+        store = _open_compact_store(session_id)
     except Exception:
+        print(_STATIC_COMPACT_FALLBACK)
+        return
+    if store is None:
         print(_STATIC_COMPACT_FALLBACK)
         return
 
     try:
-        from _measure import session_store_spool
-        session_store_spool.drain_for_read(store)
         active_files = store.get_recent_file_reads(limit=8, min_read_count=2)
         high_value = store.get_high_value_outputs(min_tokens=500, limit=5)
         intel_events = store.get_intel_events(limit=10)

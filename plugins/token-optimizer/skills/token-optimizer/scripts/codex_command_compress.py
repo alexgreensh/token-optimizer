@@ -259,8 +259,11 @@ def _confined(command, base):
 
 
 def rewrite(payload):
-    from plugin_env import is_v5_flag_enabled
-    if not is_v5_flag_enabled('v5_bash_compress', 'TOKEN_OPTIMIZER_BASH_COMPRESS', default=True):
+    try:
+        from hook_state_markers import fast_v5_flag as _v5_flag
+    except ImportError:
+        from plugin_env import is_v5_flag_enabled as _v5_flag
+    if not _v5_flag('v5_bash_compress', 'TOKEN_OPTIMIZER_BASH_COMPRESS', default=True):
         return None
     if not isinstance(payload, dict) or payload.get('tool_name') != 'Bash':
         return None
@@ -417,8 +420,9 @@ def run(plan):
 
 
 def main():
-    from utf8_io import enforce_utf8_io
-    enforce_utf8_io()
+    if not getattr(sys.flags, "utf8_mode", 0):
+        from utf8_io import enforce_utf8_io
+        enforce_utf8_io()
     if len(sys.argv) == 3 and sys.argv[1] == '--run':
         try:
             plan = json.loads(base64.b64decode(sys.argv[2]))
@@ -426,8 +430,13 @@ def main():
             print('Token Optimizer: malformed plan', file=sys.stderr)
             return 2
         return run(plan)
-    from hook_io import read_stdin_hook_input
-    result = rewrite(read_stdin_hook_input() or {})
+    try:
+        import hook_state_markers
+        payload = hook_state_markers.read_stdin_json(1_048_576) or {}
+    except Exception:
+        from hook_io import read_stdin_hook_input
+        payload = read_stdin_hook_input() or {}
+    result = rewrite(payload)
     if result:
         print(json.dumps(result))
     return 0

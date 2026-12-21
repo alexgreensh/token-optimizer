@@ -32,6 +32,8 @@ REQUIRED_FILES = (
     ".codex-plugin/plugin.json",
     "hooks/python-launcher.sh",
     "hooks/run.py",
+    "hooks/fast_dispatch.py",
+    "hooks/precompact_runner.py",
     "skills/token-optimizer/scripts/codex_hook_bridge.py",
     "skills/token-optimizer/scripts/codex_session.py",
     "skills/token-optimizer/scripts/codex_compact_prompt.py",
@@ -66,6 +68,14 @@ REQUIRED_FILES = (
     "skills/token-optimizer/scripts/hook_config_cache.py",
     "skills/token-optimizer/scripts/hook_dynamic_compact.py",
     "skills/token-optimizer/scripts/install_pointer.py",
+    "skills/token-optimizer/scripts/hook_state_markers.py",
+    "skills/token-optimizer/scripts/hook_bg_queue.py",
+    "skills/token-optimizer/scripts/hook_fast_reset.py",
+    "skills/token-optimizer/scripts/hook_read_fast.py",
+    "skills/token-optimizer/scripts/hook_posttool_fast.py",
+    "skills/token-optimizer/scripts/hook_quality_fast.py",
+    "skills/token-optimizer/scripts/hook_lifecycle_fast.py",
+    "skills/token-optimizer/scripts/hook_checkpoint_fast.py",
     "skills/token-optimizer/scripts/hook_provenance.py",
     "skills/token-optimizer/scripts/shipped_hook_templates.py",
     "skills/token-optimizer/scripts/hook_runtime.py",
@@ -115,6 +125,14 @@ SKILL_INSTALL_FILES = (
     "scripts/hook_config_cache.py",
     "scripts/hook_dynamic_compact.py",
     "scripts/install_pointer.py",
+    "scripts/hook_state_markers.py",
+    "scripts/hook_bg_queue.py",
+    "scripts/hook_fast_reset.py",
+    "scripts/hook_read_fast.py",
+    "scripts/hook_posttool_fast.py",
+    "scripts/hook_quality_fast.py",
+    "scripts/hook_lifecycle_fast.py",
+    "scripts/hook_checkpoint_fast.py",
     "scripts/hook_provenance.py",
     "scripts/shipped_hook_templates.py",
     "scripts/hook_runtime.py",
@@ -376,7 +394,8 @@ def _has_our_hooks(data: dict[str, Any], hooks_path=None) -> bool:
 # Our hook scripts as a hook names them (hooks/<script>, either separator), so a
 # user's own run.py or *_runner.py elsewhere is not called one of ours.
 _OUR_HOOK_SCRIPTS = tuple(sep.join(("hooks", name)) for name in (
-    "run.py", "module_runner.py", "posttooluse_runner.py", "sessionstart_runner.py",
+    "run.py", "fast_dispatch.py", "module_runner.py", "precompact_runner.py",
+    "posttooluse_runner.py", "sessionstart_runner.py",
     "stop_runner.py", "userpromptsubmit_runner.py") for sep in ("/", "\\"))
 
 

@@ -101,7 +101,8 @@ def hint_text(root: Path) -> str:
     py = shlex.quote(sys.executable or "python3")
     import codemap_index as ci
     import sqlite3
-    conn = sqlite3.connect(ci.index_path(root).resolve().as_uri() + "?mode=ro", uri=True)
+    from hook_state_markers import sqlite_file_uri
+    conn = sqlite3.connect(sqlite_file_uri(ci.index_path(root), "ro"), uri=True)
     try:
         row = conn.execute("SELECT path FROM files ORDER BY path LIMIT 1").fetchone()
     finally:
@@ -185,8 +186,11 @@ def cleanup_old_indexes_daily() -> None:
     try:
         import fcntl
         import stat
-        from plugin_env import resolve_snapshot_dir
-        if not hasattr(os, "O_NOFOLLOW") or not (resolve_snapshot_dir() / "codemap").is_dir():
+        try:
+            from hook_state_markers import fast_snapshot_dir as _snap_dir
+        except ImportError:
+            from plugin_env import resolve_snapshot_dir as _snap_dir
+        if not hasattr(os, "O_NOFOLLOW") or not (_snap_dir() / "codemap").is_dir():
             return
         import codemap_index as ci
         if not ci.codemap_enabled():
@@ -221,8 +225,11 @@ def cleanup_old_indexes_daily() -> None:
 def session_text(hook_input: dict) -> str:
     """Plain hint text for SessionStart ('' when off or not a code project)."""
     try:
-        from plugin_env import is_v5_flag_enabled
-        if not is_v5_flag_enabled("v5_codemap_hint", "TOKEN_OPTIMIZER_CODEMAP_HINT", default=False):
+        try:
+            from hook_state_markers import fast_v5_flag as _v5_flag
+        except ImportError:
+            from plugin_env import is_v5_flag_enabled as _v5_flag
+        if not _v5_flag("v5_codemap_hint", "TOKEN_OPTIMIZER_CODEMAP_HINT", default=False):
             return ""
         import codemap_index as ci
         if not ci.codemap_enabled():
@@ -234,7 +241,8 @@ def session_text(hook_input: dict) -> str:
             return ""
         import sqlite3
         db = ci.index_path(root)
-        conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        from hook_state_markers import sqlite_file_uri
+        conn = sqlite3.connect(sqlite_file_uri(db, "ro"), uri=True, timeout=1.0)
         try:
             row = conn.execute("SELECT v FROM meta WHERE k='complete'").fetchone()
         finally:

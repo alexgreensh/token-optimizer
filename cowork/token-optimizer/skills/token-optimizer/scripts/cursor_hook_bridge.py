@@ -1,33 +1,10 @@
 #!/usr/bin/env python3
 """Token Optimizer — Cursor hook bridge.
 
-Thin, fast, fail-safe entry point invoked by Cursor's hooks.json (merged into
-``~/.cursor/hooks.json``). One bridge handles every Cursor event TO wires:
-
-    cursor_hook_bridge.py sessionStart
-    cursor_hook_bridge.py preToolUse
-    cursor_hook_bridge.py postToolUse
-    cursor_hook_bridge.py preCompact
-    cursor_hook_bridge.py stop
-    cursor_hook_bridge.py sessionEnd
-
-Contract notes (verified against cursor.com/docs/hooks and the installed
-Cursor CLI bundle as of 2026-08-31):
-
-- Payloads arrive on stdin as ONE snake_case JSON object. Common fields:
-  ``conversation_id``, ``generation_id``, ``model``, ``model_id``,
-  ``hook_event_name``, ``cursor_version``, ``workspace_roots``,
-  ``transcript_path``. ``tool_input`` may be an object or a JSON-encoded
-  string (either tolerated); anything undecodable is a silent no-op.
-- stdin → stdout JSON, exit 0 to accept. Exit 2 would deny (never emitted:
-  TO never blocks). Non-0 non-2 fails open in Cursor, but we always exit 0.
-- No capability matrix. Cursor hooks are observed, not version-gated: every
-  handler appends one line to ``observed-events.jsonl`` so ``cursor-doctor``
-  can say exactly which events have fired on this install (KTD7/R13).
-- Output is Cursor's top-level contract (NOT the Copilot
-  ``hookSpecificOutput`` envelope): ``preToolUse`` → ``{"permission":
-  "allow", "updated_input": {...}}``; ``sessionStart`` / ``postToolUse`` →
-  ``{"additional_context": "..."}``; the rest emit nothing.
+Thin, fast, fail-safe entry point invoked by ``~/.cursor/hooks.json``. Handles
+sessionStart, preToolUse, postToolUse, preCompact, stop, sessionEnd, and
+subagent/response events. Stdin JSON -> stdout Cursor top-level JSON, always
+exiting 0 (fail-open). Every handler logs to ``observed-events.jsonl``.
 
 Security posture mirrors bash_hook.py: the ``Shell`` rewrite inherits its
 whitelist + dangerous-char exclusions and fails CLOSED (emit nothing) on any
@@ -61,12 +38,22 @@ def _logger():
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
+_IS_MAIN = __name__ == "__main__"
+_MAIN_EVENT = sys.argv[1] if (_IS_MAIN and len(sys.argv) > 1) else ""
+
 # The bridge must run even if siblings are missing (partial install): each
 # import below is optional, with the dependent feature degraded/disabled.
-try:
-    from runtime_env import cursor_home
-except ImportError:  # pragma: no cover - broken install
-    cursor_home = None  # type: ignore[assignment]
+if _IS_MAIN:
+    def cursor_home():  # type: ignore[misc]
+        raw = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip()
+        if raw and os.path.isabs(raw):
+            return Path(raw)
+        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".cursor"
+else:
+    try:
+        from runtime_env import cursor_home
+    except ImportError:  # pragma: no cover - broken install
+        cursor_home = None  # type: ignore[assignment]
 
 
 def spawn_detached(argv, **popen_kwargs):
@@ -95,36 +82,37 @@ except ImportError:  # pragma: no cover
     _bash_hook = None  # type: ignore[assignment]
 
 try:
-    from codex_io import atomic_write_json as _atomic_write_json_impl
-except ImportError:  # pragma: no cover - broken install
+    if not _IS_MAIN or _MAIN_EVENT not in ("afterShellExecution", "subagentStop"):
+        from codex_io import atomic_write_json as _atomic_write_json_impl
+    else:
+        _atomic_write_json_impl = None
+except ImportError:
     _atomic_write_json_impl = None  # type: ignore[assignment]
 
 try:
-    from hook_runtime import lease_lock
-except ImportError:  # pragma: no cover - broken install
+    if not _IS_MAIN or _MAIN_EVENT not in ("afterShellExecution", "subagentStop", "preToolUse"):
+        from hook_runtime import lease_lock
+    else:
+        lease_lock = None
+except ImportError:
     lease_lock = None  # type: ignore[assignment]
 
-
-# Bridge helper modules (same installed payload; split under the 1,000-line
-# file-size ratchet). Optional like every sibling import above: a partial
-# install missing them degrades the bridge to a no-op via the main() guard
-# rather than raising into Cursor.
 try:
-    import cursor_bridge_checkpoint
     import cursor_bridge_payload
-    import cursor_bridge_rewrite
-    import cursor_bridge_rollup
-    from cursor_bridge_checkpoint import _RESTORE_MAX_BYTES
     from cursor_bridge_payload import _parse_tool_input, _sanitize_session_id, decode_payload
-except ImportError:  # pragma: no cover - broken/partial install
-    cursor_bridge_checkpoint = None  # type: ignore[assignment]
-    cursor_bridge_payload = None  # type: ignore[assignment]
-    cursor_bridge_rewrite = None  # type: ignore[assignment]
-    cursor_bridge_rollup = None  # type: ignore[assignment]
-    decode_payload = None  # type: ignore[assignment]
-    _parse_tool_input = None  # type: ignore[assignment]
-    _sanitize_session_id = None  # type: ignore[assignment]
-    _RESTORE_MAX_BYTES = 16_384  # degraded-mode ceiling only; the enforced value lives in cursor_bridge_checkpoint
+    cursor_bridge_checkpoint = cursor_bridge_rewrite = cursor_bridge_rollup = None
+    _RESTORE_MAX_BYTES = 16_384
+    if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "postToolUse", "preCompact"):
+        import cursor_bridge_checkpoint
+        from cursor_bridge_checkpoint import _RESTORE_MAX_BYTES
+    if not _IS_MAIN or _MAIN_EVENT in ("preToolUse", "postToolUse"):
+        import cursor_bridge_rewrite
+    if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "stop", "sessionEnd"):
+        import cursor_bridge_rollup
+except ImportError:
+    cursor_bridge_checkpoint = cursor_bridge_payload = cursor_bridge_rewrite = cursor_bridge_rollup = None
+    decode_payload = _parse_tool_input = _sanitize_session_id = None
+    _RESTORE_MAX_BYTES = 16_384
 
 _ACTIVE_WORKSPACE_SECS = 600        # skip restore when a sibling tally is live
 _NUDGE_TOOL_CALLS = (30, 80)        # context-growth nudge thresholds (turn proxy)
@@ -782,6 +770,8 @@ def handle_stop(payload):
     _record_observed("stop", conversation_id=fields["conversation_id"] or None)
     _update_tally(fields, increment_turns=True)
     if _stop_rollup_due():
+        if _IS_MAIN and cursor_bridge_rollup._spawn_coalesced(_locate_measure_py, spawn_detached):
+            return
         _spawn_rollup()
         _spawn_dashboard()
 
@@ -793,6 +783,8 @@ def handle_session_end(payload):
     _record_observed("sessionEnd", conversation_id=fields["conversation_id"] or None)
     _update_tally(fields, terminal=True,
                   end_reason=str(reason)[:64] if reason else "sessionEnd")
+    if _IS_MAIN and cursor_bridge_rollup._spawn_coalesced(_locate_measure_py, spawn_detached):
+        return
     _spawn_rollup()
     _spawn_dashboard()
 
@@ -928,11 +920,12 @@ _HANDLERS = {
 def main(argv=None):
     if decode_payload is None:  # broken install: bridge helper modules missing; fail open
         return 0
-    try:
-        from utf8_io import enforce_utf8_io
-        enforce_utf8_io()
-    except Exception:
-        pass
+    if not getattr(sys.flags, "utf8_mode", 0):
+        try:
+            from utf8_io import enforce_utf8_io
+            enforce_utf8_io()
+        except Exception:
+            pass
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in _HANDLERS:
         return 0
@@ -942,12 +935,25 @@ def main(argv=None):
         payload = _read_stdin_payload()
     except Exception as exc:
         unreadable = exc  # an opt-out answers first
-    try:
-        from plugin_env import runtime_opted_out
-        if runtime_opted_out("cursor"):  # consent --reset
-            return 0
-    except Exception:
-        pass
+    if _IS_MAIN:
+        # Fast opt-out check without importing 626-line plugin_env + 1,887-line runtime_env.
+        try:
+            td = _to_dir()
+            if td is not None:
+                cfg_p = td / "config.json"
+                if cfg_p.is_file():
+                    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    if isinstance(cfg, dict) and (cfg.get("opted_out") is True or cfg.get("enterprise_consent_shown") is False):
+                        return 0
+        except Exception:
+            pass
+    else:
+        try:
+            from plugin_env import runtime_opted_out
+            if runtime_opted_out("cursor"):  # consent --reset
+                return 0
+        except Exception:
+            pass
     if unreadable is not None:
         raise unreadable
     if payload is None:

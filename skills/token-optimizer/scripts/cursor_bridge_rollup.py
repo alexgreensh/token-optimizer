@@ -36,6 +36,50 @@ def _measure_env(interactive=False):
 # hermes_hook_bridge._locate_measure_py.
 
 
+def _posix_spawn_detached(argv, env) -> bool:
+    if os.name != "posix" or not hasattr(os, "posix_spawn"):
+        return False
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        try:
+            actions = [
+                (os.POSIX_SPAWN_DUP2, devnull, 0),
+                (os.POSIX_SPAWN_DUP2, devnull, 1),
+                (os.POSIX_SPAWN_DUP2, devnull, 2),
+            ]
+            if devnull > 2:
+                actions.append((os.POSIX_SPAWN_CLOSE, devnull))
+            os.posix_spawn(argv[0], argv, env, file_actions=actions, setsid=True)
+            return True
+        finally:
+            os.close(devnull)
+    except (OSError, AttributeError, TypeError):
+        return False
+
+
+def _spawn_coalesced(locate_measure_py, spawn_detached):
+    """Run cursor-rollup and dashboard in ONE detached process on POSIX CLI runs."""
+    if os.environ.get("TOKEN_OPTIMIZER_PROBE") == "1":
+        return True
+    measure = locate_measure_py()
+    if measure is None:
+        return True
+    code = (
+        "import runpy, sys\n"
+        "p = sys.argv[1]\n"
+        "for cmd in (['cursor-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
+        "    try:\n"
+        "        sys.argv = [p, *cmd]\n"
+        "        runpy.run_path(p, run_name='__main__')\n"
+        "    except SystemExit:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    argv = [sys.executable, "-S", "-I", "-X", "utf8", "-c", code, str(measure)]
+    return _posix_spawn_detached(argv, _measure_env(interactive=True))
+
+
 def _spawn_rollup(locate_measure_py, spawn_detached):
     # cursor-doctor --probe replays the installed command to prove it fires;
     # it must not trigger a real detached rollup/dashboard as a side effect.

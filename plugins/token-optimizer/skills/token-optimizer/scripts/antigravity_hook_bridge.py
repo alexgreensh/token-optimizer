@@ -32,12 +32,16 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    from utf8_io import enforce_utf8_io  # noqa: PLC0415
-except Exception:  # pragma: no cover
-
+if getattr(sys.flags, "utf8_mode", 0) and __name__ == "__main__":
     def enforce_utf8_io() -> None:
         pass
+else:
+    try:
+        from utf8_io import enforce_utf8_io  # noqa: PLC0415
+    except Exception:  # pragma: no cover
+
+        def enforce_utf8_io() -> None:
+            pass
 
 
 _CONVERSATION_ID_RE = None
@@ -59,6 +63,19 @@ _SURFACES = ("antigravity-cli", "antigravity", "antigravity-ide")
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _MEASURE_LOCATOR = _SCRIPT_DIR / "measure-path"
+
+
+_IS_MAIN = __name__ == "__main__"
+
+
+def _antigravity_home_fast() -> Path:
+    if _IS_MAIN:
+        raw = os.environ.get("TOKEN_OPTIMIZER_ANTIGRAVITY_HOME", "").strip()
+        if raw and os.path.isabs(raw):
+            return Path(raw)
+        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".gemini"
+    from runtime_env import antigravity_home
+    return antigravity_home()
 
 
 def _to_dir(home: Path) -> Path:
@@ -356,10 +373,10 @@ def _workspace_id_matches(ident: str, payload: dict) -> bool:
 
 def handle_session_start(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    return _restore_reply(antigravity_home(), payload)
+    return _restore_reply(home, payload)
 
 
 def _session_start_hook_installed(home: Path) -> bool:
@@ -536,10 +553,9 @@ def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
 
 def handle_pre_invocation(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    home = antigravity_home()
 
     # Fallback restore for installs whose hooks.json predates SessionStart.
     # agy 1.5.18 numbers the first invocation 0; older builds used 1. Accept
@@ -661,12 +677,48 @@ def _touch_rollup_lease(home: Path) -> bool:
         return False
 
 
+def _spawn_coalesced_stop(measure_py: Path, env: dict) -> bool:
+    """Coalesce rollup + dashboard into ONE detached process (zero subprocess import on POSIX)."""
+    code = (
+        "import runpy, sys\n"
+        "p = sys.argv[1]\n"
+        "for cmd in (['antigravity-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
+        "    try:\n"
+        "        sys.argv = [p, *cmd]\n"
+        "        runpy.run_path(p, run_name='__main__')\n"
+        "    except SystemExit:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    py = sys.executable or "python3"
+    argv = [py, "-S", "-I", "-X", "utf8", "-c", code, str(measure_py)]
+    merged_env = {**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"}
+    if os.name == "posix" and hasattr(os, "posix_spawn"):
+        try:
+            devnull = os.open(os.devnull, os.O_RDWR)
+            try:
+                actions = [
+                    (os.POSIX_SPAWN_DUP2, devnull, 0),
+                    (os.POSIX_SPAWN_DUP2, devnull, 1),
+                    (os.POSIX_SPAWN_DUP2, devnull, 2),
+                ]
+                if devnull > 2:
+                    actions.append((os.POSIX_SPAWN_CLOSE, devnull))
+                os.posix_spawn(py, argv, merged_env, file_actions=actions, setsid=True)
+                return True
+            finally:
+                os.close(devnull)
+        except (OSError, AttributeError, TypeError):
+            pass
+    return False
+
+
 def handle_stop(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    home = antigravity_home()
     if _rollup_lease_held(home):
         return {}
 
@@ -675,17 +727,6 @@ def handle_stop(payload: dict) -> dict:
         return {}
 
     if not _touch_rollup_lease(home):
-        # Fail closed (the Cursor bridge's throttle-state rule, R12): on a
-        # read-only/full data dir the lease can never be observed held, so
-        # without this guard EVERY stop would spawn a detached
-        # rollup+dashboard pair - a process storm under exactly the degraded
-        # conditions the lease exists to contain.
-        return {}
-
-    try:
-        import subprocess
-        from spawn_utils import spawn_detached
-    except Exception:
         return {}
 
     env = {
@@ -694,26 +735,28 @@ def handle_stop(payload: dict) -> dict:
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
     }
+    if _IS_MAIN and _spawn_coalesced_stop(measure_py, env):
+        return {}
+
     try:
-        spawn_detached(
-            [sys.executable, str(measure_py), "antigravity-rollup", "--quiet"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        import subprocess
+        from spawn_utils import spawn_detached
     except Exception:
-        pass
-    try:
-        spawn_detached(
-            [sys.executable, str(measure_py), "dashboard", "--quiet"],
-            env={**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
+        return {}
+    for cmd, extra in (
+        (["antigravity-rollup", "--quiet"], {}),
+        (["dashboard", "--quiet"], {"TOKEN_OPTIMIZER_INTERACTIVE": "1"}),
+    ):
+        try:
+            spawn_detached(
+                [sys.executable, str(measure_py), *cmd],
+                env={**env, **extra},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
     return {}
 
 
@@ -742,14 +785,14 @@ def main(argv=None) -> int:
     pre_tool = event == "pre-tool-use"
 
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         if pre_tool:
             _emit(_pre_tool_reply({}))
         return 0
 
     try:
-        if not _consent_ok(antigravity_home()):
+        if not _consent_ok(home):
             _emit(_pre_tool_reply({}) if pre_tool else {})
             return 0
 

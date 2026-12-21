@@ -13,7 +13,8 @@ def hint_epoch(store):
     if not store.db_path.exists():
         return 0
     try:
-        conn = sqlite3.connect(store.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.025)
+        from hook_state_markers import sqlite_file_uri
+        conn = sqlite3.connect(sqlite_file_uri(store.db_path, "ro"), uri=True, timeout=0.025)
         try:
             row = conn.execute("SELECT value FROM session_meta WHERE key='reset_epoch'").fetchone()
             return int(row[0]) if row else 0
@@ -73,12 +74,30 @@ def _enqueue(store, data):
         except OSError:
             pass
         raise
+    if urgent_edit:
+        try:
+            import hook_state_markers
+            snap = store._store_dir.parent
+            hook_state_markers.publish_edit_marker(
+                snap, store.session_id,
+                str(data.get("file_path") or data.get("fingerprint") or ""),
+                fingerprint=data.get("fingerprint"),
+            )
+        except Exception:
+            pass
     if deferred or urgent_edit:
         # At the high-water mark always drain everything, including any
         # outstanding activity from an earlier busy database.
         with os.scandir(directory) as entries:
-            below_limit = next(islice(entries, 31, 32), None) is None
+            count = sum(1 for _ in islice(entries, 32))
+            below_limit = count < 32
         if deferred and below_limit:
+            if count >= 8:
+                try:
+                    import hook_bg_queue
+                    hook_bg_queue.ensure_worker(store._store_dir.parent)
+                except Exception:
+                    pass
             return
         urgent_edit = urgent_edit and below_limit
     try:
@@ -232,7 +251,7 @@ def drain(store, conn, limit=64, deadline=None, *, defer_activity=False):
         _sweep_stranded_receipts(conn, directory, unlinked_ids)
 
 
-READ_DRAIN_SECONDS = 0.2
+READ_DRAIN_SECONDS = 0.04
 
 
 def _has_pending(directory):

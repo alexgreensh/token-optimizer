@@ -1,0 +1,577 @@
+"""Lean PostToolUse & PostToolUseFailure router (Speed Step 7).
+
+Separates fast, SQLite-free accounting and targeted decisions from heavy
+compression/archival modules so ordinary tool calls never import
+``posttooluse_runner`` (1,095 lines), ``archive_result`` (1,649 lines),
+``bash_compress`` (97 KB), ``read_cache`` (2,177 lines), or ``session_store``.
+
+Every tool call that needs Bash compression, MCP archival, large-output
+archival, read invalidation of a cached file, decision extraction, or a due
+quality-cache tick falls through cleanly to ``posttooluse_runner`` with the
+already-read stdin payload shared (stdin is read ONCE).
+Python 3.9 compatible.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from itertools import islice
+
+import hook_state_markers
+
+_STDIN_MAX_BYTES = 5_242_880 + 262_144
+_ARCHIVE_THRESHOLD = 4096
+_QUALITY_THROTTLE_S = 120.0
+_FAILURE_ERROR_RE = re.compile(r"^Exit code (\d+)\n?(.*)$", re.DOTALL)
+_ERROR_RE = re.compile(
+    r"^.*(?:error|Error|ERROR|FAIL|FAILED|panic|exception|Exception"
+    r"|TypeError|ValueError|KeyError|ImportError|ModuleNotFoundError"
+    r"|SyntaxError|RuntimeError|AttributeError|NameError|OSError"
+    r"|FileNotFoundError|PermissionError|ConnectionError"
+    r"|traceback|Traceback).*$",
+    re.MULTILINE,
+)
+_INFRA_BASH_RE = re.compile(
+    r"\b(?:systemctl|nginx|docker|kubectl|service|daemon|launchctl"
+    r"|brew|apt|apt-get|yum|dnf|pacman)\b"
+)
+_GIT_WRITE_RE = re.compile(r"\bgit\s+(?:push|pull|merge|rebase|cherry-pick|tag)\b")
+_INSTALL_RE = re.compile(r"\b(?:pip|npm|pnpm|yarn|bun|cargo|go)\s+(?:install|add|update|upgrade)\b")
+_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+_READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
+_AGENT_TOOLS = frozenset({"Agent", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"})
+
+
+def _snapshot_dir() -> str:
+    env_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    pdata = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip() or os.environ.get("TOKEN_OPTIMIZER_PLUGIN_DATA", "").strip()
+    if pdata:
+        return pdata
+    return os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".claude", "token-optimizer")
+
+
+def _quality_throttle_due(session_id: str, snap: str) -> bool:
+    if not session_id:
+        return False
+    try:
+        qfile = os.path.join(snap, f"quality-cache-{session_id}.json")
+        st = os.stat(qfile)
+        return (time.time() - st.st_mtime) >= _QUALITY_THROTTLE_S
+    except OSError:
+        return False
+
+
+def _below_archive_threshold(payload: dict[str, Any]) -> bool:
+    if "__" in str(payload.get("tool_name", "")):
+        return False
+    value = payload.get("tool_response", "")
+    if isinstance(value, str):
+        return len(value) < _ARCHIVE_THRESHOLD
+    if not isinstance(value, dict):
+        return False
+    values = [value.get(k, "") for k in ("stdout", "stderr", "error", "text", "output", "result", "content")]
+    return (
+        all(isinstance(v, str) for v in values)
+        and any(values)
+        and sum(map(len, values)) + 40 < _ARCHIVE_THRESHOLD
+    )
+
+
+def _classify_tool(tool_name: str, command: str = "") -> str:
+    if tool_name in _EDIT_TOOLS:
+        return "edit"
+    if tool_name in _READ_TOOLS:
+        return "read"
+    if tool_name in _AGENT_TOOLS:
+        return "agent"
+    if tool_name.startswith("mcp__"):
+        return "mcp"
+    if tool_name == "Bash":
+        if _INFRA_BASH_RE.search(command):
+            return "bash_infra"
+        if _GIT_WRITE_RE.search(command):
+            return "bash_git"
+        if _INSTALL_RE.search(command):
+            return "bash_install"
+        return "bash_other"
+    if tool_name in ("WebSearch", "WebFetch"):
+        return "web"
+    return "other"
+
+
+def _spool_record_direct(snap: str, session_id: str, data: dict) -> bool:
+    """Publish one session_store_spool record without importing sqlite3 or session_store.
+
+    Returns False if spool is at/above the 32-entry high-water mark so caller
+    can fall back to draining through SessionStore.
+    """
+    sid = hook_state_markers._safe_sid(session_id)
+    if not sid:
+        return True
+    sdir = os.path.join(snap, "session-store", f"{sid}.spool")
+    os.makedirs(sdir, exist_ok=True, mode=0o700)
+    try:
+        with os.scandir(sdir) as entries:
+            count = sum(1 for _ in islice(entries, 32))
+    except OSError:
+        return False
+    if count >= 31:
+        return False
+    eid = os.urandom(16).hex()
+    record = dict(data, id=eid)
+    raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
+    tmp = os.path.join(sdir, f"{eid}.{os.getpid()}.writing")
+    pending = os.path.join(sdir, f"{eid}.pending")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        os.replace(tmp, pending)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if count >= 24:
+        try:
+            from pathlib import Path
+            import hook_bg_queue
+            hook_bg_queue.ensure_worker(Path(snap))
+        except Exception:
+            pass
+    return True
+
+
+def _delegate_to_runner(payload: dict[str, Any], hooks_dir: str) -> int:
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    import hook_io
+    hook_io.read_stdin_hook_input = lambda *_a, **_k: dict(payload)
+    import posttooluse_runner
+    posttooluse_runner._read_hook_input = lambda: dict(payload)
+    return int(posttooluse_runner.main() or 0)
+
+
+def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code: int | None) -> str | None:
+    """Lean SQLite streak tracker matching thrash_guard.check() for simple commands (no heredoc)."""
+    if not sid or not command or "<<" in command:
+        return None
+    safe_sid = hook_state_markers._safe_sid(sid)
+    if not safe_sid or safe_sid != sid:
+        return None
+    import hashlib
+    import sqlite3
+    cmd_norm = " ".join(command.strip().split())
+    if not cmd_norm:
+        return None
+    is_fail = exit_code is not None and exit_code != 0
+    if len(output) < 2 and not is_fail:
+        return None
+    cmd_hash = hashlib.sha256(cmd_norm.encode("utf-8", "replace")).hexdigest()[:16]
+    out_hash = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()[:16]
+    db_path = os.path.join(snap, "session-store", f"{safe_sid}.db")
+    os.makedirs(os.path.dirname(db_path), exist_ok=True, mode=0o700)
+    now = time.time()
+    fail_thresh = int(os.environ.get("TOKEN_OPTIMIZER_FAIL_STREAK_THRESHOLD", "3"))
+    conn = sqlite3.connect(db_path, timeout=0.05)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS command_run_streaks ("
+            "command_hash TEXT PRIMARY KEY, command_text TEXT NOT NULL, "
+            "output_hash TEXT NOT NULL, streak INTEGER NOT NULL, "
+            "nudged_streak INTEGER, last_ts REAL NOT NULL, "
+            "fail_streak INTEGER NOT NULL DEFAULT 0, fail_nudged_streak INTEGER, "
+            "inline_run_count INTEGER NOT NULL DEFAULT 0, inline_nudged_count INTEGER)"
+        )
+        row = conn.execute(
+            "SELECT output_hash, streak, nudged_streak, last_ts, fail_streak, fail_nudged_streak "
+            "FROM command_run_streaks WHERE command_hash = ?",
+            (cmd_hash,),
+        ).fetchone()
+        if row is None or (now - float(row[3] or 0.0)) > 1800.0:
+            streak = 1
+            nudged_streak = None
+            fail_streak = 1 if is_fail else 0
+            fail_nudged = None
+        else:
+            prev_out, prev_s, nudged_streak, _ts, prev_fs, fail_nudged = row
+            if prev_out == out_hash and len(output) >= 2:
+                streak = int(prev_s) + 1
+            else:
+                streak = 1
+                nudged_streak = None
+            fail_streak = (int(prev_fs) + 1) if is_fail else 0
+            if not is_fail:
+                fail_nudged = None
+        nudge = None
+        label = cmd_norm[:60]
+        if len(output) >= 2 and streak >= 3 and (nudged_streak is None or streak >= int(nudged_streak) + 3):
+            nudged_streak = streak
+            nudge = (
+                f"[Token Optimizer: `{label}` has run {streak} times this session with "
+                "byte-identical output. Before running again, state what you expect to "
+                "differ; prefer a targeted edit over rewriting the whole file.]"
+            )
+        elif is_fail and fail_streak >= fail_thresh and (fail_nudged is None or fail_streak >= int(fail_nudged) + 3):
+            fail_nudged = fail_streak
+            nudge = (
+                f"[Token Optimizer: `{label}` has failed {fail_streak} times this session "
+                "with different output. Re-running it will likely fail again; consider "
+                "changing the approach, or state plainly what is blocking you.]"
+            )
+        conn.execute(
+            "INSERT INTO command_run_streaks "
+            "(command_hash, command_text, output_hash, streak, nudged_streak, last_ts, fail_streak, fail_nudged_streak) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(command_hash) DO UPDATE SET "
+            "command_text=excluded.command_text, output_hash=excluded.output_hash, "
+            "streak=excluded.streak, nudged_streak=excluded.nudged_streak, "
+            "last_ts=excluded.last_ts, fail_streak=excluded.fail_streak, "
+            "fail_nudged_streak=excluded.fail_nudged_streak",
+            (cmd_hash, label, out_hash, streak, nudged_streak, now, fail_streak, fail_nudged),
+        )
+        conn.commit()
+        return nudge
+    finally:
+        conn.close()
+
+
+def _handle_failure_fast(payload: dict[str, Any]) -> int:
+    try:
+        if str(payload.get("tool_name") or "") not in ("Bash", "PowerShell"):
+            return 0
+        m = _FAILURE_ERROR_RE.match(str(payload.get("error") or ""))
+        if m is None:
+            return 0
+        tool_input = payload.get("tool_input")
+        command = str((tool_input if isinstance(tool_input, dict) else {}).get("command") or "")
+        if not command:
+            return 0
+        sid = str(payload.get("session_id") or "")
+        snap = _snapshot_dir()
+        exit_code = int(m.group(1))
+        body = m.group(2) or ""
+        if "<<" not in command and sid:
+            nudge = _fast_thrash_check(snap, sid, command, body, exit_code)
+        else:
+            if sid and not os.environ.get("CLAUDE_SESSION_ID"):
+                os.environ["CLAUDE_SESSION_ID"] = sid
+            from thrash_guard import check as _thrash_check
+            nudge = _thrash_check(command, body, stderr="", exit_code=exit_code)
+        if nudge:
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUseFailure",
+                    "additionalContext": nudge,
+                }
+            }))
+    except Exception:
+        pass
+    return 0
+
+
+def _db_has_cached_read_or_shadow(snap: str, session_id: str, file_path: str) -> bool:
+    sid = hook_state_markers._safe_sid(session_id)
+    if not sid:
+        return False
+    db_path = os.path.join(snap, "session-store", f"{sid}.db")
+    if not os.path.isfile(db_path):
+        return False
+    import sqlite3
+    try:
+        conn = sqlite3.connect(hook_state_markers.sqlite_file_uri(db_path, "ro"), uri=True, timeout=0.025)
+        try:
+            if conn.execute("SELECT 1 FROM file_reads WHERE file_path = ? LIMIT 1", (file_path,)).fetchone():
+                return True
+            fp = hook_state_markers.file_fingerprint(file_path)
+            if conn.execute(
+                "SELECT 1 FROM session_meta WHERE key = ? LIMIT 1",
+                (f"shadow_fr:sha256:{fp}",),
+            ).fetchone():
+                return True
+            return False
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return True  # fail-safe: let full read_cache handle it
+
+
+def _small_response_no_decisions(tool_response: Any) -> tuple[bool, int]:
+    """Return (is_small_non_decision_response, has_error_int)."""
+    if isinstance(tool_response, str):
+        if len(tool_response) > 500:
+            return False, 0
+        has_err = int(len(tool_response) >= 10 and bool(_ERROR_RE.search(tool_response)))
+        return True, has_err
+    return True, 0
+
+
+def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
+    """Fast direct SQLite read-delivery confirmation for clean full reads.
+
+    Returns True when confirmed (or definitively a no-op like failed/missing ticket),
+    False to delegate to full ``read_delivery.confirm_read``.
+    """
+    if any(payload.get(k) for k in ("error", "is_error", "isError", "truncated", "isTruncated", "interrupted")) or payload.get("success") is False:
+        return True
+    tool_id = str(payload.get("tool_use_id") or "").strip()
+    if not tool_id:
+        return True
+    args = payload.get("tool_input")
+    if not isinstance(args, dict) or not args.get("file_path"):
+        return True
+    if int(args.get("offset") or 0) or int(args.get("limit") or 0):
+        return False
+    resp = payload.get("tool_response")
+    if isinstance(resp, dict):
+        if resp.get("success") is False or any(resp.get(k) for k in ("error", "is_error", "isError", "truncated", "isTruncated", "interrupted")):
+            return True
+        if "file" in resp:
+            return False
+        output = resp.get("content", resp.get("text"))
+        if not isinstance(output, str):
+            return False
+    elif isinstance(resp, str):
+        output = resp
+    else:
+        return True
+    if not output:
+        return True
+    sid = str(payload.get("agent_id") or payload.get("session_id") or "")
+    if not sid or sid == "unknown":
+        return True
+    safe_sid = hook_state_markers._safe_sid(sid) or "unknown"
+    db_path = os.path.join(snap, "session-store", f"{safe_sid}.db")
+    if not os.path.isfile(db_path):
+        return True
+    if hook_state_markers.read_reset_generation(snap, safe_sid) > 0:
+        return False
+    path = os.path.realpath(str(args["file_path"]))
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if st.st_size > 1_048_576:
+        return False
+    # Delegate delta-eligible code files so content_cache gets populated via read_delivery.
+    if hook_state_markers.detect_language_fast(path) != "unknown":
+        return False
+    ticket = json.dumps([tool_id, 0, 0, [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]], separators=(",", ":"))
+    import hashlib
+    import sqlite3
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(st.st_size + 1)
+            fst = os.fstat(fh.fileno())
+        if len(raw) != st.st_size or b"\0" in raw:
+            return True
+        if (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, fst.st_ctime_ns) != (
+            st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        ):
+            return True
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    if not (output == text or (text.endswith("\n") and output == text[:-1])):
+        return False
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    tokens_est = max(1, (len(text) + 3) // 4)
+    try:
+        conn = sqlite3.connect(db_path, timeout=0.05)
+        try:
+            conn.execute("PRAGMA busy_timeout=50")
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT pending_read, recovery, delta_debit_tokens FROM file_reads WHERE file_path = ?",
+                (path,),
+            ).fetchone()
+            if not row or row[0] != ticket:
+                conn.rollback()
+                return row is None or not row[0] or (row[0] != "legacy" and not str(row[0]).startswith("{"))
+            if row[1] or row[2]:
+                conn.rollback()
+                return False
+            if conn.execute(
+                "SELECT 1 FROM hint_serves WHERE file_path = ? AND credited = 0 LIMIT 1",
+                (path,),
+            ).fetchone():
+                conn.rollback()
+                return False
+            conn.execute(
+                "UPDATE file_reads SET pending_read='', ranges_seen='[[0, 0]]', content_hash=?, "
+                "size_bytes=?, mtime_ns=?, tokens_est=?, last_access=?, "
+                "last_replacement_fingerprint='', last_replacement_type='', repeat_replacement_count=0, "
+                "last_structure_reason='', last_structure_confidence=0.0, consecutive_denials=0, "
+                "delta_debit_tokens=0, recovery='', revision=? "
+                "WHERE file_path=? AND pending_read=?",
+                (digest, st.st_size, st.st_mtime_ns, tokens_est, time.time(), os.urandom(16).hex(), path, ticket),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
+    if not _fast_confirm_read(snap, payload):
+        try:
+            import read_delivery
+            read_delivery.confirm_read(payload)
+        except Exception:
+            pass
+    if sid:
+        if not _spool_record_direct(snap, sid, {
+            "kind": "activity",
+            "tool_name": "Read",
+            "bucket": "read",
+            "has_error": has_err,
+            "timestamp": time.time(),
+        }):
+            return _delegate_to_runner(payload, hooks_dir)
+    if not _below_archive_threshold(payload):
+        try:
+            from pathlib import Path
+            import hook_bg_queue
+            hook_bg_queue.enqueue(
+                Path(snap),
+                "archive_native",
+                payload,
+                session_id=sid,
+                runtime=os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude"),
+                spawn_worker=True,
+                sync_fallback=True,
+            )
+        except Exception:
+            pass
+    return 0
+
+
+def main(hooks_dir: str) -> int:
+    payload = hook_state_markers.read_stdin_json(_STDIN_MAX_BYTES)
+    if not payload:
+        return 0
+
+    if payload.get("hook_event_name") == "PostToolUseFailure":
+        return _handle_failure_fast(payload)
+
+    tool_name = str(payload.get("tool_name") or "")
+    sid = str(payload.get("session_id") or "")
+    snap = _snapshot_dir()
+
+    # If coverage funnel or quality throttle tick is due, use full runner.
+    if os.environ.get("TOKEN_OPTIMIZER_COVERAGE_FUNNEL", "").strip() == "1":
+        return _delegate_to_runner(payload, hooks_dir)
+    if _quality_throttle_due(sid, snap):
+        return _delegate_to_runner(payload, hooks_dir)
+
+    # 1. Agent (small native result): matches ONLY archive_result + quality-cache.
+    if tool_name == "Agent":
+        if _below_archive_threshold(payload):
+            return 0
+        return _delegate_to_runner(payload, hooks_dir)
+
+    tool_response = payload.get("tool_response", "")
+    small_resp, has_err = _small_response_no_decisions(tool_response)
+
+    # 2. Glob, Grep, PowerShell (small native result, no decision extraction).
+    if tool_name in ("Glob", "Grep", "PowerShell"):
+        if small_resp and _below_archive_threshold(payload):
+            if sid:
+                tool_input = payload.get("tool_input")
+                cmd = str(tool_input.get("command", "")) if (tool_name == "PowerShell" and isinstance(tool_input, dict)) else ""
+                ok = _spool_record_direct(snap, sid, {
+                    "kind": "activity",
+                    "tool_name": tool_name[:64],
+                    "bucket": _classify_tool(tool_name, cmd),
+                    "has_error": has_err,
+                    "timestamp": time.time(),
+                })
+                if not ok:
+                    return _delegate_to_runner(payload, hooks_dir)
+            return 0
+        return _delegate_to_runner(payload, hooks_dir)
+
+    # 3. Edit, Write, MultiEdit, NotebookEdit: publish immediate edit marker +
+    # spool records; skip importing 2,177-line read_cache.py when file is not cached.
+    if tool_name in _EDIT_TOOLS and small_resp:
+        tool_input = payload.get("tool_input")
+        raw_path = tool_input.get("file_path", "") if isinstance(tool_input, dict) else ""
+        file_path = os.path.realpath(raw_path) if isinstance(raw_path, str) and raw_path else ""
+        cache_sid = str(payload.get("agent_id") or sid or "unknown")
+        if file_path and cache_sid and cache_sid != "unknown":
+            try:
+                st = os.stat(file_path)
+                hook_state_markers.publish_edit_marker(
+                    snap, cache_sid, file_path, mtime_ns=st.st_mtime_ns, size_bytes=st.st_size
+                )
+            except OSError:
+                hook_state_markers.publish_edit_marker(snap, cache_sid, file_path)
+        if file_path and _db_has_cached_read_or_shadow(snap, cache_sid, file_path):
+            return _delegate_to_runner(payload, hooks_dir)
+        # File not in file_reads and no shadow_fr marker: spool file_edit + activity directly.
+        if file_path and cache_sid and cache_sid != "unknown":
+            fp = hook_state_markers.file_fingerprint(file_path)
+            if not _spool_record_direct(snap, cache_sid, {"kind": "file_edit", "fingerprint": fp}):
+                return _delegate_to_runner(payload, hooks_dir)
+        if sid:
+            if not _spool_record_direct(snap, sid, {
+                "kind": "activity",
+                "tool_name": tool_name[:64],
+                "bucket": "edit",
+                "has_error": has_err,
+                "timestamp": time.time(),
+            }):
+                return _delegate_to_runner(payload, hooks_dir)
+        return 0
+
+    # 4. Codex PostToolUse Bash (updatedToolOutput disabled, small output):
+    # record thrash state + activity spool without importing bash_compress or archive_result.
+    if (
+        tool_name == "Bash"
+        and os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()
+        and small_resp
+        and _below_archive_threshold(payload)
+    ):
+        tool_input = payload.get("tool_input")
+        cmd = str(tool_input.get("command", "")) if isinstance(tool_input, dict) else ""
+        if sid:
+            if not os.environ.get("CLAUDE_SESSION_ID"):
+                os.environ["CLAUDE_SESSION_ID"] = sid
+            try:
+                stdout_text = tool_response.get("stdout", "") if isinstance(tool_response, dict) else str(tool_response or "")
+                stderr_text = tool_response.get("stderr", "") if isinstance(tool_response, dict) else ""
+                exit_code = tool_response.get("exit_code") if isinstance(tool_response, dict) else None
+                if cmd and (len(stdout_text) >= 2 or (exit_code is not None and exit_code != 0)):
+                    if "<<" not in cmd:
+                        _fast_thrash_check(snap, sid, cmd, stdout_text, exit_code)
+                    else:
+                        from thrash_guard import check as _thrash_check
+                        _thrash_check(cmd, stdout_text, stderr=stderr_text, exit_code=exit_code)
+            except Exception:
+                pass
+            if not _spool_record_direct(snap, sid, {
+                "kind": "activity",
+                "tool_name": "Bash",
+                "bucket": _classify_tool("Bash", cmd),
+                "has_error": has_err,
+                "timestamp": time.time(),
+            }):
+                return _delegate_to_runner(payload, hooks_dir)
+        return 0
+
+    # 5. PostToolUse Read: confirm delivery immediately + spool activity directly;
+    # enqueue native archive_result durability job asynchronously.
+    if tool_name == "Read" and small_resp:
+        return _handle_read_posttool(snap, sid, payload, has_err, hooks_dir)
+
+    return _delegate_to_runner(payload, hooks_dir)

@@ -251,6 +251,12 @@ def _record_subagent_event(session_id: str | None, event: str) -> None:
 
 def _open_subagent_count(session_id: str | None) -> int:
     path = _subagent_log_path(session_id)
+    try:
+        import hook_state_markers
+        state_path = path.with_suffix(".state.json")
+        return hook_state_markers.subagent_count_incremental(path, state_path)
+    except Exception:
+        pass
     starts = stops = 0
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:

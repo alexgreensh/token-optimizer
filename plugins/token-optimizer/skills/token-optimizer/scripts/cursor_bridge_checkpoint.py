@@ -68,6 +68,37 @@ def _capture_compact_checkpoint(fields, home, locate_measure_py=None):
     sid = fields.get("conversation_id") or ""
     if not transcript_path or not sid:
         return None
+    # Lean incremental measure-free checkpoint capture (Speed Step 10/11).
+    if home is not None and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1":
+        try:
+            import hook_checkpoint_fast
+            old_cursor_home = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME")
+            old_snap = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR")
+            os.environ["TOKEN_OPTIMIZER_CURSOR_HOME"] = str(home)
+            os.environ["TOKEN_OPTIMIZER_SNAPSHOT_DIR"] = str(home / "token-optimizer" / "snapshot")
+            try:
+                fast_cp = hook_checkpoint_fast.capture_checkpoint_fast(
+                    session_id=sid,
+                    transcript_path=str(transcript_path),
+                    trigger=fields.get("trigger") or "precompact",
+                    cwd=fields.get("cwd") or "",
+                    runtime="cursor",
+                    emit_redaction_warning=False,
+                )
+                return fast_cp
+            finally:
+                if old_cursor_home is None:
+                    os.environ.pop("TOKEN_OPTIMIZER_CURSOR_HOME", None)
+                else:
+                    os.environ["TOKEN_OPTIMIZER_CURSOR_HOME"] = old_cursor_home
+                if old_snap is None:
+                    os.environ.pop("TOKEN_OPTIMIZER_SNAPSHOT_DIR", None)
+                else:
+                    os.environ["TOKEN_OPTIMIZER_SNAPSHOT_DIR"] = old_snap
+        except ImportError:
+            pass
+        except Exception:
+            return None
     translated = None
     try:
         import cursor_transcript

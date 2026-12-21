@@ -316,48 +316,37 @@ def _warn(msg: str) -> None:
 
 
 def _settings_env_value(name: str) -> str:
-    """Read ``name`` from the settings.json "env" block. Never raises.
-
-    Delegates to runtime_env.settings_env_value — the same resolution the other
-    TOKEN_OPTIMIZER_* env knobs use (the user's global settings.json only;
-    project settings are not read by hooks)."""
+    """Read ``name`` from user global settings.json 'env' block."""
     try:
-        from runtime_env import settings_env_value
-        return settings_env_value(name)
+        re_mod = sys.modules.get("runtime_env")
+        if re_mod is not None:
+            return re_mod.settings_env_value(name)
+        from hook_state_markers import fast_settings_env_value as _fn
+        return _fn(name)
+    except ImportError:
+        from runtime_env import settings_env_value as _fn
+        return _fn(name)
     except Exception:
         return ""
 
 
 def _default_custom_patterns_path() -> Optional[Path]:
-    try:
-        from runtime_env import runtime_home
-        return runtime_home() / "token-optimizer" / CUSTOM_PATTERNS_FILENAME
-    except Exception:
-        return None
+    d = _runtime_token_dir()
+    return d / CUSTOM_PATTERNS_FILENAME if d is not None else None
 
 
 def _resolve_custom_patterns_path() -> Tuple[Optional[Path], bool, Optional[str]]:
-    """Return (path, explicit, error). ``explicit`` is True when the user named
-    the file via TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE. ``error`` is set when the
-    env value is unusable — a relative path would resolve against whatever cwd
-    the hook happened to launch with, so a repo could silently substitute its
-    own pattern file; only absolute paths are accepted."""
-    raw = os.environ.get(CUSTOM_PATTERNS_FILE_ENV, "").strip()
-    if not raw:
-        raw = _settings_env_value(CUSTOM_PATTERNS_FILE_ENV)
+    """Return (path, explicit, error); only absolute paths are accepted."""
+    raw = os.environ.get(CUSTOM_PATTERNS_FILE_ENV, "").strip() or _settings_env_value(CUSTOM_PATTERNS_FILE_ENV)
     if not raw:
         return _default_custom_patterns_path(), False, None
-    # Windows users often paste a quoted path into env vars; strip one
-    # surrounding quote pair before expansion.
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
         raw = raw[1:-1].strip()
     if not raw:
         return _default_custom_patterns_path(), False, None
     path = Path(os.path.expanduser(os.path.expandvars(raw)))
     if not path.is_absolute():
-        return (None, True,
-                f"{CUSTOM_PATTERNS_FILE_ENV} must be an absolute path "
-                f"(after ~ and env expansion), got {raw!r}")
+        return (None, True, f"{CUSTOM_PATTERNS_FILE_ENV} must be an absolute path (after ~ and env expansion), got {raw!r}")
     return path, True, None
 
 
@@ -694,8 +683,16 @@ _PROBE_SNIPPET = (
 
 def _runtime_token_dir() -> Optional[Path]:
     try:
-        from runtime_env import runtime_home
-        return runtime_home() / "token-optimizer"
+        re_mod = sys.modules.get("runtime_env")
+        if re_mod is not None:
+            return re_mod.runtime_home() / "token-optimizer"
+        from hook_state_markers import fast_runtime_home as _home
+    except ImportError:
+        from runtime_env import runtime_home as _home
+    except Exception:
+        return None
+    try:
+        return _home() / "token-optimizer"
     except Exception:
         return None
 
@@ -706,10 +703,7 @@ def _probe_cache_path() -> Optional[Path]:
 
 
 def _cached_probe_verdicts(file_hash: Optional[str]) -> Optional[Dict[int, Optional[str]]]:
-    """Probe verdicts for this exact file content, if a previous process
-    already ran the probe for it. The cache lives under the runtime home so it
-    is keyed to this machine's user, and the key is the file's sha256 — a file
-    edit is a new hash and gets probed fresh."""
+    """Return cached probe verdicts for this exact sha256 file content."""
     path = _probe_cache_path()
     if not file_hash or path is None:
         return None

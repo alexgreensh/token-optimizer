@@ -106,7 +106,15 @@ def test_coach_and_audit_use_transcript_evidence(monkeypatch, capsys):
     assert 'SLASH_COMMAND_TOOL_CHAR_BUDGET' in text and 'example' in text
 
 
-def test_claude_structural_potential_does_not_price_file_inventory(monkeypatch):
+def test_claude_structural_potential_does_not_price_file_inventory(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / 'trends.db'
+    conn = sqlite3.connect(db)
+    conn.execute('CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)')
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(measure, 'TRENDS_DB', db)
+    monkeypatch.setattr(measure, '_init_trends_db', lambda: sqlite3.connect(db))
     monkeypatch.setattr(measure, 'detect_runtime', lambda: 'claude')
     monkeypatch.setattr(measure, '_cached_measure_components', lambda: {
         'skills': {'names': ['one'], 'count': 1, 'tokens': 100}})

@@ -127,10 +127,15 @@ def _plugins(facade, data):
             yield Path(root).resolve(strict=True)
 
 
+_SCRIPT_EXTS = frozenset({'.md', '.py', '.sh', '.bash', '.zsh', '.js', '.ts', '.mjs', '.cjs', '.json'})
+
+
 def dependencies(facade, data):
-    """Index instructions once per preview. Exclude a skill's own definition."""
+    """Index instructions, hooks, scripts, and project memories. Exclude a skill's own definition."""
     from . import project_md_walk
     documents = {}
+    if isinstance(data, dict) and data.get('hooks'):
+        documents.setdefault(None, []).append(json.dumps(data['hooks'], ensure_ascii=False))
     project = Path.cwd()
     roots = [facade.CLAUDE_DIR, project / '.claude', *_plugins(facade, data)]
     files = [(None, project / 'CLAUDE.md'), (None, project / 'CLAUDE.local.md')]
@@ -145,7 +150,9 @@ def dependencies(facade, data):
         files.extend((None, parent / name) for name in ('CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'))
     for root in roots:
         files.append((None, root / 'CLAUDE.md'))
-        for folder in ('skills', 'commands', 'agents', 'rules'):
+        for cfg in ('settings.json', 'settings.local.json', 'hooks/hooks.json'):
+            files.append((None, root / cfg))
+        for folder in ('skills', 'commands', 'agents', 'rules', 'hooks', 'scripts'):
             base = root / folder
             if not base.is_dir():
                 continue
@@ -153,22 +160,46 @@ def dependencies(facade, data):
                 # A byte-identical plugin copy can name itself in its own frontmatter.
                 owner = child.name if folder == 'skills' and root != project / '.claude' else None
                 if child.is_dir():
-                    files.extend((owner, path) for path in child.rglob('*.md'))
-                elif child.suffix == '.md':
+                    for path in child.rglob('*'):
+                        if path.is_file() and path.suffix.lower() in _SCRIPT_EXTS:
+                            files.append((owner, path))
+                elif child.is_file() and child.suffix.lower() in _SCRIPT_EXTS:
                     files.append((owner, child))
+    # Other projects' memory files inside the active Claude profile can reference global skills.
+    proj_root = facade.CLAUDE_DIR / 'projects'
+    if proj_root.is_dir():
+        for pdir in proj_root.iterdir():
+            mem_dir = pdir / 'memory'
+            if mem_dir.is_dir():
+                for path in mem_dir.glob('*.md'):
+                    files.append((None, path))
     for owner, path in files:
         if path.is_file():
-            documents.setdefault(owner, []).append(path.read_text(encoding='utf-8'))
+            try:
+                if path.stat().st_size <= 512 * 1024:
+                    documents.setdefault(owner, []).append(path.read_text(encoding='utf-8', errors='replace'))
+            except OSError:
+                continue
     return {owner: '\n'.join(texts) for owner, texts in documents.items()}
 
 
 def _referenced(docs, name, mcp=False):
+    from . import usage_evidence
     if mcp:
+        norm_key = usage_evidence.mcp_match_key(name)
         pattern = r'mcp__' + re.escape(normalize(name)) + r'__'
+        if any(re.search(pattern, text, re.I) for text in docs.values()):
+            return True
+        if norm_key:
+            for text in docs.values():
+                for m in re.finditer(r'mcp__([A-Za-z0-9_.:-]+?)__', text):
+                    if usage_evidence.mcp_match_key(m.group(1)) == norm_key:
+                        return True
+        return False
     else:
         pattern = r'(?<![\w-])' + re.escape(name) + r'(?![\w-])'
-    return any(re.search(pattern, text, re.I) for owner, text in docs.items()
-               if mcp or owner != name)
+        return any(re.search(pattern, text, re.I) for owner, text in docs.items()
+                   if owner != name)
 
 
 def skill_target(facade, name, scope, data, docs, *, duplicate=False, broken=False):

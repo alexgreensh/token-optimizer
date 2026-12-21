@@ -47,7 +47,7 @@ import { generateCoachData } from "./coach";
 export { generateCoachData } from "./coach";
 export type { CoachData, CoachPattern } from "./coach";
 import { resetPricingCache } from "./pricing";
-import { auditContext, getSkillUsageHistory } from "./context-audit";
+import { auditContext, getSkillUsageCoverage } from "./context-audit";
 import {
   scoreQuality,
   buildFreshSessionNudgeMessage,
@@ -362,12 +362,9 @@ export function generateDashboard(days: number = 30): string | null {
   const contextAudit = auditContext(openclawDir);
   const qualityReport = scoreQuality(runs, contextAudit);
 
-  // Build coach data
-  const activeSkillNames = contextAudit.skills
-    .filter((s) => !s.isArchived)
-    .map((s) => s.name);
-  const skillUsage = getSkillUsageHistory(runs);
-  const unusedSkillFindings = detectUnusedSkills(activeSkillNames, skillUsage);
+  const activeSkillNames = contextAudit.skills.filter((s) => !s.isArchived).map((s) => s.name);
+  const skillCov = getSkillUsageCoverage(runs, days);
+  const unusedSkillFindings = detectUnusedSkills(activeSkillNames, skillCov.usageMap, { coverageComplete: skillCov.hasSufficientHistory, hasOpaqueGenericSkillTool: skillCov.hasOpaqueGenericSkillTool });
   const agentCosts = buildAgentCostBreakdown(runs);
 
   // Collect costly prompts from the 10 most recent sessions

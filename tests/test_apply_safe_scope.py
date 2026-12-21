@@ -696,7 +696,9 @@ def test_project_transcript_to_cli_receipt_and_back(profile, monkeypatch, capsys
     """Use real project discovery, schema extraction, eligibility, writes and readback."""
     from _measure import cold_guard, keepwarm_auto
     from token_estimate import estimate_tokens
+    from datetime import timedelta
     today = datetime.now().date().isoformat()
+    baseline_day = (datetime.now() - timedelta(days=31)).date().isoformat()
     stamp = datetime.now(timezone.utc).isoformat()
     db = profile / 'activity.db'
     with sqlite3.connect(db) as conn:
@@ -704,8 +706,9 @@ def test_project_transcript_to_cli_receipt_and_back(profile, monkeypatch, capsys
                      'last_activity_day TEXT, date TEXT, daily_metrics_json TEXT)')
         conn.execute('CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)')
         conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (
-            json.dumps({today: {'model': {'requests': 10}}}), json.dumps({today: 10}), today, today,
-            json.dumps({today: {'tool_calls': {}}})))
+            json.dumps({baseline_day: {'model': {'requests': 5}}, today: {'model': {'requests': 10}}}),
+            json.dumps({baseline_day: 5, today: 10}), today, baseline_day,
+            json.dumps({baseline_day: {'tool_calls': {}}, today: {'tool_calls': {}}})))
     conn.close()
     project = profile / 'projects' / measure._encode_project_dir_name(str(Path.cwd()))
     project.mkdir(parents=True)

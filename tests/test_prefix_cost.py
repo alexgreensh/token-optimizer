@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -22,7 +22,18 @@ def _seed_conn(model: str = "claude-opus-5-5", requests: int = 200,
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE session_log (session_id TEXT, parent_daily_usage_json TEXT, daily_calls_json TEXT)")
     today = datetime.now().date().isoformat()
+    baseline = (datetime.now() - timedelta(days=31)).date().isoformat()
     usage = {
+        baseline: {
+            model: {
+                "fresh_input": 100,
+                "output": 100,
+                "cache_read": 0,
+                "cache_create_1h": 0,
+                "cache_create": 0,
+                "requests": 1,
+            }
+        },
         today: {
             model: {
                 "fresh_input": 10_000,
@@ -35,7 +46,7 @@ def _seed_conn(model: str = "claude-opus-5-5", requests: int = 200,
         }
     }
     conn.execute("INSERT INTO session_log VALUES ('s1', ?, ?)",
-                 (json.dumps(usage), json.dumps({today: requests})))
+                 (json.dumps(usage), json.dumps({baseline: 1, today: requests})))
     return conn
 
 

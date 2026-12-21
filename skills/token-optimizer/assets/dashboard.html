@@ -3846,19 +3846,18 @@ var DB = (function() {
       html += '</div></div>';
     }
 
-    // Never-used skills with expandable detail (half-folded)
+    // Never-used skills with expandable detail (half-folded, review-only; cleanup runs through apply-safe)
     var neverUsed = t.skills ? t.skills.never_used : [];
     if (!isCodex && neverUsed.length > 0) {
       var PREVIEW_COUNT = 4;
       html += '<div class="card wide"><div class="card-header"><span>Not Invoked (' + neverUsed.length + (neverUsed.length == 1 ? ' skill' : ' skills') + ')</span></div>' +
         '<p style="font-size:13px;color:var(--c-text-dim);font-family:var(--font-mono);margin-bottom:var(--s-2);">' +
-        'No Skill call or slash command for these in the window. A skill you drive by slash command counts as invoked; if one you use often shows here, open an issue. Click a skill for details, or "Quick Wins" to archive.</p>';
+        'No Skill call, slash command, or indirect load seen in the window. Review details below, or run <code>measure.py apply-safe</code> for scope-verified, reversible cleanup.</p>';
 
       function buildSkillRow(name) {
         var sd = skillsDetail[name];
         var row = '<div class="skill-detail-row" data-skill-expand="' + esc(name) + '">' +
           '<div class="skill-detail-header">' +
-          '<input type="checkbox" class="skill-archive-check" data-skill="' + esc(name) + '" title="Select to archive">' +
           '<span class="skill-name">' + esc(name) + '</span>' +
           (sd && typeof sd.frontmatter_tokens === 'number' ? '<span class="skill-tokens">' + sd.frontmatter_tokens + ' frontmatter tokens</span>' : '') +
           '<span class="expand-arrow">\u25B6</span>' +
@@ -3891,12 +3890,7 @@ var DB = (function() {
           '<span style="font-size:13px;font-family:var(--font-mono);color:var(--c-accent-cyan);">See all ' + neverUsed.length + (neverUsed.length == 1 ? ' skill' : ' skills') + ' (' + remaining + ' more) \u25BC</span></div>';
       }
 
-      html += '<div class="skill-archive-bar" id="skill-archive-bar">' +
-        '<span id="skill-archive-count" style="font-size:13px;color:var(--c-text-dim);font-family:var(--font-mono);">0 selected</span>' +
-        '<div style="display:flex;gap:var(--s-2);">' +
-        '<button class="skill-archive-btn" id="skill-archive-btn" title="Copy archive command to clipboard">Archive Selected</button>' +
-        '</div></div>';
-      html += '<div style="margin-top:var(--s-2);"><span class="skills-gap-tag" data-nav-section="quick" style="cursor:pointer;">Go to Quick Wins to archive these \u2192</span></div>';
+      html += '<div style="margin-top:var(--s-2);"><span class="skills-gap-tag" data-nav-section="quick" style="cursor:pointer;">Review in Quick Wins or run apply-safe \u2192</span></div>';
       html += '</div>';
     }
 
@@ -3979,63 +3973,7 @@ var DB = (function() {
       });
     }
 
-    // Skill archive checkbox + action bar logic
-    var archiveBar = document.getElementById('skill-archive-bar');
-    var archiveCount = document.getElementById('skill-archive-count');
-    var archiveBtn = document.getElementById('skill-archive-btn');
-
-    function updateArchiveBar() {
-      var checked = el.querySelectorAll('.skill-archive-check:checked');
-      var n = checked.length;
-      if (archiveBar) {
-        archiveBar.classList.toggle('visible', n > 0);
-      }
-      if (archiveCount) {
-        var tokens = 0;
-        checked.forEach(function(cb) {
-          var name = cb.dataset.skill;
-          var sd = skillsDetail[name];
-          tokens += sd ? sd.frontmatter_tokens : 100;
-        });
-        archiveCount.textContent = n + ' selected (~' + tokens + (tokens == 1 ? ' token' : ' tokens') + ' saved/session)';
-      }
-    }
-
-    el.querySelectorAll('.skill-archive-check').forEach(function(cb) {
-      cb.addEventListener('change', function(e) {
-        e.stopPropagation();
-        updateArchiveBar();
-      });
-      cb.addEventListener('click', function(e) { e.stopPropagation(); });
-    });
-
-    if (archiveBtn) {
-      archiveBtn.addEventListener('click', function() {
-        var checked = el.querySelectorAll('.skill-archive-check:checked');
-        if (checked.length === 0) return;
-        var names = [];
-        checked.forEach(function(cb) { names.push(cb.dataset.skill); });
-        // Shell-quote skill names to prevent injection via malicious directory names.
-        // Single-quote each name, escaping embedded single quotes with '\''.
-        function shellQuote(s) { return "'" + s.replace(/'/g, "'\\''") + "'"; }
-        var cmd = 'ARCHIVE_DIR="$HOME/.claude/_backups/skills-archived-$(date +%Y%m%d)" && mkdir -p "$ARCHIVE_DIR"';
-        names.forEach(function(name) {
-          cmd += ' && mv "$HOME/.claude/skills/"' + shellQuote(name) + ' "$ARCHIVE_DIR/"';
-        });
-        cmd += ' && echo "Archived ' + names.length + tcli((names.length == 1 ? ' skill' : ' skills') + '. Regenerate dashboard: python3 measure.py dashboard --user"');
-
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(cmd).then(function() {
-            archiveBtn.textContent = 'Copied! Paste in terminal.';
-            archiveBtn.style.background = 'var(--c-chart-teal, #4ecdc4)';
-            setTimeout(function() {
-              archiveBtn.textContent = 'Archive Selected';
-              archiveBtn.style.background = '';
-            }, 3000);
-          });
-        }
-      });
-    }
+    // Direct shell archive bypass removed: cleanup must go through guarded apply-safe.
   }
 
   function fmtGap(seconds) {

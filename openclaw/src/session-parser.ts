@@ -21,6 +21,7 @@ import {
   sessionSourceFromRef,
 } from "./session-sources";
 import { normalizeModelName, calculateCost, unknownDayBasis } from "./pricing";
+import { extractSkillTokensFromToolBlock } from "./context-audit";
 
 interface UsageBucket {
   input: number;
@@ -452,18 +453,11 @@ export function parseSessionLines(
         }
       }
 
-      // Extract tool usage
       const msgContent = msg?.content;
       if (Array.isArray(msgContent)) {
         for (const block of msgContent) {
-          if (
-            typeof block === "object" &&
-            block !== null &&
-            (block as Record<string, unknown>).type === "tool_use"
-          ) {
-            const name = (block as Record<string, unknown>).name;
-            if (typeof name === "string") toolsUsed.add(name);
-          }
+          if (typeof block !== "object" || block === null || (block as Record<string, unknown>).type !== "tool_use") continue;
+          for (const tok of extractSkillTokensFromToolBlock(block as Record<string, unknown>)) toolsUsed.add(tok);
         }
       }
     }

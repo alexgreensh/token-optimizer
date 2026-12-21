@@ -42,6 +42,8 @@ def _line(ident, pool, label, usd, bound, how):
 
 def _plan_lines(report):
     """One line per safe change, or None when the items do not match the plan total."""
+    if report.get('evidence_stale'):
+        return None
     items = report.get('items')
     items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
     # An unlisted kind has no known pool: show the plan as one line, not part of it.

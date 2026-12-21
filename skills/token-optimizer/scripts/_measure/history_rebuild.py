@@ -132,53 +132,86 @@ def _extra_usage(m, merged, own):
     return extra
 
 
-def merge_copy(m, conn, winner, owner, merged, own, parent):
-    """Credit new shares to the winner, preserving its metadata and older days.
+def merge_copy(m, conn, winner, owner, merged, own, parent, parsed=None, daily_metrics=None):
+    """Credit new shares and exclusive skill/tool evidence to the winner.
 
-    A shorter copy may be the last readable file. Replacing the winner would
-    discard its messages, while invalidating its daily map assumes we can
-    reconstruct that map later. Add only the delta proved by request IDs.
+    A shorter copy may be the last readable file or carry exclusive skill/tool
+    calls. Replacing the winner would discard its messages, while ignoring the
+    losing copy's skills/tools would drop real usage evidence.
     """
+    from . import usage_evidence
     delta = _extra_usage(m, merged, own)
-    if not delta:
+    has_usage_extra = bool(parsed and (parsed.get("skills_used") or parsed.get("subagents_used") or parsed.get("tool_calls")))
+    if not delta and not has_usage_extra:
         return False
     row = conn.execute(
         "SELECT daily_usage_json,parent_daily_usage_json,daily_calls_json,model_usage_json,"
         "all_model_usage_json,model_usage_breakdown_json,first_activity_day,last_activity_day,"
-        "date,cache_hit_rate FROM session_log WHERE id=?", (winner[0],)).fetchone()
+        "date,cache_hit_rate,skills_json,subagents_json,tool_calls_json,daily_metrics_json "
+        "FROM session_log WHERE id=?", (winner[0],)).fetchone()
     daily, parent_daily, calls, models, all_models, breakdown = (m._safe_json_dict(v) for v in row[:6])
-    totals = m._parsed_with_requests({}, delta)
-    direct = m._parsed_with_requests({}, {k: v for k, v in delta.items() if k in parent})
-    m._merge_daily_usage(daily, totals["daily_usage"])
-    m._merge_daily_usage(parent_daily, direct["daily_usage"])
-    m._merge_daily_usage({"all": breakdown}, {"all": direct["model_usage_breakdown"]})
-    for dest, usage in ((models, direct), (all_models, totals)):
-        for model, tokens in usage["model_usage"].items():
-            dest[model] = dest.get(model, 0) + tokens
-    for usage in delta.values():
-        if usage["n"] and usage.get("day"):
-            day = usage["day"]
-            calls[day] = calls.get(day, 0) + 1
-    days = m._activity_bounds(daily, parent_daily, {day: {} for day in row[6:9] if day})
-    old_input = winner[2] or 0
-    reads = old_input * (row[9] or 0) + totals["total_cache_read"]
+    win_skills, win_subagents, win_tools, win_dm = (m._safe_json_dict(v) for v in row[10:14])
+    if parsed:
+        holder = {
+            "skills_used": win_skills,
+            "subagents_used": win_subagents,
+            "tool_calls": win_tools,
+            "daily_metrics": win_dm,
+        }
+        usage_evidence.merge_parsed_usage(
+            holder,
+            {
+                "skills_used": parsed.get("skills_used") or {},
+                "subagents_used": parsed.get("subagents_used") or {},
+                "tool_calls": parsed.get("tool_calls") or {},
+                "daily_metrics": daily_metrics if isinstance(daily_metrics, dict) else (parsed.get("daily_metrics") or {}),
+            },
+        )
+        win_skills, win_subagents, win_tools, win_dm = (
+            holder["skills_used"], holder["subagents_used"], holder["tool_calls"], holder["daily_metrics"]
+        )
+    if delta:
+        totals = m._parsed_with_requests({}, delta)
+        direct = m._parsed_with_requests({}, {k: v for k, v in delta.items() if k in parent})
+        m._merge_daily_usage(daily, totals["daily_usage"])
+        m._merge_daily_usage(parent_daily, direct["daily_usage"])
+        m._merge_daily_usage({"all": breakdown}, {"all": direct["model_usage_breakdown"]})
+        for dest, usage in ((models, direct), (all_models, totals)):
+            for model, tokens in usage["model_usage"].items():
+                dest[model] = dest.get(model, 0) + tokens
+        for usage in delta.values():
+            if usage["n"] and usage.get("day"):
+                day = usage["day"]
+                calls[day] = calls.get(day, 0) + 1
+        days = m._activity_bounds(daily, parent_daily, {day: {} for day in row[6:9] if day})
+        old_input = winner[2] or 0
+        reads = old_input * (row[9] or 0) + totals["total_cache_read"]
+        updated = conn.execute(
+            """UPDATE session_log SET input_tokens=COALESCE(input_tokens,0)+?,
+                 output_tokens=COALESCE(output_tokens,0)+?, api_calls=COALESCE(api_calls,0)+?,
+                 cache_create_1h_tokens=COALESCE(cache_create_1h_tokens,0)+?,
+                 cache_create_5m_tokens=COALESCE(cache_create_5m_tokens,0)+?, cache_hit_rate=?,
+                 daily_usage_json=?,parent_daily_usage_json=?,daily_calls_json=?,model_usage_json=?,
+                 all_model_usage_json=?,model_usage_breakdown_json=?,first_activity_day=?,
+                 last_activity_day=?,date=?,skills_json=?,subagents_json=?,tool_calls_json=?,
+                 daily_metrics_json=? WHERE id=?""",
+            (totals["total_input_tokens"], totals["total_output_tokens"], direct["api_calls"],
+             totals["total_cache_create_1h"], totals["total_cache_create_5m"],
+             reads / max(1, old_input + totals["total_input_tokens"]),
+             *(json.dumps(v) for v in (daily, parent_daily, calls, models, all_models, breakdown)),
+             days[0] if days else None, days[-1] if days else None, days[-1] if days else "",
+             *(json.dumps(v) for v in (win_skills, win_subagents, win_tools, win_dm)),
+             winner[0]))
+        if updated.rowcount != 1:
+            raise sqlite3.IntegrityError("copy usage did not reach its session")
+        m._claim_requests(conn, owner, {k: merged[k] for k in delta}, strict=True)
+        return True
     updated = conn.execute(
-        """UPDATE session_log SET input_tokens=COALESCE(input_tokens,0)+?,
-             output_tokens=COALESCE(output_tokens,0)+?, api_calls=COALESCE(api_calls,0)+?,
-             cache_create_1h_tokens=COALESCE(cache_create_1h_tokens,0)+?,
-             cache_create_5m_tokens=COALESCE(cache_create_5m_tokens,0)+?, cache_hit_rate=?,
-             daily_usage_json=?,parent_daily_usage_json=?,daily_calls_json=?,model_usage_json=?,
-             all_model_usage_json=?,model_usage_breakdown_json=?,first_activity_day=?,
-             last_activity_day=?,date=? WHERE id=?""",
-        (totals["total_input_tokens"], totals["total_output_tokens"], direct["api_calls"],
-         totals["total_cache_create_1h"], totals["total_cache_create_5m"],
-         reads / max(1, old_input + totals["total_input_tokens"]),
-         *(json.dumps(v) for v in (daily, parent_daily, calls, models, all_models, breakdown)),
-         days[0] if days else None, days[-1] if days else None, days[-1] if days else "", winner[0]))
-    if updated.rowcount != 1:
-        raise sqlite3.IntegrityError("copy usage did not reach its session")
-    m._claim_requests(conn, owner, {k: merged[k] for k in delta}, strict=True)
-    return True
+        """UPDATE session_log SET skills_json=?,subagents_json=?,tool_calls_json=?,
+             daily_metrics_json=? WHERE id=?""",
+        (*(json.dumps(v) for v in (win_skills, win_subagents, win_tools, win_dm)), winner[0]),
+    )
+    return updated.rowcount == 1
 
 
 def merge_requests(m, per_file):
@@ -222,12 +255,15 @@ def scan(m, filepath, rebuild):
             return None
         parents.append((str(copy), related))
     if copies:
+        from . import usage_evidence
         parent_requests = merge_requests(m, parents)
         if parent_requests is not None:
             # Copies contribute calls and pricing, but the message count is
             # the winning file's. Only remove replays from that file's replies.
             parsed["_message_keys"] = list(parsed["request_usage"])
             parsed = m._parsed_with_requests(parsed, parent_requests)
+        for _, related in parents[1:]:
+            usage_evidence.merge_parsed_usage(parsed, related)
 
     subagent_files = m._session_subagent_files(filepath)
     # Keep parsed["daily_metrics"] parent-only: _session_daily_metrics merges
@@ -249,6 +285,9 @@ def scan(m, filepath, rebuild):
         if not sub_parsed or sub_parsed.get("incomplete"):
             return None
         children.append((str(sub_jf), sub_parsed))
+        for tname, tcnt in (sub_parsed.get("tool_calls") or {}).items():
+            if tcnt:
+                parsed["tool_calls"][tname] = parsed["tool_calls"].get(tname, 0) + tcnt
         # Aggregate model_usage (for model_daily)
         if sub_parsed.get("model_usage"):
             for model_id, tokens in sub_parsed["model_usage"].items():

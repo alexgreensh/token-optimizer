@@ -189,8 +189,12 @@ def test_plan_excludes_used_recent_and_nonlocal_skills(tmp_path, monkeypatch):
     conn.execute('CREATE TABLE session_log (parent_daily_usage_json TEXT, daily_calls_json TEXT, last_activity_day TEXT, date TEXT, daily_metrics_json TEXT)')
     conn.execute('CREATE TABLE skill_daily (date TEXT, skill TEXT, invocations INTEGER)')
     today = datetime.now().date().isoformat()
+    baseline_day = (datetime.now() - timedelta(days=31)).date().isoformat()
     conn.execute('INSERT INTO skill_daily VALUES (?, ?, 1)', (today, 'used'))
-    conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (json.dumps({today: {'m': {'requests': 10, 'cache_read': 10000}}}), json.dumps({today: 10}), today, today, json.dumps({today: {'tool_calls': {}}})))
+    conn.execute('INSERT INTO session_log VALUES (?, ?, ?, ?, ?)', (
+        json.dumps({baseline_day: {'m': {'requests': 5, 'cache_read': 5000}}, today: {'m': {'requests': 10, 'cache_read': 10000}}}),
+        json.dumps({baseline_day: 5, today: 10}), today, baseline_day,
+        json.dumps({baseline_day: {'tool_calls': {}}, today: {'tool_calls': {}}})))
     conn.commit()
     conn.close()
     components = {'skills': {'names': ['used', 'recent', 'eligible', '../project', 'missing']}, 'skills_detail': {name: {'frontmatter_tokens': 100} for name in ('used', 'recent', 'eligible')}}

@@ -81,6 +81,8 @@
 "tests/test_candidate_cache_version.py": 0.03,
 "tests/test_capacity_gain_dashboard.py": 2.71,
 "tests/test_card_harness_parity.py": 5.96,
+"tests/test_shell_noise.py": 14.0,
+"tests/test_replay_result_hooks.py": 15.0,
 "tests/test_carry_result_shrink.py": 6.0,
 "tests/test_change_list.py": 0.21,
 "tests/test_check_npm_published.py": 1.62,

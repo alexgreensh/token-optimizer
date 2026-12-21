@@ -126,6 +126,18 @@ def main() -> None:
 
 
 def _run(payload: dict) -> None:
+    """Run the pipeline, then deliver a startup-error cut no compressor carried."""
+    notices: list = []
+    try:
+        _pipeline(payload, notices)
+    finally:
+        for notice in notices:
+            if notice.changed and notice.response.delivered is None:
+                _emit_updated_tool_output(notice.stdout, notice.response)
+            notice.finish(_log_event, payload)
+
+
+def _pipeline(payload: dict, notices: list) -> None:
     tool_name = payload.get("tool_name", "")
     if tool_name != "Bash":
         return
@@ -193,6 +205,7 @@ def _run(payload: dict) -> None:
     # the compression pipeline reaches, so compression/dedup still runs on
     # nudge-firing runs (a large thrashing output is deduped, not skipped).
     _nudge = None
+    _thrash_store_id = ""
     try:
         from thrash_guard import check as _thrash_check
         # Scope the thrash streak store by the SAME agent identity as the
@@ -219,6 +232,9 @@ def _run(payload: dict) -> None:
     # is one environment lookup and no import.
     if _holdout_control():
         _shadow_bash(command, stdout, exit_code)
+        if isinstance(stdout, str) and stdout[:1] == "/" and exit_code in (None, 0):
+            from shell_noise import shadow
+            shadow(command, tool_response, payload, _thrash_store_id)
         return
 
     # Keep the native response shape on every pass-through, especially
@@ -226,13 +242,16 @@ def _run(payload: dict) -> None:
     def _nudge_only():
         warning = _pending_redaction_warning()
         envelope = {}
-        if _nudge:
-            envelope["hookSpecificOutput"] = {
-                "hookEventName": "PostToolUse", "additionalContext": _nudge,
-            }
+        cut = bool(notices and notices[0].changed)
+        if _nudge or cut:
+            envelope["hookSpecificOutput"] = {"hookEventName": "PostToolUse"}
+            if _nudge:
+                envelope["hookSpecificOutput"]["additionalContext"] = _nudge
             if (isinstance(tool_response, dict) and exit_code in (None, 0)
                     and not payload.get("is_error") and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()):
                 envelope["hookSpecificOutput"]["updatedToolOutput"] = tool_response
+                if hasattr(tool_response, "delivered"):
+                    tool_response.delivered = stdout
         if warning:
             envelope["systemMessage"] = warning
         if envelope:
@@ -241,6 +260,16 @@ def _run(payload: dict) -> None:
     if os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip():
         _nudge_only()
         return
+
+    # Shell startup errors printed above the output: shown once per context, then
+    # named in one line. The compressors below see the result without the repeat.
+    if isinstance(stdout, str) and stdout[:1] == "/" and exit_code in (None, 0) and not payload.get("is_error"):
+        from shell_noise import inspect
+        _notice = inspect(command, tool_response, payload, _thrash_store_id)
+        if _notice is not None:
+            notices.append(_notice)
+            tool_response, stdout = _notice.response, _notice.stdout
+            payload = dict(payload, tool_response=tool_response)
 
     from visibility_rule import listing, protected, verified_delivery
     if not isinstance(stdout, str) or not isinstance(stderr, str) or protected(command, stdout):
@@ -929,6 +958,8 @@ def _emit_updated_tool_output(stdout: str, original: dict | str,
     """
     if isinstance(original, dict):
         updated = dict(original, stdout=stdout)
+        if hasattr(original, "delivered"):
+            original.delivered = stdout
     else:
         # The Bash replacement schema wraps string responses in stdout.
         # Carry the parsed failure status alongside the verbatim prefix.

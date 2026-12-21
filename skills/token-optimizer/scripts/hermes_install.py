@@ -78,6 +78,7 @@ _ENGINE_SCRIPTS = (
     "large_output_policy.py",
     "carry_result_shrink.py",
     "carry_block_shrink.py",
+    "shell_noise.py",
     "prefix_defer.py",
     "tool_search_diagnostic.py",
     "instruction_audit.py",

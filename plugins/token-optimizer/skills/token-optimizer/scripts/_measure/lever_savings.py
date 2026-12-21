@@ -53,7 +53,7 @@ from . import structural_ledger, structural_value
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
     "carry_file_read_shrink", "carry_search_shrink",
-    "carry_dup_block_shrink", "carry_log_noise_shrink",
+    "carry_dup_block_shrink", "carry_log_noise_shrink", "carry_shell_noise_shrink",
 })
 
 EVENT_CARRY_SHRINK = "carry_result_shrink"

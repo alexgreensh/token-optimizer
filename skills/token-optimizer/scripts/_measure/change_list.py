@@ -15,7 +15,7 @@ RECORD_MAX_DAYS = 7
 # separate components, so they add up; pools named together in OVERLAPS do not.
 KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'trim_skill_listing': 'skills',
              'dedupe_instructions': 'instructions',
-             'unused_mcp': 'mcp', 'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
+             'unused_mcp': 'mcp', 'stabilize_mcp': 'mcp', 'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
              'autocompact_window': 'window', 'cold_guard': 'cold_fresh', 'keepwarm_auto': 'keepwarm'}
 
 # Pools that price the same tokens:

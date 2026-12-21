@@ -1,4 +1,13 @@
-"""Shared policy for the in-session and headless automatic warm-ups."""
+"""Shared policy for the in-session and headless automatic warm-ups.
+
+Explicit decision state machine (fail-closed):
+  OFF                -> disabled by preference, env, consent, or $0 daily budget.
+  TRIPPED            -> 7d net < 0 (>= 5 pings), failed cache proof, or unreadable accounting.
+  COLD_START         -> < 20 fully observed saving windows -> abstain (`no-history`).
+  CALIBRATED_ABSTAIN -> calibrated Wilson-LCB return value < MARGIN * ping cost, or
+                        causal 30-day self-replay not net positive -> abstain (`not-worth-it`).
+  ELIGIBLE_PING      -> calibrated LCB clears margin, caps/budget/meters OK -> `ping` (`due`).
+"""
 import argparse
 from collections import defaultdict, deque
 from datetime import datetime, timezone
@@ -50,11 +59,79 @@ def _history_path(facade):
     return facade.SNAPSHOT_DIR / 'keepwarm_return_history.json'
 
 
+def _calibration_path(facade):
+    return facade.SNAPSHOT_DIR / 'keepwarm_calibration.json'
+
+
+def _fsync_dir(directory):
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+    try:
+        fd = os.open(str(directory), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(payload, stream, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 def _read_history(facade):
     try:
-        return json.loads(_history_path(facade).read_text(encoding='utf-8'))
+        path = _history_path(facade)
+        if path.is_symlink():
+            return {}
+        return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
+
+
+def _read_calibration(facade):
+    """Read optional calibrated sidecar. Returns (dict|None, status).
+
+    Absent -> (None, 'absent') for compatibility with v1 history snapshots.
+    Present but symlink/corrupt/unreadable -> (None, 'unreadable') (fail closed).
+    """
+    path = _calibration_path(facade)
+    try:
+        if path.is_symlink():
+            return None, 'unreadable'
+        if not path.exists():
+            return None, 'absent'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            return None, 'unreadable'
+        return data, 'ok'
+    except (OSError, ValueError, RecursionError):
+        return None, 'unreadable'
+
+
+def write_calibration(facade, now, *, eligible_buckets, calibrated_rewrite_share,
+                      causal_replay_positive):
+    payload = {
+        'schema_version': 2,
+        'built_at': float(now),
+        'eligible_buckets': eligible_buckets,
+        'calibrated_rewrite_share': float(calibrated_rewrite_share),
+        'causal_replay_positive': bool(causal_replay_positive),
+    }
+    _atomic_write_json(_calibration_path(facade), payload)
+    return payload
 
 
 def refresh_history(facade, now):
@@ -65,17 +142,12 @@ def refresh_history(facade, now):
         [[t for t in session if now - 30 * DAY <= t <= now] for session in sessions])
     buckets = {}
     for elapsed in BUCKETS:
-        at_risk, returned = last_month.counts(now, elapsed, CACHE_LIFETIME)
+        # Only returns strictly past CACHE_LIFETIME actually avoid a cold rewrite.
+        at_risk, returned = last_month.counts(
+            now, elapsed, CACHE_LIFETIME, min_return_after=max(elapsed, CACHE_LIFETIME))
         buckets[str(elapsed)] = {'at_risk': at_risk, 'returned': returned}
     output = {'built_at': now, 'buckets': buckets}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='.keepwarm-history-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(output, stream, allow_nan=False)
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    _atomic_write_json(path, output)
     return output
 
 
@@ -235,6 +307,20 @@ def _probability(at_risk, returned):
     return returned / (at_risk + 10)
 
 
+LCB_BREAK_EVEN_MARGIN = 1.25
+
+
+def _clears_calibrated_ev(at_risk, returned, probability, avoided, ping):
+    """Require BOTH shrunk EV >= MARGIN * ping AND 95% Wilson LCB >= 1.25 * ping."""
+    if probability is None or not (0 < MARGIN * ping <= probability * avoided):
+        return False
+    if type(at_risk) is int and type(returned) is int and at_risk >= 20 and 0 <= returned <= at_risk:
+        lcb = keepwarm_economics.wilson_lower_bound(returned, at_risk)
+        if lcb * avoided < LCB_BREAK_EVEN_MARGIN * ping:
+            return False
+    return True
+
+
 def _bucket(elapsed):
     return min(BUCKETS, key=lambda bucket: abs(bucket - elapsed))
 
@@ -295,15 +381,42 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         history = _read_history(facade)
         if not 0 <= now - history.get('built_at', 0) <= 7 * DAY:
             return stop('no-history')
-        counts = history.get('buckets', {}).get(str(_bucket(idle_seconds)), {})
-        probability = _probability(counts.get('at_risk'), counts.get('returned'))
+        bucket_key = str(_bucket(idle_seconds))
+        counts = history.get('buckets', {}).get(bucket_key, {})
+        at_risk, returned = counts.get('at_risk'), counts.get('returned')
+        probability = _probability(at_risk, returned)
         if probability is None:
             return stop('no-history')
+        rewrite_share = REWRITE_SHARE
+        cal, cal_status = _read_calibration(facade)
+        if cal_status == 'unreadable':
+            return stop('no-history')
+        eff_at_risk, eff_returned = at_risk, returned
+        if cal_status == 'ok':
+            cal_built = cal.get('built_at', -1)
+            if not isinstance(cal_built, (int, float)) or isinstance(cal_built, bool) or not 0 <= now - cal_built <= 7 * DAY:
+                return stop('no-history')
+            if cal.get('causal_replay_positive') is not True:
+                return stop('not-worth-it')
+            elig_counts = (cal.get('eligible_buckets') or {}).get(bucket_key)
+            if isinstance(elig_counts, dict):
+                e_risk, e_ret = elig_counts.get('at_risk'), elig_counts.get('returned')
+                elig_prob = _probability(e_risk, e_ret)
+                if elig_prob is None:
+                    return stop('no-history')
+                if elig_prob < probability:
+                    probability = elig_prob
+                    eff_at_risk, eff_returned = e_risk, e_ret
+            cal_share = cal.get('calibrated_rewrite_share')
+            if isinstance(cal_share, (int, float)) and not isinstance(cal_share, bool) and math.isfinite(cal_share):
+                rewrite_share = min(REWRITE_SHARE, max(0.0, float(cal_share)))
         ping, avoided = _priced_value(facade, context_tokens, model, worst_tokens=worst_tokens)
+        if rewrite_share < REWRITE_SHARE:
+            avoided = avoided * (rewrite_share / REWRITE_SHARE)
         if not all(math.isfinite(cost) and cost > 0 for cost in (ping, avoided)):
             return out
         out.update(p_return=probability, ping_cost_usd=ping, avoided_usd=avoided)
-        if probability * avoided < MARGIN * ping:
+        if not _clears_calibrated_ev(eff_at_risk, eff_returned, probability, avoided, ping):
             return stop('not-worth-it')
         try:
             out['day_usd_left'] = keepwarm_budget.left(facade, rows, now)
@@ -353,36 +466,66 @@ def _mod_active(facade, now):
 
 
 def capped_forecast(facade, days, now, files=None, parse_fn=None):
-    """Replay the same spacing, economics and rolling caps across all pauses."""
+    """Replay the same spacing, calibrated causal economics and rolling caps across all pauses."""
     cutoff = now - days * DAY
     if files is None:
         files = [path for path, _, _ in facade._find_all_jsonl_files(days)]
     parse = parse_fn or facade.parse_session_turns
-    pauses, sessions = [], []
+    pauses, sessions, eligible_sessions, observed_rebuilds = [], [], [], []
     for path in files:
         entries = [(facade._keepwarm_iso_to_epoch(turn.get('timestamp')), turn) for turn in parse(path)]
         ordered = sorted(((ts, turn) for ts, turn in entries if ts is not None and cutoff <= ts <= now),
                          key=lambda pair: pair[0])
         sessions.append([ts for ts, _ in ordered])
+        elig_times = []
         ttl = None
         for index, (start, turn) in enumerate(ordered):
             if turn.get('cache_creation_1h') or turn.get('cache_creation_5m'):
                 ttl = '1h' if turn.get('cache_creation_1h', 0) > turn.get('cache_creation_5m', 0) else '5m'
             end = ordered[index + 1][0] if index + 1 < len(ordered) else None
+            nxt_turn = ordered[index + 1][1] if index + 1 < len(ordered) else None
             model = turn.get('model')
             tokens = facade._turn_prefix_cached(turn)
             if ttl != '1h' or tokens < MIN_CONTEXT or not facade._is_priced_model(model):
                 continue
+            elig_times.append((start, end))
+            if end is not None and end > start + CACHE_LIFETIME and nxt_turn is not None:
+                nxt_cr = int(nxt_turn.get('cache_read') or 0)
+                nxt_cw = int(nxt_turn.get('cache_creation_1h') or 0) + int(nxt_turn.get('cache_creation_5m') or 0)
+                if nxt_cw == 0:
+                    nxt_cw = int(nxt_turn.get('cache_creation') or 0)
+                rebuilt = min(nxt_cw, max(0, tokens - nxt_cr))
+                if rebuilt > 0 and tokens > 0:
+                    observed_rebuilds.append((end, rebuilt / float(tokens)))
             for number, elapsed in enumerate(BUCKETS[:MAX_PER_PAUSE]):
                 if start + elapsed <= now and (end is None or start + elapsed < end):
-                    pauses.append((start + elapsed, str(path), start, number, model, tokens, end))
+                    pauses.append((start + elapsed, str(path), start, number, model, tokens, end, nxt_turn))
+        if elig_times:
+            eligible_sessions.append(elig_times)
     history = keepwarm_economics.GapHistory(sessions)
+    observed_rebuilds.sort(key=lambda pair: pair[0])
     global_pings, session_pings, paid = deque(), defaultdict(deque), deque()
     limit, dollars = keepwarm_budget.daily_limit(facade), keepwarm_budget.bills_dollars(facade, facade.os.environ)
     credited, first = set(), set()
+    # Track closed causal pings: (window_close_ts, ping_cost, realized_saving)
+    pending_outcomes = []
+    closed_spend = closed_gross = 0.0
+    closed_pings = 0
     spend = gross = 0.0
     pings = 0
-    for at, sid, start, number, model, tokens, end in sorted(pauses):
+    for at, sid, start, number, model, tokens, end, nxt_turn in sorted(pauses, key=lambda item: item[:4]):
+        # Settle already-closed pings strictly before `at` (zero lookahead).
+        still_open = []
+        for close_ts, p_cost, p_saved in pending_outcomes:
+            if close_ts <= at:
+                closed_pings += 1
+                closed_spend += p_cost
+                closed_gross += p_saved
+            else:
+                still_open.append((close_ts, p_cost, p_saved))
+        pending_outcomes = still_open
+        if closed_pings >= 5 and closed_gross < closed_spend:
+            continue
         pause = (sid, start)
         if number and pause not in first:
             continue
@@ -391,12 +534,19 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
                 window.popleft()
         if len(global_pings) >= MAX_PER_DAY or len(session_pings[sid]) >= MAX_PER_SESSION_DAY:
             continue
+        elapsed_bucket = _bucket(at - start)
+        min_after = max(elapsed_bucket, CACHE_LIFETIME)
         # Differences of cumulative counts limit the sample to the preceding window.
-        recent = history.counts(at, _bucket(at - start), CACHE_LIFETIME)
-        older = history.counts(at - 30 * DAY, _bucket(at - start), CACHE_LIFETIME)
-        probability = _probability(recent[0] - older[0], recent[1] - older[1])
+        recent = history.counts(at, elapsed_bucket, CACHE_LIFETIME, min_return_after=min_after)
+        older = history.counts(at - 30 * DAY, elapsed_bucket, CACHE_LIFETIME, min_return_after=min_after)
+        b_risk, b_ret = recent[0] - older[0], recent[1] - older[1]
+        probability = _probability(b_risk, b_ret)
+        causal_shares = [sh for ts_obs, sh in observed_rebuilds if at - 30 * DAY <= ts_obs <= at]
+        share = keepwarm_economics.calibrated_rewrite_share(causal_shares, default_share=REWRITE_SHARE)
         ping, saved = _priced_value(facade, tokens, model)
-        if probability is None or not 0 < MARGIN * ping <= probability * saved:
+        if share < REWRITE_SHARE:
+            saved = saved * (share / REWRITE_SHARE)
+        if not _clears_calibrated_ev(b_risk, b_ret, probability, saved, ping):
             continue
         while paid and paid[0][0] < at - DAY:
             paid.popleft()
@@ -409,9 +559,12 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
         first.add(pause)
         spend += ping
         pings += 1
+        realized = 0.0
         if end is not None and start + CACHE_LIFETIME < end <= at + CACHE_LIFETIME and pause not in credited:
             credited.add(pause)
-            gross += saved
+            realized = saved
+            gross += realized
+        pending_outcomes.append((at + CACHE_LIFETIME, ping, realized))
     return {'available': True, 'positive': gross > spend, 'net_usd': gross - spend,
             'ping_cost_usd': spend, 'avoided_writes': len(credited), 'pings': pings}
 

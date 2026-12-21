@@ -1298,7 +1298,7 @@ def _net_realized_savings(rows, reprice_deltas):
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
                  "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",
-                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated"):
+                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -1377,7 +1377,7 @@ def _get_savings_summary(days=None, since=None):
             unpriced_reprice = {}
             reprice_deltas, repriced_tokens, unmeasured_tokens = _measure_facade._session_model_reprice(
                 conn, cutoff, unpriced_out=unpriced_reprice)
-            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES:
+            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES + ("cache_prefix_stabilized", "mcp_cache_reuse_measured"):
                 reprice_deltas.pop(_no_reprice, None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
@@ -1412,6 +1412,7 @@ def _get_savings_summary(days=None, since=None):
             # into the realized total (structural_savings is the ongoing model).
             "one_time_setup": one_time, "keepwarm_estimated": _kw_pool, "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
             "cache_ttl_policy_estimated": popped["cache_ttl_policy_estimated"],
+            "cache_prefix_stabilized_estimated": popped["cache_prefix_stabilized"],
             "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"],
             "lever_savings": _lever_summary,
             # U-G: observed-trigger / estimated-magnitude avoided-search from
@@ -6012,7 +6013,7 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated"):
+    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized_estimated"):
         if summary.get(key) is not None:
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
@@ -6222,6 +6223,7 @@ def _get_merged_savings(days=None, since=None):
         # A1: one-time first-trim, surfaced separately, never in the realized total.
         "one_time_setup": savings.get("one_time_setup"), "keepwarm_estimated": savings.get("keepwarm_estimated"), "autocompact_window_estimated": savings.get("autocompact_window_estimated"), "mod_fresh_estimated": savings.get("mod_fresh_estimated"), "mod_compaction_actions": savings.get("mod_compaction_actions"),
         "cache_ttl_policy_estimated": savings.get("cache_ttl_policy_estimated"),
+        "cache_prefix_stabilized_estimated": savings.get("cache_prefix_stabilized_estimated"),
         "cache_break_avoided_estimated": savings.get("cache_break_avoided_estimated"),
         "lever_savings": lever_savings.enrich_from_merged(savings.get("lever_savings") or {}, {"structural_detail": structural}),
         cold_guard.ESTIMATE_KEY: cold_guard.estimate(_measure_facade, days=days, since=since, handover=handover_rerun, mod_fresh=savings.get("mod_fresh_estimated")),
@@ -6864,7 +6866,13 @@ def savings_report(days=None, as_json=None):
         print(f"  + est. avoided search ({label}): ~${_money(_est_cents[avoided_source])}{per} "
               f"({detail}) [estimated]")
     cold_guard.print_estimate(summary, _est_cents, _money, per)
-    from . import autocompact_advice; autocompact_advice.print_savings_line(summary, _est_cents, per, _money); print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated)")
+    from . import autocompact_advice; autocompact_advice.print_savings_line(summary, _est_cents, per, _money)
+    if summary.get("cache_prefix_stabilized_estimated") or (summary.get("by_category") or {}).get("mcp_cache_reuse_measured"):
+        try:
+            import mcp_cache_stability; mcp_cache_stability.print_savings_lines(summary, _est_cents, per, _money)
+        except Exception:
+            pass
+    print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated)")
     if routing_pending:
         print("  i  ALL IN leaves out model routing; the assumption stays separate.")
     if summary["action_savings"].get("reread_pricing_complete") is False:

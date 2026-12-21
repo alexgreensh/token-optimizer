@@ -180,18 +180,19 @@ def warm_index(root: Path) -> bool:
 
 
 def hint_text(root: Path) -> str:
+    """Return a byte-stable discovery hint across sessions, file edits, and worktrees."""
     script = shlex.quote(str(Path(__file__).resolve().parent / "codemap.py"))
-    py = shlex.quote(sys.executable or "python3")
+    py = "python3" if os.name != "nt" else shlex.quote(sys.executable or "python3")
     import codemap_index as ci
     import sqlite3
     conn = sqlite3.connect(ci.index_path(root).resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        row = conn.execute("SELECT path FROM files ORDER BY path LIMIT 1").fetchone()
+        row = conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
     finally:
         conn.close()
     if not row:
         return ""
-    return f"[Token Optimizer] Code map: inspect a file with `{py} {script} outline {shlex.quote(row[0])}`."
+    return f"[Token Optimizer] Code map: inspect a file with `{py} {script} outline <path>`."
 
 
 def _clean_old_indexes(directory: Path) -> None:

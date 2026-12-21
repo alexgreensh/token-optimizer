@@ -453,11 +453,54 @@ def undo_item(facade, receipt):
         return bool(facade._write_settings_atomic_locked(settings, allow_removing_keys=allow, expect_identity=identity))
 
 
+def shadow_milestone_report(facade, *, sessions=None, days=30, thresholds=None,
+                            survival=None, budget=None, indispensable_floor_tokens=None):
+    """Evaluate 150K/200K/250K/300K milestone policies in pure shadow mode.
+
+    Runs off hook paths only; never modifies settings or model-visible output.
+    """
+    from . import milestone_compact_shadow
+    if sessions is None:
+        raw_sessions = _recent_sessions(facade, include_paths=True, days=days)
+        sessions = []
+        for idx, item in enumerate(raw_sessions):
+            turns = item[0]
+            path = item[2] if len(item) > 2 else f"session-{idx + 1}"
+            model = next((t.get('model') for t in turns if t.get('model')), None)
+            sessions.append({
+                'session_id': os.path.splitext(os.path.basename(str(path)))[0],
+                'model': model,
+                'turns': [
+                    {
+                        'turn_id': f"turn-{t_idx + 1}",
+                        'context_tokens': int(t.get('context') or 0),
+                        'settled': True,
+                        'safe_pause': True,
+                    }
+                    for t_idx, t in enumerate(turns)
+                ],
+            })
+    kwargs = {'facade': facade, 'survival': survival, 'budget': budget,
+              'indispensable_floor_tokens': indispensable_floor_tokens}
+    if thresholds is not None:
+        kwargs['thresholds'] = thresholds
+    return milestone_compact_shadow.evaluate_shadow_corpus(sessions, **kwargs)
+
+
 def main(facade, args):
     """Show advice without changing settings."""
-    if any(arg != '--json' for arg in args):
-        print('Usage: measure.py autocompact-advice [--json]')
+    allowed = {'--json', '--shadow-milestones'}
+    if any(arg not in allowed for arg in args):
+        print('Usage: measure.py autocompact-advice [--json] [--shadow-milestones]')
         return 2
+    if '--shadow-milestones' in args:
+        from . import milestone_compact_shadow
+        report = shadow_milestone_report(facade)
+        if '--json' in args:
+            print(json.dumps(report))
+        else:
+            print(milestone_compact_shadow.format_shadow_report_markdown(report))
+        return 0
     advice = recommend(facade)
     if '--json' in args:
         print(json.dumps(advice))

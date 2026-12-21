@@ -27642,7 +27642,8 @@
     "connector_cache",
     "keepwarm_budget",
     "install_spend",
-    "consent_inherited"
+    "consent_inherited",
+    "milestone_compact_shadow"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

@@ -160,3 +160,22 @@ def user_history(m, earliest_event_utc):
     except (AttributeError, TypeError):
         cache = None
     return history(projects, floor, cache)
+
+
+def survival_weighted_hits(survival, before_tokens, future_contexts):
+    """Weight subsequent post-boundary requests by empirical survival probability.
+
+    Falls back to unweighted count when survival history is unusable or empty.
+    Used only by offline shadow milestone evaluation.
+    """
+    if not future_contexts:
+        return 0.0
+    if survival is None or not getattr(survival, "usable", False):
+        return float(len(future_contexts))
+    total = 0.0
+    baseline = max(0, int(before_tokens))
+    for ctx in future_contexts:
+        delta = max(0, int(ctx) - baseline)
+        weight = survival.weight(delta)
+        total += 1.0 if weight is None else max(0.0, min(1.0, float(weight)))
+    return round(total, 4)

@@ -456,6 +456,22 @@ def _warn_content_reuse(reuse: dict, consequence: str) -> None:
               f"source_group_id values; {consequence}", file=sys.stderr)
 
 
+def evaluate_shadow_milestones(data: dict) -> dict:
+    """Evaluate a shadow milestone-compaction fixture across 150K/200K/250K/300K."""
+    if not isinstance(data, dict) or not isinstance(data.get("sessions"), list) or not data["sessions"]:
+        raise ValueError("shadow milestone corpus must be an object with non-empty sessions[]")
+    scripts_dir = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from _measure import milestone_compact_shadow
+    return milestone_compact_shadow.evaluate_shadow_corpus(
+        data["sessions"],
+        thresholds=tuple(data["thresholds"]) if data.get("thresholds") else milestone_compact_shadow.SHADOW_THRESHOLDS,
+        budget=data.get("budget"),
+        indispensable_floor_tokens=data.get("indispensable_floor_tokens"),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -463,9 +479,25 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--json", action="store_true"); run.add_argument("--output")
     split = sub.add_parser("split"); split.add_argument("--corpus", required=True); split.add_argument("--train-output", required=True)
     split.add_argument("--eval-output", required=True); split.add_argument("--train-fraction", type=float, default=.7); split.add_argument("--seed", type=int, default=42)
+    shadow = sub.add_parser("shadow-milestones")
+    shadow.add_argument("--corpus", required=True); shadow.add_argument("--json", action="store_true"); shadow.add_argument("--output")
     args = parser.parse_args(argv)
     try:
         inputs = {_resolve(args.corpus)}
+        if args.command == "shadow-milestones":
+            source = Path(args.corpus)
+            if source.stat().st_size > MAX_INPUT_BYTES:
+                raise ValueError(f"{args.corpus}: input exceeds {MAX_INPUT_BYTES} bytes")
+            with source.open(encoding="utf-8") as handle:
+                data = json.load(handle)
+            report = evaluate_shadow_milestones(data)
+            from _measure import milestone_compact_shadow
+            rendered = json.dumps(report, indent=2) + "\n" if args.json else milestone_compact_shadow.format_shadow_report_markdown(report)
+            if args.output:
+                _write_output(_output_target(args.output, inputs, "--output"), rendered)
+            else:
+                print(rendered, end="" if rendered.endswith("\n") else "\n")
+            return 0
         if args.command == "split":
             train_path = _output_target(args.train_output, inputs, "--train-output")
             eval_path = _output_target(args.eval_output, inputs, "--eval-output")

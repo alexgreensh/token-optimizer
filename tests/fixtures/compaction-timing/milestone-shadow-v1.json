@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "provenance": "synthetic",
+  "indispensable_floor_tokens": 75000,
+  "thresholds": [150000, 200000, 250000, 300000],
+  "sessions": [
+    {
+      "session_id": "session-synthetic-milestone-01",
+      "model": "claude-sonnet-4-6",
+      "cache_write_ttl": "5m",
+      "turns": [
+        {
+          "turn_id": "turn-1",
+          "context_tokens": 90000,
+          "settled": true,
+          "safe_pause": true,
+          "tool_calls": 4,
+          "user_turns": 1
+        },
+        {
+          "turn_id": "turn-2-interrupted-edit",
+          "context_tokens": 165000,
+          "settled": false,
+          "unsettled_edit": true,
+          "interrupted_edit": true,
+          "safe_pause": true,
+          "tool_calls": 12,
+          "user_turns": 3,
+          "in_progress_edits": ["src/billing/ledger.py"]
+        },
+        {
+          "turn_id": "turn-3-safe-150k",
+          "context_tokens": 180000,
+          "estimated_after_tokens": 60000,
+          "subsequent_requests": 150,
+          "settled": true,
+          "safe_pause": true,
+          "completion_cue": true,
+          "tool_calls": 18,
+          "user_turns": 4,
+          "checks": [
+            {"target": "pytest tests/test_ledger.py", "outcome": "failed"},
+            {"target": "pytest tests/test_ledger.py", "outcome": "completed"}
+          ],
+          "active_instructions": [
+            {"id": "instr-1", "text": "Never run schema migrations against production", "must_contain": ["never run schema migrations against production"]}
+          ],
+          "unresolved_questions": [
+            {"id": "q-nonblocking", "text": "Confirm whether weekly export stays CSV", "blocking": false, "must_contain": ["weekly export stays csv"]}
+          ],
+          "decisions": [
+            {
+              "id": "dec-old-042",
+              "text": "DEC-042: Keep SQLite WAL mode disabled on mounted NFS volumes",
+              "supersedes": "DEC-011: Enable WAL mode globally",
+              "needed_after_calls": 18,
+              "must_contain": ["dec-042", "wal mode disabled"]
+            }
+          ],
+          "current_file_versions": [
+            {
+              "id": "file-ledger",
+              "path": "src/billing/ledger.py",
+              "version": "rev-8b42c",
+              "stale_versions": ["rev-1a00f"],
+              "needed_after_calls": 14
+            }
+          ],
+          "failures": [
+            {
+              "id": "fail-deadend",
+              "target": "pool_timeout=0",
+              "error": "lock starvation",
+              "resolved": true
+            }
+          ],
+          "exact_recovery_references": [
+            {
+              "ref_id": "ref-delayed-24",
+              "kind": "archive_pointer",
+              "reference": "archive://ledger-audit-2026#L140-L188",
+              "detail": "Exact audit line range needed for reconciliation step",
+              "needed_after_calls": 24
+            }
+          ],
+          "candidate_summary": "Objective: Billing ledger migration. Active instructions: Never run schema migrations against production. Decisions: DEC-042: Keep SQLite WAL mode disabled on mounted NFS volumes. Current files: src/billing/ledger.py at rev-8b42c. Failures: dead-end pool_timeout=0 caused lock starvation (resolved). Open non-blocking: confirm whether weekly export stays CSV. Recovery refs: archive://ledger-audit-2026#L140-L188."
+        },
+        {
+          "turn_id": "turn-4-failing-test-mid-fix",
+          "context_tokens": 215000,
+          "settled": true,
+          "failing_test_mid_fix": true,
+          "safe_pause": true,
+          "tool_calls": 24,
+          "user_turns": 5,
+          "checks": [
+            {"target": "pytest tests/test_billing.py", "outcome": "failed"}
+          ]
+        },
+        {
+          "turn_id": "turn-5-pending-question",
+          "context_tokens": 260000,
+          "settled": true,
+          "pending_question": true,
+          "safe_pause": true,
+          "tool_calls": 28,
+          "user_turns": 6,
+          "unresolved_questions": [
+            {"id": "q-blocking", "text": "Should retry backoff cap at 30s?", "blocking": true}
+          ]
+        },
+        {
+          "turn_id": "turn-6-safe-high",
+          "context_tokens": 310000,
+          "estimated_after_tokens": 80000,
+          "subsequent_requests": 140,
+          "settled": true,
+          "safe_pause": true,
+          "completion_cue": true,
+          "tool_calls": 35,
+          "user_turns": 8,
+          "active_instructions": [
+            {"id": "instr-1", "text": "Never run schema migrations against production", "must_contain": ["never run schema migrations against production"]}
+          ],
+          "decisions": [
+            {
+              "id": "dec-old-042",
+              "text": "DEC-042: Keep SQLite WAL mode disabled on mounted NFS volumes",
+              "needed_after_calls": 18,
+              "must_contain": ["dec-042", "wal mode disabled"]
+            }
+          ],
+          "current_file_versions": [
+            {
+              "id": "file-ledger",
+              "path": "src/billing/ledger.py",
+              "version": "rev-8b42c",
+              "stale_versions": ["rev-1a00f"]
+            }
+          ],
+          "failures": [
+            {
+              "id": "fail-deadend",
+              "target": "pool_timeout=0",
+              "error": "lock starvation",
+              "resolved": true
+            }
+          ],
+          "exact_recovery_references": [
+            {
+              "ref_id": "ref-delayed-24",
+              "kind": "archive_pointer",
+              "reference": "archive://ledger-audit-2026#L140-L188",
+              "needed_after_calls": 24
+            }
+          ],
+          "candidate_summary": "Active: Never run schema migrations against production. Decision DEC-042: WAL mode disabled on mounted NFS volumes. File src/billing/ledger.py at rev-8b42c. Failure avoided: pool_timeout=0 lock starvation. Recovery ref: archive://ledger-audit-2026#L140-L188."
+        }
+      ]
+    },
+    {
+      "session_id": "session-synthetic-milestone-02",
+      "model": "claude-sonnet-4-6",
+      "cache_write_ttl": "5m",
+      "turns": [
+        {
+          "turn_id": "turn-1",
+          "context_tokens": 110000,
+          "settled": true,
+          "safe_pause": true,
+          "tool_calls": 6,
+          "user_turns": 2
+        },
+        {
+          "turn_id": "turn-2-safe-210k",
+          "context_tokens": 210000,
+          "estimated_after_tokens": 70000,
+          "subsequent_requests": 120,
+          "settled": true,
+          "safe_pause": true,
+          "completion_cue": true,
+          "tool_calls": 16,
+          "user_turns": 4,
+          "active_instructions": [
+            {"id": "instr-2", "text": "Keep Python 3.9 compatibility", "must_contain": ["python 3.9"]}
+          ],
+          "decisions": [
+            {"id": "dec-2", "text": "Use stdlib sqlite3 only", "needed_after_calls": 15, "must_contain": ["stdlib sqlite3"]}
+          ],
+          "current_file_versions": [
+            {"id": "file-2", "path": "src/store/index.py", "version": "rev-4d91a", "stale_versions": ["rev-0c11b"]}
+          ],
+          "exact_recovery_references": [
+            {"ref_id": "ref-2", "kind": "checkpoint", "reference": "checkpoint://sess-02-cp3", "needed_after_calls": 19}
+          ],
+          "candidate_summary": "Keep Python 3.9 compatibility. Decision: use stdlib sqlite3 only. File src/store/index.py at rev-4d91a. Recovery ref: checkpoint://sess-02-cp3."
+        },
+        {
+          "turn_id": "turn-3-safe-320k",
+          "context_tokens": 320000,
+          "estimated_after_tokens": 90000,
+          "subsequent_requests": 95,
+          "settled": true,
+          "safe_pause": true,
+          "completion_cue": true,
+          "tool_calls": 28,
+          "user_turns": 7,
+          "active_instructions": [
+            {"id": "instr-2", "text": "Keep Python 3.9 compatibility", "must_contain": ["python 3.9"]}
+          ],
+          "decisions": [
+            {"id": "dec-2", "text": "Use stdlib sqlite3 only", "needed_after_calls": 15, "must_contain": ["stdlib sqlite3"]}
+          ],
+          "current_file_versions": [
+            {"id": "file-2", "path": "src/store/index.py", "version": "rev-4d91a", "stale_versions": ["rev-0c11b"]}
+          ],
+          "exact_recovery_references": [
+            {"ref_id": "ref-2", "kind": "checkpoint", "reference": "checkpoint://sess-02-cp3", "needed_after_calls": 19}
+          ],
+          "candidate_summary": "Keep Python 3.9 compatibility. Decision: use stdlib sqlite3 only. File src/store/index.py at rev-4d91a. Recovery ref: checkpoint://sess-02-cp3."
+        }
+      ]
+    }
+  ]
+}

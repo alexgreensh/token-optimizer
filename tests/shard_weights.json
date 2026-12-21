@@ -426,6 +426,7 @@
 "tests/test_measure_registration.py": 2.53,
 "tests/test_measure_split_artifacts.py": 0.05,
 "tests/test_measure_split_compat.py": 8.02,
+"tests/test_milestone_compact_shadow.py": 2.35,
 "tests/test_measure_split_deferred.py": 2.09,
 "tests/test_measure_split_golden.py": 52.92,
 "tests/test_measure_split_packaging.py": 9.28,

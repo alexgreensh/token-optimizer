@@ -61,6 +61,29 @@ Prefer a compact, task-oriented summary with headings:
 Objective, Current State, Files, Decisions, Failures, Open Questions, Next Action.
 """
 
+_REQUIRED_STATE_CUES: dict[str, tuple[str, ...]] = {
+    "active_instructions": ("constraint", "instruction", "requirement", "objective"),
+    "unresolved_questions": ("open question", "blocker", "assumption"),
+    "decisions": ("decision", "alternative"),
+    "current_file_versions": ("file version", "revision", "pinned version", "current version"),
+    "failures": ("failing command", "error headline", "failure"),
+    "exact_recovery_references": ("pointer", "archived", "recovery reference", "retrieve"),
+}
+
+
+def required_state_coverage(prompt_text: str = COMPACT_PROMPT) -> dict[str, object]:
+    """Audit whether a compact prompt covers all 6 required-state categories (shadow read-only)."""
+    lowered = " ".join(str(prompt_text or "").lower().split())
+    by_category: dict[str, bool] = {}
+    for category, cues in _REQUIRED_STATE_CUES.items():
+        by_category[category] = any(cue in lowered for cue in cues)
+    missing = [cat for cat, present in by_category.items() if not present]
+    return {
+        "covered": len(missing) == 0,
+        "by_category": by_category,
+        "missing_categories": missing,
+    }
+
 
 def _prompt_path() -> Path:
     return codex_home() / "token-optimizer" / PROMPT_FILENAME

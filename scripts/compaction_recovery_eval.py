@@ -308,6 +308,20 @@ def _continuation_tasks_status(repo: Path):
     return out
 
 
+def _milestone_shadow_eval(corpus_path: Path) -> dict:
+    """Evaluate a synthetic or recorded milestone-compaction shadow corpus."""
+    from _measure import milestone_compact_shadow  # noqa: PLC0415
+    data = json.loads(corpus_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+        raise ValueError("shadow milestone corpus must contain sessions[]")
+    return milestone_compact_shadow.evaluate_shadow_corpus(
+        data["sessions"],
+        thresholds=tuple(data["thresholds"]) if data.get("thresholds") else milestone_compact_shadow.SHADOW_THRESHOLDS,
+        budget=data.get("budget"),
+        indispensable_floor_tokens=data.get("indispensable_floor_tokens"),
+    )
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--days", type=int, default=30)
@@ -315,6 +329,7 @@ def main(argv=None) -> int:
     ap.add_argument("--trends-db", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--markdown", action="store_true")
+    ap.add_argument("--shadow-milestones", type=Path, default=None)
     args = ap.parse_args(argv)
 
     cache_dir = args.cache_dir or _default_cache_dir()
@@ -363,6 +378,8 @@ def main(argv=None) -> int:
         "advisor": advisor,
         "continuation_tasks": tasks,
     }
+    if args.shadow_milestones is not None:
+        report["milestone_shadow"] = _milestone_shadow_eval(args.shadow_milestones)
 
     text = json.dumps(report, indent=2, sort_keys=True)
     if args.out:
@@ -386,6 +403,9 @@ def main(argv=None) -> int:
         print(f"- shadow events: {advisor['shadow_events']}, advisory fires: {advisor['advisory_fires']}")
         print(f"- threshold votes: {advisor['threshold_votes']}")
         print(f"- blockers: {advisor['blocker_counts']}")
+        if "milestone_shadow" in report:
+            from _measure import milestone_compact_shadow  # noqa: PLC0415
+            print("\n" + milestone_compact_shadow.format_shadow_report_markdown(report["milestone_shadow"]))
     else:
         print(text)
     return 0

@@ -77,18 +77,12 @@ def payload_key_shapes(plugin, names, skill_md):
     tomli=str(plugin/'_tomli.py')
     search=str(plugin/'bash_search_results.py')
     urls=str(plugin/'credential_url_patterns.py')
-    identity=expected & {str(plugin/'process_identity.py')}
-    prior=expected-identity
-    variants=(expected,prior,prior-{search},prior-{urls},prior-{search,urls})
-    before_both=prior-{search,urls}
+    variants=(expected,expected-{search},expected-{urls},expected-{search,urls})
+    before_both=expected-{search,urls}
     previous=before_both-{str(plugin/'devin_hooks.py'),tomli}
     legacy=previous-{str(plugin/name) for name in ('plugin_env.py','refetch_fingerprint.py')}
-    # The process helper is independent of the legacy adapter upgrade. Keep
-    # recovery of that exact layout possible with or without the helper.
-    shapes=(*variants,before_both-{tomli},previous,legacy,legacy|identity)
-    # preserved_reinject.py (error-line re-inject) and post_run_classify.py (output
-    # classifier) joined the payload independently; an older record may lack either or both.
-    reinject=str(plugin/'preserved_reinject.py')
-    classify=str(plugin/'post_run_classify.py')
-    drops=({reinject},{classify},{reinject,classify})
+    shapes=(*variants,before_both-{tomli},previous,legacy)
+    # These three joined independently of each other and of every layout above.
+    optional=[str(plugin/name) for name in ('preserved_reinject.py','post_run_classify.py','process_identity.py')]
+    drops=[{name for bit,name in enumerate(optional) if mask>>bit&1} for mask in range(1,1<<len(optional))]
     return expected,tuple(sorted(keys) for keys in (*shapes,*(k-drop for drop in drops for k in shapes)))

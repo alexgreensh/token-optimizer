@@ -14,6 +14,7 @@ RECORD_MAX_DAYS = 7
 # Plan item kinds -> the pool their dollars come from. Items of one pool are
 # separate components, so they add up; pools named together in OVERLAPS do not.
 KIND_POOL = {'unused_skill': 'skills', 'duplicate_skill': 'skills', 'unused_mcp': 'mcp',
+             'defer_mcp': 'mcp', 'enable_tool_search': 'mcp',
              'autocompact_window': 'window', 'cold_guard': 'cold_fresh', 'keepwarm_auto': 'keepwarm'}
 
 # Pools that price the same tokens:

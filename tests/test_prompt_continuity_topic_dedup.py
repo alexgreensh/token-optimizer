@@ -21,7 +21,7 @@ from test_prompt_continuity_harness_dedup import (  # noqa: E402
 
 TOPIC = "refactor the billing module retry loop"
 FULL_PROMPT = "refactor the billing module retry loop backoff"
-TEASER_PROMPT = "check the billing page colors and fonts today"  # scores about 0.37: teaser band
+TEASER_PROMPT = "check the billing retry colors and fonts today"  # 2/6 = 0.333: real teaser band [0.30, 0.50)
 OTHER_SID = "77777777-6666-5555-4444-333333333333"
 
 

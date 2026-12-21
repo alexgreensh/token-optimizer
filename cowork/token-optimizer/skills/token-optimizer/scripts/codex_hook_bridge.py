@@ -125,20 +125,42 @@ def handle_session_start() -> None:
     finally:
         measure._clear_hook_budget(health_deadline)
 
-    if source == "resume" and _has_matching_checkpoint(session_id):
-        context = _capture_stdout(
-            measure.compact_restore,
-            session_id=session_id,
-            is_compact=True,
-        )
-    elif source == "clear":
-        context = _capture_stdout(
-            measure.compact_restore,
-            session_id=session_id,
-            new_session_only=True,
-        )
-    else:
-        context = ""
+    if source in ("clear", "compact") and session_id:
+        try:
+            measure._clear_resume_dedup_markers(session_id)
+        except Exception:
+            pass
+
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
+    try:
+        try:
+            import context_delivery
+            context_delivery.hook_directory(measure, hook_input.get("cwd"), session_id)
+        except Exception:
+            pass
+        if source == "resume" and _has_matching_checkpoint(session_id):
+            context = _capture_stdout(
+                measure.compact_restore,
+                session_id=session_id,
+                is_compact=True,
+                cwd=hook_input.get("cwd"),
+            )
+        elif source == "clear":
+            context = _capture_stdout(
+                measure.compact_restore,
+                session_id=session_id,
+                new_session_only=True,
+                cwd=hook_input.get("cwd"),
+            )
+        else:
+            context = ""
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
 
     _emit_additional_context("SessionStart", context)
 
@@ -157,11 +179,9 @@ def handle_user_prompt_submit() -> None:
     additional_context = _collect_system_messages(raw_output)
     prompt_text = _extract_prompt_text(hook_input)
     cwd = hook_input.get("cwd")
-    if not cwd and transcript_path:
-        try:
-            cwd = str(Path(transcript_path).parent)
-        except TypeError:
-            cwd = None
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
     try:
         hint_context = measure.codex_prompt_hints(
             prompt_text=prompt_text,
@@ -171,6 +191,11 @@ def handle_user_prompt_submit() -> None:
     except Exception as exc:
         print(f"[Token Optimizer] Codex hint helper failed: {exc}", file=sys.stderr)
         hint_context = ""
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     if hint_context:
         additional_context = "\n\n".join(part for part in (additional_context, hint_context.strip()) if part)
 

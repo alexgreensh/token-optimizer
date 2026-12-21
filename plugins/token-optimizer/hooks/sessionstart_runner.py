@@ -468,8 +468,17 @@ def _sub_compact_restore_compact(hook_input: dict, sink: list) -> None:
         return
     sid = hook_input.get("session_id")
     buf = io.StringIO()
-    with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, is_compact=True, cwd=hook_input.get("cwd") or "")
+    _prev = vars(measure).get("hook_input", None)
+    _had = "hook_input" in vars(measure)
+    measure.hook_input = hook_input
+    try:
+        with redirect_stdout(buf):
+            measure.compact_restore(session_id=sid, is_compact=True, cwd=hook_input.get("cwd") or "")
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
     sink.append(buf.getvalue())
 
 
@@ -512,15 +521,31 @@ def _sub_compact_restore_new_session(hook_input: dict, sink: list) -> None:
     """
     sid = hook_input.get("session_id")
     measure._mark_ran_this_session("compact-restore-new-session", sid)
-    if hook_input.get("source", "startup") != "startup" or _is_compact_start(hook_input):
-        return
-    budget = _runner_budget(measure._int_env("TOKEN_OPTIMIZER_COMPACT_RESTORE_BUDGET", 8))
-    if budget < 0.1:
-        return
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        measure.compact_restore(session_id=sid, new_session_only=True, cwd=hook_input.get("cwd"))
-    sink.append(buf.getvalue())
+    _had = "hook_input" in vars(measure)
+    _prev = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
+    try:
+        # Pin the session's launch directory once on startup/resume/clear so
+        # later tool-shell cd cannot hijack continuity scoping.
+        try:
+            import context_delivery  # noqa: PLC0415
+            context_delivery.hook_directory(measure, hook_input.get("cwd"), sid)
+        except Exception:
+            pass
+        if hook_input.get("source", "startup") != "startup" or _is_compact_start(hook_input):
+            return
+        budget = _runner_budget(measure._int_env("TOKEN_OPTIMIZER_COMPACT_RESTORE_BUDGET", 8))
+        if budget < 0.1:
+            return
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            measure.compact_restore(session_id=sid, new_session_only=True, cwd=hook_input.get("cwd"))
+        sink.append(buf.getvalue())
+    finally:
+        if _had:
+            measure.hook_input = _prev
+        else:
+            vars(measure).pop("hook_input", None)
 
 
 def _sub_codemap_cleanup() -> None:

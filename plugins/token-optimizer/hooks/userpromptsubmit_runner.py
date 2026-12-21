@@ -455,12 +455,20 @@ def _sub_prompt_continuity(hook_input: dict) -> None:
     sid = hook_input.get("session_id")
     cwd = hook_input.get("cwd")
     hint = ""
+    _had_hook_input = "hook_input" in vars(measure)
+    _prev_hook_input = vars(measure).get("hook_input")
+    measure.hook_input = hook_input
     try:
         hint = measure._continuity_prompt_hint(
             prompt_text=prompt_text, session_id=sid, cwd=cwd
         )
     except Exception:
         hint = ""
+    finally:
+        if _had_hook_input:
+            measure.hook_input = _prev_hook_input
+        else:
+            vars(measure).pop("hook_input", None)
     hint = (hint or "").strip()
     if hint:
         print(

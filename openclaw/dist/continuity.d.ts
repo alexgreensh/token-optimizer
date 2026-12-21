@@ -70,6 +70,7 @@ export interface ContinuityCandidate {
     entry: CheckpointEntry;
     score: number;
     content: string;
+    tieBonus?: number;
 }
 /**
  * Find the best cross-session checkpoint for the given prompt text.

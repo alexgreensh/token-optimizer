@@ -264,6 +264,8 @@ def _compute_arrival_tokens_saved(entry: Mapping[str, Any]) -> int:
             return 0
         return max(0, ftok - ranged_tok - steer_tok)
     if fstate == _prr.FILE_STEERED_ONCE:
+        if str(entry.get("steer_strategy") or "") not in ("host_restored", "code_outline", "working_range"):
+            return 0
         return max(0, ftok - steer_tok)
     return 0
 

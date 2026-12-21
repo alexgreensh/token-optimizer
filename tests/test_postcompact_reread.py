@@ -227,10 +227,9 @@ def test_quality_guarantees_insist_change_widen_and_small_files(tmp_path: Path) 
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_small), offset=0, limit=0, mode="soft_block", tool_use_id="ts1") is None
     assert prr.read_ledger(snap, sid)["files"][prr.path_key_for(str(f_small))]["file_state"] == prr.FILE_PASSTHROUGH_SMALL
 
-    # 5. Giant non-code file (>= 6K tokens): steered once with noncode_range, insistent retry allowed!
-    steered_log = prr.check_pretool_read(snap, session_id=sid, file_path=str(f_log), offset=0, limit=0, mode="soft_block", tool_use_id="tl1")
-    assert steered_log is not None and steered_log["strategy"] == "noncode_range"
-    assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_log), offset=0, limit=0, mode="soft_block", tool_use_id="tl2") is None
+    # 5. Range-less non-code file (no working range, no code outline): NEVER steered blindly!
+    assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_log), offset=0, limit=0, mode="soft_block", tool_use_id="tl1") is None
+    assert prr.read_ledger(snap, sid)["files"][prr.path_key_for(str(f_log))]["file_state"] == prr.FILE_PASSTHROUGH_SMALL
 
 
 def test_state_machine_vacuously_true_transitions_crash_and_redaction(tmp_path: Path) -> None:

@@ -430,8 +430,12 @@ class PostCompactObserver:
         self.att_obs.on_tool_result(host, key, call, raw, rec_call, batch_id, row)
         cname = getattr(call, "name", "")
         args = getattr(call, "args", None) or {}
+        sized = None
         if cname == "Read" and isinstance(args, dict):
-            self.reread_tracker.on_read_result(args, raw)
+            sized = self.reread_tracker.on_read_result(args, call.result)
+        elif cname == "Bash" and rec_call is not None:
+            for ri in (getattr(rec_call, "reads", None) or ()):
+                self.reread_tracker.on_bash_read_result(ri, call.result)
         if self._epoch_full <= 0 or self._epoch_turn_count > 5:
             return
         if cname != "Read":
@@ -442,8 +446,15 @@ class PostCompactObserver:
             h = _hunt.sha16("path:" + norm_p)
             if h in self._precompact_read_path_hashes:
                 host_files = self._epoch_host_files.get(self._epoch_full, set())
-                dup_tok = _replay.estimate(raw) if norm_p in host_files else 0
-                self._add_item("to_postcompact_file_rereads", raw, dup_host_tok=dup_tok)
+                item_tok = sized.total_tokens if sized is not None else _replay.estimate(raw)
+                item_txt = sized.clean_text if sized is not None else raw
+                dup_tok = item_tok if norm_p in host_files else 0
+                self._add_item(
+                    "to_postcompact_file_rereads",
+                    item_txt,
+                    tokens=item_tok,
+                    dup_host_tok=dup_tok,
+                )
 
     def on_row(self, row: dict[str, Any], raw_line: str, line_no: int, session_cwd: str) -> None:
         self.att_obs.on_row(row, raw_line, line_no, session_cwd)
@@ -688,7 +699,7 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
                 lean_saved_u += it.lean_saved_tokens * it.arrival_mult + sum(
                     it.lean_saved_tokens * m for m in it.carry_mults
                 )
-            if it.component == "to_postcompact_file_rereads" and (it.duplicate_of_host_tokens > 0 or not it.used_in_epoch):
+            if it.component == "to_postcompact_file_rereads" and it.duplicate_of_host_tokens > 0:
                 reread_redundant_u += tot_u
 
     for cid, b in by_comp.items():
@@ -759,18 +770,25 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
         2,
     )
     lean_saved_u = round(lean_saved_u, 2)
-    reread_redundant_u = round(reread_redundant_u, 2)
-    oracle_zl_u = round(unlogged_post_u * 0.5 + lean_saved_u + reread_redundant_u, 2)
-    residual_host_u = round(max(0.0, unlogged_post_u - (unlogged_post_u * 0.5)), 2)
-
     all_reread_events = [
         ev for obs, _snaps, _rt, _ref in sessions_data for ev in obs.reread_tracker.events
     ]
+    session_bills = {
+        obs.reread_tracker.session_idx: ref for obs, _snaps, _rt, ref in sessions_data
+    }
     s4_skepticism = _rereads.build_skepticism_report(
         all_reread_events,
         main_bill=main_bill,
         compacted_sessions=sessions_with_comp,
+        session_bills=session_bills,
     )
+    honest_lever_u = max(
+        0.0,
+        float(s4_skepticism["option_pricing"]["combined_zero_loss_lever"]["net_saved_units"]),
+    )
+    reread_redundant_u = round(max(reread_redundant_u, honest_lever_u), 2)
+    oracle_zl_u = round(unlogged_post_u * 0.5 + lean_saved_u + reread_redundant_u, 2)
+    residual_host_u = round(max(0.0, unlogged_post_u - (unlogged_post_u * 0.5)), 2)
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

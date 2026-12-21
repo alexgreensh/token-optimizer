@@ -123,6 +123,13 @@ _CODE_SUFFIXES = frozenset({
     ".go", ".rs", ".java", ".kt", ".kts", ".swift", ".c", ".cc", ".cpp", ".cxx",
     ".h", ".hh", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".sql",
 })
+_MEDIA_OR_BINARY_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff",
+    ".heic", ".heif", ".ico", ".svg", ".pdf", ".zip", ".gz", ".tar", ".tgz",
+    ".7z", ".rar", ".mp3", ".mp4", ".mov", ".wav", ".ogg", ".flac", ".avi",
+    ".woff", ".woff2", ".ttf", ".otf", ".exe", ".dll", ".so", ".dylib",
+    ".pyc", ".sqlite", ".db", ".parquet", ".xlsx", ".xls", ".docx", ".pptx",
+})
 _HOST_FILE_ATT_TYPES = frozenset({"compact_file_reference", "post_compact_file", "restored_file"})
 _MODIFIED_LINE_RE = re.compile(
     r"^\s*[-*]\s+(.+?)(?:\s+\((?:lines?\s*)?(\d+)(?:\s*-\s*(\d+))?\))?(?:\s+\[[^\]]+\])?\s*$",
@@ -575,6 +582,8 @@ def snapshot_from_store(
             continue
         try:
             resolved = str(Path(raw_path).resolve())
+            if Path(resolved).suffix.lower() in _MEDIA_OR_BINARY_SUFFIXES:
+                continue
             st = os.stat(resolved)
         except OSError:
             continue
@@ -693,6 +702,8 @@ def merge_checkpoint_ranges_and_format_hints(
             else:
                 try:
                     resolved = str(Path(raw_fp).resolve())
+                    if Path(resolved).suffix.lower() in _MEDIA_OR_BINARY_SUFFIXES:
+                        continue
                     st = os.stat(resolved)
                 except OSError:
                     continue
@@ -795,6 +806,8 @@ def _build_steer_payload(
     tok_est = int(entry.get("tokens_est") or 0)
     tlines = int(entry.get("total_lines") or 0)
     ext = str(entry.get("ext") or Path(file_path).suffix.lower())
+    if ext in _MEDIA_OR_BINARY_SUFFIXES:
+        return None
     name = str(entry.get("display_path") or Path(file_path).name)
     wr = entry.get("working_ranges") or []
     is_code = ext in _CODE_SUFFIXES
@@ -864,21 +877,6 @@ def _build_steer_payload(
                         "outline shown so you can Read(offset, limit). Re-issue Read for the full file."
                     )
                     return {"strategy": "code_outline", "reason": reason, "context": context}
-
-    # Strategy 4: giant unchanged non-code file (>= 6K tokens) -> ranged Read / Grep guide
-    if (not is_code) and tok_est >= NONCODE_STEER_FLOOR:
-        reason = (
-            f"{name} (~{tok_est:,} tok, {tlines} lines) is unchanged since before compaction. "
-            "Use Read(offset=1, limit=200) or Grep for specific lines, or re-issue Read for the full file."
-        )
-        context = (
-            f"[Token Optimizer] Post-compact re-read guide: {name} is a large unchanged file "
-            f"(~{tok_est:,} tok, {tlines} lines) already read before compaction.\n"
-            "Prefer Grep or Read(offset, limit) to load only the section you need. "
-            "Re-issue Read with no offset/limit if you need the full file."
-        )
-        if len(context) <= max_context_chars:
-            return {"strategy": "noncode_range", "reason": reason, "context": context}
 
     return None
 

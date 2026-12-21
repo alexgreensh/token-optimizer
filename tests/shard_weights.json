@@ -472,6 +472,7 @@
 "tests/test_oracle_attachments_other.py": 2.5,
 "tests/test_oracle_cache_ttl.py": 2.4,
 "tests/test_oracle_context_components.py": 1.4,
+"tests/test_oracle_postcompact_reread_redflags.py": 1.2,
 "tests/test_oracle_postcompact_restore.py": 1.2,
 "tests/test_oracle_prefix_carry.py": 2.8,
 "tests/test_oracle_result_carry.py": 4.5,

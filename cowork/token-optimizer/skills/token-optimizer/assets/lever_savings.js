@@ -10,13 +10,16 @@ function leverEstimatedRows(s, est, num) {
   var kwUsd = num(est.keepwarm_estimated);
   var pcr = s.postcompact_restore_savings || {};
   var pcrUsd = num(est.postcompact_restore_savings);
+  var prr = s.postcompact_reread_savings || {};
+  var prrUsd = num(est.postcompact_reread_savings);
   return [
     { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', usd: num(est.autocompact_window_estimated), tok: num((s.autocompact_window_estimated || {}).tokens_saved), on: num(est.autocompact_window_estimated) !== 0 },
     { key: 'keepwarm_estimated', label: kwUsd < 0 ? 'Keep-warm net loss' : 'Keep-warm net', usd: kwUsd, tok: 0, on: kwUsd !== 0 },
     { key: 'cache_prefix_stabilized_estimated', label: 'Cache prefix stabilized', usd: num(est.cache_prefix_stabilized_estimated), tok: num((s.cache_prefix_stabilized_estimated || {}).tokens_saved), on: num(est.cache_prefix_stabilized_estimated) !== 0 },
     { key: 'attachment_waste_estimated', label: 'Attachment waste avoided', usd: num(est.attachment_waste_estimated), tok: num((s.attachment_waste_estimated || {}).tokens_saved), on: num(est.attachment_waste_estimated) !== 0 },
     { key: 'task_boundary_restart_estimated', label: 'Task-boundary clean restarts', usd: num(est.task_boundary_restart_estimated), tok: num((s.task_boundary_restart_estimated || {}).tokens_saved), on: num(est.task_boundary_restart_estimated) !== 0 },
-    { key: 'postcompact_restore_savings', label: pcr.label || 'Lean post-compact restore', usd: pcrUsd, tok: num(pcr.tokens_saved), on: pcrUsd !== 0 }
+    { key: 'postcompact_restore_savings', label: pcr.label || 'Lean post-compact restore', usd: pcrUsd, tok: num(pcr.tokens_saved), on: pcrUsd !== 0 },
+    { key: 'postcompact_reread_savings', label: prr.label || 'Post-compact re-read guide', usd: prrUsd, tok: num(prr.tokens_saved), on: prrUsd !== 0 }
   ];
 }
 
@@ -36,6 +39,10 @@ function leverMethodNotesHtml(s, num, centsFn, countN) {
     var tier = p.tier === 'measured' ? 'measured' : 'estimated';
     out += '<p>Lean post-compact restore: ' + centsFn(p.cost_saved_usd) + ' (' + countN(p.events, 'restore') + ', ' + esc(tier) + ').</p>';
   }
+  if (num((s.postcompact_reread_savings || {}).events)) {
+    var pr = s.postcompact_reread_savings;
+    out += '<p>Post-compact re-read guide: ' + centsFn(pr.cost_saved_usd) + ' (' + countN(pr.events, 're-read') + ', estimated, net of ranged reads and steer turns).</p>';
+  }
   return out;
 }
 
@@ -52,6 +59,10 @@ function leverSavingsHtml(data) {
   var pcrItem = raw.postcompact_restore || s.postcompact_restore_savings;
   if (pcrItem && typeof pcrItem === 'object') {
     order.push({ key: 'postcompact_restore', label: pcrItem.label || 'Lean post-compact restore', defTier: 'estimated', item: pcrItem });
+  }
+  var prrItem = raw.postcompact_reread || s.postcompact_reread_savings;
+  if (prrItem && typeof prrItem === 'object') {
+    order.push({ key: 'postcompact_reread', label: prrItem.label || 'Post-compact re-read guide', defTier: 'estimated', item: prrItem });
   }
   function fmtUsd(v) {
     var n = Number(v);

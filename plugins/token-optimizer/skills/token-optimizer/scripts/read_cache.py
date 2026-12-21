@@ -717,6 +717,34 @@ def _codemap(fn: str, *args: Any, **kwargs: Any) -> Any:
         return None
 
 
+def _pcr_reread_snapshot(session_id: str, store: Any, transcript_path: Any = None) -> None:
+    try:
+        import postcompact_reread
+        postcompact_reread.snapshot_from_store(SNAPSHOT_DIR, session_id, store, transcript_path=transcript_path)
+    except Exception:
+        pass
+
+
+def _try_postcompact_reread(file_path: str, offset: int, limit: int, session_id: str, mode: str, tool_use_id: str, save_hook_context_enabled: bool, language: str, funnel) -> bool:
+    if not (SNAPSHOT_DIR / "postcompact-reread").is_dir():
+        return False
+    try:
+        import postcompact_reread
+        cap = STRICT_ADDITIONAL_CONTEXT_CHARS if save_hook_context_enabled else MAX_ADDITIONAL_CONTEXT_CHARS
+        steered = postcompact_reread.check_pretool_read(
+            SNAPSHOT_DIR, session_id=session_id, file_path=file_path, offset=offset, limit=limit,
+            mode=mode, tool_use_id=tool_use_id, max_context_chars=cap,
+        )
+        if not steered:
+            return False
+        funnel.row["exit_reason"] = "postcompact_reread_guide"
+        _emit_pretool_response("deny", steered["reason"], steered["context"])
+        _log_decision("block", file_path, "postcompact_reread_guide", session_id, mode=mode, actual_substitution=True, eligible=True, language=language, reason_code=f"postcompact_{steered['strategy']}", offset=offset, limit=limit, replacement_type=steered["strategy"], replacement_tokens_est=steered["steer_tokens"], save_hook_additional_context_enabled=save_hook_context_enabled)
+        return True
+    except Exception:
+        return False
+
+
 def _try_big_noncode_read(file_path: str, stat: os.stat_result, offset: int, limit: int, session_id: str, store: Any, mode: str, entry: dict[str, Any], cached_content: Optional[str], reset_epoch: Any, save_hook_context_enabled: bool, quiet: bool) -> bool:
     try:
         from big_noncode_read import try_big_noncode_read
@@ -1442,6 +1470,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         return
 
     def reset():
+        _pcr_reread_snapshot(session_id, store, hook_input.get("transcript_path"))
         if hook_input.get("agent_id"):
             store.clear_file_entries()
         else:
@@ -1464,6 +1493,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
     # Duplicate hook invocations for one tool use must not deny the first read.
     current_tool_use_id = str(hook_input.get("tool_use_id", "") or "")
+    if _try_postcompact_reread(file_path, offset, limit, session_id, mode, current_tool_use_id, save_hook_context_enabled, language, funnel):
+        return
 
     from read_delivery import pending, snapshot, track_attempt
     if entry is None:
@@ -1491,15 +1522,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                                 tool_use_id=current_tool_use_id,
                                 parent_session_id=str(hook_input.get("session_id") or "")):
             return
-        _log_decision(
-            "allow", file_path, "first_read", session_id, mode=mode,
-            actual_substitution=False, eligible=False, language=language,
-            reason_code="first_read", offset=offset, limit=limit,
-            replacement_type=None, file_tokens_est=tokens_est,
-            replacement_tokens_est=0, net_saved_tokens_est=0,
-            replacement_fingerprint=None, repeat_replacement_count=0,
-            save_hook_additional_context_enabled=save_hook_context_enabled,
-        )
+        _log_decision("allow", file_path, "first_read", session_id, mode=mode, actual_substitution=False, eligible=False, language=language, reason_code="first_read", offset=offset, limit=limit, replacement_type=None, file_tokens_est=tokens_est, replacement_tokens_est=0, net_saved_tokens_est=0, replacement_fingerprint=None, repeat_replacement_count=0, save_hook_additional_context_enabled=save_hook_context_enabled)
         return
 
     _ensure_entry_defaults(entry)
@@ -1508,26 +1531,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     stored_tool_use_id = str(entry.get("last_tool_use_id", "") or "")
     if current_tool_use_id and stored_tool_use_id == current_tool_use_id:
         funnel.row["exit_reason"] = "duplicate_tool_use"
-        _log_decision(
-            "allow",
-            file_path,
-            "same_tool_use_id",
-            session_id,
-            mode=mode,
-            actual_substitution=False,
-            eligible=False,
-            language=language,
-            reason_code="same_tool_use_id",
-            offset=offset,
-            limit=limit,
-            replacement_type=None,
-            file_tokens_est=int(entry.get("tokens_est", 0) or 0),
-            replacement_tokens_est=0,
-            net_saved_tokens_est=0,
-            replacement_fingerprint=None,
-            repeat_replacement_count=0,
-            save_hook_additional_context_enabled=save_hook_context_enabled,
-        )
+        _log_decision("allow", file_path, "same_tool_use_id", session_id, mode=mode, actual_substitution=False, eligible=False, language=language, reason_code="same_tool_use_id", offset=offset, limit=limit, replacement_type=None, file_tokens_est=int(entry.get("tokens_est", 0) or 0), replacement_tokens_est=0, net_saved_tokens_est=0, replacement_fingerprint=None, repeat_replacement_count=0, save_hook_additional_context_enabled=save_hook_context_enabled)
         return
 
     entry["last_tool_use_id"] = current_tool_use_id
@@ -1537,26 +1541,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
     except OSError:
         funnel.row["exit_reason"] = "file_unavailable"
         store.delete_file_entry(file_path)
-        _log_decision(
-            "allow",
-            file_path,
-            "file_deleted",
-            session_id,
-            mode=mode,
-            actual_substitution=False,
-            eligible=False,
-            language=language,
-            reason_code="file_deleted",
-            offset=offset,
-            limit=limit,
-            replacement_type=None,
-            file_tokens_est=entry.get("tokens_est", 0),
-            replacement_tokens_est=0,
-            net_saved_tokens_est=0,
-            replacement_fingerprint=None,
-            repeat_replacement_count=0,
-            save_hook_additional_context_enabled=save_hook_context_enabled,
-        )
+        _log_decision("allow", file_path, "file_deleted", session_id, mode=mode, actual_substitution=False, eligible=False, language=language, reason_code="file_deleted", offset=offset, limit=limit, replacement_type=None, file_tokens_est=entry.get("tokens_est", 0), replacement_tokens_est=0, net_saved_tokens_est=0, replacement_fingerprint=None, repeat_replacement_count=0, save_hook_additional_context_enabled=save_hook_context_enabled)
         return
 
     mtime_match = int(entry.get("mtime_ns", 0) or 0) == current_stat.st_mtime_ns
@@ -1785,6 +1770,7 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
         )
         return
     try:
+        _pcr_reread_snapshot(session_id, store, hook_input.get("transcript_path"))
         store.reset_context_state()
     except sqlite3.OperationalError as exc:
         strict = "TOKEN_OPTIMIZER_CLEAR_COMPACTED_BUSY_TIMEOUT" in os.environ
@@ -1802,13 +1788,15 @@ def handle_clear_compacted(hook_input: dict[str, Any], quiet: bool) -> None:
         store.close()
 
 
-def handle_clear(session_id: str, quiet: bool) -> None:
+def handle_clear(session_id: str, quiet: bool, *, transcript_path: Any = None, snapshot_rereads: bool = False) -> None:
     """Clear read cache for a session."""
 
     if session_id and session_id != "all":
         store = _make_store(session_id)
         if store is not None:
             try:
+                if snapshot_rereads:
+                    _pcr_reread_snapshot(session_id, store, transcript_path)
                 store.clear_file_entries()
             finally:
                 store.close()
@@ -2107,16 +2095,17 @@ def main() -> None:
         # explicit --session is given, read stdin hook_input for the session_id
         # so only the current session is cleared. Fall back to "all" only when
         # stdin has no session_id (manual CLI use with no hook context).
+        clear_tpath = None
+        clear_snap = False
         if not has_explicit_session:
             hook_input = read_stdin_hook_input(1_000_000)
-            stdin_sid = str(
-                hook_input.get("agent_id")
-                or hook_input.get("session_id")
-                or ""
-            ).strip()
+            stdin_sid = str(hook_input.get("agent_id") or hook_input.get("session_id") or "").strip()
             if stdin_sid:
                 session_id = stdin_sid
-        handle_clear(session_id, quiet)
+                ev_name = str(hook_input.get("hook_event_name") or hook_input.get("hookEventName") or "")
+                clear_tpath = hook_input.get("transcript_path")
+                clear_snap = (ev_name != "CwdChanged")
+        handle_clear(session_id, quiet, transcript_path=clear_tpath, snapshot_rereads=clear_snap)
         return
 
     if "--stats" in args:

@@ -932,6 +932,7 @@ def apply_in_compact_restore(
             host_summary=host_ctx["host_summary"],
             host_restored_files=host_ctx["host_restored_files"],
         )
+        lean_body = res["lean_body"]
         if session_id:
             record_restore_marker(
                 Path(facade.SNAPSHOT_DIR), session_id=session_id, boundary_key=bkey,
@@ -940,7 +941,18 @@ def apply_in_compact_restore(
                 payload_sha256=res["payload_sha256"], checkpoint_sha256=cp_sha,
                 model=eff_model, stats=res["stats"],
             )
-        return res["lean_body"], res["lean_pinned"], res["lean_merged"]
+            try:
+                import postcompact_reread as _prr  # noqa: PLC0415
+                range_hints = _prr.merge_checkpoint_ranges_and_format_hints(
+                    Path(facade.SNAPSHOT_DIR), session_id=session_id, checkpoint_body=body,
+                    host_restored_files=host_ctx["host_restored_files"], boundary_key=bkey,
+                    boundary_ts=host_ctx["boundary_ts"], model=eff_model,
+                )
+                if range_hints:
+                    lean_body = f"{lean_body}\n\n{range_hints}".strip()
+            except Exception:
+                pass
+        return lean_body, res["lean_pinned"], res["lean_merged"]
     except Exception:
         return body, pinned, merged_body
 

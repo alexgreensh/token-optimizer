@@ -87,6 +87,8 @@ _ENGINE_SCRIPTS = (
     "attachment_guard.py",
     "postcompact_restore.py",
     "postcompact_savings.py",
+    "postcompact_reread.py",
+    "postcompact_reread_savings.py",
     "archive_result.py",
     "archive_retention.py",
     "builtin_tool_compress.py",

@@ -511,6 +511,7 @@
 "tests/test_posix_session_identity.py": 4.48,
 "tests/test_post_flush_extensions.py": 1.88,
 "tests/test_post_run_classify.py": 8.86,
+"tests/test_postcompact_reread.py": 2.0,
 "tests/test_postcompact_restore.py": 2.5,
 "tests/test_posttooluse_bash_compress_hook.py": 5.47,
 "tests/test_posttooluse_budget_output.py": 16.84,

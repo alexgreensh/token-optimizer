@@ -546,6 +546,11 @@ def collect(facade=None):
     except Exception:
         pass
     try:
+        import postcompact_reread  # noqa: PLC0415
+        report["postcompact_reread"] = postcompact_reread.pilot_entry(data)
+    except Exception:
+        pass
+    try:
         report["paired"] = holdout_report.trials()
     except (sqlite3.Error, OSError, ValueError):
         report["paired_unavailable"] = True
@@ -679,6 +684,9 @@ def render(report):
     if isinstance(report.get("postcompact_restore"), dict):
         import postcompact_restore as _pcr_pr  # noqa: PLC0415
         lever_lines.append(_pcr_pr.format_pilot_line(report["postcompact_restore"]))
+    if isinstance(report.get("postcompact_reread"), dict):
+        import postcompact_reread as _prr_pr  # noqa: PLC0415
+        lever_lines.append(_prr_pr.format_pilot_line(report["postcompact_reread"]))
     status_lines = [routing_line, trims_text + " | " + nudges_text]
 
     def _line_count():

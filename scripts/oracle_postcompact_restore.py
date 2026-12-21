@@ -41,6 +41,7 @@ _SKILL_SCRIPTS_DIR = _SCRIPTS_DIR.parent / "skills" / "token-optimizer" / "scrip
 try:
     from scripts import bench_replay as _replay
     from scripts import oracle_attachments_other_parts as _att_parts
+    from scripts import oracle_postcompact_rereads as _rereads
     from scripts import oracle_savings_hunt_parts as _hunt
     from scripts import oracle_workload_billing as _billing
     from scripts import oracle_workload_format as _fmt
@@ -50,6 +51,7 @@ except ImportError:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
     import oracle_attachments_other_parts as _att_parts
+    import oracle_postcompact_rereads as _rereads
     import oracle_savings_hunt_parts as _hunt
     import oracle_workload_billing as _billing
     import oracle_workload_format as _fmt
@@ -172,6 +174,7 @@ ALLOWED_REPORT_STRINGS: frozenset[str] = frozenset(
     }
     | _META_STRINGS
     | set(RESTORE_SECTION_CLASSES)
+    | _rereads.ALLOWED_REREAD_STRINGS
 )
 
 
@@ -321,9 +324,10 @@ def _simulate_lean_saved_tokens(text: str, host_summary: str, host_files: set[st
 class PostCompactObserver:
     """Single-pass observer pairing AttachmentDeepObserver with post-compact restore dissection."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, session_idx: int = 0) -> None:
         self.path = path
         self.att_obs = _att_parts.AttachmentDeepObserver(path)
+        self.reread_tracker = _rereads.ReReadTracker(session_idx=session_idx)
         self.is_subagent = False
         self.items: list[RestoreItem] = []
         self.sections: list[SectionSample] = []
@@ -339,6 +343,7 @@ class PostCompactObserver:
 
     def on_boundary(self, btype: str, epoch_full: int, epoch_any: int) -> None:
         self.att_obs.on_boundary(btype, epoch_full, epoch_any)
+        self.reread_tracker.on_boundary(btype, epoch_full)
         if btype == "full_compaction":
             self._epoch_full = epoch_full
             self._epoch_turn_count = 0
@@ -410,6 +415,8 @@ class PostCompactObserver:
         self, host: str, key: str, name: str, args: dict[str, Any], batch_id: int, row: dict[str, Any],
     ) -> None:
         self.att_obs.on_tool_start(host, key, name, args, batch_id, row)
+        if isinstance(args, dict):
+            self.reread_tracker.on_tool_start(name, args)
         if name == "Read" and isinstance(args, dict):
             fp = args.get("file_path") or args.get("path")
             if isinstance(fp, str) and fp.strip():
@@ -421,12 +428,14 @@ class PostCompactObserver:
         self, host: str, key: str, call: Any, raw: str, rec_call: Any, batch_id: int, row: dict[str, Any],
     ) -> None:
         self.att_obs.on_tool_result(host, key, call, raw, rec_call, batch_id, row)
+        cname = getattr(call, "name", "")
+        args = getattr(call, "args", None) or {}
+        if cname == "Read" and isinstance(args, dict):
+            self.reread_tracker.on_read_result(args, raw)
         if self._epoch_full <= 0 or self._epoch_turn_count > 5:
             return
-        cname = getattr(call, "name", "")
         if cname != "Read":
             return
-        args = getattr(call, "args", None) or {}
         fp = args.get("file_path") or args.get("path") if isinstance(args, dict) else None
         if isinstance(fp, str) and fp.strip():
             norm_p = fp.strip().replace("\\", "/").lower()
@@ -479,7 +488,9 @@ class PostCompactObserver:
                 for k in ("file_path", "path", "filename"):
                     val = att.get(k)
                     if isinstance(val, str) and val.strip():
-                        fset.add(val.strip().replace("\\", "/").lower())
+                        np = val.strip().replace("\\", "/").lower()
+                        fset.add(np)
+                        self.reread_tracker.on_host_restored_file(self._epoch_full, np, txt)
                 for m in _PATH_TOKEN_RE.findall(txt):
                     fset.add(m.replace("\\", "/").lower())
                 self._add_item("host_restored_files_logged", txt, tokens=tok)
@@ -492,6 +503,7 @@ class PostCompactObserver:
 
     def on_request_created(self, rec: _billing.RequestRecord, row: dict[str, Any], pending: dict[str, Any]) -> None:
         self.att_obs.on_request_created(rec, row, pending)
+        self.reread_tracker.on_request(rec.req_index, rec.epoch_full)
         self._cur_req_idx = rec.req_index
         self._epoch_full = rec.epoch_full
         if rec.epoch_full > 0:
@@ -577,7 +589,7 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
             continue
         seen.add(rp)
         all_paths.append(p)
-        obs = PostCompactObserver(p)
+        obs = PostCompactObserver(p, session_idx=len(sessions_data))
         sess = _sess.parse_session(p, observer=obs)
         if not sess.calls and sess.counts["api_requests"] == 0:
             continue
@@ -587,6 +599,7 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
         snaps = [obs.att_obs.snapshots[r.req_index] for r in sess.requests if r.req_index in obs.att_obs.snapshots]
         usage_snaps = [s for s in snaps if s.has_usage]
         _evaluate_usage(obs, usage_snaps)
+        obs.reread_tracker.finalize_usage(usage_snaps, obs.att_obs.turn_traces)
         ref_u = sum(s.ref_units for s in usage_snaps)
         rt = sess.runtime or "unknown"
         rt_counts[rt] += 1
@@ -750,6 +763,15 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
     oracle_zl_u = round(unlogged_post_u * 0.5 + lean_saved_u + reread_redundant_u, 2)
     residual_host_u = round(max(0.0, unlogged_post_u - (unlogged_post_u * 0.5)), 2)
 
+    all_reread_events = [
+        ev for obs, _snaps, _rt, _ref in sessions_data for ev in obs.reread_tracker.events
+    ]
+    s4_skepticism = _rereads.build_skepticism_report(
+        all_reread_events,
+        main_bill=main_bill,
+        compacted_sessions=sessions_with_comp,
+    )
+
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "aggregates_only": True,
@@ -790,6 +812,7 @@ def analyze_postcompact_restore(main_dir: Path) -> tuple[dict[str, Any], list[Pa
             "residual_host_gap_pct_of_bill": _pct(residual_host_u, main_bill),
             "reconciliation_exact": reconcile_ok,
         },
+        "section_4_reread_skepticism": s4_skepticism,
         "privacy_self_check": "passed",
     }
     return report, all_paths
@@ -843,8 +866,10 @@ def format_report(report: dict[str, Any]) -> str:
         f"  Oracle zero-loss ceiling: units={s3['oracle_zero_loss_ceiling_units']:.2f} "
         f"({s3['oracle_zero_loss_ceiling_pct']:.2f}% of bill), "
         f"residual_host_gap={s3['residual_host_gap_units']:.2f} ({s3['residual_host_gap_pct_of_bill']:.2f}%)",
-        f"Privacy self-check: {report['privacy_self_check']}",
     ])
+    if isinstance(report.get("section_4_reread_skepticism"), dict):
+        lines.extend(_rereads.format_skepticism_section(report["section_4_reread_skepticism"]))
+    lines.append(f"Privacy self-check: {report['privacy_self_check']}")
     return "\n".join(lines) + "\n"
 
 

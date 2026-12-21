@@ -206,6 +206,26 @@ Automatic pings are on by default in Claude Code after a one-line notice. On API
 
 Two Claude Code environment variables also gate the feature without any opt-out flag: `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` and `FORCE_PROMPT_CACHING_5M` both outrank the settings key, so Token Optimizer does nothing while either is set. See [Subagent prompt cache](/features/subagent-cache/).
 
+## Cohort cache-lifetime policy
+
+Claude Code reads `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`, and `FORCE_PROMPT_CACHING_5M` only when a process launches, and `promptCacheTtl` in `settings.json` is global. Because of that, a per-session cache-lifetime choice can only be applied to launches whose environment Token Optimizer controls. Token Optimizer never writes `promptCacheTtl` or any global main-session lifetime to `settings.json` from this policy.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `TOKEN_OPTIMIZER_CACHE_TTL_COHORT` | off | Opt-in kill switch (`1`, `true`, `on`, or `yes`) for per-launch cohort 5-minute TTL delivery. Config key: `cache_ttl_cohort_mode`. When off (default), every launch keeps the host default (1 hour on a subscription) |
+
+**Which sessions this policy can affect:**
+
+- Claude Code headless runners, delegated runs, scheduled jobs, and subagent launches started through `measure.py cohort-launch --cohort <cohort> -- <cmd...>` or given their launch environment via `measure.py cohort-env --cohort <cohort> --commit`, and only for the two bounded cohorts supported by causal replay (`bounded_automated_job` and `tool_heavy_burst`).
+- Even on those launches, `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` is set only when the kill switch is on, the cohort has cleared its matured safety gate (`ACTIVE_5M`, at least 5 matured segments clearing the 1.5x margin and pause-risk bounds with no shutoff), and no explicit TTL override is active.
+
+**Which sessions this policy cannot affect:**
+
+- Ordinary interactive main sessions started directly by the user (`claude`). Token Optimizer does not control their launch environment and never writes global `promptCacheTtl`.
+- Resumed or continued sessions (`--resume`, `-r`, `--continue`, `-c`, `--fork-session`), Keep-Warm pings, holdout A/B trials (`pilot-report --run`), non-Claude runtimes, or any launch with an explicit override (`FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H`, or `promptCacheTtl` in settings).
+
+Estimated savings (`tier: estimated`) are recorded only for sessions with a verified launch receipt proving Token Optimizer set `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`; all other sessions record zero cohort-TTL credit.
+
 ## Copilot cost rates
 
 | Variable | Default | Effect |
@@ -333,6 +353,7 @@ The keys below cover the primary feature controls, not every internal cache, tim
 | `keepwarm_auto`, `keepwarm_consent` | Your choice about automatic Keep-Warm. No choice is on, after the notice | `keepwarm-decide set`, `keepwarm-disable` |
 | `keepwarm_daily_usd` | One rolling 24-hour budget in API-equivalent dollars for automatic Keep-Warm pings, checked before each ping with its reservation included. On a subscription this is plan use, not cash spent, and earlier plan use in that 24 hours counts after a switch to API billing. An in-flight reply can run past it. On API billing only, that is an overrun, after which automatic pings pause for 24 hours. Default 3, 0 is off, anything unknown is off | `keepwarm-decide set budget` |
 | `keepwarm_notice_usd` | Set after the Keep-Warm line was shown to you | session start |
+| `cache_ttl_cohort_mode` | Opt-in kill switch (`true`/`on`) for per-launch cohort 5m TTL delivery on TO-controlled headless, delegated, and scheduled Claude launches in bounded cohorts (`bounded_automated_job`, `tool_heavy_burst`); off by default; never writes global `promptCacheTtl` | `config.json` or `TOKEN_OPTIMIZER_CACHE_TTL_COHORT` |
 
 ## Host settings Token Optimizer reads
 

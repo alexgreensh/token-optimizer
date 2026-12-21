@@ -691,17 +691,25 @@ def record_cohort_ttl_saving(
     reference_units: float,
     model: str = "unknown",
     timestamp: Optional[str] = None,
+    snapshot_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Idempotently record one per-user estimated cohort-TTL savings event with read-back check.
 
-    Always tags `tier="estimated"` so observed/measured and estimated tiers never mix.
+    Credits ONLY sessions with a verified applied launch receipt in `snapshot_dir` proving
+    Token Optimizer set `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` for a bounded cohort. Returns
+    `recorded=False, reason="env_not_applied"` everywhere else. Always tags `tier="estimated"`.
     """
+    import cache_ttl_launch as _launch
+
     if (
-        not session_id or not segment_id or cohort not in COHORT_NAMES
+        not session_id or not segment_id or cohort not in _launch.BOUNDED_DELIVERABLE_COHORTS
         or not isinstance(tokens_saved, int) or isinstance(tokens_saved, bool)
         or not isinstance(net_usd, (int, float)) or isinstance(net_usd, bool) or not math.isfinite(net_usd)
     ):
         return {"recorded": False, "reason": "invalid_input", "changes": 0}
+    receipt = _launch.verify_session_launch_applied(snapshot_dir, session_id, cohort=cohort)
+    if receipt is None:
+        return {"recorded": False, "reason": "env_not_applied", "changes": 0}
     path = Path(db_path)
     if path.is_symlink() or not path.parent.exists():
         return {"recorded": False, "reason": "invalid_db_path", "changes": 0}
@@ -714,6 +722,11 @@ def record_cohort_ttl_saving(
         "sub_lever": "cohort_5m",
         "cohort": cohort,
         "segment_id": segment_id,
+        "env_applied": True,
+        "env_var": _launch.ENV_CLAUDE_TTL,
+        "applied_ttl": "5m",
+        "launch_id": receipt["launch_id"],
+        "launch_surface": receipt.get("launch_surface") or "headless_runner",
         "reference_units": round(float(reference_units), 4),
     }, sort_keys=True, separators=(",", ":"))
     try:
@@ -752,11 +765,13 @@ def record_cohort_ttl_saving(
             ).fetchone()
             if row is None:
                 return {"recorded": False, "reason": "readback_failed", "changes": 0}
+            _launch.mark_launch_credited(Path(snapshot_dir), launch_id=receipt["launch_id"], session_id=session_id)
             return {
                 "recorded": True,
                 "idempotent_hit": (changes == 0),
                 "row_id": int(row[0]),
                 "changes": changes,
+                "launch_id": receipt["launch_id"],
             }
         finally:
             conn.close()

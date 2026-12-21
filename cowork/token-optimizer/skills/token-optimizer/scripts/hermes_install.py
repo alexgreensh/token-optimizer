@@ -86,6 +86,7 @@ _ENGINE_SCRIPTS = (
     "task_boundary_guard.py",
     "attachment_guard.py",
     "cache_ttl_cohorts.py",
+    "cache_ttl_launch.py",
     "archive_result.py",
     "archive_retention.py",
     "builtin_tool_compress.py",

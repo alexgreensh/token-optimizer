@@ -531,10 +531,19 @@ def record_cache_policy_session(
         if subagent_1h_active:
             policy_kind = "subagent_1h"
 
-    if policy_kind in ("subagent_1h", "main_1h", "main_5m", "cohort_5m"):
+    launch_receipt = None
+    if policy_kind == "cohort_5m":
+        import cache_ttl_launch as _launch
+        launch_receipt = _launch.verify_session_launch_applied(Path(facade.SNAPSHOT_DIR), session_uuid, cohort=cohort)
+        if launch_receipt is None:
+            policy_kind = None
+    elif policy_kind not in ("subagent_1h", None):
+        policy_kind = None
+
+    if policy_kind in ("subagent_1h", "cohort_5m"):
         ttl_res = _score_ttl_policy_turns(facade, turns, tier_data, policy_kind=policy_kind)
         if ttl_res["eligible"]:
-            cohort_slug = str(cohort or "unknown")
+            cohort_slug = str((launch_receipt or {}).get("cohort") or cohort or "unknown")
             idem = (
                 f"lever:cache_ttl:cohort:{cohort_slug}:{session_uuid}"
                 if policy_kind == "cohort_5m"
@@ -546,8 +555,12 @@ def record_cache_policy_session(
                 "read_5_60_tokens": ttl_res["read_5_60_tokens"], "write_1h_tokens": ttl_res["write_1h_tokens"],
                 "write_5m_tokens": ttl_res["write_5m_tokens"], "reference_units": round(ttl_res["net_ref_units"], 4),
             }
-            if policy_kind == "cohort_5m" and cohort:
-                det["cohort"] = cohort_slug
+            if policy_kind == "cohort_5m" and launch_receipt is not None:
+                det.update(
+                    cohort=cohort_slug, env_applied=True, env_var="CLAUDE_CODE_PROMPT_CACHE_TTL",
+                    applied_ttl="5m", launch_id=launch_receipt["launch_id"],
+                    launch_surface=launch_receipt.get("launch_surface") or "headless_runner",
+                )
             n = _insert_event_idempotent(
                 conn, timestamp=_local_naive_iso(ttl_res["last_ts"]), event_type=EVENT_CACHE_TTL,
                 tokens_saved=ttl_res["tokens_saved"], cost_saved_usd=ttl_res["net_usd"],
@@ -559,6 +572,9 @@ def record_cache_policy_session(
                 total_tokens += ttl_res["tokens_saved"]
                 total_usd += ttl_res["net_usd"]
                 total_ref_units += ttl_res["net_ref_units"]
+                if commit and launch_receipt is not None:
+                    import cache_ttl_launch as _launch
+                    _launch.mark_launch_credited(Path(facade.SNAPSHOT_DIR), launch_id=launch_receipt["launch_id"], session_id=session_uuid)
 
     baseline = (
         None if not include_cache_break else (
@@ -826,6 +842,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
     cohort_ttl_events = 0
     cohort_ttl_usd = 0.0
     cohort_ttl_tokens = 0
+    import cache_ttl_launch as _launch
     if conn is not None:
         try:
             if reconcile:
@@ -840,21 +857,26 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                 bucket = agg.get(et)
                 if bucket is None:
                     continue
+                parsed = None
+                if detail_raw:
+                    try:
+                        p = json.loads(detail_raw)
+                        if isinstance(p, dict):
+                            parsed = p
+                    except ValueError:
+                        pass
+                if et == EVENT_CACHE_TTL and not _launch.is_valid_ttl_savings_detail(parsed):
+                    continue
                 bucket["events"] += 1
                 bucket["tokens"] += int(tok or 0)
                 bucket["usd"] += float(usd or 0.0)
-                if detail_raw:
-                    try:
-                        parsed = json.loads(detail_raw)
-                        if isinstance(parsed, dict):
-                            if parsed.get("tier") in ("measured", "estimated"):
-                                bucket["tiers"].add(parsed["tier"])
-                            if et == EVENT_CACHE_TTL and parsed.get("sub_lever") == "cohort_5m":
-                                cohort_ttl_events += 1
-                                cohort_ttl_tokens += int(tok or 0)
-                                cohort_ttl_usd += float(usd or 0.0)
-                    except ValueError:
-                        pass
+                if parsed is not None:
+                    if parsed.get("tier") in ("measured", "estimated"):
+                        bucket["tiers"].add(parsed["tier"])
+                    if et == EVENT_CACHE_TTL and parsed.get("sub_lever") == "cohort_5m":
+                        cohort_ttl_events += 1
+                        cohort_ttl_tokens += int(tok or 0)
+                        cohort_ttl_usd += float(usd or 0.0)
         except sqlite3.Error:
             pass
 
@@ -890,6 +912,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             cost_saved_usd=(c3a["usd"] + c3b["usd"]) if c3_ev > 0 else None,
             extra={
                 "ttl_policy_events": c3a["events"],
+                "ttl_policy_tokens": c3a["tokens"],
                 "ttl_policy_usd": round(c3a["usd"], 4) if c3a["events"] > 0 else None,
                 "cohort_ttl_events": cohort_ttl_events,
                 "cohort_ttl_tokens": cohort_ttl_tokens,

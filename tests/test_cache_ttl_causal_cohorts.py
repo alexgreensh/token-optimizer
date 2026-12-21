@@ -421,14 +421,31 @@ def test_per_user_cohort_savings_events_and_prestart_speed_budget(tmp_path: Path
     p95_ms = sorted(samples_ms)[int(0.95 * len(samples_ms)) - 1]
     assert p95_ms < 2.0, f"decide_prestart_ttl p95 too slow: {p95_ms:.3f} ms"
 
-    # Idempotent per-user cohort savings event recording & readback
+    # Unapplied session (no launch env receipt) MUST record zero credit!
+    r_unapplied = cohorts.record_cohort_ttl_saving(
+        db, session_id="sess-coh-1", segment_id="seg-0", cohort=cohorts.COHORT_BOUNDED_AUTOMATED,
+        tokens_saved=60_000, net_usd=0.135, reference_units=45_000.0, model="claude-sonnet-4-6",
+        snapshot_dir=snap,
+    )
+    assert r_unapplied["recorded"] is False and r_unapplied["reason"] == "env_not_applied" and r_unapplied["changes"] == 0
+
+    # Apply launch env via TO's cohort delivery path, then record idempotently!
+    import cache_ttl_launch as launch
+    prep = launch.prepare_launch_env(
+        cohort=cohorts.COHORT_BOUNDED_AUTOMATED, snapshot_dir=snap,
+        base_env=env_on, launch_surface="headless_runner", session_id="sess-coh-1",
+    )
+    assert prep["applied"] is True and prep["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+
     r1 = cohorts.record_cohort_ttl_saving(
         db, session_id="sess-coh-1", segment_id="seg-0", cohort=cohorts.COHORT_BOUNDED_AUTOMATED,
         tokens_saved=60_000, net_usd=0.135, reference_units=45_000.0, model="claude-sonnet-4-6",
+        snapshot_dir=snap,
     )
     r2 = cohorts.record_cohort_ttl_saving(
         db, session_id="sess-coh-1", segment_id="seg-0", cohort=cohorts.COHORT_BOUNDED_AUTOMATED,
         tokens_saved=60_000, net_usd=0.135, reference_units=45_000.0, model="claude-sonnet-4-6",
+        snapshot_dir=snap,
     )
     assert r1["recorded"] is True and r1["changes"] == 1 and r1["idempotent_hit"] is False
     assert r2["recorded"] is True and r2["changes"] == 0 and r2["idempotent_hit"] is True

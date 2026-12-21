@@ -202,3 +202,56 @@ def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path):
     assert p6.returncode == 0 and p6.stdout.strip() == ""
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fast-anc cache test")
+def test_step4_fast_runtime_skips_ctypes_on_valid_cache_and_rejects_untrusted(tmp_path):
+    """Valid fast-anc.json cache hit must not import ctypes or process_identity; untrusted/expired cache must revalidate."""
+    home = tmp_path / "home"
+    home.mkdir()
+    cpath = home / ".cache" / "token-optimizer" / "fast-anc.json"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "CLAUDE_PLUGIN_ROOT": str(REPO),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+    }
+    probe = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(REPO / 'hooks')!r})\n"
+        "import fast_dispatch\n"
+        f"rt = fast_dispatch._fast_runtime({str(REPO)!r}, {str(SCRIPTS)!r})\n"
+        "print(json.dumps({'rt': rt, 'ctypes': 'ctypes' in sys.modules, 'pi': 'process_identity' in sys.modules}))\n"
+    )
+    # 1. Cold call populates v=2 cache via process_identity.
+    r1 = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", probe], env=env, capture_output=True, text=True, timeout=15)
+    assert r1.returncode == 0, r1.stderr
+    d1 = json.loads(r1.stdout.strip().splitlines()[-1])
+    assert d1["rt"] == "claude"
+    assert cpath.is_file()
+
+    # 2. Warm call with same parent (this pytest process) must skip ctypes and process_identity!
+    r2 = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", probe], env=env, capture_output=True, text=True, timeout=15)
+    assert r2.returncode == 0, r2.stderr
+    d2 = json.loads(r2.stdout.strip().splitlines()[-1])
+    assert d2["rt"] == "claude"
+    assert d2["ctypes"] is False and d2["pi"] is False, f"expected zero ctypes/process_identity on valid cache: {d2}"
+
+    # 3. Group-writable cache file must be rejected -> forces process_identity revalidation.
+    os.chmod(cpath, 0o620)
+    r3 = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", probe], env=env, capture_output=True, text=True, timeout=15)
+    assert r3.returncode == 0, r3.stderr
+    d3 = json.loads(r3.stdout.strip().splitlines()[-1])
+    assert d3["rt"] == "claude" and d3["pi"] is True, f"group-writable cache must revalidate: {d3}"
+
+    # 4. Expired (>60s) cache entry on macOS must revalidate via process_identity.
+    if sys.platform == "darwin":
+        data = json.loads(cpath.read_text(encoding="utf-8"))
+        data["ts"] -= 120.0
+        cpath.write_text(json.dumps(data), encoding="utf-8")
+        os.chmod(cpath, 0o600)
+        r4 = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", probe], env=env, capture_output=True, text=True, timeout=15)
+        assert r4.returncode == 0, r4.stderr
+        d4 = json.loads(r4.stdout.strip().splitlines()[-1])
+        assert d4["rt"] == "claude" and d4["pi"] is True, f"stale >60s cache must revalidate: {d4}"
+
+
+

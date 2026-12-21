@@ -359,6 +359,7 @@ def test_savings_events_observed_only_dashboard_reversal_and_tripwire(tmp_path, 
         slp.session_start_observe({"session_id": sid_obs}, snap, facade=measure)
         skill_listing_savings.save_baseline_listing(
             snap, listing_chars=3300, listing_tokens=1000, observed_at=ts0, session_uuid="base-sess",
+            entries={"quarterly-chart-renderer": 120, "legacy-invoice-formatter": 120},
         )
         obs_records = [{
             "type": "attachment", "timestamp": ts0,
@@ -378,7 +379,9 @@ def test_savings_events_observed_only_dashboard_reversal_and_tripwire(tmp_path, 
         slp.session_start_observe({"session_id": sid_cap}, snap, facade=measure)
         r_cap = skill_listing_savings.record_session(
             measure, conn, session_uuid=sid_cap, turns=turns,
-            baseline_listing_tokens=500, observed_after_listing_tokens=500,
+            transcript_records=[{"type": "attachment", "timestamp": ts0, "attachment": {
+                "type": "skill_listing", "isInitial": True,
+                "content": "- quarterly-chart-renderer: " + "x" * 500 + "\n- legacy-invoice-formatter: " + "x" * 500}}],
         )
         assert r_cap["inserted"] == 0 and r_cap.get("cap_absorbed") is True
 
@@ -404,14 +407,13 @@ def test_savings_events_observed_only_dashboard_reversal_and_tripwire(tmp_path, 
         # 6. Net-loss observed session quarantines AND reverts TO-owned entries from settings.json
         sid_loss = "88888888-8888-4888-8888-888888888888"
         slp.session_start_observe({"session_id": sid_loss}, snap, facade=measure)
-        huge_restore_records = [
+        huge_restore_records = obs_records + [
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-big", "name": "Skill", "input": {"skill": "quarterly-chart-renderer"}}]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-big", "content": "Huge restored skill body " * 800}]}},
         ]
         r_loss = skill_listing_savings.record_session(
             measure, conn, session_uuid=sid_loss, turns=turns[:1],
             transcript_records=huge_restore_records,
-            baseline_listing_tokens=100, observed_after_listing_tokens=90,
         )
         assert r_loss["inserted"] == 1 and r_loss["cost_saved_usd"] < 0
         assert slp.load_active_policy(snap)["state"] == slp.STATE_QUARANTINED
@@ -437,6 +439,7 @@ def test_background_materializer_records_restore_and_next_apply_restores_skill(t
     slp.session_start_observe({"session_id": sid}, snap, facade=measure)
     skill_listing_savings.save_baseline_listing(
         snap, listing_chars=3300, listing_tokens=1000, observed_at=t_apply.isoformat(), session_uuid="base",
+        entries={"quarterly-chart-renderer": 120, "legacy-invoice-formatter": 120},
     )
     ts0 = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
     ts1 = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
@@ -552,7 +555,11 @@ def test_aggregate_meter_isolated_stdlib_and_privacy_safe(tmp_path):
 
 
 def test_session_start_fast_path_under_2ms_p95(tmp_path, monkeypatch):
-    """Hot-path session_start_observe stays strictly under 2 ms p95 steady-state."""
+    """Hot-path session_start_observe does under 2 ms p95 of work and writes nothing when settled.
+
+    Thread CPU time, not wall clock: on a loaded machine the wall clock measures the
+    other processes (25 ms seen at load 72 for the same work).
+    """
     env = _build_synthetic_env(tmp_path, monkeypatch, span_days=35)
     measure = env["measure"]
     snap = env["snap_dir"]
@@ -562,11 +569,13 @@ def test_session_start_fast_path_under_2ms_p95(tmp_path, monkeypatch):
     sid = "perf-session-001"
     slp.session_start_observe({"session_id": sid}, snap, facade=measure)
     samples_ms = []
+    settled = {p: p.stat().st_mtime_ns for p in slp.policy_dir(snap).rglob("*")}
     for _ in range(50):
-        t0 = time.perf_counter_ns()
+        t0 = time.thread_time_ns()
         res = slp.session_start_observe({"session_id": sid}, snap, facade=measure)
-        samples_ms.append((time.perf_counter_ns() - t0) / 1e6)
+        samples_ms.append((time.thread_time_ns() - t0) / 1e6)
         assert res["active"] is True
         assert res["notice"] is None
+    assert {p: p.stat().st_mtime_ns for p in slp.policy_dir(snap).rglob("*")} == settled
     p95 = sorted(samples_ms)[int(0.95 * len(samples_ms)) - 1]
     assert p95 < 2.0, f"session_start_observe p95={p95:.3f} ms exceeded 2.0 ms budget"

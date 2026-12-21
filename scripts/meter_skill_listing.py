@@ -128,6 +128,9 @@ def _parse_listing_entries(content: str) -> Tuple[str, List[Dict[str, str]]]:
     return "\n".join(framing_lines), entries
 
 
+_READ_RATIO = float(_billing._REF_CARD["cache_read"]) / float(_billing._REF_CARD["input"])
+
+
 def _request_prefix_mult(req: _billing.RequestRecord, is_first: bool) -> float:
     card = _billing._REF_CARD
     inp = float(card.get("input") or 1.0)
@@ -377,7 +380,7 @@ def meter_corpus(
             sess_after_u += tok_after * mult
             sess_ceil_u += tok_ceil_saved * mult
 
-        sess_restore_u = float(restore_tok) * (1.0 + 0.1 * max(0, len(reqs_u) - 1)) if restore_tok > 0 and reqs_u else 0.0
+        sess_restore_u = float(restore_tok) * (1.0 + _READ_RATIO * max(0, len(reqs_u) - 1)) if restore_tok > 0 and reqs_u else 0.0
         sess_net_u = (sess_before_u - sess_after_u) - sess_restore_u
 
         tot_before_u += sess_before_u

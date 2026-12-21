@@ -82,6 +82,18 @@ def apply_policy(
     if not automatic and opted and oo_reason != "env_opt_out":
         _slp.opt_in(snap)
 
+    # An interrupted revert is finished first: applying over it would undo the user's request.
+    raw_prev, prev_status = _slp._read_regular_json(_slp.policy_path(snap))
+    if prev_status == "ok" and raw_prev and raw_prev.get("state") == _slp.STATE_REVERTING:
+        target = raw_prev.get("target_state")
+        if target not in (_slp.STATE_REVERTED, _slp.STATE_OPTED_OUT, _slp.STATE_QUARANTINED):
+            target = _slp.STATE_REVERTED
+        rev = revert_policy(facade, target_state=target,
+                            reason=str(raw_prev.get("reason") or "finish_interrupted_revert"),
+                            user_initiated=not automatic, now=now_dt)
+        if automatic or rev.get("state") != target:
+            return dict(rev, applied_in_settings=False, owned_keys=list(rev.get("owned_keys") or ()), notice=None)
+
     with _settings_lock_ctx(facade, user_initiated=not automatic) as acquired:
         if not acquired:
             return {"state": "lock_denied", "changed": False, "applied_in_settings": False,
@@ -235,7 +247,7 @@ def apply_policy(
                     settings_path,
                     patched_text,
                     bom=sinfo["bom"],
-                    expected_identity=sinfo["identity"] if sinfo["exists"] else None,
+                    expected_identity=sinfo["identity"],
                     dest_mode=sinfo["mode"],
                     target_dict=target_dict,
                     guard_fn=_settings_guard_fn(facade),
@@ -436,7 +448,8 @@ def revert_policy(
                     return dict(final_doc, changed=False, removed_keys=[], backup_path=backup_path_str)
                 return dict(doc, changed=False, removed_keys=[], backup_path=backup_path_str)
 
-            sinfo = _sls.read_settings_checked(settings_path, allow_missing=False)
+            # A missing file holds no entries of ours: allow_missing lets the revert complete.
+            sinfo = _sls.read_settings_checked(settings_path, allow_missing=True)
             if not sinfo["ok"]:
                 return {"state": prev_state, "changed": False, "removed_keys": [],
                         "reason": f"settings_refused:{sinfo['error']}", "backup_path": backup_path_str}

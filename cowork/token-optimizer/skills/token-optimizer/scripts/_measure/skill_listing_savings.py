@@ -3,8 +3,8 @@
 Credits ONLY verified observed drops:
   - `skill_listing_policy_observed` (measured): recorded ONLY when TO-owned
     `skillOverrides` were actually applied in `~/.claude/settings.json` AND a
-    later session's actual `skill_listing` attachment token size is smaller
-    than the stored pre-policy baseline (`baseline_listing.json`), minus
+    later session's `skill_listing` attachment shows those same skills taking
+    fewer tokens than in the pre-policy baseline (`baseline_listing.json`), minus
     restore-on-use overhead tokens, priced per request with each turn's exact
     dated model card and actual cache state.
   - `skill_listing_policy_reversal`: compensating negative receipt for a
@@ -67,6 +67,7 @@ def save_baseline_listing(
     listing_tokens: int,
     observed_at: str,
     session_uuid: str = "",
+    entries: Optional[Mapping[str, int]] = None,
 ) -> Optional[Path]:
     """Atomically store pre-policy observed skill_listing size for before/after checks."""
     if listing_chars <= 0 or listing_tokens <= 0:
@@ -81,6 +82,7 @@ def save_baseline_listing(
         "listing_tokens": int(listing_tokens),
         "observed_at": str(observed_at),
         "session_uuid": str(session_uuid),
+        "entries": {str(k): int(v) for k, v in (entries or {}).items()},
     }, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     fd, tmp = tempfile.mkstemp(prefix=".slp-base-", dir=str(dest.parent))
     try:
@@ -113,18 +115,94 @@ def load_baseline_listing(snapshot_dir: Path) -> Optional[Dict[str, Any]]:
             not isinstance(data, dict)
             or int(data.get("listing_tokens") or 0) <= 0
             or int(data.get("listing_chars") or 0) <= 0
+            or not isinstance(data.get("entries"), dict)
+            or not data["entries"]
         ):
             return None
+        data["entries"] = {str(k): int(v) for k, v in data["entries"].items()}
         return data
     except (OSError, ValueError, TypeError):
         return None
 
 
-def extract_initial_skill_listing(records: Iterable[Mapping[str, Any]]) -> Optional[Tuple[int, int]]:
-    """Extract (chars, tokens) of the first skill_listing attachment in a transcript."""
+def listing_entry_tokens(content: str) -> Dict[str, int]:
+    """Tokens each skill takes in a listing: `- name: description`, plus its continuation lines."""
     import skill_listing_policy as slp  # noqa: PLC0415
 
-    fallback: Optional[Tuple[int, int]] = None
+    texts: Dict[str, str] = {}
+    current: Optional[str] = None
+    for line in content.splitlines():
+        if line.startswith("- "):
+            current = line[2:].split(": ", 1)[0].strip().rstrip(":")
+            texts[current] = line
+        elif current is not None:
+            texts[current] += "\n" + line
+    return {name: slp.estimate_tokens_fast(text) for name, text in texts.items() if name}
+
+
+def shortened_tokens_per_request(
+    before: Mapping[str, int],
+    after: Mapping[str, int],
+    owned: Iterable[str],
+) -> int:
+    """Tokens our own entries stopped taking, less any growth of the skills around them.
+
+    A skill absent from either listing counts for nothing, so another project's
+    smaller skill set is never credited. The host has a listing budget: text we
+    free can be refilled by other descriptions, and that growth is subtracted.
+    """
+    mine = set(owned)
+    shared = before.keys() & after.keys()
+    dropped = sum(max(0, before[n] - after[n]) for n in shared & mine)
+    refilled = sum(max(0, after[n] - before[n]) for n in shared - mine)
+    return max(0, dropped - refilled)
+
+
+def _listing_timeline(
+    records: Iterable[Mapping[str, Any]],
+    before: Mapping[str, int],
+    owned: Sequence[str],
+) -> list:
+    """[(epoch or None, tokens saved per request from then on)] for each listing in force.
+
+    A compaction removes the listing; credit resumes only when the host sends one again.
+    """
+    from . import lever_savings  # noqa: PLC0415
+
+    timeline = []
+    for row in records:
+        if not isinstance(row, Mapping):
+            continue
+        when = lever_savings._parse_iso_epoch(row.get("timestamp"))
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+            timeline.append((when, 0))
+            continue
+        att = row.get("attachment") if row.get("type") == "attachment" else None
+        if not isinstance(att, Mapping) or att.get("type") != "skill_listing":
+            continue
+        content = att.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if not att.get("isInitial") and any(saved for _when, saved in timeline):
+            continue  # A later addition, not a new listing.
+        timeline.append((when, shortened_tokens_per_request(before, listing_entry_tokens(content), owned)))
+    return timeline
+
+
+def _saved_at(timeline: Sequence[Tuple[Optional[float], int]], when: Optional[float]) -> int:
+    saved = timeline[0][1] if timeline else 0
+    for start, value in timeline[1:]:
+        if start is None or when is None or start > when:
+            break
+        saved = value
+    return saved
+
+
+def extract_initial_skill_listing(records: Iterable[Mapping[str, Any]]) -> Optional[Tuple[int, int, str]]:
+    """Extract (chars, tokens, text) of the first skill_listing attachment in a transcript."""
+    import skill_listing_policy as slp  # noqa: PLC0415
+
+    fallback: Optional[Tuple[int, int, str]] = None
     for row in records:
         if not isinstance(row, Mapping) or row.get("type") != "attachment":
             continue
@@ -134,7 +212,7 @@ def extract_initial_skill_listing(records: Iterable[Mapping[str, Any]]) -> Optio
         content = att.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        pair = (len(content), slp.estimate_tokens_fast(content))
+        pair = (len(content), slp.estimate_tokens_fast(content), content)
         if att.get("isInitial"):
             return pair
         if fallback is None:
@@ -229,7 +307,7 @@ def _price_turns(
     facade,
     turns: Sequence[Mapping[str, Any]],
     *,
-    tokens_per_request: int,
+    timeline: Sequence[Tuple[Optional[float], int]],
     restore_overhead_tokens: int,
 ) -> Dict[str, Any]:
     """Price per-request listing delta minus restore-on-use overhead using exact dated cards."""
@@ -270,6 +348,7 @@ def _price_turns(
             first_card = card
         is_first = idx == 0
         rate, mult = lever_savings._prefix_request_rate_and_mult(facade, card, turn, is_first)
+        tokens_per_request = _saved_at(timeline, lever_savings._parse_iso_epoch(ts_raw))
         if is_first or (lever_savings._nonneg_int(turn.get("cache_read")) == 0 and lever_savings._turn_cache_class(turn)[0] > 0):
             write_reqs += 1
         saved_usd += tokens_per_request * rate / 1e6
@@ -311,8 +390,6 @@ def record_session(
     turns: Sequence[Mapping[str, Any]],
     transcript_records: Optional[Sequence[Mapping[str, Any]]] = None,
     session_meta: Optional[Mapping[str, Any]] = None,
-    baseline_listing_tokens: Optional[int] = None,
-    observed_after_listing_tokens: Optional[int] = None,
     components: Optional[Mapping[str, Any]] = None,
     commit: bool = True,
     quarantine_on_net_loss: bool = True,
@@ -323,9 +400,9 @@ def record_session(
       - Records `skill_listing_policy_observed` (`tier="measured"`) ONLY when:
           1. TO-owned `skillOverrides` were actually APPLIED in `~/.claude/settings.json`
              (`meta["state"] == "applied"` and `meta["applied_in_settings"] is True`),
-          2. A stored pre-policy baseline listing exists (`base_tok > 0`), AND
-          3. This later session has an observed `skill_listing` attachment (`after_tok > 0`)
-             showing an actual drop (`base_tok - after_tok > 0`) or restore overhead.
+          2. A stored pre-policy baseline listing exists with per-skill sizes, AND
+          3. This later session has an observed `skill_listing` attachment
+             where the entries we own really are shorter, or restore overhead.
       - NEVER writes `skill_listing_policy_estimated`.
       - When overrides were NOT applied in settings for this session, captures
         `baseline_listing.json` from the transcript's `skill_listing` attachment
@@ -351,6 +428,7 @@ def record_session(
                     listing_tokens=obs_pair[1],
                     observed_at=datetime.now(timezone.utc).isoformat(),
                     session_uuid=session_uuid,
+                    entries=listing_entry_tokens(obs_pair[2]),
                 )
         return {
             "inserted": 0, "tier": None, "tokens_saved": 0,
@@ -375,21 +453,10 @@ def record_session(
     restore_overhead = int(restore_info.get("restore_overhead_tokens") or 0)
     invoked_list = list(restore_info.get("invoked") or ())
 
-    # Resolve observed before/after listing sizes strictly.
-    after_tok = observed_after_listing_tokens
-    if after_tok is None and records_list:
-        obs_pair = extract_initial_skill_listing(records_list)
-        if obs_pair is not None:
-            after_tok = obs_pair[1]
-
-    base_tok = baseline_listing_tokens
-    if base_tok is None:
-        base_rec = load_baseline_listing(snap)
-        if base_rec is not None:
-            base_tok = int(base_rec.get("listing_tokens") or 0)
-
-    # Observed-only: without BOTH stored baseline and this session's observed skill_listing, credit 0.
-    if base_tok is None or base_tok <= 0 or after_tok is None or after_tok <= 0:
+    # Observed-only: without a stored "before" AND this session's own listing, credit 0.
+    base_rec = load_baseline_listing(snap)
+    obs_pair = extract_initial_skill_listing(records_list)
+    if base_rec is None or obs_pair is None:
         return {
             "inserted": 0, "tier": None, "tokens_saved": 0,
             "cost_saved_usd": 0.0, "reference_units": 0.0,
@@ -397,7 +464,8 @@ def record_session(
             "invoked_shortened": invoked_list,
         }
 
-    delta_per_req = max(0, int(base_tok) - int(after_tok))
+    timeline = _listing_timeline(records_list, base_rec["entries"], shortened)
+    delta_per_req = max((saved for _when, saved in timeline), default=0)
     if delta_per_req == 0 and restore_overhead == 0:
         return {
             "inserted": 0, "tier": "measured", "tokens_saved": 0,
@@ -409,7 +477,7 @@ def record_session(
     priced = _price_turns(
         facade,
         turns,
-        tokens_per_request=delta_per_req,
+        timeline=timeline,
         restore_overhead_tokens=restore_overhead,
     )
     if priced["priced_requests"] <= 0:
@@ -419,15 +487,17 @@ def record_session(
             "invoked_shortened": invoked_list,
         }
 
-    idem_key = f"lever:skill_listing:obs:{gen}:{session_uuid}"
+    # One credit per session: a resumed session is priced over its whole transcript again,
+    # and the policy generation may have moved in between.
+    idem_key = f"lever:skill_listing:obs:{session_uuid}"
     detail = {
         "tier": "measured",
         "lever": LEVER_KEY,
         "policy_generation": gen,
         "shortened_count": len(shortened),
         "tokens_per_request": delta_per_req,
-        "baseline_listing_tokens": int(base_tok),
-        "observed_after_listing_tokens": int(after_tok),
+        "baseline_listing_tokens": int(base_rec["listing_tokens"]),
+        "observed_after_listing_tokens": int(obs_pair[1]),
         "requests": priced["priced_requests"],
         "write_requests": priced["write_requests"],
         "restore_events": int(restore_info.get("restore_events") or 0),

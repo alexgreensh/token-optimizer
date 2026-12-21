@@ -547,7 +547,7 @@ def test_no_credit_without_observed_drop_and_legacy_estimated_zeroed(tmp_path, m
 
         # Pre-apply session captures baseline listing, records 0 credit
         pre_records = [{"type": "attachment", "timestamp": ts0,
-                        "attachment": {"type": "skill_listing", "isInitial": True, "content": "Available skills:\n" + ("- skill: desc " * 220)}}]
+                        "attachment": {"type": "skill_listing", "isInitial": True, "content": "Available skills:\n- quarterly-chart-renderer: " + "desc " * 220 + "\n- legacy-invoice-formatter: " + "desc " * 220}}]
         r_pre = skill_listing_savings.record_session(
             measure, conn, session_uuid="pre-1", turns=turns, transcript_records=pre_records,
         )

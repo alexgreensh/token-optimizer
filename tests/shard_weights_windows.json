@@ -676,6 +676,7 @@
 "tests/test_since_install_all_in.py": 7.13,
 "tests/test_skill_listing_budget.py": 0.03,
 "tests/test_skill_listing_delivery.py": 2.06,
+"tests/test_skill_listing_integration_review.py": 6.0,
 "tests/test_skill_listing_policy.py": 1.31,
 "tests/test_skill_usage_slash_commands.py": 12.25,
 "tests/test_source_synthetic_examples.py": 0.09,

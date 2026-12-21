@@ -182,7 +182,7 @@ def _price_reread_savings(
 
 
 def _ensure_receipt_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(_RECEIPTS_SCHEMA)
+    conn.execute(_RECEIPTS_SCHEMA)  # not executescript: that commits a caller's transaction
     cols = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)").fetchall()}
     if "origin" not in cols:
         conn.execute("ALTER TABLE savings_events ADD COLUMN origin TEXT")
@@ -259,6 +259,10 @@ def _compute_arrival_tokens_saved(entry: Mapping[str, Any]) -> int:
     ranged_tok = int(entry.get("cumulative_ranged_tokens") or 0)
     if ftok <= 0:
         return 0
+    # A ranged read is only our doing if we showed the hint, and only avoided a whole read
+    # if this session used to read the file whole.
+    if entry.get("via") != "pretool_steer" and not (entry.get("hinted") and entry.get("read_whole")):
+        return 0
     if fstate == _prr.FILE_RANGED_FOLLOWED:
         if ranged_tok >= int(ftok * _MAX_RANGED_KEEP_RATIO):
             return 0
@@ -313,9 +317,8 @@ def resolve(
                 continue
 
             tp = _pcs._find_session_transcript(projects_dir, sid)
-            turns = _pcs._postcompact_turns_from_transcript(tp, str(data.get("boundary_ts") or "")) if tp else []
-            rec_ep = _parse_iso_epoch(data.get("recorded_at"))
-            stale_enough = (rec_ep is not None and (now_ts - rec_ep) >= _ESTIMATE_FALLBACK_AGE_S)
+            epoch_turns = _pcs._postcompact_turns_from_transcript(
+                tp, str(data.get("boundary_ts") or ""), str(data.get("recorded_at") or "")) if tp else []
             fallback_model = str(data.get("model") or "")
             prefix_tok = int(data.get("prefix_tokens") or 0)
 
@@ -344,9 +347,14 @@ def resolve(
                             out["resolved_zero"] += 1
                     continue
 
-                # Wait for either post-compact turns or staleness before settling STEERED_ONCE/RANGED_FOLLOWED
-                # (so an in-flight widen or insist on the next tool call is never prematurely credited!).
-                if not (turns or stale_enough or allow_estimated_fallback):
+                # Only turns after the read carried the smaller text. Settle once the read is old
+                # enough that a widen or insist would have shown up; with a transcript that never
+                # got another request, wait a day and then credit nothing.
+                acted = _parse_iso_epoch(entry.get("acted_at"))
+                age = (now_ts - acted) if acted is not None else 0.0
+                turns = [t for t in epoch_turns if acted is not None and (_parse_iso_epoch(t.get("timestamp")) or 0.0) >= acted]
+                stale_enough = age >= (_ESTIMATE_FALLBACK_AGE_S if tp is None else _pcs._NO_TURN_GIVE_UP_S)
+                if not (allow_estimated_fallback or stale_enough or (turns and age >= _ESTIMATE_FALLBACK_AGE_S)):
                     continue
 
                 arr_saved = _compute_arrival_tokens_saved(entry)
@@ -372,7 +380,7 @@ def resolve(
                     recorded_at=str(entry.get("recorded_at") or data.get("recorded_at") or ""),
                     via=str(entry.get("via") or "restore_hint"),
                     prefix_tokens=prefix_tok,
-                    allow_estimated_fallback=bool(allow_estimated_fallback or stale_enough),
+                    allow_estimated_fallback=bool(tp is None and (allow_estimated_fallback or stale_enough)),
                 )
                 if priced is None:
                     if stale_enough or allow_estimated_fallback:
@@ -416,7 +424,8 @@ def resolve(
                         "basis": priced["basis"],
                     },
                 )
-                db_conn.commit()
+                if own_conn:
+                    db_conn.commit()
                 with _prr._session_lock(snapshot_dir, sid):
                     cur = _prr.read_ledger(snapshot_dir, sid)
                     ce = (cur.get("files") or {}).get(pk)

@@ -172,6 +172,13 @@ def _estimate_tokens_from_bytes(size_bytes: int) -> int:
     return max(1, int(math.ceil(size_bytes / 3.3))) if size_bytes > 0 else 0
 
 
+def _iso_epoch(raw: Any) -> float:
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def _redact_path(path_str: str) -> str:
     """Redact credentials before any path string reaches disk. Returns '' on refusal."""
     if not path_str:
@@ -532,6 +539,7 @@ def _extract_transcript_tail_hints(transcript_path: Optional[Any], *, max_bytes:
 def _make_file_entry(
     pk: str, resolved: str, mtime_ns: int, size_bytes: int, tok_est: int,
     total_lines: int, ranges: list[list[int]], was_edited: bool, host_restored: bool, ts_iso: str,
+    read_whole: bool = False,
 ) -> dict[str, Any]:
     return {
         "path_key": pk, "display_path": _redact_path(resolved), "ext": Path(resolved).suffix.lower(),
@@ -539,7 +547,7 @@ def _make_file_entry(
         "total_lines": total_lines, "working_ranges": ranges, "was_edited": was_edited,
         "host_restored": host_restored, "file_state": FILE_ELIGIBLE, "steer_strategy": "",
         "steer_tokens": 0, "via": "", "cumulative_ranged_tokens": 0, "ranged_calls": 0,
-        "last_tool_use_id": "", "recorded_at": ts_iso,
+        "last_tool_use_id": "", "recorded_at": ts_iso, "acted_at": "", "hinted": False, "read_whole": read_whole,
     }
 
 
@@ -613,7 +621,7 @@ def snapshot_from_store(
         fresh_files[pk] = _make_file_entry(
             pk, resolved, mtime_ns, size_bytes, tok_est, total_lines, ranges,
             (resolved in edited_paths) or (pk in thints["edited_keys"]),
-            pk in thints["host_restored_keys"], ts_iso,
+            False, ts_iso, read_whole=[0, 0] in [list(r) for r in entry.get("ranges_seen") or () if isinstance(r, (list, tuple))],
         )
 
     with _session_lock(snapshot_dir, sid):
@@ -622,6 +630,10 @@ def snapshot_from_store(
         prev_gen = int(prev.get("generation") or 0)
         prev_files = prev.get("files") if isinstance(prev.get("files"), dict) else {}
 
+        # The boundary on disk is this compaction's only if it was written after the ledger was
+        # frozen. Files still in the store were read before it, so for them it is always older.
+        if fresh_files or _iso_epoch(thints["boundary_ts"]) < _iso_epoch(prev.get("recorded_at")) - 2.0:
+            thints.update(boundary_key="", boundary_ts="", host_restored_keys=set())
         if not fresh_files and prev_state == SESSION_ACTIVE and prev_files:
             changed = False
             merged_files = {k: dict(v) for k, v in prev_files.items()}
@@ -729,167 +741,63 @@ def merge_checkpoint_ranges_and_format_hints(
                 files[pk]["host_restored"] = True
                 changed = True
 
+        text, shown = _format_range_hints(files)
+        for pk, entry in files.items():  # savings credit needs proof the model saw the hint
+            if bool(entry.get("hinted")) != (pk in shown):
+                entry["hinted"] = pk in shown
+                changed = True
+
         if changed and files:
             new_gen = prev_gen + 1
             validate_session_transition(prev_state, SESSION_ACTIVE, prev_gen, new_gen)
-            bkey = boundary_key or str(prev.get("boundary_key") or _sha256_hex(f"cp:{sid}:{new_gen}")[:16])
+            old_key = str(prev.get("boundary_key") or "")
+            bkey = boundary_key or old_key or _sha256_hex(f"cp:{sid}:{new_gen}")[:16]
+            same = prev if bkey == old_key else {}  # a new compaction never inherits the old one's times
             record = _make_session_record(
-                sid, new_gen, bkey, boundary_ts or str(prev.get("boundary_ts") or ""),
+                sid, new_gen, bkey, boundary_ts or str(same.get("boundary_ts") or ""),
                 model or str(prev.get("model") or ""), int(prev.get("prefix_tokens") or 0),
-                str(prev.get("recorded_at") or ts_iso), files,
+                str(same.get("recorded_at") or ts_iso), files,
             )
             _atomic_write_json(state_path_for(snapshot_dir, sid), record)
+    return text
 
-    candidates: list[tuple[int, str, str]] = []
-    for entry in files.values():
+
+def _format_range_hints(files: Mapping[str, Mapping[str, Any]]) -> tuple[str, set[str]]:
+    """Render the restore block and name the files it really mentions."""
+    candidates: list[tuple[int, str, str, str]] = []
+    for pk, entry in files.items():
         tok, dpath = int(entry.get("tokens_est") or 0), str(entry.get("display_path") or "").strip()
         if not dpath:
             continue
         tlines, wr = int(entry.get("total_lines") or 0), entry.get("working_ranges") or []
         if entry.get("host_restored") and tok >= MIN_HOST_RESTORED_TOKENS:
-            candidates.append((-tok, dpath, f"- {dpath} (~{tok:,} tok): unchanged copy already restored by compaction"))
+            candidates.append((-tok, dpath, f"- {dpath} (~{tok:,} tok): unchanged copy already restored by compaction", pk))
         elif wr and tok >= MIN_HINT_TOKENS and tlines > 0:
             padded = _merge_ranges(wr, pad=RANGE_PAD_LINES, max_line=tlines)
             if padded and (_ranges_line_count(padded) / float(tlines)) <= MAX_RANGE_FRACTION:
                 first_a, first_b = padded[0]
                 span_desc = ", ".join(f"L{a}-{b}" for a, b in wr[:3])
-                candidates.append((-tok, dpath, f"- {dpath} (~{tok:,} tok, {tlines} lines): active {span_desc} -> Read(offset={first_a}, limit={first_b - first_a + 1})"))
+                candidates.append((-tok, dpath, f"- {dpath} (~{tok:,} tok, {tlines} lines): active {span_desc} -> Read(offset={first_a}, limit={first_b - first_a + 1})", pk))
 
-    if not candidates:
-        return ""
+    shown: set[str] = set()
     candidates.sort()
     out_lines = [
         "## Working File Ranges",
         "Use ranged Read(offset, limit) for large pre-compact files instead of re-reading them whole:",
     ]
     used_chars = sum(len(x) + 1 for x in out_lines)
-    for _, _, ln in candidates[:MAX_RESTORE_HINT_FILES]:
+    for _, _, ln, pk in candidates[:MAX_RESTORE_HINT_FILES]:
         if used_chars + len(ln) + 1 > MAX_RESTORE_HINT_CHARS:
             break
         out_lines.append(ln)
+        shown.add(pk)
         used_chars += len(ln) + 1
-    return "\n".join(out_lines) if len(out_lines) > 2 else ""
+    return ("\n".join(out_lines) if shown else ""), shown
 
 
 # ---------------------------------------------------------------------------
 # Layer 2: PreToolUse(Read) Zero-Loss Soft Steering
 # ---------------------------------------------------------------------------
-
-_FAST_DEF_RE = re.compile(
-    r"^(?:[ \t]{0,4})(?:(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*|"
-    r"(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type)\s+[A-Za-z_]\w*|"
-    r"(?:pub\s+)?(?:fn|struct|enum|trait|impl|func)\s+(?:\([^)]*\)\s*)?[A-Za-z_]\w*)"
-)
-
-
-def _build_code_outline(file_path: str, max_chars: int) -> Optional[str]:
-    """Zero-import <1ms outline of top-level/class definitions with line ranges."""
-    try:
-        st = os.stat(file_path)
-        if st.st_size <= 0 or st.st_size > MAX_LINE_COUNT_BYTES:
-            return None
-        lines = Path(file_path).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-    defs = [(i, (ln.strip()[:93].rstrip() + "..." if len(ln.strip()) > 96 else ln.strip()))
-            for i, ln in enumerate(lines, start=1) if _FAST_DEF_RE.match(ln)]
-    if not defs:
-        return None
-    total, out, used = len(lines), [], 0
-    for i, (ln_no, sig) in enumerate(defs):
-        end_ln = (defs[i + 1][0] - 1) if i + 1 < len(defs) else total
-        row = f"L{ln_no}-{max(ln_no, end_ln)}  {sig}"
-        if used + len(row) + 1 > max_chars:
-            out.append(f"... (+{len(defs) - i} more definitions)")
-            break
-        out.append(row); used += len(row) + 1
-    return "\n".join(out) if out else None
-
-
-def _build_steer_payload(
-    file_path: str,
-    entry: Mapping[str, Any],
-    *,
-    max_context_chars: int,
-) -> Optional[dict[str, Any]]:
-    """Build zero-loss steering message for an eligible large unchanged post-compact re-read."""
-    tok_est = int(entry.get("tokens_est") or 0)
-    tlines = int(entry.get("total_lines") or 0)
-    ext = str(entry.get("ext") or Path(file_path).suffix.lower())
-    if ext in _MEDIA_OR_BINARY_SUFFIXES:
-        return None
-    name = str(entry.get("display_path") or Path(file_path).name)
-    wr = entry.get("working_ranges") or []
-    is_code = ext in _CODE_SUFFIXES
-
-    # Strategy 1: exact unchanged file already restored by host compaction
-    if entry.get("host_restored") and tok_est >= MIN_HOST_RESTORED_TOKENS:
-        reason = (
-            f"{name} (~{tok_est:,} tok) is unchanged and was already restored by compaction. "
-            "Use Read(offset, limit) for specific lines, Edit directly, or re-issue Read for the full file."
-        )
-        ctx_lines = [
-            f"[Token Optimizer] Post-compact re-read guide: {name} (~{tok_est:,} tok, {tlines} lines) "
-            "is byte-identical to the copy restored by compaction in this epoch.",
-        ]
-        if wr and tlines > 0:
-            padded = _merge_ranges(wr, pad=RANGE_PAD_LINES, max_line=tlines)
-            if padded:
-                a, b = padded[0]
-                ctx_lines.append(f"Pre-compact working range: Read(offset={a}, limit={b - a + 1}).")
-        ctx_lines.append("Re-issue Read with no offset/limit if you still need the full file.")
-        context = "\n".join(ctx_lines)
-        return {"strategy": "host_restored", "reason": reason, "context": context}
-
-    # Strategy 2: pre-compact working ranges cover a focused slice (<= 60% of file)
-    if wr and tok_est >= MIN_STEER_TOKENS and tlines > 0:
-        padded = _merge_ranges(wr, pad=RANGE_PAD_LINES, max_line=tlines)
-        if padded and (_ranges_line_count(padded) / float(tlines)) <= MAX_RANGE_FRACTION:
-            a, b = padded[0]
-            lim = b - a + 1
-            suggestions = ", ".join(f"Read(offset={x}, limit={y - x + 1})" for x, y in padded[:3])
-            reason = (
-                f"{name} (~{tok_est:,} tok, {tlines} lines) is unchanged since before compaction. "
-                f"Use {suggestions} for your working range, or re-issue Read for the full file."
-            )
-            ctx_lines = [
-                f"[Token Optimizer] Post-compact re-read guide for {name} (~{tok_est:,} tok, {tlines} lines, unchanged):",
-                f"Suggested ranged read: {suggestions}",
-                "Re-issue Read with no offset/limit if you need the entire file.",
-            ]
-            if is_code:
-                rem = max_context_chars - sum(len(x) + 1 for x in ctx_lines) - 40
-                if rem >= 220:
-                    outline = _build_code_outline(file_path, min(1100, rem))
-                    if outline:
-                        ctx_lines.append("")
-                        ctx_lines.append("Outline (line ranges):")
-                        ctx_lines.append(outline)
-            context = "\n".join(ctx_lines)
-            if len(context) <= max_context_chars:
-                return {"strategy": "working_range", "reason": reason, "context": context}
-
-    # Strategy 3: large unchanged code file -> outline with exact line numbers
-    if is_code and tok_est >= MIN_STEER_TOKENS:
-        header = (
-            f"[Token Optimizer] Post-compact re-read guide for {name} (~{tok_est:,} tok, {tlines} lines, unchanged).\n"
-            "Use Read(offset, limit) on the target symbol range below, or re-issue Read for the full file:"
-        )
-        rem = max_context_chars - len(header) - 20
-        if rem >= 220:
-            outline = _build_code_outline(file_path, rem)
-            if outline:
-                context = f"{header}\n{outline}"
-                out_tok = _estimate_tokens(context)
-                if out_tok <= int(tok_est * MAX_OUTLINE_RATIO) and len(context) <= max_context_chars:
-                    reason = (
-                        f"{name} (~{tok_est:,} tok) is unchanged since before compaction; "
-                        "outline shown so you can Read(offset, limit). Re-issue Read for the full file."
-                    )
-                    return {"strategy": "code_outline", "reason": reason, "context": context}
-
-    return None
-
 
 def check_pretool_read(
     snapshot_dir: Path, *, session_id: str, file_path: str, offset: int, limit: int,
@@ -948,6 +856,7 @@ def check_pretool_read(
                     entry["cumulative_ranged_tokens"] = int(entry.get("cumulative_ranged_tokens") or 0) + slice_tok
                     entry["ranged_calls"] = int(entry.get("ranged_calls") or 0) + 1
                     entry["last_tool_use_id"] = tuid
+                    entry["acted_at"] = entry.get("acted_at") or datetime.now(timezone.utc).isoformat()
                     _commit(entry)
                 return None
 
@@ -960,6 +869,7 @@ def check_pretool_read(
             if fstate != FILE_ELIGIBLE or mode in ("warn", "shadow") or resolved_steer_mode(snapshot_dir=snapshot_dir) != "on":
                 return None
 
+            from postcompact_reread_steer import _build_steer_payload  # noqa: PLC0415 (opt-in only)
             payload = _build_steer_payload(file_path, entry, max_context_chars=max_context_chars)
             if payload is None:
                 _transition_allow(FILE_PASSTHROUGH_SMALL)
@@ -973,6 +883,7 @@ def check_pretool_read(
             entry.update(
                 file_state=FILE_STEERED_ONCE, steer_strategy=payload["strategy"],
                 steer_tokens=steer_tok, via="pretool_steer", last_tool_use_id=tuid,
+                acted_at=datetime.now(timezone.utc).isoformat(),
             )
             if not _commit(entry):
                 return None

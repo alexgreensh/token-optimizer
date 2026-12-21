@@ -43,8 +43,9 @@ import math
 import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any, Mapping, Optional, Sequence
+
+from postcompact_reread import _atomic_write_json
 
 LABEL = "Lean post-compact restore"
 PILOT_LABEL = "Lean post-compact restore"
@@ -102,6 +103,7 @@ _MAX_EARLIER_ITEMS = 4
 _MAX_EARLIER_CHARS = 600
 _MAX_CONTINUATION_CHARS = 300
 _MIN_HOST_DEDUP_CHARS = 24
+_EMIT_CAPS = (800, 4000, 1500)  # pinned, body, earlier: continuity.compact_restore cuts here in both modes
 
 CANONICAL_SECTION_ORDER: tuple[str, ...] = (
     "Current direction", "Active Task", "User Constraints", "Requirements",
@@ -140,6 +142,11 @@ def _estimate_tokens(text: str) -> int:
         return max(1, int(math.ceil((len(text) - non_ascii) / 3.3 + non_ascii)))
 
 
+def _emitted_tokens(pinned: str, body: str, merged: str) -> int:
+    """Tokens the hook really prints: text past the caps never reached the model in either mode."""
+    return sum(_estimate_tokens((t or "").strip()[:cap]) for t, cap in zip((pinned, body, merged), _EMIT_CAPS))
+
+
 def _norm_text(text: str) -> str:
     return " ".join(str(text or "").strip().lower().split())
 
@@ -157,54 +164,6 @@ def _strip_bullet(line: str) -> str:
 def _extract_path_from_bullet(line: str) -> str:
     s = re.sub(r"\s+\[[^\]]+\]\s*$", "", _strip_bullet(line))
     return re.sub(r"\s+\([^)]+\)\s*$", "", s).strip()
-
-
-def _fsync_dir(path: Path) -> None:
-    if os.name != "posix":
-        return
-    try:
-        dfd = os.open(str(path), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
-
-
-def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> bool:
-    """Crash-consistent write: mkstemp(0o600) + flush + fsync(file) + replace + fsync(dir)."""
-    tmp_path: Optional[Path] = None
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
-        fd, tmp_str = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp")
-        tmp_path = Path(tmp_str)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                if hasattr(os, "fchmod"):
-                    os.fchmod(fh.fileno(), 0o600)
-                fh.write(raw)
-                fh.flush()
-                os.fsync(fh.fileno())
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        os.replace(str(tmp_path), str(target))
-        tmp_path = None
-        _fsync_dir(target.parent)
-        return True
-    except OSError:
-        return False
-    finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
 
 
 def resolved_mode(config_flag: Any = None, env: Optional[Mapping[str, str]] = None) -> str:
@@ -297,7 +256,9 @@ def extract_host_postcompact_context(
             m = rec["message"].get("model")
             if isinstance(m, str) and m.strip():
                 last_model = m.strip()
-    if last_boundary_idx < 0:
+    # The host writes compact_boundary AFTER SessionStart hooks run. A boundary with assistant
+    # turns behind it is an earlier compaction, whose summary has already left the context.
+    if last_boundary_idx < 0 or any(r.get("type") == "assistant" for r in records[last_boundary_idx + 1:]):
         return dict(empty, model=last_model)
 
     brec = records[last_boundary_idx]
@@ -876,7 +837,7 @@ def record_restore_marker(
             "session_id": sid, "session_hash": _sha256_hex(sid)[:16],
             "boundary_key": str(boundary_key), "boundary_ts": str(boundary_ts or ""),
             "mode": mode, "raw_tokens": max(0, int(raw_tokens)),
-            "lean_tokens": max(0, int(lean_tokens)), "tokens_saved": max(0, int(tokens_saved)),
+            "lean_tokens": max(0, int(lean_tokens)), "tokens_saved": int(tokens_saved),
             "payload_sha256": str(payload_sha256), "checkpoint_sha256": str(checkpoint_sha256),
             "model": str(model or ""), "recorded_at": now_iso or datetime.now(timezone.utc).isoformat(),
             "stats": dict(stats or {}),
@@ -921,7 +882,7 @@ def apply_in_compact_restore(
         eff_model = model or host_ctx["model"]
 
         if mode != "on":
-            raw_tok = _estimate_tokens("\n\n".join(p for p in (pinned, body, merged_body) if p))
+            raw_tok = _emitted_tokens(pinned, body, merged_body)
             if session_id:
                 record_restore_marker(
                     Path(facade.SNAPSHOT_DIR), session_id=session_id, boundary_key=bkey,
@@ -938,13 +899,6 @@ def apply_in_compact_restore(
         )
         lean_body = res["lean_body"]
         if session_id:
-            record_restore_marker(
-                Path(facade.SNAPSHOT_DIR), session_id=session_id, boundary_key=bkey,
-                boundary_ts=host_ctx["boundary_ts"], mode="on", raw_tokens=res["raw_tokens"],
-                lean_tokens=res["lean_tokens"], tokens_saved=res["tokens_saved"],
-                payload_sha256=res["payload_sha256"], checkpoint_sha256=cp_sha,
-                model=eff_model, stats=res["stats"],
-            )
             try:
                 import postcompact_reread as _prr  # noqa: PLC0415
                 range_hints = _prr.merge_checkpoint_ranges_and_format_hints(
@@ -956,6 +910,16 @@ def apply_in_compact_restore(
                     lean_body = f"{lean_body}\n\n{range_hints}".strip()
             except Exception:
                 pass
+            # Recorded last so the range hints this hook adds are charged against the saving.
+            raw_tok = _emitted_tokens(pinned, body, merged_body)
+            lean_tok = _emitted_tokens(res["lean_pinned"], lean_body, res["lean_merged"])
+            record_restore_marker(
+                Path(facade.SNAPSHOT_DIR), session_id=session_id, boundary_key=bkey,
+                boundary_ts=host_ctx["boundary_ts"], mode="on", raw_tokens=raw_tok,
+                lean_tokens=lean_tok, tokens_saved=raw_tok - lean_tok,
+                payload_sha256=res["payload_sha256"], checkpoint_sha256=cp_sha,
+                model=eff_model, stats=res["stats"],
+            )
         return lean_body, res["lean_pinned"], res["lean_merged"]
     except Exception:
         return body, pinned, merged_body

@@ -31,6 +31,8 @@ ORIGIN = _pcr.ORIGIN
 NOT_MEASURED = _pcr.NOT_MEASURED
 
 _ESTIMATE_FALLBACK_AGE_S = 300.0
+_NO_TURN_GIVE_UP_S = 86_400.0
+_BOUNDARY_SKEW_S = 2.0
 _MULT_READ = 0.1
 _MULT_WRITE_5M = 1.25
 _MULT_WRITE_1H = 2.0
@@ -66,7 +68,7 @@ def _find_session_transcript(projects_dir: Optional[Path], session_id: str) -> O
         return None
     target_name = f"{session_id}.jsonl"
     try:
-        for p in projects_dir.rglob(target_name):
+        for p in projects_dir.glob(f"*/{target_name}"):  # never walk subagent trees
             if not p.is_symlink() and p.is_file():
                 return p
     except OSError:
@@ -77,12 +79,21 @@ def _find_session_transcript(projects_dir: Optional[Path], session_id: str) -> O
 def _postcompact_turns_from_transcript(
     transcript_path: Path,
     boundary_ts: str,
+    recorded_at: str = "",
 ) -> list[dict[str, Any]]:
-    """Collect assistant usage turns in the post-compact epoch following boundary_ts."""
+    """Collect assistant usage turns billed after this compaction, and before the next one.
+
+    The restore hook runs before the host writes compact_boundary, so boundary_ts is
+    normally unknown. The epoch then starts at the first boundary written after the hook
+    ran. With neither time known there is no epoch, so there are no turns to credit.
+    """
     b_ep = _parse_iso_epoch(boundary_ts)
+    r_ep = _parse_iso_epoch(recorded_at)
     turns: list[dict[str, Any]] = []
+    if b_ep is None and r_ep is None:
+        return turns
     seen_req: set[str] = set()
-    in_epoch = (b_ep is None)
+    in_epoch = False
     try:
         with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -98,11 +109,14 @@ def _postcompact_turns_from_transcript(
                 ts_raw = rec.get("timestamp")
                 ep = _parse_iso_epoch(ts_raw)
                 if rtype == "system" and rec.get("subtype") == "compact_boundary":
-                    if not in_epoch:
-                        if b_ep is None or (ep is not None and abs(ep - b_ep) <= 2.0):
-                            in_epoch = True
-                    elif ep is not None and (b_ep is None or ep > b_ep + 2.0):
-                        break
+                    if ep is None:
+                        continue
+                    if in_epoch:
+                        if ep > b_ep + _BOUNDARY_SKEW_S:
+                            break
+                    elif (abs(ep - b_ep) <= _BOUNDARY_SKEW_S if b_ep is not None
+                          else ep >= r_ep - _BOUNDARY_SKEW_S):
+                        in_epoch, b_ep = True, ep
                     continue
                 if not in_epoch or rtype != "assistant" or rec.get("isSidechain"):
                     continue
@@ -164,7 +178,7 @@ def _price_postcompact_savings(
     allow_estimated_fallback: bool,
 ) -> Optional[dict[str, Any]]:
     """Price avoided restore tokens across arrival + carry turns using dated model cards."""
-    if tokens_saved <= 0:
+    if tokens_saved == 0:
         return None
     tier_name = facade._load_pricing_tier()
     tier_data = facade.PRICING_TIERS.get(tier_name, facade.PRICING_TIERS.get("anthropic", {}))
@@ -197,7 +211,7 @@ def _price_postcompact_savings(
             total_tok += tokens_saved
             priced_turns += 1
             last_model = model or last_model
-        if priced_turns > 0 and total_usd > 0.0:
+        if priced_turns > 0 and total_usd != 0.0:
             return {
                 "tier": "measured",
                 "tokens_saved": total_tok,
@@ -215,7 +229,7 @@ def _price_postcompact_savings(
     if card is None:
         return None
     usd = tokens_saved * float(card["input"]) / 1e6
-    if usd <= 0.0:
+    if usd == 0.0:
         return None
     return {
         "tier": "estimated",
@@ -229,7 +243,7 @@ def _price_postcompact_savings(
 
 
 def _ensure_receipt_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(_RECEIPTS_SCHEMA)
+    conn.execute(_RECEIPTS_SCHEMA)  # not executescript: that commits a caller's transaction
     cols = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)").fetchall()}
     if "origin" not in cols:
         conn.execute("ALTER TABLE savings_events ADD COLUMN origin TEXT")
@@ -308,7 +322,11 @@ def resolve(
     now: Optional[float] = None,
     allow_estimated_fallback: bool = False,
 ) -> dict[str, int]:
-    """Off-hot-path resolver: price pending RESTORED_LEAN markers and write idempotent savings_events."""
+    """Off-hot-path resolver: price pending RESTORED_LEAN markers and write idempotent savings_events.
+
+    A caller's ``conn`` is never committed here. Markers advance as rows are written, so a
+    caller that may roll back must pass ``trends_db`` instead.
+    """
     sdir = _pcr._state_dir(snapshot_dir)
     out = {"resolved_measured": 0, "resolved_estimated": 0, "resolved_zero": 0, "inserted": 0}
     if not sdir.is_dir():
@@ -339,7 +357,14 @@ def resolve(
             saved_tok = int(data.get("tokens_saved") or 0)
             if not sid or not bkey:
                 continue
-            if saved_tok <= 0:
+            tp = _find_session_transcript(projects_dir, sid)
+            turns = (_postcompact_turns_from_transcript(
+                tp, str(data.get("boundary_ts") or ""), str(data.get("recorded_at") or "")) if tp and saved_tok else [])
+            rec_ep = _parse_iso_epoch(data.get("recorded_at"))
+            age = (now_ts - rec_ep) if rec_ep is not None else 0.0
+            # The transcript is there and no request ever followed: nothing was billed, nothing saved.
+            never_billed = bool(tp and not turns and age >= _NO_TURN_GIVE_UP_S)
+            if saved_tok == 0 or never_billed:
                 with _pcr._marker_lock(snapshot_dir, sid):
                     cur_data = _pcr.read_state(snapshot_dir, sid)
                     if cur_data.get("state") == _pcr.STATE_RESTORED_LEAN and cur_data.get("boundary_key") == bkey:
@@ -350,10 +375,7 @@ def resolve(
                         out["resolved_zero"] += 1
                 continue
 
-            tp = _find_session_transcript(projects_dir, sid)
-            turns = _postcompact_turns_from_transcript(tp, str(data.get("boundary_ts") or "")) if tp else []
-            rec_ep = _parse_iso_epoch(data.get("recorded_at"))
-            stale_enough = (rec_ep is not None and (now_ts - rec_ep) >= _ESTIMATE_FALLBACK_AGE_S)
+            stale_enough = tp is None and age >= _ESTIMATE_FALLBACK_AGE_S
             priced = _price_postcompact_savings(
                 facade,
                 tokens_saved=saved_tok,
@@ -384,7 +406,8 @@ def resolve(
                     "basis": priced["basis"],
                 },
             )
-            db_conn.commit()
+            if own_conn:
+                db_conn.commit()
             next_st = _pcr.STATE_RESOLVED_MEASURED if priced["tier"] == "measured" else _pcr.STATE_RESOLVED_ESTIMATED
             with _pcr._marker_lock(snapshot_dir, sid):
                 cur_data = _pcr.read_state(snapshot_dir, sid)
@@ -518,10 +541,11 @@ def print_savings_line(summary: Mapping[str, Any], est_cents: Mapping[str, int],
     if not isinstance(row, Mapping) or int(row.get("events") or 0) <= 0:
         return
     cents = int(est_cents.get(SUMMARY_KEY) or 0)
-    if cents <= 0:
+    if cents == 0:
         return
     tier = str(row.get("tier") or "estimated")
     ev = int(row.get("events") or 0)
     unit = "restore" if ev == 1 else "restores"
     prefix = "measured" if tier == "measured" else "est."
-    print(f"  + {prefix} {LABEL}: ~${money_fn(cents)}{per} ({ev:,} {unit}) [{tier}]")
+    sign, loss = ("-", " net loss") if cents < 0 else ("+", "")
+    print(f"  {sign} {prefix} {LABEL}{loss}: ~${money_fn(abs(cents))}{per} ({ev:,} {unit}) [{tier}]")

@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import concurrent.futures
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -339,22 +340,24 @@ def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(t
             "ranges_seen": [[100, 30]], "last_access": time.time(),
         }
 
-    # Write a synthetic post-compact transcript with 6 turns so carry pricing runs
+    # Write a synthetic post-compact transcript with 6 turns, all after the guided reads below
+    at = lambda s: datetime.fromtimestamp(t_now + s, tz=timezone.utc).isoformat()  # noqa: E731
+    t_now = time.time()
     tp = proj_dir / "p1" / f"{sid}.jsonl"
     tp.parent.mkdir(parents=True, exist_ok=True)
     t_rows = [
-        {"type": "system", "subtype": "compact_boundary", "uuid": "cb_save", "timestamp": "2026-12-20T12:00:00Z"},
-        {"type": "assistant", "requestId": "req_1", "timestamp": "2026-12-20T12:00:05Z",
+        {"type": "system", "subtype": "compact_boundary", "uuid": "cb_save", "timestamp": at(-1)},
+        {"type": "assistant", "requestId": "req_1", "timestamp": at(60),
          "message": {"model": "claude-sonnet-4-6", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 25000, "cache_read_input_tokens": 0}}},
     ]
     for i in range(2, 7):
         t_rows.append({
-            "type": "assistant", "requestId": f"req_{i}", "timestamp": f"2026-12-20T12:00:{i*10:02d}Z",
+            "type": "assistant", "requestId": f"req_{i}", "timestamp": at(60 + i * 10),
             "message": {"model": "claude-sonnet-4-6", "usage": {"input_tokens": 50, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 25000}},
         })
     tp.write_text("\n".join(json.dumps(r) for r in t_rows) + "\n", encoding="utf-8")
 
-    prr.snapshot_from_store(snap, sid, _FakeStore(entries), transcript_path=tp, now_iso="2026-12-20T12:00:01Z")
+    prr.snapshot_from_store(snap, sid, _FakeStore(entries), transcript_path=tp, now_iso=at(0))
 
     # hit: steered -> ranged Read (wins!)
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_hit), offset=0, limit=0, mode="soft_block", tool_use_id="h1") is not None
@@ -369,7 +372,7 @@ def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(t
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_insisted), offset=0, limit=0, mode="soft_block", tool_use_id="i1") is not None
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_insisted), offset=0, limit=0, mode="soft_block", tool_use_id="i2") is None
 
-    res1 = prrs.resolve(facade, snapshot_dir=snap, projects_dir=proj_dir, conn=conn)
+    res1 = prrs.resolve(facade, snapshot_dir=snap, projects_dir=proj_dir, conn=conn, now=t_now + 900)
     assert res1["inserted"] == 1
     assert res1["resolved_estimated"] == 1
     assert res1["resolved_zero"] == 2

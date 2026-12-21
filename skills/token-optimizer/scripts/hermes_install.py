@@ -82,6 +82,7 @@ _ENGINE_SCRIPTS = (
     "tool_search_diagnostic.py",
     "instruction_audit.py",
     "prefix_instruction_levers.py",
+    "task_boundary_guard.py",
     "archive_result.py",
     "archive_retention.py",
     "builtin_tool_compress.py",

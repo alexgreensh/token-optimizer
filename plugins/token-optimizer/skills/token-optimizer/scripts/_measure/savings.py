@@ -1297,7 +1297,7 @@ def _net_realized_savings(rows, reprice_deltas):
     #     a counterfactual (file not read within the follow-up window).
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
-                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed"):
+                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed", "task_boundary_restart"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)

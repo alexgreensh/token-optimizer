@@ -408,6 +408,34 @@ def _sub_cold_guard(hook_input: dict):
     return None
 
 
+def _sub_task_boundary_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_TASK_BOUNDARY_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode not in ("warn", "ask"):
+        if str(measure._read_config_flag("task_boundary_guard_mode", "off")).strip().lower() not in ("warn", "ask"):
+            return None
+    import task_boundary_guard  # noqa: PLC0415
+
+    def _save_ckpt(tpath, sid):
+        with redirect_stdout(io.StringIO()):
+            ckpt = measure.compact_capture(transcript_path=str(tpath), session_id=sid)
+            return bool(ckpt and measure._checkpoint_has_restorable_body(ckpt))
+
+    result = task_boundary_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+        checkpoint_saver=_save_ckpt,
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    elif result["kind"] == "block":
+        return result["text"]
+    return None
+
+
 def _sub_quality_cache_warn(hook_input: dict) -> None:
     """``quality-cache --warn --quiet`` (always runs). Mirrors __main__ L40696."""
     budget = _runner_budget(8)
@@ -789,6 +817,10 @@ def main() -> int:
 
     # A hold has its own host envelope and must leave the other hooks untouched.
     if reason := _capture("cold-guard", _sub_cold_guard, hook_input):
+        answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
+        _clear_runner_deadline()
+        return 0
+    if reason := _capture("task-boundary-guard", _sub_task_boundary_guard, hook_input):
         answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
         _clear_runner_deadline()
         return 0

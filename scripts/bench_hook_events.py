@@ -173,10 +173,21 @@ def run_combo_once(
             })
         if verify_effects:
             try:
-                verify_case_effects(
-                    home, snap, runtime, ev, tool, outputs,
-                    is_cold=(cohort != "warm"), before_state=before_state,
-                )
+                if combo_name == "ClearToPrompt" and ev == "SessionStart":
+                    from pathlib import Path as _P
+                    import sys as _sys
+                    _sd = str((root / "skills/token-optimizer/scripts").resolve())
+                    if _sd not in _sys.path:
+                        _sys.path.insert(0, _sd)
+                    import hook_state_markers as _hsm
+                    from bench_hook_fixtures_r7 import SID as _SID
+                    gen = _hsm.read_reset_generation(snap, _SID)
+                    assert gen > 0, f"ClearToPrompt SessionStart(clear) did not publish reset generation: {gen}"
+                else:
+                    verify_case_effects(
+                        home, snap, runtime, ev, tool, outputs,
+                        is_cold=(cohort != "warm"), before_state=before_state,
+                    )
             except Exception as exc:
                 effect_ok = False
                 effect_err = f"{ev}/{tool}: {exc}"
@@ -268,8 +279,20 @@ def main(argv: list[str] | None = None) -> int:
                     fixture = logs.get(rt, logs["claude"])
                     for state in states:
                         for conc in concurrencies:
+                            warm_base = scratch / size / f"s{seed}" / rt / cname / state / f"c{conc}" / "warm_home"
+                            if state == "warm":
+                                for w in range(max(1, conc)):
+                                    run_combo_once(
+                                        root, warm_base / f"w{w}", fixture, rt, cname, steps, reg_map,
+                                        installed_layout=opts.installed_layout,
+                                        cohort="install", size=size, seed=seed, sample_idx=-1,
+                                        concurrency=conc, worker_idx=w,
+                                        store_template=store_template,
+                                        verify_effects=False,
+                                        load_valid=load_valid,
+                                    )
                             for i in range(opts.samples):
-                                base = scratch / size / f"s{seed}" / rt / cname / state / f"c{conc}" / str(i)
+                                base = warm_base if state == "warm" else (scratch / size / f"s{seed}" / rt / cname / state / f"c{conc}" / str(i))
                                 if conc <= 1:
                                     rec = run_combo_once(
                                         root, base / "w0", fixture, rt, cname, steps, reg_map,

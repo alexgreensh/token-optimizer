@@ -37,18 +37,20 @@ from bench_hook_matrix import (  # noqa: E402
 def _extract_python_target(command: str) -> tuple[str, list[str]] | None:
     """Extract (script_path_or_rel, args) from a hook shell command for diagnostic profiling."""
     import shlex
+    def _split_after(marker: str) -> list[str]:
+        idx = command.find(marker)
+        tail = command[idx + len(marker):].lstrip("\"'").split(";")[0]
+        for redir in (">/dev/null", "2>&1"):
+            tail = tail.split(redir)[0]
+        return shlex.split(tail.strip())
+
     if "hooks/run.py" in command:
-        idx = command.find("hooks/run.py")
-        tail = command[idx:].split(";")[0].strip()
-        toks = shlex.split(tail)
-        if len(toks) >= 2:
-            return "hooks/run.py", toks[1:]
+        toks = _split_after("hooks/run.py")
+        if toks:
+            return "hooks/run.py", toks
     for bridge in ("cursor_hook_bridge.py", "antigravity_hook_bridge.py", "codex_hook_bridge.py"):
         if bridge in command:
-            idx = command.find(bridge)
-            tail = command[idx:].split(";")[0].strip()
-            toks = shlex.split(tail)
-            return f"skills/token-optimizer/scripts/{bridge}", toks[1:]
+            return f"skills/token-optimizer/scripts/{bridge}", _split_after(bridge)
     return None
 
 

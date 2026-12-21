@@ -109,3 +109,34 @@ def test_paused_reconciliation_never_launches_and_skips_ping_child():
     reconcile_while_paused(Facade, 'ping-process', 2, False)
     reconcile_while_paused(Facade, 'negative-net', 3, True)
     assert seen == [1]
+
+
+def test_headline_exposes_avoided_rewrite_and_ping_spend_for_negative_net():
+    from _measure.keepwarm_economics import headline_pool
+
+    class Facade:
+        class time:
+            time = staticmethod(lambda: 100000)
+        class Conn:
+            def execute(self, query):
+                return []
+            def close(self):
+                pass
+        _open_trends_db_readonly = staticmethod(lambda timeout: Facade.Conn())
+        _keepwarm_load_ledger_rows = staticmethod(lambda: [
+            {'status': 'ok', 'ts': 95000, 'cost_usd': 0.15},
+            {'status': 'ok', 'ts': 96000, 'cost_usd': 0.15},
+        ])
+        _keepwarm_iso_to_epoch = staticmethod(lambda value: 90000)
+        @staticmethod
+        def keepwarm_spend_summary(days, now, rows):
+            return {'pings': 2, 'realized_count': 0, 'realized_usd': 0.0,
+                    'spend_usd': 0.30, 'net_usd': -0.30, 'loss_count': 2}
+
+    result = headline_pool(Facade, 'window-start')
+    assert result['cost_saved_usd'] == -0.30
+    assert result['net_usd'] == -0.30
+    assert result['realized_usd'] == 0.0
+    assert result['spend_usd'] == 0.30
+    assert result['pings'] == 2
+    assert result['loss_count'] == 2

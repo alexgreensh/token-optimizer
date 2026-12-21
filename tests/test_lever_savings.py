@@ -828,3 +828,144 @@ def test_apply_safe_dedupe_and_skill_listing_record_and_close_trims(measure, tmp
     trims_after = structural_ledger.load_trims(measure.SNAPSHOT_DIR)
     assert len(trims_after) == 1 and trims_after[0]["closed_at"] is not None
 
+
+# ====================================================================
+# 5. Gap 2: Keep-Warm NET Value & Loss Display (Never Hidden/Clipped)
+# ====================================================================
+
+def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipped(measure, monkeypatch):
+    """Avoided rewrite minus every ping's cost; negative net renders as loss across Python, CLI, JS, and Slack."""
+    from _measure import keepwarm_economics
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff = (datetime.now() - timedelta(days=30)).isoformat()
+    pk_win = "sess-win:1000"
+    conn = measure._init_trends_db()
+    try:
+        conn.execute(
+            "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, "
+            "session_id, detail, model, unjoinable, pause_key) VALUES (?, 'keepwarm_estimated', 0, 0.20, 'sess-win', 'warm', 'sonnet', 0, ?)",
+            (datetime.now().isoformat(), pk_win),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    ledger_rows = [
+        {"status": "realized", "ts": now_ts - 600, "session_id": "sess-win", "pause_key": pk_win,
+         "realized_usd": 0.40, "credit_capped": True, "model": "sonnet"},
+        {"status": "ok", "ts": now_ts - 700, "session_id": "sess-win", "cost_usd": 0.20, "model": "sonnet"},
+    ] + [{"status": "ok", "ts": now_ts - 500 - i * 10, "session_id": f"s-{i}", "cost_usd": 0.20, "model": "sonnet"} for i in range(5)]
+    monkeypatch.setattr(measure, "keepwarm_detect_realized", lambda now=None: {"realized": 0, "loss": 0, "skipped": 0, "booked_usd": 0.0})
+    monkeypatch.setattr(measure, "_keepwarm_load_ledger_rows", lambda: ledger_rows)
+
+    pool = keepwarm_economics.headline_pool(measure, cutoff)
+    assert pool is not None and pool["realized_usd"] == pytest.approx(0.40, abs=1e-6)
+    assert pool["spend_usd"] == pytest.approx(1.20, abs=1e-6) and pool["cost_saved_usd"] == pytest.approx(-0.80, abs=1e-6)
+
+    conn = measure._init_trends_db()
+    try:
+        summary = lever_savings.summarize(measure, conn, cutoff, keepwarm_pool=pool)
+    finally:
+        conn.close()
+    kw = summary["keepwarm"]
+    assert kw["status"] == "ok" and kw["is_loss"] is True and kw["cost_saved_usd"] == pytest.approx(-0.80, abs=1e-4)
+    assert kw["avoided_rewrite_usd"] == pytest.approx(0.40, abs=1e-4) and kw["ping_cost_usd"] == pytest.approx(1.20, abs=1e-4)
+    assert kw["display_value"] == "-$0.80 net loss [estimated]"
+
+    # Sub-cent loss (-$0.003) must NEVER clip visually to -$0.00 or $0.00.
+    tiny = lever_savings.summarize(
+        measure, None, cutoff,
+        keepwarm_pool={"events": 2, "tokens_saved": 0, "cost_saved_usd": -0.003,
+                       "realized_usd": 0.0, "spend_usd": 0.003, "pings": 2, "realized_count": 0},
+        reconcile=False,
+    )["keepwarm"]
+    assert tiny["is_loss"] is True and "-$0.0030 net loss" in tiny["display_value"] and "-$0.00 " not in tiny["display_value"]
+    pl = lever_savings.format_pilot_line(lever_savings.pilot_levers({"lever_savings": summary})[3])
+    assert pl == "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]"
+
+    esc = "const esc = x => String(x == null ? '' : x).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
+    js = (
+        esc + (ASSETS / "lever_savings.js").read_text(encoding="utf-8") + "\n"
+        + (ASSETS / "keepwarm_health.js").read_text(encoding="utf-8") + "\n"
+        + (ASSETS / "savings_story.js").read_text(encoding="utf-8") + "\n"
+        + "const data = JSON.parse(process.argv[2]); const bands = savingsStoryBands(data);\n"
+        + "process.stdout.write(JSON.stringify({levers: leverSavingsHtml(data), health: keepwarmHealthHtml(data), "
+        + "net7: keepwarmNetHtml(data), estimatedKeys: bands.estimated.map(r => [r.key, r.label, r.usd])}));\n"
+    )
+    payload = {
+        "savings": {
+            "lever_savings": summary, "keepwarm_estimated": pool,
+            "action_savings": {"logged_usd": 5.0, "estimated_usd": 0.0,
+                               "estimates_usd": {"keepwarm_estimated": -0.80, "behavioral_estimate": 0.80}},
+        },
+        "cache_health": {
+            "keepwarm": {"state": "paused", "gate_reason": "negative-net", "pings_7d": 6, "pings_30d": 6,
+                         "realized_usd": 0.40, "spend_usd": 1.20, "net_usd": -0.80},
+            "keepwarm_auto": {"state": "on", "pings_7d": 6, "proof_failed_7d": 1, "net_usd_7d": -0.80},
+        },
+    }
+    rendered = json.loads(_node_eval(js, payload))
+    assert 'data-lever="keepwarm" data-loss="true"' in rendered["levers"]
+    assert "-$0.80 net loss" in rendered["levers"] and "avoided $0.40 - pings $1.20" in rendered["levers"]
+    assert "Estimated net loss: -$0.80 at API rates (avoided $0.40 minus pings $1.20)." in rendered["health"]
+    assert "$-0.80" not in rendered["health"]
+    assert "Keep-warm net loss over 7 days: &minus;$0.80 estimated at API rates" in rendered["net7"]
+    assert ["keepwarm_estimated", "Keep-warm net loss", -0.8] in rendered["estimatedKeys"]
+
+
+@pytest.mark.parametrize("mode", ["net_negative_workload", "capacity_units_disagree"])
+def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
+    """Worst-case 15-line combination collapses lower-priority lines first; all 4 lever lines survive <= 12."""
+    lever_payload = {
+        "carry_result_shrink": {"key": "carry_result_shrink", "label": "Lossless tool-result shrink",
+                                "pilot_label": "Tool-result shrink", "tier": "measured", "status": "ok",
+                                "events": 5, "tokens_saved": 80_000, "cost_saved_usd": 1.40},
+        "unused_setup": {"key": "unused_setup", "label": "Unused-setup trims", "pilot_label": "Unused-setup trims",
+                         "tier": "estimated", "status": "ok", "events": 2, "tokens_saved": 20_000, "cost_saved_usd": 0.65},
+        "cache_write_policy": {"key": "cache_write_policy", "label": "Cache-write policy & breaks",
+                               "pilot_label": "Cache-write & breaks", "tier": "estimated", "status": "ok",
+                               "events": 3, "tokens_saved": 15_000, "cost_saved_usd": 0.35},
+        "keepwarm": {"key": "keepwarm", "label": "Keep-warm across breaks", "pilot_label": "Keep-warm",
+                     "tier": "estimated", "status": "ok", "events": 7, "tokens_saved": 0, "cost_saved_usd": -0.80,
+                     "avoided_rewrite_usd": 0.40, "ping_cost_usd": 1.20},
+    }
+    report = {
+        "version": "5.13.88", "install_date": "2026-10-01",
+        "transformation_state": "net_negative" if mode == "net_negative_workload" else "methods_disagree",
+        "net_shortfall_usd": -14.25 if mode == "net_negative_workload" else None,
+        "capacity_pct": None,
+        "capacity_alt": None if mode == "net_negative_workload" else {"capacity_pct": 12, "window_days": 30},
+        "capacity_units_disagree": (mode == "capacity_units_disagree"),
+        "paired_unavailable": True,
+        "paired": [
+            {"feature": "bash_compress", "verdict": "inconclusive", "paused": None, "pairs": 2,
+             "treatment": {"dropped": 0, "success": 2}, "control": {"dropped": 0, "success": 2},
+             "net_tokens": -500, "net_usd": 0.02, "missing_tokens": 0, "missing_usd": 0,
+             "median_token_change_pct": -5.0, "median_elapsed_change_pct": None,
+             "unpaired": 0, "partial": 0, "crossovers": 0, "incomplete": 0},
+            {"feature": "read_cache", "verdict": "inconclusive", "paused": None, "pairs": 1,
+             "treatment": {"dropped": 0, "success": 1}, "control": {"dropped": 0, "success": 1},
+             "net_tokens": -100, "net_usd": 0.01, "missing_tokens": 0, "missing_usd": 0,
+             "median_token_change_pct": -2.0, "median_elapsed_change_pct": None,
+             "unpaired": 0, "partial": 0, "crossovers": 0, "incomplete": 0},
+        ],
+        "saved_since_install_usd": 120.0, "saved_7d_usd": 18.0,
+        "split": {"measured_usd": 80.0, "estimated_usd": 20.0, "routing_usd": 20.0},
+        "split_7d": {"measured_usd": 12.0, "estimated_usd": 3.0, "routing_usd": 3.0},
+        "routing_note": "routing started mid-window",
+        "routing": {"on": True, "since": "2026-10-05"},
+        "setup_trims_applied": 3, "nudges": {"followed": 4, "total": 6},
+        "levers": lever_savings.pilot_levers({"lever_savings": lever_payload}),
+    }
+    lines = pilot_report.render(report)
+    assert len(lines) <= 12
+    assert lines[-4:] == [
+        "Tool-result shrink: $1.40 [measured]",
+        "Unused-setup trims: $0.65 [estimated]",
+        "Cache-write & breaks: $0.35 [estimated]",
+        "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",
+    ]
+    joined = "\n".join(lines)
+    assert "Routing guidance: on since 2026-10-05" in joined and "Setup trims: 3 applied" in joined
+    assert "See pilot-report --pairs for all 2 trials." in joined
+
+

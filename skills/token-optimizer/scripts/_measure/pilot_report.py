@@ -555,53 +555,56 @@ def render(report):
     report = report if isinstance(report, dict) else {}
     version = report.get("version") or "unknown"
     install = report.get("install_date") or "date not recorded"
-    lines = ["Token Optimizer %s, installed %s" % (version, install)]
+    header = "Token Optimizer %s, installed %s" % (version, install)
     no_workload_savings = report.get("transformation_state") == "net_negative"
+    workload_lines = []
     if no_workload_savings:
         delta = report.get("net_shortfall_usd")
         if delta is not None and delta < 0:
-            lines.append("Whole workload cost an estimated %s above baseline for the compared period."
-                         % _money(-delta))
+            workload_lines.append("Whole workload cost an estimated %s above baseline for the compared period."
+                                  % _money(-delta))
         else:
             # The dashboard also puts flat and sub-cent differences here.
-            lines.append("No whole-workload savings to report against baseline for the compared period.")
+            workload_lines.append("No whole-workload savings to report against baseline for the compared period.")
+    paired_lines = []
     trials = report.get("paired") or []
     if report.get("paired_unavailable"):
-        lines.append("Local A/B unavailable. Check the local trial ledger.")
+        paired_lines.append("Local A/B unavailable. Check the local trial ledger.")
     if trials:
-        lines.append(holdout_report.format_pairs(trials[0]))
+        paired_lines.append(holdout_report.format_pairs(trials[0]))
         if len(trials) > 1:
-            lines.append("See pilot-report --pairs for all %d trials." % len(trials))
+            paired_lines.append("See pilot-report --pairs for all %d trials." % len(trials))
         if any(t["verdict"] == "harm" or t["paused"] for t in trials):
-            return lines
+            return [header] + workload_lines + paired_lines
 
+    capacity_lines = []
     pct = report.get("capacity_pct")
     if no_workload_savings:
-        lines.append("The action totals below are separate from the whole-workload comparison.")
+        capacity_lines.append("The action totals below are separate from the whole-workload comparison.")
     elif pct is not None:
-        lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
-                     % (report.get("capacity_days") or 30, pct, (", per " + unit_name(report["capacity_units"]["unit"])
-                             if (report.get("capacity_units") or {}).get("unit") else ""),
-                        report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
-        lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
+        capacity_lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
+                              % (report.get("capacity_days") or 30, pct, (", per " + unit_name(report["capacity_units"]["unit"])
+                                      if (report.get("capacity_units") or {}).get("unit") else ""),
+                                 report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
+        capacity_lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
     else:
         alt = report.get("capacity_alt") or {}
         alt_pct = alt.get("capacity_pct")
         if alt_pct is None:
             weekly = report.get("weekly_limit")
             if weekly:
-                lines.append("Weekly limit since install: %s of work in every weekly limit (about +%s%% more work, estimated)"
-                             % (weekly.get("label"), weekly.get("pct")))
+                capacity_lines.append("Weekly limit since install: %s of work in every weekly limit (about +%s%% more work, estimated)"
+                                      % (weekly.get("label"), weekly.get("pct")))
             else:
-                lines.append("Capacity since install: not measured yet")
+                capacity_lines.append("Capacity since install: not measured yet")
         else:
-            lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
-                         % (alt.get("window_days") or 30, alt_pct,
-                            alt.get("basis") or "same budget, 1/(1-s) the work"))
+            capacity_lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
+                                  % (alt.get("window_days") or 30, alt_pct,
+                                     alt.get("basis") or "same budget, 1/(1-s) the work"))
         if report.get("capacity_units_disagree"):
-            lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
+            capacity_lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")
         elif report.get("capacity_units_insufficient"):
-            lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
+            capacity_lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
 
     saved_parts = []
     for key, window, suffix in (("saved_since_install_usd", "since install", " (all-in, API-price equivalent)"),
@@ -614,8 +617,7 @@ def render(report):
                 saved_parts.append("Action credits %s total %s%s" % (window, _money(amount), suffix))
         else:
             saved_parts.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
-    if saved_parts:
-        lines.append(" | ".join(saved_parts))
+    saved_lines = [" | ".join(saved_parts)] if saved_parts else []
 
     split_keys = ("measured_usd", "estimated_usd", "routing_usd")
     routing_basis = report.get("routing_basis")
@@ -669,16 +671,29 @@ def render(report):
     raw_levers = report.get("levers")
     levers_list = raw_levers if (isinstance(raw_levers, list) and len(raw_levers) == 4) else lever_savings.pilot_levers(None)
     lever_lines = [lever_savings.format_pilot_line(lev) for lev in levers_list]
+    status_lines = [routing_line, trims_text + " | " + nudges_text]
 
-    # Keep the entire report <= 12 lines without ever truncating any of the 4 levers.
-    if len(lines) + len(split_lines) + 2 + len(lever_lines) > 12 and len(split_lines) > 1:
-        lines.append(" | ".join(split_lines))
-    else:
-        lines.extend(split_lines)
-    lines.append(routing_line)
-    lines.append(trims_text + " | " + nudges_text)
-    lines.extend(lever_lines)
-    return lines[:12]
+    def _line_count():
+        return (1 + len(workload_lines) + len(paired_lines) + len(capacity_lines)
+                + len(saved_lines) + len(split_lines) + len(status_lines) + len(lever_lines))
+
+    # Collapse lower-priority non-lever lines first so the 12-line cap never clips a lever line.
+    if _line_count() > 12 and len(split_lines) > 1:
+        split_lines = [" | ".join(split_lines)]
+    if _line_count() > 12 and len(status_lines) > 1:
+        status_lines = [" | ".join(status_lines)]
+    if _line_count() > 12 and len(paired_lines) > 1:
+        paired_lines = [" | ".join(paired_lines)]
+    if _line_count() > 12 and len(capacity_lines) > 1:
+        capacity_lines = [" | ".join(capacity_lines)]
+    if _line_count() > 12 and workload_lines and capacity_lines:
+        workload_lines = [" ".join(workload_lines + capacity_lines)]
+        capacity_lines = []
+
+    non_lever = [header] + workload_lines + paired_lines + capacity_lines + saved_lines + split_lines + status_lines
+    while len(non_lever) + len(lever_lines) > 12 and len(non_lever) > 1:
+        non_lever[-2:] = [non_lever[-2] + " | " + non_lever[-1]]
+    return non_lever + lever_lines
 
 
 def _trial_command(args, facade):

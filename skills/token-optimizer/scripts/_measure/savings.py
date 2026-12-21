@@ -6505,7 +6505,9 @@ def savings_report(days=None, as_json=None):
     print(_compat.facade()._headline.cli_headline(summary["token_headline"], days, summary.get("session_effect")))
     keepwarm = summary.get("keepwarm_estimated")
     if keepwarm and keepwarm.get("events"):
-        print(f"  Keep-warm net, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
+        _kw_net = float(keepwarm["cost_saved_usd"])
+        _kw_lbl = "Keep-warm net loss" if _kw_net < 0 else "Keep-warm net"
+        print(f"  {_kw_lbl}, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(_kw_net)} estimated at API rates.")
     from . import lever_savings as _ls_cli
     for _lev in _ls_cli.pilot_levers(summary):
         print(f"  {_ls_cli.format_pilot_line(_lev)}")

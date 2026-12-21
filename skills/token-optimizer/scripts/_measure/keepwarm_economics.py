@@ -164,9 +164,15 @@ def headline_pool(facade, cutoff):
         return None
     if not summary['pings'] and not summary['realized_count']:
         return None
-    return {'label': 'Keep-warm net', 'events': summary['pings'] + summary['realized_count'],
-            'tokens_saved': 0, 'cost_saved_usd': summary['net_usd'],
-            'manual_pings': manual_count(facade._keepwarm_load_ledger_rows(), start)}
+    out = {'label': 'Keep-warm net', 'events': summary['pings'] + summary['realized_count'],
+           'tokens_saved': 0, 'cost_saved_usd': summary['net_usd'],
+           'net_usd': summary['net_usd'], 'pings': summary['pings'],
+           'realized_count': summary['realized_count'],
+           'manual_pings': manual_count(facade._keepwarm_load_ledger_rows(), start)}
+    for key in ('realized_usd', 'spend_usd', 'loss_count'):
+        if key in summary:
+            out[key] = summary[key]
+    return out
 
 
 def claim_outcome(outcomes, firing_time):

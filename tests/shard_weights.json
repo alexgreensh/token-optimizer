@@ -418,6 +418,7 @@
 "tests/test_lease_reclaim_released.py": 0.11,
 "tests/test_leaselock_acquire_free_retry.py": 0.31,
 "tests/test_leaselock_cohort_throttle.py": 0.34,
+"tests/test_lever_materialize.py": 3.5,
 "tests/test_lever_savings.py": 3.5,
 "tests/test_limit_units.py": 0.01,
 "tests/test_listing_pending_no_credit.py": 0.0,

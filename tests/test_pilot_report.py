@@ -244,3 +244,40 @@ def test_dashboard_window_is_fetched_once_when_seven_days(measure, monkeypatch):
     monkeypatch.setattr(measure, '_dashboard_savings_data', dashboard)
     pilot_report.collect(measure)
     assert calls == [7]
+
+
+def test_worst_case_report_collapses_lower_priority_lines_to_keep_all_four_levers():
+    report = {
+        "version": "5.13.88",
+        "install_date": "2026-10-01",
+        "transformation_state": "net_negative",
+        "net_shortfall_usd": -8.50,
+        "paired_unavailable": True,
+        "paired": [
+            {"feature": "bash_compress", "verdict": "inconclusive", "paused": None, "pairs": 2,
+             "treatment": {"dropped": 0, "success": 2}, "control": {"dropped": 0, "success": 2},
+             "net_tokens": -500, "net_usd": 0.02, "missing_tokens": 0, "missing_usd": 0,
+             "median_token_change_pct": -5.0, "median_elapsed_change_pct": None,
+             "unpaired": 0, "partial": 0, "crossovers": 0, "incomplete": 0},
+            {"feature": "read_cache", "verdict": "inconclusive", "paused": None, "pairs": 1,
+             "treatment": {"dropped": 0, "success": 1}, "control": {"dropped": 0, "success": 1},
+             "net_tokens": -100, "net_usd": 0.01, "missing_tokens": 0, "missing_usd": 0,
+             "median_token_change_pct": -2.0, "median_elapsed_change_pct": None,
+             "unpaired": 0, "partial": 0, "crossovers": 0, "incomplete": 0},
+        ],
+        "saved_since_install_usd": 20.0,
+        "saved_7d_usd": 5.0,
+        "split": {"measured_usd": 15.0, "estimated_usd": 2.0, "routing_usd": 3.0},
+        "split_7d": {"measured_usd": 4.0, "estimated_usd": 0.5, "routing_usd": 0.5},
+        "routing": {"on": True, "since": "2026-10-15"},
+        "setup_trims_applied": 2,
+        "nudges": {"followed": 3, "total": 5},
+    }
+    lines = pilot_report.render(report)
+    assert len(lines) <= 12
+    assert lines[-4:] == [
+        "Tool-result shrink: not measured yet",
+        "Unused-setup trims: not measured yet",
+        "Cache-write & breaks: not measured yet",
+        "Keep-warm: not measured yet",
+    ]

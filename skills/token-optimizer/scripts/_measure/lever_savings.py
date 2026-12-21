@@ -222,6 +222,7 @@ def record_carry_shrink_session(
     facade, conn: sqlite3.Connection, *, session_uuid: str,
     events: Sequence[Mapping[str, Any]], turns: Optional[Sequence[Any]] = None,
     compacts: Optional[Sequence[Any]] = None, transcript_path: Optional[Path] = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Price and record idempotent savings_events for Lever 1 (lossless tool-result shrink)."""
     ensure_schema(conn)
@@ -291,7 +292,8 @@ def record_carry_shrink_session(
             total_usd += ev_usd
             total_ref_units += ref_units
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"inserted": inserted, "tokens_saved": total_tokens,
             "cost_saved_usd": round(total_usd, 6), "reference_units": round(total_ref_units, 4)}
 
@@ -348,6 +350,7 @@ def record_unused_setup_session(
     session_start_epoch: Optional[float] = None,
     trims: Optional[Sequence[Mapping[str, Any]]] = None,
     observed_before_after_drop: Optional[int] = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Price and record idempotent savings_events for Lever 2 (applied unused-setup trims)."""
     ensure_schema(conn)
@@ -429,7 +432,8 @@ def record_unused_setup_session(
             total_usd += sess_usd
             total_ref_units += sess_ref_u
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"inserted": inserted, "tokens_saved": total_tokens,
             "cost_saved_usd": round(total_usd, 6), "reference_units": round(total_ref_units, 4)}
 
@@ -504,7 +508,8 @@ def record_cache_policy_session(
     facade, conn: sqlite3.Connection, *, session_uuid: str, turns: Sequence[Mapping[str, Any]],
     is_subagent: bool = False, subagent_1h_active: Optional[bool] = None,
     ttl_policy_action: Optional[str] = None, break_baseline: Optional[Mapping[str, Any]] = None,
-    default_ttl_seconds: float = _TTL_1H_S,
+    default_ttl_seconds: float = _TTL_1H_S, commit: bool = True,
+    include_cache_break: bool = True,
 ) -> dict[str, Any]:
     """Price and record idempotent savings_events for Lever 3 (cache-write policy & breaks)."""
     ensure_schema(conn)
@@ -547,7 +552,12 @@ def record_cache_policy_session(
                 total_usd += ttl_res["net_usd"]
                 total_ref_units += ttl_res["net_ref_units"]
 
-    baseline = dict(break_baseline) if break_baseline is not None else load_cache_break_baseline(facade.SNAPSHOT_DIR)
+    baseline = (
+        None if not include_cache_break else (
+            dict(break_baseline) if break_baseline is not None
+            else load_cache_break_baseline(facade.SNAPSHOT_DIR)
+        )
+    )
     if baseline is not None:
         base_ep = _parse_iso_epoch(baseline.get("applied_at"))
         ts_valid = [x for x in (_parse_iso_epoch(t.get("timestamp")) for t in turns if isinstance(t, Mapping)) if x is not None]
@@ -582,7 +592,8 @@ def record_cache_policy_session(
                     total_usd += br_usd
                     total_ref_units += br_ref_u
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"inserted": inserted, "tokens_saved": total_tokens,
             "cost_saved_usd": round(total_usd, 6), "reference_units": round(total_ref_units, 4)}
 
@@ -769,7 +780,16 @@ def _reconcile_carry_from_db(facade, conn: sqlite3.Connection, cutoff: str) -> N
 
 
 def _format_usd(val: float) -> str:
-    return f"{'-' if val < 0 else ''}${abs(val):,.2f}"
+    sign = "-" if val < 0 else ""
+    mag = abs(val)
+    if 0.0 < mag < 0.005:
+        return f"{sign}${mag:,.4f}"
+    return f"{sign}${mag:,.2f}"
+
+
+def _format_display_value(usd: float, tier: str) -> str:
+    suffix = " net loss" if usd < 0 else ""
+    return f"{_format_usd(usd)}{suffix} [{tier}]"
 
 
 def _lever_entry(key: str, *, tier: str, events: int, tokens_saved: int,
@@ -780,7 +800,8 @@ def _lever_entry(key: str, *, tier: str, events: int, tokens_saved: int,
         "key": key, "label": LEVER_LABELS[key], "pilot_label": PILOT_LABELS[key],
         "tier": tier, "status": "ok" if has_data else "not_measured",
         "events": int(events), "tokens_saved": int(tokens_saved), "cost_saved_usd": usd,
-        "display_value": f"{_format_usd(usd)} [{tier}]" if has_data else NOT_MEASURED,
+        "is_loss": bool(has_data and usd is not None and usd < 0),
+        "display_value": _format_display_value(usd, tier) if (has_data and usd is not None) else NOT_MEASURED,
     }
     if extra:
         out.update(extra)
@@ -825,6 +846,18 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
     c3_ev = c3a["events"] + c3b["events"]
     kw = keepwarm_pool if isinstance(keepwarm_pool, Mapping) else None
     kw_ev = int((kw or {}).get("events") or 0)
+    kw_extra: dict[str, Any] = {}
+    if kw_ev > 0 and kw is not None:
+        if "realized_usd" in kw and _finite_float(kw.get("realized_usd")) is not None:
+            kw_extra["avoided_rewrite_usd"] = round(float(kw["realized_usd"]), 4)
+        if "spend_usd" in kw and _finite_float(kw.get("spend_usd")) is not None:
+            kw_extra["ping_cost_usd"] = round(float(kw["spend_usd"]), 4)
+        if "pings" in kw:
+            kw_extra["pings"] = int(kw.get("pings") or 0)
+        if "realized_count" in kw:
+            kw_extra["realized_count"] = int(kw.get("realized_count") or 0)
+        if "loss_count" in kw:
+            kw_extra["loss_count"] = int(kw.get("loss_count") or 0)
     return {
         "carry_result_shrink": _lever_entry(
             "carry_result_shrink", tier="measured", events=c1["events"],
@@ -850,6 +883,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             "keepwarm", tier="estimated", events=kw_ev,
             tokens_saved=int((kw or {}).get("tokens_saved") or 0),
             cost_saved_usd=_finite_float((kw or {}).get("cost_saved_usd")) if kw_ev > 0 else None,
+            extra=kw_extra or None,
         ),
     }
 
@@ -883,18 +917,24 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, 
         default_tier = "measured" if key == "carry_result_shrink" else "estimated"
         if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("cost_saved_usd") is not None:
             tier, usd = str(item.get("tier") or default_tier), float(item["cost_saved_usd"])
-            out.append({
+            entry = {
                 "key": key, "label": str(item.get("label") or LEVER_LABELS[key]),
                 "pilot_label": str(item.get("pilot_label") or PILOT_LABELS[key]),
                 "tier": tier, "status": "ok", "events": int(item.get("events") or 0),
                 "tokens_saved": int(item.get("tokens_saved") or 0),
-                "cost_saved_usd": round(usd, 4), "display_value": f"{_format_usd(usd)} [{tier}]",
-            })
+                "cost_saved_usd": round(usd, 4), "is_loss": bool(usd < 0),
+                "display_value": _format_display_value(usd, tier),
+            }
+            for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count"):
+                if item.get(extra_key) is not None:
+                    entry[extra_key] = item[extra_key]
+            out.append(entry)
         else:
             out.append({
                 "key": key, "label": LEVER_LABELS[key], "pilot_label": PILOT_LABELS[key],
                 "tier": default_tier, "status": "not_measured", "events": 0,
-                "tokens_saved": 0, "cost_saved_usd": None, "display_value": NOT_MEASURED,
+                "tokens_saved": 0, "cost_saved_usd": None, "is_loss": False,
+                "display_value": NOT_MEASURED,
             })
     return out
 
@@ -903,5 +943,10 @@ def format_pilot_line(lever: Mapping[str, Any]) -> str:
     """Format one lever line for Slack pilot-report (no paths, clear measured/estimated label)."""
     label = str(lever.get("pilot_label") or lever.get("label") or lever.get("key") or "Lever")
     if lever.get("status") == "ok" and lever.get("cost_saved_usd") is not None:
-        return f"{label}: {_format_usd(float(lever['cost_saved_usd']))} [{lever.get('tier') or 'estimated'}]"
+        usd = float(lever["cost_saved_usd"])
+        tier = str(lever.get("tier") or "estimated")
+        loss = " net loss" if usd < 0 else ""
+        av, pg = _finite_float(lever.get("avoided_rewrite_usd")), _finite_float(lever.get("ping_cost_usd"))
+        detail = f" (avoided {_format_usd(av)} - pings {_format_usd(pg)})" if (av is not None and pg is not None) else ""
+        return f"{label}: {_format_usd(usd)}{loss}{detail} [{tier}]"
     return f"{label}: {NOT_MEASURED}"

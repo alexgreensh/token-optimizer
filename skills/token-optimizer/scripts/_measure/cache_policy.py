@@ -3398,6 +3398,8 @@ def keepwarm_spend_summary(days=None, now=None, rows=None):
             has_outcome = keepwarm_economics.claim_outcome(siblings, ts)
             if not has_outcome:
                 ec = float(r.get("est_cost_usd", 0.0) or 0.0)
+                if ec <= 0 and r.get("prefix_proxy"):
+                    ec = _measure_facade._keepwarm_ping_cost_est(r["prefix_proxy"], r.get("model"))
                 spend += ec
                 pings += 1
                 error_count += 1  # an unresolved ping is a failed outcome

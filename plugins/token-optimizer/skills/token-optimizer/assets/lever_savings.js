@@ -17,7 +17,8 @@ function leverSavingsHtml(data) {
   function fmtUsd(v) {
     var n = Number(v);
     if (!isFinite(n)) return 'not measured yet';
-    return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    var a = Math.abs(n), digits = (a > 0 && a < 0.005) ? 4 : 2;
+    return (n < 0 ? '-$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
   }
   function fmtTok(v) {
     var n = Number(v);
@@ -37,14 +38,22 @@ function leverSavingsHtml(data) {
         '</span><span class="st-v st-sub">not measured yet</span></li>';
     }
     var tier = item.tier === 'measured' ? 'measured' : 'estimated';
+    var usdVal = Number(item.cost_saved_usd);
+    var isLoss = usdVal < 0;
     var tokText = fmtTok(item.tokens_saved);
     var ev = Math.round(Number(item.events) || 0);
     var subParts = [];
     if (tokText) subParts.push(tokText);
+    if (item.avoided_rewrite_usd != null && item.ping_cost_usd != null &&
+        isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
+      subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ' - pings ' + fmtUsd(item.ping_cost_usd));
+    }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
-    return '<li data-lever="' + esc(spec.key) + '"><span>' + esc(label) + sub +
-      '</span><span class="st-v">' + esc(fmtUsd(item.cost_saved_usd)) +
+    var lossAttr = isLoss ? ' data-loss="true"' : '';
+    var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');
+    return '<li data-lever="' + esc(spec.key) + '"' + lossAttr + '><span>' + esc(label) + sub +
+      '</span><span class="st-v">' + esc(valText) +
       ' <span class="st-sub">[' + esc(tier) + ']</span></span></li>';
   }).join('');
   return '<div class="card st-card st-levers" data-card="lever-savings">' +

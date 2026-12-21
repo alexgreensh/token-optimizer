@@ -38,9 +38,9 @@ def test_hook_tags_dedup_and_pipeline_distinctly():
     assert "feature" in sig.parameters
     assert sig.parameters["feature"].default == "bash_compress_pipeline"
     # main() delegates the payload handling to _run() so the CLAUDE_SESSION_ID
-    # env marker can be scoped to the hook run and restored afterward; every
-    # savings row it writes carries the per-branch tag.
-    src = inspect.getsource(hook._run)
+    # env marker can be scoped to the hook run and restored afterward. _run() wraps
+    # _pipeline(), which writes the savings rows; every row carries the per-branch tag.
+    src = inspect.getsource(hook._run) + inspect.getsource(hook._pipeline)
     assert "feature=_log_feature" in src
     assert '_log_feature = "bash_search_noise_fold"' in src
     # Cross-turn dedupe was removed (DECISION row 12): the hook must never mint

@@ -338,7 +338,8 @@ class Sandbox:
     def env(self, *, plugin_root=None, extra=None, path=None):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("CLAUDE", "CODEX", "COPILOT", "AI_AGENT", "PYTHONPYCACHEPREFIX"))
-               and not (k.startswith("TOKEN_OPTIMIZER") and k != "TOKEN_OPTIMIZER_TEST_SCHEDULER_LOG")}
+               and not (k.startswith("TOKEN_OPTIMIZER") and k not in (
+                       "TOKEN_OPTIMIZER_TEST_SCHEDULER_LOG", "TOKEN_OPTIMIZER_HOOK_WORKER"))}
         env.update({
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),

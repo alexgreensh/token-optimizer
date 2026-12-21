@@ -49,14 +49,42 @@ $base = ($ENV{HOME} || '') . '/.cache' unless $base =~ m{^/};
 my $dir = "$base/token-optimizer/hook-worker";
 direct() if !$sendmsg || !$ENV{HOME} || -e "$dir/off";
 
-# One worker per plugin root, priority and interpreter-start setting. The
-# worker checks the full values again, so a collision only costs the shortcut.
+# What the launcher's choice of Python depends on: the PATH folders that hold
+# one (the rule of _python_candidate_paths in python-launcher.sh) and the files
+# there. A version manager's stand-in picks a version per project, so then the
+# project counts too. Nothing for a relative folder: that needs the launcher.
+sub pythons {
+    my ($list, $stand_in, %seen) = ('', 0);
+    for my $folder (split /:/, $ENV{PATH} || '', -1) {
+        next if $seen{$folder}++;
+        for my $name (qw(python3 python py python3.exe python.exe py.exe)) {
+            my $file = ($folder eq '' ? '.' : $folder) . "/$name";
+            my @st = stat $file;
+            next unless @st && -x _ && $st[7];
+            return unless $folder =~ m{^/};
+            my ($to, $start, $fh) = (scalar(readlink $file), '');
+            $stand_in = 1 if defined $to && $to !~ m{(?:^|/)py[^/]*$};
+            $stand_in = 1 if open($fh, '<', $file) && sysread($fh, $start, 2) && $start eq '#!';
+            $list .= "$folder $st[0] $st[1] $st[7] $st[9]\n";
+            last;
+        }
+    }
+    return $stand_in ? "$list$cwd" : $list;
+}
+
+my $pythons = pythons();
+direct() unless defined $pythons;
+
+# One worker per plugin root, priority, choice of Python, interpreter-start
+# setting and macOS app (privacy permissions belong to the app that started a
+# process). The worker checks the full values again, so a collision only costs
+# the shortcut.
 my @names = sort grep {
-    /^(?:PYTHON|LD_|DYLD_|LC_|LANG|TOKEN_OPTIMIZER_PYTHON)/ && !/^PYTHON(?:UTF8|IOENCODING|PYCACHEPREFIX)$/
+    /^(?:PYTHON|LD_|DYLD_|LC_|LANG|PYENV_|MISE_|ASDF_|TOKEN_OPTIMIZER_PYTHON|__CFBundleIdentifier)/ && !/^PYTHON(?:UTF8|IOENCODING|PYCACHEPREFIX)$/
 } keys %ENV;
 my $hash = 5381;
 $hash = ($hash * 33 + ord) % 4294967296
-    for split //, join "\0", 2, $root, getpriority(0, 0), map { "$_=$ENV{$_}" } @names;
+    for split //, join "\0", 3, $root, getpriority(0, 0), $pythons, map { "$_=$ENV{$_}" } @names;
 my $name = sprintf 'w%08x', $hash;
 
 sub private_dir {
@@ -138,6 +166,7 @@ sub start_worker {
     open STDOUT, '>', '/dev/null';
     open STDERR, '>', '/dev/null';
     $ENV{TOKEN_OPTIMIZER_HOOK_WORKER_START} = join ',', @names;
+    $ENV{TOKEN_OPTIMIZER_HOOK_WORKER_PYTHONS} = $pythons;
     $ENV{PYTHONUTF8} = 1;
     $ENV{PYTHONIOENCODING} = 'utf-8';
     launcher('hooks/hook_worker.py', $dir, $name);
@@ -146,8 +175,8 @@ sub start_worker {
 my $sock = private_dir() ? dial() : undef;
 unless ($sock) { start_worker(); direct() }
 
-my $ask = join "\0", 'TOHW2', $root, $cwd, $$, getppid, umask, getpriority(0, 0),
-    scalar(@hook), @hook, map { "$_=$ENV{$_}" } keys %ENV;
+my $ask = join "\0", 'TOHW3', $root, $cwd, $$, getppid, umask, getpriority(0, 0),
+    $pythons, scalar(@hook), @hook, map { "$_=$ENV{$_}" } keys %ENV;
 direct() unless put($sock, pack('N', length $ask) . $ask);
 my $answer = '';
 direct() unless ready($sock, 0) && sysread($sock, $answer, 1) && $answer eq 'R';

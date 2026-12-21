@@ -450,6 +450,12 @@ Every prompt fires the `UserPromptSubmit` hook, which runs the per-turn work: pr
 
 Disable the entire `UserPromptSubmit` path: `TOKEN_OPTIMIZER_HOOKS_USERPROMPTSUBMIT=0`. Checked before `measure.py` is imported, so the opt-out costs zero per prompt. The other hook events (PreToolUse, PostToolUse, SessionStart, Stop, etc.) are unaffected.
 
+### Warm Hook Worker
+
+On macOS and Linux, a small background process keeps Python and the hook code loaded, so a hook does not start Python each time. Each hook runs in its own short-lived child and does exactly what it did before. The process starts by itself with the first hook, leaves after 30 idle minutes, and any problem with it sends the hook the ordinary way. How it works: [docs/state-machines/hook-worker.md](docs/state-machines/hook-worker.md).
+
+Disable: `TOKEN_OPTIMIZER_HOOK_WORKER=0`, or `touch ~/.cache/token-optimizer/hook-worker/off` to switch it off for running sessions too.
+
 ### Activity Mode Detection
 
 Classifies your session into one of five modes (code, debug, review, infra, general) using the last 10 tool calls. The mode feeds into compaction guidance so PRESERVE/DROP priorities adapt to what you're doing.

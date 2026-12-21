@@ -33,7 +33,7 @@ import struct
 import sys
 import time
 
-MAGIC = b"TOHW2"
+MAGIC = b"TOHW3"
 IDLE_CHILDREN = 3
 MAX_BUSY = 16
 IDLE_EXIT_S = 1800.0
@@ -43,9 +43,12 @@ UNPROVEN_EXIT_S = 90.0
 CHECK_S = 15.0
 HEADER_WAIT_S = 1.0
 MAX_HEADER = 4 * 1024 * 1024
+MAX_LEARNED = 500
 # A different value changes how the interpreter itself starts, which a running
-# worker cannot redo. Such a request goes the ordinary way.
-_START_ENV = ("PYTHON", "LD_", "DYLD_", "LC_", "LANG", "TOKEN_OPTIMIZER_PYTHON")
+# worker cannot redo. The last one names the macOS app whose privacy permissions
+# a process has. A request that differs goes the ordinary way.
+_START_ENV = ("PYTHON", "LD_", "DYLD_", "LC_", "LANG", "PYENV_", "MISE_", "ASDF_",
+              "TOKEN_OPTIMIZER_PYTHON", "__CFBundleIdentifier")
 # Set by the launcher or by run.py on the ordinary path, so never a difference.
 _LAUNCHER_ENV = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 _NOT_START_ENV = {"PYTHONUTF8", "PYTHONIOENCODING", "PYTHONPYCACHEPREFIX"}
@@ -229,12 +232,12 @@ def _start_env(env):
 def _parse(raw, state):
     """The request as a dict, or None when only the ordinary path is exact."""
     parts = raw.split(b"\0")
-    if len(parts) < 9 or parts[0] != MAGIC:
+    if len(parts) < 10 or parts[0] != MAGIC:
         return None
     text = [os.fsdecode(p) for p in parts[1:]]
     root, cwd = text[0], text[1]
-    pid, ppid, mask, nice, argc = (int(v) for v in text[2:7])
-    argv, pairs = text[7:7 + argc], text[7 + argc:]
+    pid, ppid, mask, nice, argc = (int(v) for v in text[2:6] + text[7:8])
+    argv, pairs = text[8:8 + argc], text[8 + argc:]
     env = {}
     for pair in pairs:
         key, eq, value = pair.partition("=")
@@ -245,6 +248,8 @@ def _parse(raw, state):
         return None
     if os.path.realpath(root) != state["root"] or _start_env(env) != state["start_env"]:
         return None
+    if text[6] != state["pythons"]:
+        return None  # the launcher could choose another interpreter there
     # Only the plugin's own hook files, whoever is asking.
     script = os.path.realpath(os.path.join(state["root"], argv[0]))
     if not script.startswith(state["root"] + os.sep) or not os.path.isfile(script):
@@ -325,6 +330,35 @@ def _run_entry(state, argv):
         traceback.print_exc()
 
 
+def _compiled():
+    return [k for k in list(sys.modules["re"]._cache) if k[0] is str and type(k[2]) is int]
+
+
+def _teach(learn, known):
+    """Tell the parent which patterns this firing had to compile, for later
+    children. Runs after the client was released. A pattern compiles to the same
+    thing anywhere, so this can only save time."""
+    for _, pattern, flags in set(_compiled()) - known:
+        body = pattern.encode("utf-8", "surrogatepass")
+        if len(body) <= 480:  # one write under PIPE_BUF arrives whole
+            os.write(learn, struct.pack("!HI", len(body), flags) + body)
+
+
+def _learn(data):
+    import re
+
+    at = count = 0
+    while at + 6 <= len(data):
+        size, flags = struct.unpack_from("!HI", data, at)
+        body, at = data[at + 6:at + 6 + size], at + 6 + size
+        try:
+            re.compile(body.decode("utf-8", "surrogatepass"), flags)
+            count += 1
+        except (re.error, ValueError, OverflowError, RecursionError):
+            pass
+    return count
+
+
 def _finish():
     """What the interpreter does between the last line of a script and exit."""
     import atexit
@@ -403,10 +437,11 @@ def _offer(conn, state, notify):
     return request
 
 
-def _child(listener, state, notify, life):
+def _child(listener, state, notify, life, learn):
     """idle -> asked -> offered -> committed -> exited. Never returns."""
     try:
         gc.enable()
+        known = set(_compiled())
         conn = _accept(listener, life)
         if conn is None:
             return
@@ -426,6 +461,7 @@ def _child(listener, state, notify, life):
             conn.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        _teach(learn, known)
     except (OSError, ValueError, struct.error):
         pass
     finally:
@@ -482,6 +518,7 @@ def serve(folder, name):
     # names what it had, so anything else is the interpreter's own addition and
     # every hook gets it too, as it would from an interpreter of its own.
     named = os.environ.pop("TOKEN_OPTIMIZER_HOOK_WORKER_START", "").split(",")
+    pythons = os.environ.pop("TOKEN_OPTIMIZER_HOOK_WORKER_PYTHONS", "")
     seen = _start_env(os.environ)
     start_env = {k: v for k, v in seen.items() if k in named}
     added = {k: v for k, v in seen.items() if k not in named}
@@ -495,6 +532,7 @@ def serve(folder, name):
     if not os.path.isfile(entry):
         entry = os.path.join(root, "hooks", "run.py")
     state = dict(root=root, dir=folder, entry=entry, start_env=start_env, added=added,
+                 pythons=pythons,
                  # macOS puts this in every framework process.
                  system={k: v for k, v in os.environ.items() if k == "__CF_USER_TEXT_ENCODING"},
                  stdlib=_signature(os.__file__), path=list(sys.path),
@@ -537,6 +575,8 @@ def _supervise(listener, state, lock, reachable):
     life_r, life_w = os.pipe()
     # Python resumes select() after a signal, so signals also write to a pipe.
     wake_r, wake_w = os.pipe()
+    learn_r, learn_w = os.pipe()
+    learned = 0
     for fd in (wake_r, wake_w):
         os.set_blocking(fd, False)
     stop = []
@@ -558,16 +598,20 @@ def _supervise(listener, state, lock, reachable):
         signal.set_wakeup_fd(-1)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-        for fd in (notify_r, life_w, lock, wake_r, wake_w):
+        for fd in (notify_r, life_w, lock, wake_r, wake_w, learn_r):
             os.close(fd)
-        _child(listener, state, notify_w, life_r)
+        _child(listener, state, notify_w, life_r, learn_w)
 
     while not stop:
         while len(idle) < IDLE_CHILDREN and len(children) < MAX_BUSY + IDLE_CHILDREN:
             spawn()
-        ready = select.select([notify_r, wake_r], [], [], CHECK_S)[0]
+        ready = select.select([notify_r, wake_r, learn_r], [], [], CHECK_S)[0]
         if wake_r in ready:
             os.read(wake_r, 4096)
+        if learn_r in ready:
+            data = os.read(learn_r, 1 << 20)
+            if learned < MAX_LEARNED:
+                learned += _learn(data)
         if notify_r in ready:
             last = time.monotonic()
             news = list(struct.iter_unpack("!cI", os.read(notify_r, 4000)))

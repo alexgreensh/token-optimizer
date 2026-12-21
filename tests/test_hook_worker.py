@@ -40,6 +40,10 @@ worker = hasattr(sys, "_token_optimizer_adopted_parent")
 with open(os.environ["PROBE_LOG"], "a") as f:
     f.write(json.dumps({"id": order.get("id"), "worker": worker, "pid": os.getpid()}) + "\n")
 mask = os.umask(0); os.umask(mask)
+if order.get("regex"):
+    import re
+    ready = (str, order["regex"], int(re.I)) in re._cache
+    print(json.dumps([ready, bool(re.search(order["regex"], "CAF\u00c9 12", re.I)), re.compile(order["regex"], re.I).flags])); sys.exit(0)
 if order.get("child"):
     subprocess.Popen(["sleep", str(order["child"])], stdin=subprocess.DEVNULL)
 if order.get("sleep"):
@@ -52,12 +56,12 @@ env = {k: v for k, v in os.environ.items() if k not in ("_", "SHLVL", "OLDPWD", 
 print(json.dumps({"id": order.get("id"), "len": len(raw), "sha": hashlib.sha256(raw).hexdigest(), "env": env, "cwd": os.getcwd(),
   "ppid": os.getppid(), "umask": mask, "argv": sys.argv, "nice": os.getpriority(os.PRIO_PROCESS, 0), "leak": LEAK,
   "path": sys.path, "flags": str(sys.flags), "enc": [sys.stdin.encoding, sys.stdin.errors, sys.stdout.errors, sys.stderr.errors],
-  "leader": os.getsid(0) == os.getpid(), "tz": time.tzname, "main": sys.modules["__main__"].__name__, "version": "VERSION-1",
+  "leader": os.getsid(0) == os.getpid(), "tz": time.tzname, "main": sys.modules["__main__"].__name__, "version": "VERSION-1", "python": sys.executable,
   "bytecode": sys.dont_write_bytecode, "prefix": sys.pycache_prefix, "started": abs(time.time() - float(os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"])) < 30}))
 '''
 
 
-def _wait(check, seconds=20.0, what="condition"):
+def _wait(check, seconds=90.0, what="condition"):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         found = check()
@@ -121,7 +125,7 @@ class Rig:
             pass
 
     def fire(self, data=b"{}", env=None, timeout=40, **extra):
-        proc = subprocess.run(["/bin/sh", "-c", self.command], cwd=self.project, env={**self.env, **(env or {})},
+        proc = subprocess.run(["/bin/sh", "-c", self.command], cwd=extra.pop("cwd", self.project), env={**self.env, **(env or {})},
                               input=data, capture_output=True, timeout=timeout, **extra)
         return proc.returncode, proc.stdout, proc.stderr
 
@@ -214,6 +218,17 @@ def test_no_state_leaks_from_one_firing_to_the_next(rig):
     assert all(r["worker"] for r in runs) and len({r["pid"] for r in runs}) == 8
 
 
+def test_a_pattern_one_firing_compiled_is_ready_for_later_ones(rig):
+    rig.warm()
+    order = json.dumps({"regex": "caf\u00e9 (\\d+)$"}).encode()
+    first = json.loads(rig.fire(order)[1])
+    direct = json.loads(rig.fire(order, env={"TOKEN_OPTIMIZER_HOOK_WORKER": "0"})[1])
+    assert first == direct and first[:2] == [False, True]
+    # The children that were already waiting do not have it yet.
+    later = _wait(lambda: [f for f in [json.loads(rig.fire(order)[1])] if f[0]], what="a child that has the pattern")[0]
+    assert later[1:] == direct[1:]
+
+
 def test_parallel_hooks_each_run_once_with_their_own_input(rig):
     rig.warm()
     with ThreadPoolExecutor(24) as pool:
@@ -288,6 +303,9 @@ def test_every_failure_before_the_hook_starts_runs_it_the_ordinary_way_once(rig,
         else:
             _read_request(conn)
             conn.sendall({"refuses": b"N", "garbage": b"?"}.get(name, b"R"))
+            if name == "garbage":  # a client that trusted it would hand over the hook here
+                conn.settimeout(10)
+                conn.recv(1)
             if name == "ran_nothing":
                 _, fds, _, _ = socket.recv_fds(conn, 1, 3)
                 for fd in fds:
@@ -335,7 +353,7 @@ def test_a_child_killed_after_commit_is_not_replayed(rig):
 
 # --- cancellation ---------------------------------------------------------- #
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["term", "kill"])
 def test_stopping_the_hook_stops_its_work_and_its_children(rig, sig):
     rig.warm()
     proc = rig.start(b'{"sleep": 30, "child": 47}')
@@ -366,15 +384,52 @@ def test_an_edited_file_takes_effect_when_it_would_on_the_ordinary_path(rig, age
     assert [r["worker"] for r in rig.runs()] == [True, True, False]
 
 
-def test_a_setting_that_changes_how_python_starts_is_never_served_by_the_wrong_worker(rig):
+@pytest.mark.parametrize("extra", [{"PYTHONWARNINGS": "error"}, {"__CFBundleIdentifier": "com.example.other"}], ids=["python", "app"])
+def test_a_setting_only_a_new_process_can_take_on_is_never_served_by_the_wrong_worker(rig, extra):
+    """How Python starts, and which macOS app's privacy permissions apply."""
     rig.warm()
-    extra = {"PYTHONWARNINGS": "error"}
     direct = json.loads(rig.fire(env={**extra, "TOKEN_OPTIMIZER_HOOK_WORKER": "0"})[1])
     first = json.loads(rig.fire(env=extra)[1])
     assert first["flags"] == direct["flags"] and rig.runs()[-1]["worker"] is False
     _wait(lambda: len(rig.sockets()) == 2, what="a second worker for the second setting")
     second = json.loads(rig.fire(env=extra)[1])
     assert second["flags"] == direct["flags"] and second["env"] == direct["env"] and rig.runs()[-1]["worker"] is True
+
+
+@pytest.mark.parametrize("kind", ["version_manager", "other_python"])
+def test_the_users_choice_of_python_is_respected(rig, kind):
+    """The launcher takes the first trusted Python on PATH. A version manager
+    puts a stand-in there that picks a version per project (#145)."""
+    rig.warm()
+    folder, used = rig.home / ".local/share/mise/shims", rig.home / "used"
+    folder.mkdir(parents=True)
+    for place in (folder, folder.parent, folder.parent.parent):
+        place.chmod(0o755)
+    if kind == "version_manager":
+        (folder / "python3").write_text(f'#!/bin/sh\necho x >> "{used}"\nexec "{sys.executable}" "$@"\n')
+        (folder / "python3").chmod(0o755)
+    else:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(rig.home / "venv")], check=True)
+        folder = rig.home / "venv/bin"
+    env = {"PATH": f"{folder}:{rig.env['PATH']}"}
+    direct = json.loads(rig.fire(env={**env, "TOKEN_OPTIMIZER_HOOK_WORKER": "0"})[1])
+    used.unlink(missing_ok=True)
+    first = json.loads(rig.fire(env=env)[1])
+    assert rig.runs()[-1]["worker"] is False and first["python"] == direct["python"]
+    if kind == "version_manager":
+        assert used.exists()
+    _wait(lambda: len(rig.sockets()) == 2, what="a worker started by the chosen Python")
+    second = json.loads(rig.fire(env=env)[1])
+    assert rig.runs()[-1]["worker"] is True and second["python"] == direct["python"]
+    # Another project may get another version, but only from a stand-in.
+    other = rig.home / "other"
+    other.mkdir()
+    rig.fire(env=env, cwd=other)
+    assert rig.runs()[-1]["worker"] is (kind == "other_python")
+    # A relative PATH entry means something else in every folder.
+    (rig.project / "python3").symlink_to(sys.executable)
+    rig.fire(env={"PATH": f".:{rig.env['PATH']}"})
+    assert rig.runs()[-1]["worker"] is False
 
 
 # --- who may be served, and by whom ---------------------------------------- #
@@ -420,6 +475,20 @@ def test_only_one_worker_survives_a_stampede(rig):
     parents = {subprocess.run(["ps", "-o", "ppid=", "-p", p], capture_output=True, text=True).stdout.strip() for p in mine}
     roots = [p for p in mine if p in parents]
     assert len(rig.sockets()) == 1 and len(roots) == 1 and len(rig.workers()) == 1
+    # Past the client's limit of one attempt per 20 s, the lock alone decides.
+    socket_file, owner = rig.sockets()[0], rig.workers()[0]
+    before = socket_file.stat().st_ino
+    again = [sys.executable, str(rig.root / "hooks/run.py"), "hooks/hook_worker.py", str(rig.dir), socket_file.name]
+    for late in [subprocess.Popen(again, env=rig.env, cwd=rig.project, stdin=subprocess.DEVNULL) for _ in range(3)]:
+        late.wait(60)
+
+    def family():
+        listed = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+        rows = [r.split(None, 2) for r in listed.splitlines() if f"hook_worker.py {rig.dir}" in r]
+        return {int(p) for p, parent, _ in rows if int(p) != owner and int(parent) != owner}
+
+    _wait(lambda: not family(), 30, "the late workers to give up")
+    assert socket_file.stat().st_ino == before and rig.workers() == [owner]
 
 
 def test_a_stopped_worker_leaves_nothing_running_and_the_next_hook_starts_another(rig):

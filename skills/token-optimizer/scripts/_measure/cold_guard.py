@@ -254,7 +254,7 @@ def _read_marker(path):
 def _maybe_marker(path):
     try:
         return _read_marker(path)
-    except FileNotFoundError:
+    except (OSError, ValueError, UnicodeError):
         return {}
 
 

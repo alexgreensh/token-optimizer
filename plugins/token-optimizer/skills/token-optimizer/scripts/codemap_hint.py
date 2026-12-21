@@ -63,6 +63,79 @@ def _project_root(cwd: str) -> Path | None:
     return root if _has_code(root) else None
 
 
+def _claim_building_lock(lock: Path) -> bool:
+    """Atomically claim ``lock`` via O_EXCL; reclaim stale locks without pathname-unlink race."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                st = os.stat(str(lock))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            if time.time() - st.st_mtime < LOCK_FRESH_S:
+                return False
+            claim = lock.with_name(f".{lock.name}.reclaim-{st.st_dev}-{st.st_ino}-{st.st_mtime_ns}")
+            try:
+                os.link(str(lock), str(claim))
+            except FileExistsError:
+                return False
+            except OSError:
+                # Filesystems without hard links (e.g. exFAT): fallback unlink.
+                try:
+                    os.unlink(str(lock))
+                except OSError:
+                    return False
+                continue
+            try:
+                claimed = os.stat(str(claim))
+                if not os.path.samestat(os.stat(str(lock)), claimed):
+                    return False
+                if time.time() - claimed.st_mtime < LOCK_FRESH_S:
+                    return False
+                victim = lock.with_name(f".{lock.name}.stale-{os.urandom(8).hex()}")
+                os.rename(str(lock), str(victim))
+                try:
+                    ours = os.path.samestat(os.stat(str(victim)), claimed)
+                except OSError:
+                    ours = False
+                if not ours:
+                    try:
+                        os.link(str(victim), str(lock))
+                    except OSError:
+                        pass
+                    try:
+                        os.unlink(str(victim))
+                    except OSError:
+                        pass
+                    return False
+                try:
+                    os.unlink(str(victim))
+                except OSError:
+                    pass
+                continue
+            except OSError:
+                return False
+            finally:
+                try:
+                    os.unlink(str(claim))
+                except OSError:
+                    pass
+        except OSError:
+            return False
+        try:
+            os.write(fd, str(os.getpid()).encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
 def warm_index(root: Path) -> bool:
     """Start a detached, niced index build unless one is fresh or running."""
     import codemap_index as ci
@@ -81,17 +154,27 @@ def warm_index(root: Path) -> bool:
                 return True  # an existing complete index needs no warm-up
         if lock.exists() and time.time() - lock.stat().st_mtime < LOCK_FRESH_S:
             return False
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text(str(os.getpid()), encoding="utf-8")
-        from spawn_utils import spawn_detached
-        script = str(Path(__file__).resolve().parent / "codemap.py")
-        import subprocess
-        # DEVNULL streams: an inherited hook stdout pipe would hold the host's
-        # SessionStart/SubagentStart read open until the build finishes.
-        proc = spawn_detached([sys.executable, script, "refresh", "--root", str(root),
-                               "--budget", "120", "--quiet", "--background"],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return proc is not None
+        if not _claim_building_lock(lock):
+            return False
+        proc = None
+        try:
+            from spawn_utils import spawn_detached
+            script = str(Path(__file__).resolve().parent / "codemap.py")
+            import subprocess
+            # DEVNULL streams: an inherited hook stdout pipe would hold the host's
+            # SessionStart/SubagentStart read open until the build finishes.
+            proc = spawn_detached([sys.executable, script, "refresh", "--root", str(root),
+                                   "--budget", "120", "--quiet", "--background"],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            proc = None
+        if proc is None:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+            return False
+        return True
     except Exception:
         return False
 

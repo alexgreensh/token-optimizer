@@ -12,11 +12,6 @@ def claim(facade):
         guard = facade.SNAPSHOT_DIR / "dashboard.heal.claim.guard"
         with _exclusive(guard, timeout=0.05) as held:
             if not held:
-                try:
-                    fd = facade.os.open(str(guard), facade.os.O_RDWR)
-                    facade.os.close(fd)
-                except OSError:
-                    return True
                 return False
             if facade._dashboard_selfheal_inflight():
                 return False
@@ -37,4 +32,4 @@ def claim(facade):
                 facade.os.close(fd)
             return True
     except OSError:
-        return True
+        return False

@@ -934,30 +934,30 @@ def _ancestor_negative_cached() -> bool:
     return _ancestor_cache_key() in _load_ancestor_entries()
 
 
-def _store_ancestor_negative() -> None:
-    """Persist a negative opencode-ancestor scan result. Best-effort, atomic.
+_ANCESTOR_WRITE_LOCK = None
 
-    Keeps every other session's fresh entry, so parallel host sessions (one
-    parent pid each) no longer evict each other and re-pay the ps scan. A
-    concurrent writer can drop an entry (last replace wins); that only costs
-    one extra scan, never a wrong answer.
-    """
+
+def _store_ancestor_negative() -> None:
+    """Persist a negative opencode-ancestor scan result. Thread-safe, atomic."""
+    global _ANCESTOR_WRITE_LOCK
+    if _ANCESTOR_WRITE_LOCK is None:
+        import threading
+        _ANCESTOR_WRITE_LOCK = threading.Lock()
     tmp = None
     try:
         path = _ancestor_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        entries = _load_ancestor_entries()
-        entries[_ancestor_cache_key()] = time.time()
-        newest = sorted(entries.items(), key=lambda kv: kv[1])[-_ANCESTOR_CACHE_MAX_ENTRIES:]
-        payload = json.dumps({
-            "version": _ANCESTOR_CACHE_VERSION,
-            "entries": dict(newest),
-        })
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        with _ANCESTOR_WRITE_LOCK:
+            entries = _load_ancestor_entries()
+            entries[_ancestor_cache_key()] = time.time()
+            newest = sorted(entries.items(), key=lambda kv: kv[1])[-_ANCESTOR_CACHE_MAX_ENTRIES:]
+            payload = json.dumps({"version": _ANCESTOR_CACHE_VERSION, "entries": dict(newest)})
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(8).hex()}.tmp")
+            fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+            tmp = None
     except (OSError, ValueError):
         if tmp is not None:
             try:

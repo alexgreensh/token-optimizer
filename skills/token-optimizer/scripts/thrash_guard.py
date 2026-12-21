@@ -377,6 +377,114 @@ def _looks_like_failure(
     return False
 
 
+def _atomic_streak_upsert(
+    store,
+    cmd_h: str,
+    safe_command: str,
+    out_h: str,
+    now: float,
+    workspace_changed: bool,
+    identical_threshold: int,
+    is_fail: bool,
+    has_inline_script: bool,
+):
+    """Single-statement atomic SQL upsert used when BEGIN IMMEDIATE failed (D13)."""
+    if store._is_over_size_cap():
+        try:
+            conn = store._connect()
+            conn.execute("DELETE FROM command_run_streaks WHERE command_hash = ?", (cmd_h,))
+            conn.commit()
+        except Exception:
+            pass
+        return None
+    conn = store._connect()
+    ws = 1 if workspace_changed else 0
+    fail_i = 1 if is_fail else 0
+    inline_i = 1 if has_inline_script else 0
+    init_nudged = 1 if 1 >= identical_threshold else None
+    init_fail_nudged = 1 if (fail_i and 1 >= FAIL_STREAK_THRESHOLD and init_nudged is None) else None
+    init_inline_nudged = 1 if (
+        inline_i and 1 >= INLINE_SCRIPT_THRESHOLD and init_nudged is None and init_fail_nudged is None
+    ) else None
+
+    same_out = "(command_run_streaks.output_hash = :out_h AND (:now - command_run_streaks.last_ts) <= :stale AND :ws = 0)"
+    is_stale = "((:now - command_run_streaks.last_ts) > :stale)"
+    new_streak = f"(CASE WHEN {same_out} THEN COALESCE(command_run_streaks.streak, 0) + 1 ELSE 1 END)"
+    old_nudged = f"(CASE WHEN {same_out} THEN command_run_streaks.nudged_streak ELSE NULL END)"
+    fire_id = f"({new_streak} >= :id_thresh AND ({old_nudged} IS NULL OR {new_streak} >= {old_nudged} + :repeat_after))"
+
+    new_fail = (
+        f"(CASE WHEN {is_stale} THEN :fail_i "
+        f"WHEN :fail_i = 0 THEN 0 "
+        f"WHEN command_run_streaks.output_hash = :out_h THEN 0 "
+        f"ELSE COALESCE(command_run_streaks.fail_streak, 0) + 1 END)"
+    )
+    old_fail_nudged = (
+        f"(CASE WHEN {is_stale} OR :fail_i = 0 OR command_run_streaks.output_hash = :out_h "
+        f"THEN NULL ELSE command_run_streaks.fail_nudged_streak END)"
+    )
+    fire_burn = (
+        f"({new_fail} >= :fail_thresh AND NOT {fire_id} AND "
+        f"({old_fail_nudged} IS NULL OR {new_fail} >= {old_fail_nudged} + :fail_thresh))"
+    )
+
+    new_inline = (
+        f"(CASE WHEN {is_stale} OR :inline_i = 0 THEN :inline_i "
+        f"ELSE COALESCE(command_run_streaks.inline_run_count, 0) + 1 END)"
+    )
+    old_inline_nudged = (
+        f"(CASE WHEN {is_stale} OR :inline_i = 0 THEN NULL "
+        f"ELSE command_run_streaks.inline_nudged_count END)"
+    )
+    fire_inline = (
+        f"(:inline_i = 1 AND {new_inline} >= :inline_thresh AND NOT {fire_id} AND NOT {fire_burn} AND "
+        f"({old_inline_nudged} IS NULL OR {new_inline} >= {old_inline_nudged} + :inline_thresh))"
+    )
+
+    conn.execute(
+        f"""INSERT INTO command_run_streaks
+            (command_hash, command_text, output_hash, streak,
+             nudged_streak, last_ts, fail_streak, fail_nudged_streak,
+             inline_run_count, inline_nudged_count)
+            VALUES (:cmd_h, :cmd_text, :out_h, 1,
+                    :init_nudged, :now, :fail_i, :init_fail_nudged,
+                    :inline_i, :init_inline_nudged)
+            ON CONFLICT(command_hash) DO UPDATE SET
+                command_text = excluded.command_text,
+                output_hash = excluded.output_hash,
+                streak = {new_streak},
+                nudged_streak = CASE WHEN {fire_id} THEN {new_streak} ELSE {old_nudged} END,
+                last_ts = MAX(command_run_streaks.last_ts, :now),
+                fail_streak = {new_fail},
+                fail_nudged_streak = CASE WHEN {fire_burn} THEN {new_fail} ELSE {old_fail_nudged} END,
+                inline_run_count = {new_inline},
+                inline_nudged_count = CASE WHEN {fire_inline} THEN {new_inline} ELSE {old_inline_nudged} END
+        """,
+        {
+            "cmd_h": cmd_h,
+            "cmd_text": safe_command[:500],
+            "out_h": out_h,
+            "init_nudged": init_nudged,
+            "now": now,
+            "fail_i": fail_i,
+            "init_fail_nudged": init_fail_nudged,
+            "inline_i": inline_i,
+            "init_inline_nudged": init_inline_nudged,
+            "stale": STALE_SECONDS,
+            "ws": ws,
+            "id_thresh": identical_threshold,
+            "repeat_after": REPEAT_AFTER,
+            "fail_thresh": FAIL_STREAK_THRESHOLD,
+            "inline_thresh": INLINE_SCRIPT_THRESHOLD,
+        },
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM command_run_streaks WHERE command_hash = ?", (cmd_h,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def check(
     command: str,
     output: str,
@@ -471,16 +579,16 @@ def check(
             _own_activity_store = True
         try:
             # Acquire a write lock BEFORE the read so the get-compute-upsert
-            # sequence is atomic: two concurrent hook processes cannot both
-            # read the same streak and both write streak+1 (losing one
-            # increment). BEGIN IMMEDIATE blocks other writers for the
-            # duration; a lock failure is caught by the outer fail-open and
-            # the streak proceeds without atomicity (a dropped increment,
-            # not a crash).
+            # sequence is atomic. If BEGIN IMMEDIATE fails under contention,
+            # never fall through to an unlocked INSERT OR REPLACE (which loses
+            # concurrent increments, D13): instead execute an atomic SQL
+            # ON CONFLICT DO UPDATE against the live committed row.
+            locked = False
             try:
                 store._connect().execute("BEGIN IMMEDIATE")
+                locked = True
             except Exception:
-                pass  # fail-open: proceed without the lock
+                locked = False
             prior = store.get_command_streak(cmd_h)
             fresh = not prior or now - float(prior.get("last_ts") or 0) > STALE_SECONDS
             # An edit between two runs makes byte-identical output
@@ -494,6 +602,38 @@ def check(
                     activity_store, float(prior.get("last_ts") or 0)
                 )
             )
+            identical_threshold = (
+                2 * STREAK_THRESHOLD
+                if _ends_with_truncating_filter(command)
+                else STREAK_THRESHOLD
+            )
+
+            if not locked:
+                updated = _atomic_streak_upsert(
+                    store, cmd_h, safe_command, out_h, now, workspace_changed,
+                    identical_threshold, is_fail, has_inline_script,
+                )
+                if not updated:
+                    return None
+                u_streak = int(updated.get("streak") or 0)
+                u_nudged = _int_or_none(updated.get("nudged_streak"))
+                u_fail = int(updated.get("fail_streak") or 0)
+                u_fail_nudged = _int_or_none(updated.get("fail_nudged_streak"))
+                u_inline = int(updated.get("inline_run_count") or 0)
+                u_inline_nudged = _int_or_none(updated.get("inline_nudged_count"))
+                if u_nudged is not None and u_nudged == u_streak:
+                    return _NUDGE_TEMPLATE.format(
+                        label=_sanitize_label(safe_command), streak=u_streak,
+                    )
+                if u_fail_nudged is not None and u_fail_nudged == u_fail:
+                    return _BURN_NUDGE_TEMPLATE.format(
+                        label=_sanitize_label(safe_command), fail_streak=u_fail,
+                    )
+                if u_inline_nudged is not None and u_inline_nudged == u_inline:
+                    return _INLINE_SCRIPT_NUDGE_TEMPLATE.format(
+                        label=_sanitize_label(safe_command), inline_count=u_inline,
+                    )
+                return None
 
             # --- Identical-output streak (existing signal) ---
             if (
@@ -511,13 +651,6 @@ def check(
                 streak = 1
                 nudged_streak = None
 
-            # A truncating filter's identical output is weaker evidence, so
-            # it takes twice the streak to fire.
-            identical_threshold = (
-                2 * STREAK_THRESHOLD
-                if _ends_with_truncating_filter(command)
-                else STREAK_THRESHOLD
-            )
             fire_identical = (
                 streak >= identical_threshold
                 and (

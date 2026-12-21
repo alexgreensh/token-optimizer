@@ -134,13 +134,23 @@ def _read_pending() -> Dict:
 
 def _write_pending(data: Dict) -> None:
     p = _pending_path()
+    tmp = None
     try:
+        import tempfile
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".pending-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, separators=(",", ":")))
         os.replace(tmp, p)
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def log_lookup(

@@ -19,12 +19,48 @@ from typing import Any, Optional
 from path_privacy import safe_path
 
 
+_LAST_HEAL_EPOCH = 0
+
+
+def _parse_valid_epoch(raw: Any) -> Optional[int]:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isdigit():
+            val = int(text)
+            if val >= 0 and str(val) == text:
+                return val
+    return None
+
+
 def bump_reset_epoch(conn) -> None:
-    """Increment the reset epoch inside the caller's open transaction."""
+    """Increment the reset epoch inside the caller's open transaction.
+
+    If ``session_meta.reset_epoch`` was corrupted to a non-integer string, heal
+    to a strictly higher monotonic floor (never back down to '1') so a stale
+    pre-corruption writer cannot suffer an ABA collision (D10).
+    """
+    global _LAST_HEAL_EPOCH
+    row = conn.execute(
+        "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
+    ).fetchone()
+    if row is None:
+        next_epoch = 1
+    else:
+        parsed = _parse_valid_epoch(row[0])
+        if parsed is not None:
+            next_epoch = parsed + 1
+        else:
+            floor = max(time.time_ns(), _LAST_HEAL_EPOCH + 1, 1_000_000_000)
+            _LAST_HEAL_EPOCH = floor
+            next_epoch = floor
     conn.execute(
-        "INSERT INTO session_meta (key, value) VALUES ('reset_epoch', '1') "
-        "ON CONFLICT(key) DO UPDATE SET "
-        "value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+        "INSERT INTO session_meta (key, value) VALUES ('reset_epoch', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(next_epoch),),
     )
 
 

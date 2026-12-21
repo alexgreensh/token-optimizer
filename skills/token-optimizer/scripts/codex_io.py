@@ -7,8 +7,24 @@ import stat
 from pathlib import Path
 
 
+def _fsync_dir(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    try:
+        dfd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(dfd)
+    except OSError:
+        pass
+    finally:
+        os.close(dfd)
+
+
 def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = False,
-                 replace_symlink: bool = False, before_replace=None) -> None:
+                 replace_symlink: bool = False, before_replace=None,
+                 durable: bool = True) -> None:
     """Write content to path atomically via tempfile+rename.
 
     When ``crlf`` is True, ``\\n`` in *content* is converted to ``\\r\\n``
@@ -19,6 +35,9 @@ def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = Fa
     (dotfile managers point configs at a master copy and expect that).
     Callers that must replace the symlink ITSELF (never write through it to an
     attacker-chosen target) pass ``replace_symlink=True``.
+
+    When ``durable`` is False, skip ``os.fsync`` on the temp file and parent
+    directory (used by hook-path instruction writers that forbid fsync).
     """
     if crlf:
         content = content.replace("\n", "\r\n")
@@ -36,10 +55,18 @@ def atomic_write(path: Path, content: str, mode: int = 0o600, *, crlf: bool = Fa
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
+            if durable:
+                handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
         os.chmod(tmp_name, mode)
         if before_replace is not None and not before_replace():
             raise OSError("configuration changed during write")
         os.replace(tmp_name, write_path)
+        if durable:
+            _fsync_dir(write_path.parent)
     except BaseException:
         try:
             os.unlink(tmp_name)

@@ -31,7 +31,7 @@ def _write_atomic(filepath, content, original):
     mode = stat.S_IMODE(filepath.lstat().st_mode) if original is not None else 0o600
     if not mode & 0o222:
         raise PermissionError("read-only instruction file")
-    atomic_write(filepath, content, mode=mode, replace_symlink=True,
+    atomic_write(filepath, content, mode=mode, replace_symlink=True, durable=False,
                  before_replace=lambda: filepath.parent.resolve() == filepath.parent and _read(filepath) == original)
     if _read(filepath) != content:
         raise _LostWrite("instruction file write could not be verified")
@@ -167,7 +167,8 @@ def _save_policy(path, version, payload=""):
     value = version + ("\n" + payload if payload else "")
     if raw == value:
         return
-    atomic_write(sidecar, value, replace_symlink=True, before_replace=lambda: _read(sidecar) == raw)
+    atomic_write(sidecar, value, replace_symlink=True, durable=False,
+                 before_replace=lambda: _read(sidecar) == raw)
     if _read(sidecar) != value:
         raise OSError("routing policy was not saved")
 

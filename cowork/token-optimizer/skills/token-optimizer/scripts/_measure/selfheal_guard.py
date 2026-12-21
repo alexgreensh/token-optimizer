@@ -69,11 +69,28 @@ def clear_backoff(snapshot_dir):
 
 
 def _write_backoff(snapshot_dir, reason):
+    tmp = None
     try:
+        import tempfile
         snapshot_dir.mkdir(parents=True, exist_ok=True)
-        (snapshot_dir / BACKOFF_NAME).write_text(reason + "\n", encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=str(snapshot_dir), prefix=".heal-backoff-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(reason + "\n")
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, str(snapshot_dir / BACKOFF_NAME))
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def check(snapshot_dir, started, now=None, rss_mb=None):

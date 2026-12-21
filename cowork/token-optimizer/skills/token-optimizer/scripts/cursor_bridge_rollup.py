@@ -110,7 +110,7 @@ def _sweep_stale_locks(to_dir):
         return
     now = time.time()
     try:
-        for pattern in ("*.lock", ".*.lock.candidate-*"):
+        for pattern in ("*.lock", ".*.lock.candidate-*", ".*.lock.reclaim-*", ".*.lock.stale-*"):
             for p in lock_dir.glob(pattern):
                 try:
                     if now - p.stat().st_mtime > _STALE_LOCK_SECS:

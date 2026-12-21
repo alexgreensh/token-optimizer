@@ -1193,6 +1193,11 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
         with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
             f.write(_measure_facade.json.dumps(settings_data, indent=2, ensure_ascii=False)
                     .replace("\n", eol) + eol)
+            f.flush()
+            try:
+                _measure_facade.os.fsync(f.fileno())
+            except OSError:
+                pass
         if dest_mode is None:
             # Created from nothing: mkstemp gave 0600, but a fresh settings.json
             # should follow the umask like any file the user's tools create.
@@ -1216,6 +1221,15 @@ def _write_settings_atomic_locked(settings_data, allow_removing_keys=None, _repo
             return False
         _measure_facade.os.replace(tmp_path, str(dest))
         tmp_path = None  # successfully replaced; do not unlink the destination
+        if _measure_facade.os.name == "posix":
+            try:
+                _dfd = _measure_facade.os.open(str(dest.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                try:
+                    _measure_facade.os.fsync(_dfd)
+                finally:
+                    _measure_facade.os.close(_dfd)
+            except OSError:
+                pass
     except OSError as exc:
         # Windows refuses the replace while another program holds the file open
         # (a sharing violation); a full disk fails the temp write. Both are a
@@ -3475,17 +3489,29 @@ def _write_config_flag(key, value):
     try:
         _measure_facade.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
-        return
+        return False
     with _measure_facade._config_lock() as acquired:
         if not acquired:
-            return
+            return False
         from . import config_cache
-        cfg, held = {}, config_cache.raw(_measure_facade.CONFIG_PATH)
-        try:
-            loaded = _measure_facade.json.loads(held.decode('utf-8'))
-            cfg = loaded if isinstance(loaded, dict) else {}
-        except (_measure_facade.json.JSONDecodeError, AttributeError):
-            pass
+        cfg_path = _measure_facade.CONFIG_PATH
+        if cfg_path.is_symlink():
+            return False
+        cfg, held = {}, config_cache.raw(cfg_path)
+        if held is None:
+            if cfg_path.exists():
+                return False  # unreadable existing file; never clobber
+        else:
+            # Existing contract (test_config_write_unlocked_race): invalid UTF-8
+            # must raise UnicodeDecodeError and leave config.json untouched.
+            decoded = held.decode('utf-8')
+            try:
+                loaded = _measure_facade.json.loads(decoded)
+            except (_measure_facade.json.JSONDecodeError, ValueError):
+                return False  # fail-closed: never overwrite damaged config.json with {}
+            if not isinstance(loaded, dict):
+                return False
+            cfg = loaded
         config_cache.put(cfg, key, value)
         tmp_path = None
         try:
@@ -3497,13 +3523,28 @@ def _write_config_flag(key, value):
             with _measure_facade.os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 _measure_facade.json.dump(cfg, f, indent=2)
                 f.write("\n")
-            if callable(value) and config_cache.raw(_measure_facade.CONFIG_PATH) != held:
-                return  # our lease expired and another writer saved
-            _measure_facade.os.replace(tmp_path, str(_measure_facade.CONFIG_PATH))
-            config_cache.clear()
+                f.flush()
+                try:
+                    _measure_facade.os.fsync(f.fileno())
+                except OSError:
+                    pass
+            if callable(value) and config_cache.raw(cfg_path) != held:
+                return False  # our lease expired and another writer saved
+            _measure_facade.os.replace(tmp_path, str(cfg_path))
             tmp_path = None
+            if _measure_facade.os.name == "posix":
+                try:
+                    _dfd = _measure_facade.os.open(str(cfg_path.parent), _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0))
+                    try:
+                        _measure_facade.os.fsync(_dfd)
+                    finally:
+                        _measure_facade.os.close(_dfd)
+                except OSError:
+                    pass
+            config_cache.clear()
+            return True
         except OSError:
-            pass
+            return False
         finally:
             if tmp_path is not None:
                 try:

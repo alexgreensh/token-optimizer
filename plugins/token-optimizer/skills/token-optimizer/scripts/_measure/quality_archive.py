@@ -3856,8 +3856,25 @@ def _write_checkpoint_atomic(checkpoint_path, content):
         )
         with _measure_facade.os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
+            f.flush()
+            try:
+                _measure_facade.os.fsync(f.fileno())
+            except OSError:
+                pass
         _measure_facade.os.replace(tmp_path, str(checkpoint_path))
         tmp_path = None  # successfully replaced; do not unlink the destination
+        if _measure_facade.os.name == "posix":
+            try:
+                dfd = _measure_facade.os.open(
+                    str(_measure_facade.CHECKPOINT_DIR),
+                    _measure_facade.os.O_RDONLY | getattr(_measure_facade.os, "O_DIRECTORY", 0),
+                )
+                try:
+                    _measure_facade.os.fsync(dfd)
+                finally:
+                    _measure_facade.os.close(dfd)
+            except OSError:
+                pass
         ok = True
     except OSError:
         ok = False

@@ -431,57 +431,103 @@ def _nudge_already_sent(home: Path, conversation_id: str, threshold: str) -> boo
         return False
 
 
-def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
+_WIN_THREAD_LOCK = None
+
+
+def _acquire_file_lock(lock_path: Path):
+    """Acquire an exclusive lock on lock_path. Returns (fd, thread_lock) or None on OSError."""
+    global _WIN_THREAD_LOCK
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return (fd, None)
+    except ImportError:
+        if _WIN_THREAD_LOCK is None:
+            import threading
+            _WIN_THREAD_LOCK = threading.Lock()
+        _WIN_THREAD_LOCK.acquire()
+        return (fd, _WIN_THREAD_LOCK)
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+
+def _release_file_lock(handle) -> None:
+    if handle is None:
+        return
+    fd, tlock = handle
+    if tlock is not None:
+        try:
+            tlock.release()
+        except RuntimeError:
+            pass
+    else:
+        try:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except Exception:
+            pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _claim_nudge(home: Path, conversation_id: str, threshold: str) -> bool:
+    """Atomically check-and-record a nudge threshold under flock.
+
+    Returns True iff this caller claimed the threshold and persisted it.
+    Returns False if already sent or if persistence failed (fail-closed so a
+    read-only directory never triggers a repeating nudge on every prompt).
+    """
     _sweep_nudge_state(home)
     path = _nudge_state_path(home, conversation_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Two hook processes can fire for the same conversation concurrently; an
-    # unlocked read-modify-write loses one writer's threshold key and the
-    # nudge fires twice. Serialize the whole RMW on a sidecar lock file.
-    lock_fd = None
-    try:
-        lock_fd = os.open(str(path.parent / f".{path.name}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
-        import fcntl
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-    except Exception:
-        if lock_fd is not None:
-            try:
-                os.close(lock_fd)
-            except OSError:
-                pass
-        lock_fd = None  # no lock available: proceed, best-effort
+    handle = _acquire_file_lock(path.parent / f".{path.name}.lock")
+    if handle is None:
+        return False
     try:
         state: dict = {}
         try:
             if path.is_file():
-                state = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(state, dict):
-                    state = {}
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    state = loaded
         except (OSError, json.JSONDecodeError, ValueError):
             state = {}
+        if state.get(threshold):
+            return False
         state[threshold] = True
         import tempfile
-        fd, tmp = tempfile.mkstemp(prefix=".nudge.", suffix=".tmp", dir=str(path.parent))
+        tmp = None
         try:
+            fd, tmp = tempfile.mkstemp(prefix=".nudge.", suffix=".tmp", dir=str(path.parent))
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(state, fh)
             os.replace(tmp, str(path))
+            tmp = None
+            return True
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            return False
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
     finally:
-        if lock_fd is not None:
-            try:
-                import fcntl
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            except Exception:
-                pass
-            try:
-                os.close(lock_fd)
-            except OSError:
-                pass
+        _release_file_lock(handle)
+
+
+def _record_nudge(home: Path, conversation_id: str, threshold: str) -> bool:
+    return _claim_nudge(home, conversation_id, threshold)
 
 
 def _sweep_nudge_state(home: Path) -> None:
@@ -523,10 +569,8 @@ def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
     if not reply:
         return {}
     if has_id:
-        try:
-            _record_nudge(home, conversation_id, "restore")
-        except OSError:
-            return {}  # cannot record: do not risk a repeat injection
+        if not _claim_nudge(home, conversation_id, "restore"):
+            return {}  # already sent or cannot record: do not risk a repeat injection
     return reply
 
 
@@ -558,7 +602,8 @@ def handle_pre_invocation(payload: dict) -> dict:
     if fill >= 0.85:
         if _nudge_already_sent(home, conversation_id, "85"):
             return {}
-        _record_nudge(home, conversation_id, "85")
+        if not _claim_nudge(home, conversation_id, "85"):
+            return {}
         return _inject_system_message(
             "[Token Optimizer] Context is above 85% full. Prefer small, focused "
             "changes; start a fresh conversation soon to avoid truncation."
@@ -566,7 +611,8 @@ def handle_pre_invocation(payload: dict) -> dict:
     if fill >= 0.70:
         if _nudge_already_sent(home, conversation_id, "70"):
             return {}
-        _record_nudge(home, conversation_id, "70")
+        if not _claim_nudge(home, conversation_id, "70"):
+            return {}
         return _inject_system_message(
             "[Token Optimizer] Context is above 70% full. Keep prompts tight."
         )
@@ -634,16 +680,18 @@ def _locate_measure_py() -> Path | None:
     return None
 
 
-def _rollup_lease_held(home: Path) -> bool:
+def _rollup_lease_is_fresh(home: Path) -> bool:
     lease = _to_dir(home) / "rollup.lease"
     try:
         if not lease.exists():
             return False
-        if (time.time() - lease.stat().st_mtime) < _ROLLUP_LEASE_SECONDS:
-            return True
-        return False
+        return (time.time() - lease.stat().st_mtime) < _ROLLUP_LEASE_SECONDS
     except OSError:
         return False
+
+
+def _rollup_lease_held(home: Path) -> bool:
+    return _rollup_lease_is_fresh(home)
 
 
 def _touch_rollup_lease(home: Path) -> bool:
@@ -655,6 +703,19 @@ def _touch_rollup_lease(home: Path) -> bool:
         return True
     except OSError:
         return False
+
+
+def _claim_rollup_lease(home: Path) -> bool:
+    """Atomically check-and-touch the rollup lease under an exclusive lock."""
+    handle = _acquire_file_lock(_to_dir(home) / ".rollup.lease.lock")
+    if handle is None:
+        return False
+    try:
+        if _rollup_lease_is_fresh(home):
+            return False
+        return _touch_rollup_lease(home)
+    finally:
+        _release_file_lock(handle)
 
 
 def handle_stop(payload: dict) -> dict:
@@ -670,12 +731,10 @@ def handle_stop(payload: dict) -> dict:
     if measure_py is None:
         return {}
 
-    if not _touch_rollup_lease(home):
+    if not _claim_rollup_lease(home):
         # Fail closed (the Cursor bridge's throttle-state rule, R12): on a
-        # read-only/full data dir the lease can never be observed held, so
-        # without this guard EVERY stop would spawn a detached
-        # rollup+dashboard pair - a process storm under exactly the degraded
-        # conditions the lease exists to contain.
+        # read-only/full data dir the lease can never be observed held, and
+        # under concurrent stop hooks only one contender may claim the window.
         return {}
 
     try:

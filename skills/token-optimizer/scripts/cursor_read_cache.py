@@ -172,9 +172,24 @@ def clear_session_reads(sid):
         fd, tmp = _private_temp(path.parent, ".epoch-")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(os.urandom(16).hex())
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
         for attempt in range(3):
             try:
                 os.replace(tmp, path)
+                tmp = None
+                if os.name == "posix":
+                    try:
+                        dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                        try:
+                            os.fsync(dfd)
+                        finally:
+                            os.close(dfd)
+                    except OSError:
+                        pass
                 return
             except OSError:
                 if attempt < 2:
@@ -255,8 +270,22 @@ def _save_store(sid: str, store: dict) -> None:
         fd, tmp = _private_temp(path.parent, ".fingerprint-")
         with os.fdopen(fd, "wb") as fh:
             fh.write(encoded)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
         os.replace(tmp, path)
         tmp = None
+        if os.name == "posix":
+            try:
+                dfd = os.open(str(path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
     except OSError:
         pass
     finally:

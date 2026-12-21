@@ -94,7 +94,7 @@ def clear():
 def read(path, json_module):
     try:
         stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        key = (str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         with _lock:
             if key not in _cache:
                 value = json_module.loads(path.read_text(encoding='utf-8'))

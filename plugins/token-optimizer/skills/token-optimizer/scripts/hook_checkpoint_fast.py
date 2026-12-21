@@ -19,22 +19,37 @@ Python 3.9 compatible.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import re
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
+import hook_context
 import hook_state_markers
 
 _ANCHOR_BYTES = 4096
 _MAX_LINE_BYTES = 8 * 1024 * 1024
 _MAX_CURSOR_ITEMS = 12
-_PATCH_FILE_RE = re.compile(r"\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+([^\r\n]+)")
-_SAFE_TRIGGER_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_PATCH_FILE_RE = None
+_SAFE_TRIGGER_RE = None
+_CHECKPOINT_COOLDOWN_S = 300.0
+
+
+def _patch_files(raw_patch: str) -> list[str]:
+    global _PATCH_FILE_RE
+    if _PATCH_FILE_RE is None:
+        import re
+        _PATCH_FILE_RE = re.compile(r"\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+([^\r\n]+)")
+    return _PATCH_FILE_RE.findall(raw_patch)
+
+
+def _safe_trigger(trigger: str) -> str:
+    global _SAFE_TRIGGER_RE
+    if _SAFE_TRIGGER_RE is None:
+        import re
+        _SAFE_TRIGGER_RE = re.compile(r"[^A-Za-z0-9_-]+")
+    return _SAFE_TRIGGER_RE.sub("-", str(trigger or "stop")).strip("-")[:32] or "stop"
 
 
 def _runtime_home(runtime: str) -> str:
@@ -65,30 +80,14 @@ def _confined_transcript(transcript_path: str, runtime: str) -> str | None:
 def _anchor(fh, offset: int) -> str:
     if offset <= 0:
         return ""
+    import hashlib
     start = max(0, offset - _ANCHOR_BYTES)
     fh.seek(start)
     return hashlib.sha256(fh.read(offset - start)).hexdigest()
 
 
-def _atomic_write_bytes(path: str, data: bytes) -> bool:
-    parent = os.path.dirname(path)
-    try:
-        os.makedirs(parent, exist_ok=True, mode=0o700)
-        tmp = os.path.join(parent, f".{os.path.basename(path)}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp, path)
-            return True
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            return False
-    except OSError:
-        return False
+def _atomic_write_bytes(path: str, data: bytes, *, durable: bool = True) -> bool:
+    return hook_context.atomic_write_bytes(Path(path), data, durable=durable, mode=0o600)
 
 
 def _add_unique(lst: list[str], item: str, cap: int = _MAX_CURSOR_ITEMS) -> None:
@@ -163,7 +162,7 @@ def _extract_record_signals(rec: dict, runtime: str) -> tuple[list[str], list[st
                                 last_asst = t.strip()[:300]
             elif pt == "custom_tool_call" and pl.get("name") == "apply_patch":
                 raw_patch = str(pl.get("input") or "")
-                for match in _PATCH_FILE_RE.findall(raw_patch):
+                for match in _patch_files(raw_patch):
                     mods.append(match.strip())
             elif pt == "function_call":
                 raw_args = pl.get("arguments")
@@ -254,24 +253,35 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
             offset = int(state["offset"]) if resumed else 0
             if offset < size:
                 fh.seek(offset)
-                line_memo: dict[bytes, tuple[list[str], list[str], list[str], str, int]] = {}
-                while True:
-                    line_start = fh.tell()
-                    raw = fh.readline(_MAX_LINE_BYTES + 1)
-                    if not raw:
-                        break
-                    if len(raw) > _MAX_LINE_BYTES:
-                        while raw and not raw.endswith(b"\n"):
-                            raw = fh.readline(65536)
+                unread = size - offset
+                if unread <= 16 * 1024 * 1024:
+                    raw_lines = fh.read(unread).splitlines(True)
+                    if raw_lines and not raw_lines[-1].endswith(b"\n"):
+                        raw_lines.pop()
+                    offset += sum(len(ln) for ln in raw_lines)
+                else:
+                    raw_lines = []
+                    while True:
+                        line_start = fh.tell()
+                        raw = fh.readline(_MAX_LINE_BYTES + 1)
+                        if not raw:
+                            break
+                        if len(raw) > _MAX_LINE_BYTES:
+                            while raw and not raw.endswith(b"\n"):
+                                raw = fh.readline(65536)
+                            if not raw.endswith(b"\n"):
+                                fh.seek(line_start)
+                                break
+                            offset = fh.tell()
+                            continue
                         if not raw.endswith(b"\n"):
                             fh.seek(line_start)
                             break
                         offset = fh.tell()
-                        continue
-                    if not raw.endswith(b"\n"):
-                        fh.seek(line_start)
-                        break
-                    offset = fh.tell()
+                        raw_lines.append(raw)
+
+                line_memo: dict[bytes, tuple[list[str], list[str], list[str], str, int]] = {}
+                for raw in raw_lines:
                     cached = line_memo.get(raw) if len(raw) <= 65536 else None
                     if cached is not None:
                         pr, rd, md, la, acc = cached
@@ -342,12 +352,22 @@ def capture_checkpoint_fast(
     Returns the checkpoint path on success, or None (fail-closed on redaction failure).
     """
     safe_sid = hook_state_markers._safe_sid(session_id) or "unknown"
-    safe_trigger = _SAFE_TRIGGER_RE.sub("-", str(trigger or "stop")).strip("-")[:32] or "stop"
+    safe_trigger = _safe_trigger(trigger)
     confined = _confined_transcript(transcript_path, runtime)
     if confined is None:
         return None
 
     snap = _snapshot_dir(runtime)
+    # Fast precheck: if a strictly newer capture generation has already committed,
+    # bail before reading or staging anything.
+    if ordering_generation is not None and ordering_generation > 0:
+        cur_state = hook_state_markers.read_capture_state(Path(snap), safe_sid)
+        try:
+            if int(cur_state.get("committed", 0)) > int(ordering_generation):
+                return None
+        except (TypeError, ValueError):
+            pass
+
     cursor_path = os.path.join(snap, "session-store", f"{safe_sid}.cp_cursor.json")
 
     # Fail-closed credential redaction (matches _measure.continuity.compact_capture):
@@ -374,15 +394,9 @@ def capture_checkpoint_fast(
             print(json.dumps({"systemMessage": msg}))
         return None
 
-    if ordering_generation is not None and ordering_generation > 0:
-        if not hook_state_markers.try_commit_capture_generation(
-            Path(snap), safe_sid, int(ordering_generation), durable=True
-        ):
-            return None
-
-    now = datetime.now().astimezone()
-    ts = now.strftime("%Y-%m-%dT%H:%M:%S%z")
-    ts_file = now.strftime("%Y%m%d-%H%M%S") + "-u" + os.urandom(8).hex()
+    now_tm = time.localtime()
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S%z", now_tm)
+    ts_file = time.strftime("%Y%m%d-%H%M%S", now_tm) + "-u" + os.urandom(8).hex()
     trigger_suffix = f"-{safe_trigger}" if safe_trigger != "auto" else ""
 
     cp_dir = os.path.join(_runtime_home(runtime), "token-optimizer", "checkpoints")
@@ -432,9 +446,27 @@ def capture_checkpoint_fast(
         sidecar["ordering_generation"] = int(ordering_generation)
     side_bytes = json.dumps(sidecar, ensure_ascii=False).encode("utf-8")
 
-    if not _atomic_write_bytes(md_path, md_bytes):
+    # Crash-consistent ordering: durably stage body AND sidecar BEFORE committing
+    # the capture generation. If superseded at commit time, discard both files.
+    if not _atomic_write_bytes(md_path, md_bytes, durable=True):
         return None
-    _atomic_write_bytes(json_path, side_bytes)
+    if not _atomic_write_bytes(json_path, side_bytes, durable=True):
+        try:
+            os.unlink(md_path)
+        except OSError:
+            pass
+        return None
+
+    if ordering_generation is not None and ordering_generation > 0:
+        if not hook_state_markers.try_commit_capture_generation(
+            Path(snap), safe_sid, int(ordering_generation), durable=True
+        ):
+            for stale in (md_path, json_path):
+                try:
+                    os.unlink(stale)
+                except OSError:
+                    pass
+            return None
     return md_path
 
 
@@ -449,6 +481,7 @@ def _mark_session_ended(snap_dir: str, session_id: str) -> None:
     except Exception:
         pass
     # Fallback matching keepwarm_safety._end_path verbatim (kw2-ended-<sha256(session_id)>).
+    import hashlib
     name = hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()
     marker = os.path.join(snap_dir, f"kw2-ended-{name}")
     _atomic_write_bytes(marker, f"{time.time()}\n".encode("ascii"))
@@ -665,3 +698,132 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
         except (OSError, ValueError, TypeError):
             pass
     return result
+
+
+def _cooldown_remaining_s(cache_data: dict, now: float) -> float:
+    """Return remaining checkpoint cooldown seconds (canonical 300s window)."""
+    last_ep = cache_data.get("last_checkpoint_epoch")
+    if isinstance(last_ep, (int, float)) and last_ep > 0:
+        return max(0.0, _CHECKPOINT_COOLDOWN_S - (now - float(last_ep)))
+    last_iso = cache_data.get("last_checkpoint_time")
+    if isinstance(last_iso, str) and last_iso:
+        from datetime import datetime, timezone
+        try:
+            dt = datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, _CHECKPOINT_COOLDOWN_S - (now - dt.timestamp()))
+        except ValueError:
+            pass
+    return 0.0
+
+
+def handle_checkpoint_trigger(script_args: list[str], runtime: str = "claude") -> int:
+    """Canonical measure-free handler for ``measure.py checkpoint-trigger`` (PreToolUse Agent/Task)."""
+    payload = hook_state_markers.read_stdin_json(1_000_000)
+    if not isinstance(payload, dict):
+        payload = {}
+    milestone = ""
+    quiet = "--quiet" in script_args
+    for i, tok in enumerate(script_args):
+        if tok == "--milestone" and i + 1 < len(script_args):
+            milestone = str(script_args[i + 1]).strip()
+            break
+    if not milestone:
+        milestone = str(payload.get("milestone") or "").strip()
+    sid = str(payload.get("session_id") or os.environ.get("CLAUDE_SESSION_ID") or "").strip()
+    tpath = str(
+        payload.get("transcript_path")
+        or payload.get("session_jsonl")
+        or payload.get("transcript")
+        or ""
+    ).strip()
+    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not tpath:
+        return 0
+    confined = _confined_transcript(tpath, runtime)
+    if confined is None:
+        return 0
+
+    ctx = hook_context.build_context(runtime)
+    stem = os.path.splitext(os.path.basename(confined))[0]
+    safe_sid = hook_context.sanitize_session_id(sid or stem)
+    cache_sid = hook_context.sanitize_session_id(stem)
+    if cache_sid == "unknown":
+        cache_sid = safe_sid
+    cache_path = ctx.QUALITY_CACHE_DIR / f"quality-cache-{cache_sid}.json"
+    cache_data = hook_context.read_json_dict(cache_path) if cache_path.is_file() else {}
+
+    now = time.time()
+    if _cooldown_remaining_s(cache_data, now) > 0:
+        return 0
+    milestone_key = milestone or "manual"
+    captured = list(cache_data.get("milestones_captured") or ())
+    if milestone_key in captured:
+        return 0
+
+    trigger = f"milestone-{milestone_key}"
+    cp_path = capture_checkpoint_fast(
+        session_id=sid or stem,
+        transcript_path=confined,
+        trigger=trigger,
+        cwd=cwd,
+        runtime=runtime,
+        emit_redaction_warning=False,
+    )
+    if not cp_path:
+        return 0
+
+    iso_now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now))
+    captured.append(milestone_key)
+    cache_data["milestones_captured"] = sorted(set(captured))
+    m_log = list(cache_data.get("milestone_history") or ())
+    m_log.append({"trigger": trigger, "timestamp": iso_now})
+    cache_data["milestone_history"] = m_log[-10:]
+    cache_data["last_checkpoint_time"] = iso_now
+    cache_data["last_checkpoint_epoch"] = now
+    cache_data["last_checkpoint_trigger"] = trigger
+    cache_data["last_checkpoint_path"] = cp_path
+    hook_context.atomic_write_json(cache_path, cache_data, durable=False)
+
+    if not quiet:
+        print(f"[Token Optimizer] Captured {trigger} checkpoint: {cp_path}")
+    return 0
+
+
+def handle_compact_capture_cli(script_args: list[str], runtime: str = "claude") -> int:
+    """Canonical measure-free handler for ``measure.py compact-capture --trigger auto --ordering-generation``."""
+    payload = hook_state_markers.read_stdin_json(1_000_000)
+    if not isinstance(payload, dict):
+        payload = {}
+    trigger = "auto"
+    ord_gen = None
+    want_ord = "--ordering-generation" in script_args
+    for i, tok in enumerate(script_args):
+        if tok == "--trigger" and i + 1 < len(script_args):
+            trigger = str(script_args[i + 1]).strip() or "auto"
+        elif tok == "--generation" and i + 1 < len(script_args):
+            try:
+                ord_gen = int(script_args[i + 1])
+            except (TypeError, ValueError):
+                ord_gen = None
+    sid = str(payload.get("session_id") or os.environ.get("CLAUDE_SESSION_ID") or "").strip()
+    tpath = str(payload.get("transcript_path") or "").strip()
+    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not tpath:
+        return 0
+    snap = _snapshot_dir(runtime)
+    if ord_gen is None and want_ord:
+        ord_gen = hook_state_markers.claim_capture_generation(
+            Path(snap), sid or "unknown", reason=trigger, durable=True
+        )
+    capture_checkpoint_fast(
+        session_id=sid,
+        transcript_path=tpath,
+        trigger=trigger,
+        cwd=cwd,
+        runtime=runtime,
+        emit_redaction_warning=(trigger == "stop-failure"),
+        ordering_generation=ord_gen,
+    )
+    return 0

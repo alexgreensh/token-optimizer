@@ -63,3 +63,49 @@ def test_incremental_scan_handles_zero_append_small_append_truncate_prefix_edit_
     p.write_text(rec1 + "\n", encoding="utf-8")
     st_trunc = hook_quality_fast.scan_incremental(str(p), st_edit)
     assert st_trunc["total_entries"] == 1 and st_trunc["assistant_turns"] == 0
+
+
+def test_hook_quality_incremental_parity_across_unique_large_and_compaction(tmp_path, monkeypatch):
+    """Canonical hook_quality incremental parser matches full parse on 13,000 unique records + append + compaction."""
+    import hook_context
+    import hook_quality
+
+    home = tmp_path / "home"
+    (home / ".claude" / "token-optimizer").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path / "snap"))
+
+    p = tmp_path / "unique.jsonl"
+    r7f.write_transcript(p, "unique-large", runtime="claude")
+
+    ctx = hook_context.build_context("claude")
+    full = hook_quality.parse_jsonl_incremental(p, None, runtime="claude")
+    assert full is not None and full["compactions"] == 1
+    assert full["total_messages"] > 1000
+
+    # Warm unchanged: 0 bytes read, identical score!
+    snap_compact = hook_quality._compact_snapshot_for_disk(full)
+    warm = hook_quality.parse_jsonl_incremental(p, snap_compact, runtime="claude")
+    assert warm["offset"] == full["offset"]
+    s_full = hook_quality.compute_quality_score(ctx, full, session_id="s-u")
+    s_warm = hook_quality.compute_quality_score(ctx, warm, session_id="s-u")
+    assert s_warm["score"] == s_full["score"] and s_warm["grade"] == s_full["grade"]
+
+    # Append 2 new records + verify incremental matches fresh full parse.
+    extra = (
+        json.dumps({"type": "user", "sessionId": "s-u", "message": {"role": "user", "content": "follow up"}}) + "\n"
+        + json.dumps({"type": "assistant", "sessionId": "s-u", "message": {
+            "role": "assistant", "model": "claude-sonnet-4-20250514",
+            "content": [{"type": "text", "text": "We decided to keep the incremental parser."}],
+            "usage": {"input_tokens": 1500, "output_tokens": 200, "cache_read_input_tokens": 35000, "cache_creation_input_tokens": 1000},
+        }}) + "\n"
+    )
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(extra)
+    inc_after = hook_quality.parse_jsonl_incremental(p, snap_compact, runtime="claude")
+    full_after = hook_quality.parse_jsonl_incremental(p, None, runtime="claude")
+    assert hook_quality.compute_quality_score(ctx, inc_after, session_id="s-u")["score"] == \
+           hook_quality.compute_quality_score(ctx, full_after, session_id="s-u")["score"]
+    assert inc_after["total_messages"] == full_after["total_messages"]
+    assert inc_after["decisions_count"] == full_after["decisions_count"]

@@ -511,12 +511,28 @@ def main() -> int:
         script_rel == "skills/token-optimizer/scripts/measure.py"
         and script_args[:1] == ["compact-capture"]
         and "--trigger" in script_args
-        and "stop-failure" in script_args
         and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1"
     ):
         try:
             import hook_checkpoint_fast
-            return int(hook_checkpoint_fast.handle_stop_failure(runtime=runtime) or 0)
+            if "stop-failure" in script_args:
+                return int(hook_checkpoint_fast.handle_stop_failure(runtime=runtime) or 0)
+            if "--quiet" in script_args:
+                return int(hook_checkpoint_fast.handle_compact_capture_cli(script_args[1:], runtime=runtime) or 0)
+        except SystemExit:
+            return 0
+        except BaseException:
+            return 0
+
+    if (
+        script_rel == "skills/token-optimizer/scripts/measure.py"
+        and script_args[:1] == ["checkpoint-trigger"]
+        and "--quiet" in script_args
+        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1"
+    ):
+        try:
+            import hook_checkpoint_fast
+            return int(hook_checkpoint_fast.handle_checkpoint_trigger(script_args[1:], runtime=runtime) or 0)
         except SystemExit:
             return 0
         except BaseException:

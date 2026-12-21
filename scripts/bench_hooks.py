@@ -24,21 +24,52 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bench_hooks_fixtures import (  # noqa: E402
-    DECISION_TEXT,
-    EXPECTED_BENCHMARK_CASES as _FIXTURES_EXPECTED_CASES,
-    FIXTURE_CODE,
-    FIXTURE_NAME,
-    SID,
-    build_payload,
-    build_populated_store_template,
-    nearest_rank_p95,
-    prepare_case_state,
-    seed_prior_checkpoint,
-    validate_benchmark_rows,
-    verify_case_effects,
-    write_transcript,
+try:
+    from bench_hooks_fixtures import (  # noqa: E402
+        DECISION_TEXT,
+        EXPECTED_BENCHMARK_CASES as _FIXTURES_EXPECTED_CASES,
+        FIXTURE_CODE,
+        FIXTURE_NAME,
+        SID,
+        build_payload,
+        build_populated_store_template,
+        nearest_rank_p95,
+        prepare_case_state,
+        seed_prior_checkpoint,
+        validate_benchmark_rows as _legacy_validate_benchmark_rows,
+        verify_case_effects as _legacy_verify_case_effects,
+        write_transcript,
+    )
+except ImportError:
+    from bench_hook_fixtures_r7 import (  # noqa: E402
+        DECISION_TEXT,
+        EXPECTED_BENCHMARK_CASES as _FIXTURES_EXPECTED_CASES,
+        FIXTURE_CODE,
+        FIXTURE_NAME,
+        SID,
+        build_payload,
+        build_populated_store_template,
+        nearest_rank_p95,
+        prepare_case_state,
+        seed_prior_checkpoint,
+        verify_case_effects as _legacy_verify_case_effects,
+        write_transcript,
+    )
+    _legacy_validate_benchmark_rows = None
+
+from bench_hook_fixtures_r7 import (  # noqa: E402
+    prepare_case_state as _r7_prepare_case_state,
+    verify_case_effects as _r7_verify_case_effects,
 )
+from check_hook_speed import validate_legacy_benchmark_rows as validate_benchmark_rows  # noqa: E402
+
+
+def verify_case_effects(home, snap, runtime, event, name, outputs, *,
+                        is_cold=True, before_state=None):
+    return _r7_verify_case_effects(
+        home, snap, runtime, event, name, outputs,
+        is_cold=is_cold, before_state=before_state,
+    )
 
 # Independent pinned registration inventory committed directly into bench_hooks.py
 # (49 total cases: 47 blocking [188 rows] + 2 async-only Claude PreToolUse Agent/Task).
@@ -200,7 +231,7 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
         (proj / FIXTURE_NAME).write_text(FIXTURE_CODE, encoding="utf-8")
         (proj / "fixture_module.py").write_text(FIXTURE_CODE, encoding="utf-8")
         seed_prior_checkpoint(home, proj, runtime)
-    before_state = prepare_case_state(home, proj, snap, runtime, event, store_template, name=name)
+    before_state = _r7_prepare_case_state(home, proj, snap, runtime, event, store_template, name=name)
 
     env = dict(PATH=os.environ["PATH"], HOME=str(home), TMPDIR=str(home))
     if not installed_layout:
@@ -257,6 +288,8 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("-n", type=int, default=30)
     parser.add_argument("--check-budget", type=float)
+    parser.add_argument("--max-event-ms", type=float, default=200.0)
+    parser.add_argument("--filter", default="", help="Diagnostic substring filter on runtime:event:tool (disallowed with --check-budget)")
     parser.add_argument("--profile", action="store_true", help="collect -X importtime separately")
     parser.add_argument(
         "--installed-layout",
@@ -266,12 +299,18 @@ def main():
     opts = parser.parse_args()
     if opts.n < 1 or (opts.profile and opts.check_budget is not None):
         parser.error("use positive N and separate profiling from budget checks")
+    if opts.filter and opts.check_budget is not None:
+        parser.error("--filter cannot be combined with --check-budget")
     root = opts.root.resolve()
     scratch = Path(tempfile.mkdtemp(dir=str(ROOT), prefix=".scratch-bench-hooks-"))
     print("Scratch", scratch, flush=True)
-    print(f"LoadStart {_loadavg_str()} Layout {'installed' if opts.installed_layout else 'override'} N {opts.n}", flush=True)
+    cores = max(1, os.cpu_count() or 1)
+    lpc_start = (os.getloadavg()[0] / float(cores)) if hasattr(os, "getloadavg") else 0.0
+    print(f"LoadStart {_loadavg_str()} LoadPerCore {lpc_start:.3f} Cores {cores} Layout {'installed' if opts.installed_layout else 'override'} N {opts.n}", flush=True)
     entries = [(runtime, *case) for runtime, manifest in registrations(root, scratch)
                for case in cases(manifest)]
+    if opts.filter:
+        entries = [e for e in entries if opts.filter in f"{e[0]}:{e[1]}:{e[2]}"]
     store_template = build_populated_store_template(root, scratch / "populated-session.db")
     print("Runtime Event Tool Size State p50_ms p95_ms max_ms async_p50_ms async_p95_ms async_max_ms")
     rows = []
@@ -314,8 +353,30 @@ def main():
                 })
                 print(case[0], case[1], case[2] or "-", size, state,
                       *("%.3f" % value for value in numbers), flush=True)
-    print(f"LoadEnd {_loadavg_str()}", flush=True)
-    ok, failures = validate_benchmark_rows(rows, EXPECTED_BENCHMARK_CASES, budget_ms=opts.check_budget)
+    lpc_end = (os.getloadavg()[0] / float(cores)) if hasattr(os, "getloadavg") else 0.0
+    print(f"LoadEnd {_loadavg_str()} LoadPerCore {lpc_end:.3f}", flush=True)
+    blocking_p95s = [r["p95_ms"] for r in rows if r["p50_ms"] > 0 or r["max_ms"] > 0]
+    async_p95s = [r["async_p95_ms"] for r in rows if r["async_p50_ms"] > 0 or r["async_max_ms"] > 0]
+    blk_ok = sum(1 for v in blocking_p95s if v <= 40.0)
+    asy_ok = sum(1 for v in async_p95s if v <= 40.0)
+    med_p95 = statistics.median(blocking_p95s) if blocking_p95s else 0.0
+    worst_p95 = max(blocking_p95s + async_p95s) if (blocking_p95s or async_p95s) else 0.0
+    max_comb = max((r["max_ms"] + r["async_max_ms"] for r in rows), default=0.0)
+    print(
+        f"Summary blocking<=40ms {blk_ok}/{len(blocking_p95s)} "
+        f"async<=40ms {asy_ok}/{len(async_p95s)} "
+        f"median_p95={med_p95:.3f}ms worst_p95={worst_p95:.3f}ms "
+        f"max_combined={max_comb:.3f}ms",
+        flush=True,
+    )
+    if opts.filter:
+        return 0
+    ok, failures = validate_benchmark_rows(
+        rows,
+        EXPECTED_BENCHMARK_CASES,
+        budget_ms=opts.check_budget,
+        max_event_ms=opts.max_event_ms if opts.check_budget is not None else None,
+    )
     if not ok:
         for msg in failures:
             print("FAIL:", msg, file=sys.stderr, flush=True)

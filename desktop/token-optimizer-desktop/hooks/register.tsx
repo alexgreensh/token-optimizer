@@ -46,6 +46,7 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
+import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { canKeepWarm, initialClock, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
@@ -1107,8 +1108,10 @@ async function applySwitches($: EngineInterface): Promise<void> {
 export const register: Register = on => {
   enabled = animate = true
   hoverCards = savingsChip = true
+  registerSharedPrefix(on)
 
   on('session.start', async ($, e, next) => {
+    void primeSharedPrefix($)
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     if (active) await start($)

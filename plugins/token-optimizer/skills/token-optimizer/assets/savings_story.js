@@ -17,7 +17,6 @@ function savingsStoryOn(data) {
   var se = data && data.savings && data.savings.session_effect;
   return !!(se && se.available);
 }
-
 function savingsStoryFmt() {
   function num(x) { var v = Number(x); return isFinite(v) ? v : 0; }
   return {

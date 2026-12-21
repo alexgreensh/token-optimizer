@@ -216,6 +216,10 @@ def inject_managed_block(filepath, section, content, dry_run=False, timestamp=No
                     return unchanged, None, None
                 stamp = existing.stamp.get("date")
         if not routing:
+            # Byte-stability for prompt cache: identical non-routing advice with
+            # no explicit timestamp override must never churn CLAUDE.md bytes.
+            if existing and existing.body == advice and stamp is None and not existing.legacy_edit:
+                return unchanged, None, None
             stamp = stamp or datetime.now().strftime("%Y-%m-%dT%H:%M")
         label = f"updated {stamp}" if stamp else "routing"
         if routing and any(_version(writer)):
@@ -231,7 +235,15 @@ def inject_managed_block(filepath, section, content, dry_run=False, timestamp=No
             old = text[existing.start:existing.end]
             if old == block:
                 return unchanged, None, None
-            new = text[:existing.start] + block + text[existing.end:]
+            trailing = text[existing.end:]
+            if not routing and trailing.strip():
+                # Move updated volatile block to the tail so stable user rules stay cached.
+                before = text[:existing.start].rstrip("\r\n")
+                after = trailing.lstrip("\r\n")
+                combined = (before + 2 * eol + after) if (before and after) else (before or after)
+                new = combined.rstrip("\r\n") + 2 * eol + block + eol
+            else:
+                new = text[:existing.start] + block + trailing
             action, diff = "replaced", f"--- {old}\n+++ {block}"
         else:
             prefix = text.rstrip("\r\n") + 2 * eol if text else ""

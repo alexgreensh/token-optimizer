@@ -2,7 +2,8 @@
 """Real-session prompt-cache TTL & cache-break economics oracle (aggregates only).
 
 Reuses scripts/bench_replay.py, scripts/oracle_workload_session.py,
-scripts/oracle_workload_billing.py, and scripts/oracle_workload_format.py.
+scripts/oracle_workload_billing.py, scripts/oracle_workload_format.py,
+scripts/oracle_cache_ttl_policies.py, and scripts/oracle_cache_prefix.py.
 Runs strictly in-memory with zero intermediate files, zero settings writes,
 zero network calls, and zero cache artifacts. Compatible with Python 3.9 and
 isolated stdlib-only invocation (`python3 -I -S -B`).
@@ -25,6 +26,8 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts import bench_replay as _replay
+    from scripts import oracle_cache_prefix as _prefix
+    from scripts import oracle_cache_ttl_policies as _policies
     from scripts import oracle_workload_billing as _billing
     from scripts import oracle_workload_format as _fmt
     from scripts import oracle_workload_session as _sess
@@ -32,29 +35,33 @@ except ImportError:
     if str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
+    import oracle_cache_prefix as _prefix
+    import oracle_cache_ttl_policies as _policies
     import oracle_workload_billing as _billing
     import oracle_workload_format as _fmt
     import oracle_workload_session as _sess
 
-TTL_5M_SECONDS = 300.0
-TTL_1H_SECONDS = 3600.0
+TTL_5M_SECONDS = _policies.TTL_5M_SECONDS
+TTL_1H_SECONDS = _policies.TTL_1H_SECONDS
 MIN_CACHE_BREAK_TOKENS = 1024
 MIN_CACHE_BREAK_DROP_FRACTION = 0.10
 
 # Reference pricing: U = fresh + 0.1*cr + 1.25*w5m + 2.0*w1h + 5.0*out
-MULT_READ, MULT_WRITE_5M, MULT_WRITE_1H, MULT_OUTPUT = 0.1, 1.25, 2.0, 5.0
-WRITE_PREMIUM_1H_VS_5M = MULT_WRITE_1H - MULT_WRITE_5M   # 0.75
-REWRITE_SAVING_5M_VS_READ = MULT_WRITE_5M - MULT_READ    # 1.15
-REWRITE_SAVING_1H_VS_READ = MULT_WRITE_1H - MULT_READ    # 1.90
-BREAK_EVEN_RATIO = WRITE_PREMIUM_1H_VS_5M / REWRITE_SAVING_5M_VS_READ  # 0.652174
+MULT_READ = _policies.MULT_READ
+MULT_WRITE_5M = _policies.MULT_WRITE_5M
+MULT_WRITE_1H = _policies.MULT_WRITE_1H
+MULT_OUTPUT = _policies.MULT_OUTPUT
+WRITE_PREMIUM_1H_VS_5M = _policies.WRITE_PREMIUM_1H_VS_5M
+REWRITE_SAVING_5M_VS_READ = _policies.REWRITE_SAVING_5M_VS_READ
+REWRITE_SAVING_1H_VS_READ = _policies.REWRITE_SAVING_1H_VS_READ
+BREAK_EVEN_RATIO = WRITE_PREMIUM_1H_VS_5M / REWRITE_SAVING_5M_VS_READ
 
-# Keep-warm approved policy constants matching _measure/keepwarm_auto.py
-KEEPWARM_MIN_CONTEXT = 100_000
-KEEPWARM_REWRITE_SHARE = 0.73
-KEEPWARM_MARGIN = 3.0
-KEEPWARM_PING_OFFSETS = (3300.0, 6900.0)
-KEEPWARM_PING_FRESH = 1000
-KEEPWARM_PING_OUTPUT_EST = 64
+KEEPWARM_MIN_CONTEXT = _policies.KEEPWARM_MIN_CONTEXT
+KEEPWARM_REWRITE_SHARE = _policies.KEEPWARM_REWRITE_SHARE
+KEEPWARM_MARGIN = _policies.KEEPWARM_MARGIN
+KEEPWARM_PING_OFFSETS = _policies.KEEPWARM_PING_OFFSETS
+KEEPWARM_PING_FRESH = _policies.KEEPWARM_PING_FRESH
+KEEPWARM_PING_OUTPUT_EST = _policies.KEEPWARM_PING_OUTPUT_EST
 
 ORACLE_V2_EXPECTED = {
     "sessions": 12, "sessions_claude": 9, "sessions_codex": 3,
@@ -74,27 +81,39 @@ BREAK_SUBCAUSES = (
 
 # Strict static allowlist for every dict key and string value in the emitted report.
 ALLOWED_REPORT_STRINGS: frozenset[str] = frozenset({
-    "schema_version", "aggregates_only", "selection", "headroom", "gap_distribution", "writes_by_cause", "counterfactuals", "privacy_self_check",
-    "validated_oracle_v2", "sessions", "sessions_by_runtime", "main_sessions", "subagent_sessions", "requests_with_usage", "explicit_ttl_requests",
-    "subagent_requests", "cache_read_tokens", "cache_write_1h_tokens", "cache_write_5m_tokens", "cache_write_total_tokens", "full_compactions",
-    "partial_evictions", "reference_units_total", "cache_read_units", "cache_read_pct_of_bill", "cache_write_units", "cache_write_pct_of_bill",
-    "claude", "codex", "unknown", "passed", "max_5m_downgrade_units", "max_5m_downgrade_pct_of_bill", "break_even_avoided_ratio",
-    "break_even_avoided_tokens", "observed_5m_to_60m_read_tokens", "observed_avoided_ratio", "physical_write_to_read_units",
-    "physical_write_to_read_pct_of_bill", "per_session", "per_prefix", "all_explicit_ttl", "main_only", "subagent_only", "codex_only",
-    "distinct_prefixes", "cross_session_shared_hits_5m_to_60m", "cross_session_shared_tokens_5m_to_60m", "cross_session_shared_hits_gt_60m",
-    "cross_session_shared_tokens_gt_60m", "lt_5m", "5m_to_60m", "gt_60m", "first_request", "unknown_gap", "requests", "pct_of_requests",
-    "cache_read_tokens_in_bucket", "cache_write_1h_tokens_in_bucket", "cache_write_5m_tokens_in_bucket", "gap_expiry", "prefix_change_cache_break",
-    "compaction", "incremental_append", "unknown_cause", "break_subcauses", "same_model_prefix_meta_change", "same_model_unexplained_break",
-    "model_switch_break", "events", "tokens", "write_1h_tokens", "write_5m_tokens", "units", "pct_of_cache_writes", "pct_of_bill",
-    "reconciliation_ok", "total_write_tokens", "total_write_units", "a_all_5m_session_gap", "a_all_5m_prefix_gap", "b_main_1h_subagent_5m",
-    "b_main_1h_subagent_1h", "c_adaptive_hindsight_suffix", "c_adaptive_hindsight_conservative", "c_adaptive_causal_turn_boundary",
-    "d_avoidable_breaks_same_model", "d_avoidable_breaks_all", "e_keepwarm_hindsight_60m_to_120m", "e_keepwarm_causal_approved",
-    "baseline_units", "counterfactual_units", "gross_saving_units", "lost_hit_or_extra_cost_units", "net_units", "lost_hit_requests",
-    "lost_hit_tokens", "unknown_gap_requests", "unknown_gap_cache_read_tokens", "unknown_gap_worst_case_net_units",
-    "unknown_gap_worst_case_pct_of_bill", "downgraded_write_1h_tokens", "upgraded_write_5m_tokens", "promoted_prefix_tokens",
-    "one_h_chosen_requests", "five_m_chosen_requests", "removed_break_events", "removed_break_tokens", "pings", "avoided_cold_rebuilds",
-    "ping_cost_units",
-})
+    "schema_version", "aggregates_only", "selection", "headroom", "gap_distribution", "writes_by_cause",
+    "counterfactuals", "privacy_self_check", "validated_oracle_v2", "sessions", "sessions_by_runtime",
+    "main_sessions", "subagent_sessions", "requests_with_usage", "explicit_ttl_requests",
+    "subagent_requests", "cache_read_tokens", "cache_write_1h_tokens", "cache_write_5m_tokens",
+    "cache_write_total_tokens", "full_compactions", "partial_evictions", "reference_units_total",
+    "cache_read_units", "cache_read_pct_of_bill", "cache_write_units", "cache_write_pct_of_bill",
+    "claude", "codex", "unknown", "passed", "max_5m_downgrade_units", "max_5m_downgrade_pct_of_bill",
+    "break_even_avoided_ratio", "break_even_avoided_tokens", "observed_5m_to_60m_read_tokens",
+    "observed_avoided_ratio", "physical_write_to_read_units", "physical_write_to_read_pct_of_bill",
+    "per_session", "per_prefix", "all_explicit_ttl", "main_only", "subagent_only", "codex_only",
+    "distinct_prefixes", "cross_session_shared_hits_5m_to_60m", "cross_session_shared_tokens_5m_to_60m",
+    "cross_session_shared_hits_gt_60m", "cross_session_shared_tokens_gt_60m", "lt_5m", "5m_to_60m",
+    "gt_60m", "first_request", "unknown_gap", "requests", "pct_of_requests",
+    "cache_read_tokens_in_bucket", "cache_write_1h_tokens_in_bucket", "cache_write_5m_tokens_in_bucket",
+    "gap_expiry", "prefix_change_cache_break", "compaction", "incremental_append", "unknown_cause",
+    "break_subcauses", "same_model_prefix_meta_change", "same_model_unexplained_break",
+    "model_switch_break", "events", "tokens", "write_1h_tokens", "write_5m_tokens", "units",
+    "pct_of_cache_writes", "pct_of_bill", "reconciliation_ok", "total_write_tokens", "total_write_units",
+    "a_all_5m_session_gap", "a_all_5m_prefix_gap", "b_main_1h_subagent_5m", "b_main_1h_subagent_1h",
+    "c_adaptive_hindsight_suffix", "c_adaptive_hindsight_conservative", "c_adaptive_causal_turn_boundary",
+    "c_adaptive_causal_ev_suffix", "c_adaptive_causal_segment_calibrated",
+    "c_adaptive_causal_best_conservative", "selected_policy", "abstain_keep_1h",
+    "d_avoidable_breaks_same_model", "d_avoidable_breaks_all",
+    "e_keepwarm_hindsight_60m_to_120m", "e_keepwarm_hindsight_1ping", "e_keepwarm_causal_approved",
+    "hindsight_capture_pct", "abstained_cold_start", "abstained_not_worth_it",
+    "abstained_tripwire", "abstained_cap",
+    "baseline_units", "counterfactual_units", "gross_saving_units", "lost_hit_or_extra_cost_units",
+    "net_units", "lost_hit_requests", "lost_hit_tokens", "unknown_gap_requests",
+    "unknown_gap_cache_read_tokens", "unknown_gap_worst_case_net_units",
+    "unknown_gap_worst_case_pct_of_bill", "downgraded_write_1h_tokens", "upgraded_write_5m_tokens",
+    "promoted_prefix_tokens", "one_h_chosen_requests", "five_m_chosen_requests",
+    "removed_break_events", "removed_break_tokens", "pings", "avoided_cold_rebuilds", "ping_cost_units",
+}) | _prefix.ALLOWED_PREFIX_REPORT_STRINGS
 
 
 class SelectionValidationError(ValueError):
@@ -159,6 +178,7 @@ class ObservedCacheRequest:
     cache_write_5m: int
     cache_write_1h: int
     output: int
+    change_flags: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def cache_write_total(self) -> int:
@@ -177,6 +197,7 @@ class ObservedCacheSession:
     requests: list[ObservedCacheRequest] = field(default_factory=list)
     full_compactions: int = 0
     partial_evictions: int = 0
+    first_prefix_profile: Optional[_prefix.FirstRequestPrefixProfile] = None
 
 
 class CacheTtlObserver:
@@ -191,6 +212,7 @@ class CacheTtlObserver:
         self._cwd_hash = _hash_key("unknown_cwd")
         self._last_user_was_tool_result = False
         self._after_partial_pending = False
+        self.prefix_tracker = _prefix.PrefixBreakTracker()
 
     def _parse_ts_or_last(self, row: dict[str, Any]) -> Optional[float]:
         for src in (row, row.get("payload") if isinstance(row.get("payload"), dict) else None):
@@ -219,6 +241,7 @@ class CacheTtlObserver:
                 self._last_user_was_tool_result = True
             elif row.get("isCompactSummary") is not True and row.get("isMeta") is not True:
                 self._last_user_was_tool_result = False
+        self.prefix_tracker.on_row(row, session_cwd)
 
     def on_boundary(self, btype: str, epoch_full: int, epoch_any: int) -> None:
         if btype != "full_compaction":
@@ -237,13 +260,15 @@ class CacheTtlObserver:
         after_partial = self._after_partial_pending or (prev.after_partial_eviction if prev else False)
         if prev is None:
             self._after_partial_pending = False
+            self.prefix_tracker.on_request(rec.req_index)
+        flags = self.prefix_tracker.req_change_flags.get(rec.req_index, frozenset())
         return ObservedCacheRequest(
             self.session_idx, rec.req_index, ts if ts is not None else (prev.timestamp_s if prev else None),
             rec.runtime, is_sub, model_hash, prefix_key, rec.prefix_tokens, rec.epoch_full, rec.epoch_any,
             rec.after_full_compaction, after_partial,
             prev.prev_was_tool_result if prev else self._last_user_was_tool_result,
             emits_tool or (prev.emits_tool_use if prev else False), rec.has_usage,
-            rec.fresh_input, rec.cache_read, rec.cache_write_5m, rec.cache_write_1h, rec.output,
+            rec.fresh_input, rec.cache_read, rec.cache_write_5m, rec.cache_write_1h, rec.output, flags,
         )
 
     def on_request_created(self, rec: _billing.RequestRecord, row: dict[str, Any], pending: dict[str, Any]) -> None:
@@ -381,6 +406,7 @@ class _BreakEvent:
     rebuilt_tokens: int
     write_mult: float
     subcause: str
+    fine_subcause: str
 
 
 def _classify_writes(
@@ -391,6 +417,7 @@ def _classify_writes(
     """Decompose every cache-write token into disjoint causes summing to 100% of writes."""
     causes = {c: {"events": 0, "tokens": 0, "write_1h_tokens": 0, "write_5m_tokens": 0, "units": 0.0} for c in WRITE_CAUSES}
     subcauses = {sc: {"events": 0, "tokens": 0, "units": 0.0} for sc in BREAK_SUBCAUSES}
+    fine_subcauses = {sc: {"events": 0, "tokens": 0, "units": 0.0} for sc in _prefix.FINE_BREAK_SUBCAUSES}
     break_events: list[_BreakEvent] = []
     total_cw_tokens, total_cw_units = 0, 0.0
 
@@ -445,12 +472,17 @@ def _classify_writes(
                         sc = ("model_switch_break" if req.model_hash != prev_req.model_hash
                               else "same_model_prefix_meta_change" if req.prefix_tokens != prev_req.prefix_tokens
                               else "same_model_unexplained_break")
+                        fsc = _prefix.classify_break_subcause(req, prev_req, req.change_flags)
                         _credit("prefix_change_cache_break", rebuilt, cw1_share, count_event=True)
                         w1 = int(round(rebuilt * cw1_share))
+                        b_u = w1 * MULT_WRITE_1H + (rebuilt - w1) * MULT_WRITE_5M
                         subcauses[sc]["events"] += 1
                         subcauses[sc]["tokens"] += rebuilt
-                        subcauses[sc]["units"] += w1 * MULT_WRITE_1H + (rebuilt - w1) * MULT_WRITE_5M
-                        break_events.append(_BreakEvent(req.session_idx, req.req_index, rebuilt, _write_mult_for_req(req), sc))
+                        subcauses[sc]["units"] += b_u
+                        fine_subcauses[fsc]["events"] += 1
+                        fine_subcauses[fsc]["tokens"] += rebuilt
+                        fine_subcauses[fsc]["units"] += b_u
+                        break_events.append(_BreakEvent(req.session_idx, req.req_index, rebuilt, _write_mult_for_req(req), sc, fsc))
                         _credit("incremental_append", cw - rebuilt, cw1_share, count_event=False)
                     else:
                         _credit("incremental_append", cw, cw1_share, count_event=True)
@@ -464,36 +496,18 @@ def _classify_writes(
     sum_tok = sum(v["tokens"] for v in causes.values())
     sum_units = sum(v["units"] for v in causes.values())
     reconciled = (sum_tok == total_cw_tokens) and (abs(sum_units - total_cw_units) < 1e-6)
-    for bucket in (*causes.values(), *subcauses.values()):
+    for bucket in (*causes.values(), *subcauses.values(), *fine_subcauses.values()):
         bucket["pct_of_cache_writes"] = round(bucket["tokens"] * 100.0 / total_cw_tokens, 4) if total_cw_tokens else 0.0
         bucket["pct_of_bill"] = round(bucket["units"] * 100.0 / ref_total, 4) if ref_total else 0.0
         bucket["units"] = round(bucket["units"], 2)
 
     report = {
         "reconciliation_ok": reconciled, "total_write_tokens": total_cw_tokens,
-        "total_write_units": round(total_cw_units, 2), "break_subcauses": subcauses,
+        "total_write_units": round(total_cw_units, 2),
+        "break_subcauses": subcauses, "fine_break_subcauses": fine_subcauses,
     }
     report.update(causes)
     return report, break_events
-
-
-def _cf_summary(
-    baseline_units: float, gross_saving: float, extra_cost: float, total_cw_units: float,
-    extra: Optional[dict[str, Any]] = None,
-) -> dict[str, Any]:
-    net = gross_saving - extra_cost
-    out: dict[str, Any] = {
-        "baseline_units": round(baseline_units, 2),
-        "counterfactual_units": round(baseline_units - net, 2),
-        "gross_saving_units": round(gross_saving, 2),
-        "lost_hit_or_extra_cost_units": round(extra_cost, 2),
-        "net_units": round(net, 2),
-        "pct_of_bill": round(net * 100.0 / baseline_units, 4) if baseline_units > 0 else 0.0,
-        "pct_of_cache_writes": round(net * 100.0 / total_cw_units, 4) if total_cw_units > 0 else 0.0,
-    }
-    if extra:
-        out.update(extra)
-    return out
 
 
 def _eval_all_5m(
@@ -527,7 +541,7 @@ def _eval_all_5m(
                 prev_was_1h = False
 
     worst_net = (gross - lost_cost) - unk_cr_tok * REWRITE_SAVING_5M_VS_READ
-    return _cf_summary(ref_total, gross, lost_cost, total_cw_units, {
+    return _policies.cf_summary(ref_total, gross, lost_cost, total_cw_units, {
         "downgraded_write_1h_tokens": downgraded_cw1, "lost_hit_requests": lost_reqs,
         "lost_hit_tokens": lost_tok, "unknown_gap_requests": unk_reqs,
         "unknown_gap_cache_read_tokens": unk_cr_tok,
@@ -592,144 +606,10 @@ def _eval_main_1h_subagent_target(
                 prev_obs_1h = False
             prev_req = req
 
-    return _cf_summary(ref_total, gross, extra_cost, total_cw_units, {
+    return _policies.cf_summary(ref_total, gross, extra_cost, total_cw_units, {
         "downgraded_write_1h_tokens": downgraded_cw1, "upgraded_write_5m_tokens": upgraded_cw5,
         "lost_hit_requests": lost_reqs, "lost_hit_tokens": lost_tok,
         "unknown_gap_requests": unk_reqs, "unknown_gap_cache_read_tokens": unk_cr_tok,
-    })
-
-
-def _eval_adaptive_hindsight(
-    sessions: Sequence[ObservedCacheSession],
-    sess_gap_map: dict[tuple[int, int], tuple[Optional[float], bool]],
-    ref_total: float,
-    total_cw_units: float,
-    *,
-    conservative_promotion: bool,
-) -> dict[str, Any]:
-    """Policy (c) oracle ceilings (optimistic suffix-refresh vs conservative segment-level)."""
-    gross = extra_cost = 0.0
-    downgraded_cw1 = promoted_tok = lost_reqs = lost_tok = chosen_1h = chosen_5m = 0
-
-    for sess in sessions:
-        if sess.runtime != "claude":
-            continue
-        usage_reqs = [r for r in sess.requests if r.has_usage]
-        if not conservative_promotion:
-            sim_prev_ttl = TTL_1H_SECONDS
-            for i, req in enumerate(usage_reqs):
-                gap_s, is_first = sess_gap_map[(req.session_idx, req.req_index)]
-                if (not is_first and req.cache_read > 0 and not req.after_full_compaction
-                        and gap_s is not None and TTL_5M_SECONDS < gap_s <= TTL_1H_SECONDS
-                        and sim_prev_ttl < TTL_1H_SECONDS):
-                    lost_reqs += 1
-                    lost_tok += req.cache_read
-                    extra_cost += req.cache_read * REWRITE_SAVING_5M_VS_READ
-                nxt = usage_reqs[i + 1] if i + 1 < len(usage_reqs) else None
-                nxt_gap = sess_gap_map[(nxt.session_idx, nxt.req_index)][0] if nxt is not None else None
-                next_needs_1h = (
-                    nxt is not None and not nxt.after_full_compaction and nxt.cache_read > 0
-                    and nxt_gap is not None and TTL_5M_SECONDS < nxt_gap <= TTL_1H_SECONDS
-                )
-                use_1h = bool(next_needs_1h and (req.cache_write_total * WRITE_PREMIUM_1H_VS_5M < nxt.cache_read * REWRITE_SAVING_5M_VS_READ))
-                if use_1h:
-                    chosen_1h += 1
-                    sim_prev_ttl = TTL_1H_SECONDS
-                    extra_cost += req.cache_write_5m * WRITE_PREMIUM_1H_VS_5M
-                else:
-                    chosen_5m += 1
-                    sim_prev_ttl = TTL_5M_SECONDS
-                    downgraded_cw1 += req.cache_write_1h
-                    gross += req.cache_write_1h * WRITE_PREMIUM_1H_VS_5M
-        else:
-            segments: list[list[ObservedCacheRequest]] = []
-            cur: list[ObservedCacheRequest] = []
-            for req in usage_reqs:
-                gap_s, _ = sess_gap_map[(req.session_idx, req.req_index)]
-                if cur and (req.after_full_compaction or (gap_s is not None and gap_s > TTL_1H_SECONDS)):
-                    segments.append(cur)
-                    cur = []
-                cur.append(req)
-            if cur:
-                segments.append(cur)
-            for seg in segments:
-                seg_cw1 = sum(r.cache_write_1h for r in seg)
-                seg_cw5 = sum(r.cache_write_5m for r in seg)
-                seg_lost = [r.cache_read for r in seg[1:] if r.cache_read > 0 and (g := sess_gap_map[(r.session_idx, r.req_index)][0]) is not None and TTL_5M_SECONDS < g <= TTL_1H_SECONDS]
-                seg_lost_tok = sum(seg_lost)
-                if (seg_cw1 * WRITE_PREMIUM_1H_VS_5M - seg_lost_tok * REWRITE_SAVING_5M_VS_READ) > (-seg_cw5 * WRITE_PREMIUM_1H_VS_5M):
-                    chosen_5m += len(seg)
-                    downgraded_cw1 += seg_cw1
-                    gross += seg_cw1 * WRITE_PREMIUM_1H_VS_5M
-                    lost_reqs += len(seg_lost)
-                    lost_tok += seg_lost_tok
-                    extra_cost += seg_lost_tok * REWRITE_SAVING_5M_VS_READ
-                else:
-                    chosen_1h += len(seg)
-                    extra_cost += seg_cw5 * WRITE_PREMIUM_1H_VS_5M
-
-    return _cf_summary(ref_total, gross, extra_cost, total_cw_units, {
-        "downgraded_write_1h_tokens": downgraded_cw1, "promoted_prefix_tokens": promoted_tok,
-        "lost_hit_requests": lost_reqs, "lost_hit_tokens": lost_tok,
-        "one_h_chosen_requests": chosen_1h, "five_m_chosen_requests": chosen_5m,
-    })
-
-
-def _eval_adaptive_causal(
-    sessions: Sequence[ObservedCacheSession],
-    sess_gap_map: dict[tuple[int, int], tuple[Optional[float], bool]],
-    ref_total: float,
-    total_cw_units: float,
-) -> dict[str, Any]:
-    """Policy (c) causal online predictor (ZERO lookahead):
-    Uses 5m during rapid tool-result bursts (prev_was_tool_result & prev_gap <= 5m) when
-    causal pause rate is < 10%; uses 1h on fresh human turns or after pauses. Charges full
-    1.15 * cache_read lost-hit cost whenever a 5m-chosen request precedes a 5-60m pause.
-    """
-    gross = extra_cost = 0.0
-    downgraded_cw1 = lost_reqs = lost_tok = chosen_1h = chosen_5m = 0
-
-    for sess in sessions:
-        if sess.runtime != "claude":
-            continue
-        sim_prev_ttl = TTL_1H_SECONDS
-        prev_gap: Optional[float] = None
-        causal_tool_turns = causal_tool_pauses = 0
-        prev_was_tool = False
-
-        for req in (r for r in sess.requests if r.has_usage):
-            gap_s, is_first = sess_gap_map[(req.session_idx, req.req_index)]
-            if not is_first and gap_s is not None and prev_was_tool:
-                causal_tool_turns += 1
-                if TTL_5M_SECONDS < gap_s <= TTL_1H_SECONDS:
-                    causal_tool_pauses += 1
-            if (not is_first and req.cache_read > 0 and not req.after_full_compaction
-                    and gap_s is not None and TTL_5M_SECONDS < gap_s <= TTL_1H_SECONDS
-                    and sim_prev_ttl < TTL_1H_SECONDS):
-                lost_reqs += 1
-                lost_tok += req.cache_read
-                extra_cost += req.cache_read * REWRITE_SAVING_5M_VS_READ
-            pause_rate = (causal_tool_pauses / float(causal_tool_turns)) if causal_tool_turns >= 5 else 0.0
-            in_rapid_tool_burst = (
-                not is_first and req.prev_was_tool_result
-                and gap_s is not None and gap_s <= TTL_5M_SECONDS and pause_rate < 0.10
-            )
-            if in_rapid_tool_burst:
-                chosen_5m += 1
-                sim_prev_ttl = TTL_5M_SECONDS
-                downgraded_cw1 += req.cache_write_1h
-                gross += req.cache_write_1h * WRITE_PREMIUM_1H_VS_5M
-            else:
-                chosen_1h += 1
-                sim_prev_ttl = TTL_1H_SECONDS
-                extra_cost += req.cache_write_5m * WRITE_PREMIUM_1H_VS_5M
-            prev_gap = gap_s
-            prev_was_tool = req.prev_was_tool_result
-
-    return _cf_summary(ref_total, gross, extra_cost, total_cw_units, {
-        "downgraded_write_1h_tokens": downgraded_cw1, "lost_hit_requests": lost_reqs,
-        "lost_hit_tokens": lost_tok, "one_h_chosen_requests": chosen_1h,
-        "five_m_chosen_requests": chosen_5m,
     })
 
 
@@ -739,66 +619,8 @@ def _eval_avoidable_breaks(
     kept = [ev for ev in break_events if include_model_switches or ev.subcause != "model_switch_break"]
     tok = sum(ev.rebuilt_tokens for ev in kept)
     gross = sum(ev.rebuilt_tokens * (ev.write_mult - MULT_READ) for ev in kept)
-    return _cf_summary(ref_total, gross, 0.0, total_cw_units, {
+    return _policies.cf_summary(ref_total, gross, 0.0, total_cw_units, {
         "removed_break_events": len(kept), "removed_break_tokens": tok,
-    })
-
-
-def _eval_keepwarm(
-    sessions: Sequence[ObservedCacheSession],
-    sess_gap_map: dict[tuple[int, int], tuple[Optional[float], bool]],
-    ref_total: float,
-    total_cw_units: float,
-    *,
-    hindsight: bool,
-) -> dict[str, Any]:
-    """Policy (e): keepwarm counterfactual on >60m gaps for already-1h Claude main sessions."""
-    gross = ping_cost = 0.0
-    pings = avoided = 0
-
-    for sess in sessions:
-        if sess.runtime != "claude" or sess.is_subagent:
-            continue
-        usage_reqs = [r for r in sess.requests if r.has_usage]
-        prev_ttl = TTL_1H_SECONDS
-        for i, req in enumerate(usage_reqs):
-            if req.cache_write_1h > req.cache_write_5m:
-                prev_ttl = TTL_1H_SECONDS
-            elif req.cache_write_5m > req.cache_write_1h:
-                prev_ttl = TTL_5M_SECONDS
-            ctx = req.cached_after
-            nxt = usage_reqs[i + 1] if i + 1 < len(usage_reqs) else None
-            nxt_gap = sess_gap_map[(nxt.session_idx, nxt.req_index)][0] if nxt is not None else None
-            if prev_ttl < TTL_1H_SECONDS or ctx < KEEPWARM_MIN_CONTEXT:
-                continue
-            one_ping_u = ctx * MULT_READ + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_EST * MULT_OUTPUT
-            if hindsight:
-                if (nxt is not None and not nxt.after_full_compaction and nxt_gap is not None
-                        and TTL_1H_SECONDS < nxt_gap <= 2 * TTL_1H_SECONDS and nxt.cache_write_total > 0):
-                    rebuilt = min(nxt.cache_write_total, max(0, ctx - nxt.cache_read))
-                    saving_u = rebuilt * (_write_mult_for_req(nxt) - MULT_READ)
-                    if saving_u > one_ping_u:
-                        pings += 1
-                        ping_cost += one_ping_u
-                        gross += saving_u
-                        avoided += 1
-            else:
-                for offset in KEEPWARM_PING_OFFSETS:
-                    if nxt_gap is not None and nxt_gap <= offset:
-                        break
-                    if ctx * KEEPWARM_REWRITE_SHARE * REWRITE_SAVING_1H_VS_READ < KEEPWARM_MARGIN * one_ping_u:
-                        break
-                    pings += 1
-                    ping_cost += one_ping_u
-                    if (nxt is not None and not nxt.after_full_compaction and nxt_gap is not None
-                            and TTL_1H_SECONDS < nxt_gap <= offset + TTL_1H_SECONDS):
-                        rebuilt = min(nxt.cache_write_total, max(0, ctx - nxt.cache_read))
-                        gross += rebuilt * (_write_mult_for_req(nxt) - MULT_READ)
-                        avoided += 1
-                        break
-
-    return _cf_summary(ref_total, gross, ping_cost, total_cw_units, {
-        "pings": pings, "avoided_cold_rebuilds": avoided, "ping_cost_units": round(ping_cost, 2),
     })
 
 
@@ -814,6 +636,7 @@ def analyze_cache_ttl_folder(
     runtime_counts: Counter = Counter()
     all_raw_reqs: list[list[_billing.RequestRecord]] = []
     total_full_compactions = total_partial_evictions = 0
+    first_profiles: list[_prefix.FirstRequestPrefixProfile] = []
 
     for s_idx, path in enumerate(paths):
         obs = CacheTtlObserver(s_idx, path)
@@ -827,7 +650,14 @@ def analyze_cache_ttl_folder(
         total_full_compactions += fc
         total_partial_evictions += pe
         ordered = [obs.snapshots[r.req_index] for r in sess.requests if r.req_index in obs.snapshots]
-        observed_sessions.append(ObservedCacheSession(s_idx, rt, obs.session_is_subagent, ordered, fc, pe))
+        profile = None
+        if rt == "claude":
+            usage_reqs = [r for r in ordered if r.has_usage]
+            if usage_reqs:
+                last_ts = next((r.timestamp_s for r in reversed(usage_reqs) if r.timestamp_s is not None), None)
+                profile = obs.prefix_tracker.build_profile(s_idx, usage_reqs[0], last_ts)
+                first_profiles.append(profile)
+        observed_sessions.append(ObservedCacheSession(s_idx, rt, obs.session_is_subagent, ordered, fc, pe, profile))
 
     if not observed_sessions:
         raise ValueError("no_nonempty_sessions")
@@ -860,6 +690,7 @@ def analyze_cache_ttl_folder(
     p_streams = _prefix_streams(observed_sessions)
     prefix_gap_map, prefix_prev_state, prefix_gap_rep = _compute_prefix_gaps(p_streams)
     writes_by_cause, break_events = _classify_writes(observed_sessions, sess_gap_map, ref_total)
+    first_prefix_rep = _prefix.analyze_first_request_prefix_identity(first_profiles, ref_total)
 
     claude_session_streams = [[r for r in s.requests if r.has_usage] for s in observed_sessions if s.runtime == "claude"]
     prefix_gap_pairs = {k: (v[0], v[1]) for k, v in prefix_gap_map.items()}
@@ -871,8 +702,24 @@ def analyze_cache_ttl_folder(
     obs_5_60_cr = sess_gap_rep["all_explicit_ttl"]["5m_to_60m"]["cache_read_tokens_in_bucket"]
     phys_w_to_r = cw1_tok * REWRITE_SAVING_1H_VS_READ + cw5_tok * REWRITE_SAVING_5M_VS_READ
 
+    kw_hindsight = _policies.eval_keepwarm_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units)
+    kw_hindsight_1p = _policies.eval_keepwarm_hindsight(
+        observed_sessions, sess_gap_map, ref_total, cw_units, offsets=(KEEPWARM_PING_OFFSETS[0],),
+    )
+    kw_causal = _policies.eval_keepwarm_causal_calibrated(
+        observed_sessions, sess_gap_map, ref_total, cw_units,
+        hindsight_net_units=float(kw_hindsight["net_units"]),
+    )
+    adaptive_seg_causal = _policies.eval_adaptive_causal_segment_calibrated(
+        observed_sessions, sess_gap_map, ref_total, cw_units,
+    )
+    if float(adaptive_seg_causal["net_units"]) > 0.0:
+        adaptive_best = dict(adaptive_seg_causal, selected_policy="c_adaptive_causal_segment_calibrated")
+    else:
+        adaptive_best = _policies.cf_summary(ref_total, 0.0, 0.0, cw_units, {"selected_policy": "abstain_keep_1h"})
+
     report: dict[str, Any] = {
-        "schema_version": 1, "aggregates_only": True,
+        "schema_version": 2, "aggregates_only": True,
         "selection": {
             "validated_oracle_v2": bool(expect_oracle_v2), "sessions": len(observed_sessions),
             "sessions_by_runtime": {k: runtime_counts[k] for k in sorted(runtime_counts)},
@@ -898,18 +745,23 @@ def analyze_cache_ttl_folder(
         },
         "gap_distribution": {"per_session": sess_gap_rep, "per_prefix": prefix_gap_rep},
         "writes_by_cause": writes_by_cause,
+        "first_request_prefix_identity": first_prefix_rep,
         "counterfactuals": {
             "a_all_5m_session_gap": _eval_all_5m(claude_session_streams, sess_gap_map, ref_total, cw_units),
             "a_all_5m_prefix_gap": _eval_all_5m(list(p_streams.values()), prefix_gap_pairs, ref_total, cw_units),
             "b_main_1h_subagent_5m": _eval_main_1h_subagent_target(observed_sessions, sess_gap_map, prefix_gap_map, prefix_prev_state, ref_total, cw_units, subagent_ttl="5m"),
             "b_main_1h_subagent_1h": _eval_main_1h_subagent_target(observed_sessions, sess_gap_map, prefix_gap_map, prefix_prev_state, ref_total, cw_units, subagent_ttl="1h"),
-            "c_adaptive_hindsight_suffix": _eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=False),
-            "c_adaptive_hindsight_conservative": _eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=True),
-            "c_adaptive_causal_turn_boundary": _eval_adaptive_causal(observed_sessions, sess_gap_map, ref_total, cw_units),
+            "c_adaptive_hindsight_suffix": _policies.eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=False),
+            "c_adaptive_hindsight_conservative": _policies.eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=True),
+            "c_adaptive_causal_turn_boundary": _policies.eval_adaptive_causal_turn_boundary(observed_sessions, sess_gap_map, ref_total, cw_units),
+            "c_adaptive_causal_ev_suffix": _policies.eval_adaptive_causal_ev_suffix(observed_sessions, sess_gap_map, ref_total, cw_units),
+            "c_adaptive_causal_segment_calibrated": adaptive_seg_causal,
+            "c_adaptive_causal_best_conservative": adaptive_best,
             "d_avoidable_breaks_same_model": _eval_avoidable_breaks(break_events, ref_total, cw_units, include_model_switches=False),
             "d_avoidable_breaks_all": _eval_avoidable_breaks(break_events, ref_total, cw_units, include_model_switches=True),
-            "e_keepwarm_hindsight_60m_to_120m": _eval_keepwarm(observed_sessions, sess_gap_map, ref_total, cw_units, hindsight=True),
-            "e_keepwarm_causal_approved": _eval_keepwarm(observed_sessions, sess_gap_map, ref_total, cw_units, hindsight=False),
+            "e_keepwarm_hindsight_60m_to_120m": kw_hindsight,
+            "e_keepwarm_hindsight_1ping": kw_hindsight_1p,
+            "e_keepwarm_causal_approved": kw_causal,
         },
         "privacy_self_check": "passed",
     }
@@ -927,6 +779,8 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
     """Format aggregates-only human-readable output with zero path separators."""
     sel, hr, gd = report["selection"], report["headroom"], report["gap_distribution"]
     wc, cf = report["writes_by_cause"], report["counterfactuals"]
+    fp = report["first_request_prefix_identity"]
+    fs, fl, ft = fp["first_request_summary"], fp["prefix_identity_lifetimes"], fp["to_owned_injection_ceiling"]
     lines = [
         "Cache TTL & Write Economics Oracle (aggregates only)",
         f"Selection: sessions={sel['sessions']} ({sel['sessions_by_runtime']}), main={sel['main_sessions']}, subagent={sel['subagent_sessions']}, reqs_with_usage={sel['requests_with_usage']}, explicit_ttl_reqs={sel['explicit_ttl_requests']}, subagent_reqs={sel['subagent_requests']}",
@@ -940,11 +794,24 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
     for c in WRITE_CAUSES:
         r = wc[c]
         lines.append(f"    {c:26} events={r['events']:5} tokens={r['tokens']:10} units={r['units']:11.2f} (writes={r['pct_of_cache_writes']:6.2f}%, bill={r['pct_of_bill']:6.2f}%)")
-    lines.append("  Cache-break subcauses:")
-    for sc in BREAK_SUBCAUSES:
-        r = wc["break_subcauses"][sc]
-        lines.append(f"    {sc:30} events={r['events']:5} tokens={r['tokens']:10} units={r['units']:11.2f} (bill={r['pct_of_bill']:6.2f}%)")
-    lines.extend(["", "3. Counterfactual Policies (net units saved vs baseline; positive = cheaper)"])
+    lines.append("  Cache-break subcauses (fine):")
+    for sc in _prefix.FINE_BREAK_SUBCAUSES:
+        r = wc["fine_break_subcauses"][sc]
+        if r["events"] > 0 or sc in BREAK_SUBCAUSES:
+            lines.append(f"    {sc:34} events={r['events']:5} tokens={r['tokens']:10} units={r['units']:11.2f} (bill={r['pct_of_bill']:6.2f}%)")
+    lines.extend([
+        "", "3. First-Request Cross-Session Prefix Identity",
+        f"  First writes: {fs['first_requests_with_write']} of {fs['total_claude_first_requests']} (median={fs['first_request_write_tokens_median']}, mean={fs['first_request_write_tokens_mean']}, bill={fs['first_request_write_pct_of_bill']:.4f}%)",
+        f"  Warm predecessors (<1h, same model): pairs={fs['warm_predecessor_pairs_within_1h']} (same_cwd={fs['warm_predecessor_same_cwd_within_1h']}, cross_cwd={fs['warm_predecessor_cross_cwd_within_1h']}, zero_cr={fs['warm_predecessor_zero_cache_read']}, partial_cr={fs['warm_predecessor_partial_cache_read']}, cr_share={fs['warm_predecessor_cache_read_share_pct']:.2f}%)",
+        f"  Prefix lifetimes: captured={fl['sessions_with_captured_prefix_text']}, distinct_full={fl['distinct_full_prefix_hashes']}, clusters_ge_2={fl['identical_prefix_clusters_ge_2']}, lifetime_med_min={fl['identical_prefix_lifetime_median_min']:.2f}, lcp_med_tok={fl['lcp_before_divergence_median_tokens']}",
+        f"  TO-owned ceiling: sessions_with_to={ft['sessions_with_to_prefix_content']}, to_first_div={ft['pairs_where_to_is_first_divergence']}, strict_ceiling={ft['strict_to_ceiling_units']:.2f} ({ft['strict_to_ceiling_pct_of_bill']:.4f}%), upper_bound={ft['upper_bound_to_involved_units']:.2f} ({ft['upper_bound_to_involved_pct_of_bill']:.4f}%)",
+    ])
+    lines.append("  Early divergence causes (warm pairs):")
+    for dc in _prefix.DIVERGENCE_CAUSES:
+        r = fp["early_divergence_causes"][dc]
+        if r["pairs"] > 0:
+            lines.append(f"    {dc:32} pairs={r['pairs']:4} ({r['pct_of_warm_pairs']:6.2f}%) tokens={r['write_tokens']:10} units={r['write_units']:11.2f} (bill={r['pct_of_bill']:6.2f}%)")
+    lines.extend(["", "4. Counterfactual Policies (net units saved vs baseline; positive = cheaper)"])
     for key, label in (
         ("a_all_5m_session_gap", "(a) All-5m (session gap)"),
         ("a_all_5m_prefix_gap", "(a) All-5m (prefix gap)"),
@@ -953,13 +820,17 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
         ("c_adaptive_hindsight_suffix", "(c) Adaptive hindsight (suffix bound)"),
         ("c_adaptive_hindsight_conservative", "(c) Adaptive hindsight (conservative)"),
         ("c_adaptive_causal_turn_boundary", "(c) Adaptive causal (turn boundary)"),
+        ("c_adaptive_causal_ev_suffix", "(c) Adaptive causal (EV suffix)"),
+        ("c_adaptive_causal_segment_calibrated", "(c) Adaptive causal (segment calibrated)"),
+        ("c_adaptive_causal_best_conservative", "(c) Adaptive causal (best conservative)"),
         ("d_avoidable_breaks_same_model", "(d) Avoidable breaks (same model)"),
         ("d_avoidable_breaks_all", "(d) Avoidable breaks (incl model switch)"),
-        ("e_keepwarm_hindsight_60m_to_120m", "(e) Keepwarm hindsight (60-120m)"),
-        ("e_keepwarm_causal_approved", "(e) Keepwarm causal (approved rules)"),
+        ("e_keepwarm_hindsight_60m_to_120m", "(e) Keepwarm hindsight (full schedule)"),
+        ("e_keepwarm_hindsight_1ping", "(e) Keepwarm hindsight (1-ping only)"),
+        ("e_keepwarm_causal_approved", "(e) Keepwarm causal (calibrated)"),
     ):
         r = cf[key]
-        lines.append(f"  {label:40} gross={r['gross_saving_units']:11.2f} cost={r['lost_hit_or_extra_cost_units']:11.2f} net={r['net_units']:11.2f} ({r['pct_of_bill']:7.4f}% of bill)")
+        lines.append(f"  {label:42} gross={r['gross_saving_units']:11.2f} cost={r['lost_hit_or_extra_cost_units']:11.2f} net={r['net_units']:11.2f} ({r['pct_of_bill']:7.4f}% of bill)")
     lines.append(f"Privacy self-check: {report['privacy_self_check']}")
     return "\n".join(lines) + "\n"
 

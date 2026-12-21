@@ -6755,7 +6755,7 @@ _LEGACY_SAVINGS_LABELS = {
     # was answered from the archive instead of re-running the tool.
     "tool_archive_refetch_block": "Re-fetches answered from archive",
     # keepwarm: cache rewrites avoided by keeping the prompt cache warm.
-    "keepwarm": "Cache kept warm",
+    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]",
 }
 
 # v5 Active Compression categories — stored in compression_events and

@@ -56,9 +56,13 @@ MAIN_ADVICE_MARGIN = 1.15
 KEEPWARM_MIN_CONTEXT = 100_000
 KEEPWARM_REWRITE_SHARE = 0.73
 KEEPWARM_MARGIN = 3.0
+KEEPWARM_LCB_BREAK_EVEN_MARGIN = 1.25
+KEEPWARM_MIN_AT_RISK = 20
 KEEPWARM_TRIPWIRE_MIN_PINGS = 5
 KEEPWARM_PING_FRESH = 1000
 KEEPWARM_PING_OUTPUT_ALLOWANCE = 64
+WILSON_Z_95 = 1.6448536269514722
+CACHE_STABILITY_EVENT_TYPE = "cache_prefix_stabilized"
 
 # Runtime within-TTL cache-break thresholds (compaction-safe)
 CACHE_BREAK_MIN_TOKENS = 1024
@@ -614,6 +618,19 @@ def _evaluate_subagent_lever(
     return dict(base, action="keep_5m", reason="1h_would_not_pay"), tripwires, actions
 
 
+def _wilson_lower_bound(successes: int, trials: int, z: float = WILSON_Z_95) -> float:
+    if (type(successes) is not int or type(trials) is not int or trials <= 0
+            or not 0 <= successes <= trials or not math.isfinite(z) or z < 0):
+        return 0.0
+    p = successes / float(trials)
+    z2 = z * z
+    n = float(trials)
+    denom = 1.0 + z2 / n
+    center = p + z2 / (2.0 * n)
+    radius = z * math.sqrt((p * (1.0 - p) / n) + (z2 / (4.0 * n * n)))
+    return max(0.0, (center - radius) / denom)
+
+
 def _evaluate_keepwarm_lever(
     controls: Mapping[str, Any],
     metrics: Mapping[str, Any],
@@ -626,10 +643,17 @@ def _evaluate_keepwarm_lever(
     rebuild_u = float(metrics["cold_rebuild_gt_60m_units"])
     ping_u = float(metrics["cold_gt_60m_ping_units"])
     p_ret = _finite_float(kw.get("return_prob_1h"))
+    at_risk = kw.get("at_risk")
+    returned = kw.get("returned")
+    if p_ret is None and type(at_risk) is int and type(returned) is int and at_risk >= KEEPWARM_MIN_AT_RISK and 0 <= returned <= at_risk:
+        p_ret = returned / float(at_risk + 10)
     daily_limit = _finite_float(kw.get("daily_limit_usd"))
     pings_7d = _nonneg_int(kw.get("pings_7d"))
     net_7d = _finite_float(kw.get("net_usd_7d"))
     proof_failed_7d = _nonneg_int(kw.get("proof_failed_7d"))
+    cal_share_raw = _finite_float(kw.get("calibrated_rewrite_share"))
+    rewrite_share = min(KEEPWARM_REWRITE_SHARE, max(0.0, cal_share_raw)) if cal_share_raw is not None else KEEPWARM_REWRITE_SHARE
+    causal_replay_positive = kw.get("causal_replay_positive")
 
     base = {
         "cold_rebuilds_gt_60m": rebuilds,
@@ -656,11 +680,19 @@ def _evaluate_keepwarm_lever(
         return dict(base, action="off", reason="daily_budget_zero"), tripwires, actions
     if rebuilds < 2 or ping_u <= 0.0:
         return dict(base, action="not_worth_it", reason="insufficient_large_cold_rebuilds"), tripwires, actions
+    if type(at_risk) is int and at_risk < KEEPWARM_MIN_AT_RISK:
+        return dict(base, action="abstain", reason="insufficient_return_history"), tripwires, actions
     if p_ret is None or p_ret <= 0.0:
         return dict(base, action="abstain", reason="unknown_return_probability"), tripwires, actions
+    if causal_replay_positive is False:
+        return dict(base, action="not_worth_it", reason="causal_replay_not_positive"), tripwires, actions
 
-    expected_avoided = p_ret * rebuild_u * KEEPWARM_REWRITE_SHARE
-    if expected_avoided >= KEEPWARM_MARGIN * ping_u and expected_avoided > ping_u:
+    avoided_full = rebuild_u * rewrite_share
+    expected_avoided = p_ret * avoided_full
+    lcb_ok = True
+    if type(at_risk) is int and type(returned) is int and at_risk >= KEEPWARM_MIN_AT_RISK and 0 <= returned <= at_risk:
+        lcb_ok = _wilson_lower_bound(returned, at_risk) * avoided_full >= KEEPWARM_LCB_BREAK_EVEN_MARGIN * ping_u
+    if expected_avoided >= KEEPWARM_MARGIN * ping_u and expected_avoided > ping_u and lcb_ok:
         if not kw.get("enabled"):
             actions.append(
                 f"Keep-warm clears 3x margin across {rebuilds} cold rebuilds; "
@@ -669,6 +701,87 @@ def _evaluate_keepwarm_lever(
             return dict(base, action="advise_enable", reason="clears_3x_return_margin"), tripwires, actions
         return dict(base, action="keep_on", reason="enabled_and_net_positive"), tripwires, actions
     return dict(base, action="not_worth_it", reason="below_3x_return_margin"), tripwires, actions
+
+
+def record_cache_stability_saving(
+    db_path: Path,
+    *,
+    session_id: str,
+    tokens_saved: int,
+    cost_saved_usd: float,
+    detail: str,
+    model: str = "",
+    dedup_key: str = "",
+) -> dict[str, Any]:
+    """Idempotently record a per-user `cache_prefix_stabilized` event in trends.db.
+
+    Uses Token Optimizer's exact `savings_events` schema, redacts credentials before
+    disk write, deduplicates on `(event_type, session_id, detail)` so retries are
+    idempotent, and verifies the landed row via readback (`changes > 0`).
+    Fails closed without raising when the DB path is missing, a symlink, or locked.
+    """
+    import sqlite3
+    if (not session_id or not isinstance(tokens_saved, int) or isinstance(tokens_saved, bool)
+            or tokens_saved <= 0 or not isinstance(cost_saved_usd, (int, float))
+            or isinstance(cost_saved_usd, bool) or not math.isfinite(cost_saved_usd) or cost_saved_usd < 0.0):
+        return {"recorded": False, "reason": "invalid_input", "changes": 0}
+    try:
+        path = Path(db_path)
+        if path.is_symlink() or not path.parent.exists():
+            return {"recorded": False, "reason": "invalid_db_path", "changes": 0}
+        try:
+            from credential_patterns import redact_credentials
+            safe_detail = redact_credentials(str(detail or ""))
+        except Exception:
+            safe_detail = str(detail or "")
+        if dedup_key:
+            safe_detail = f"{safe_detail} [key:{dedup_key}]".strip()
+        safe_detail = safe_detail[:400]
+        ts = datetime.now(timezone.utc).isoformat()
+        conn = sqlite3.connect(str(path), timeout=0.5)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS savings_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, "
+                "event_type TEXT NOT NULL, tokens_saved INTEGER NOT NULL DEFAULT 0, "
+                "cost_saved_usd REAL NOT NULL DEFAULT 0.0, session_id TEXT, "
+                "session_uuid TEXT, detail TEXT, model TEXT, unjoinable INTEGER DEFAULT 0)"
+            )
+            existing = conn.execute(
+                "SELECT id FROM savings_events WHERE event_type = ? AND session_id = ? AND detail = ? LIMIT 1",
+                (CACHE_STABILITY_EVENT_TYPE, session_id, safe_detail),
+            ).fetchone()
+            if existing is not None:
+                return {"recorded": True, "idempotent_hit": True, "row_id": int(existing[0]), "changes": 0}
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(savings_events)")}
+            if "model" in cols and "session_uuid" in cols:
+                cur = conn.execute(
+                    "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, "
+                    "session_id, session_uuid, detail, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (ts, CACHE_STABILITY_EVENT_TYPE, int(tokens_saved), float(cost_saved_usd),
+                     session_id, session_id, safe_detail, str(model or "")),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, "
+                    "session_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
+                    (ts, CACHE_STABILITY_EVENT_TYPE, int(tokens_saved), float(cost_saved_usd),
+                     session_id, safe_detail),
+                )
+            changes = int(cur.rowcount or 0)
+            row_id = int(cur.lastrowid or 0)
+            conn.commit()
+            check = conn.execute(
+                "SELECT id, tokens_saved FROM savings_events WHERE id = ? AND event_type = ?",
+                (row_id, CACHE_STABILITY_EVENT_TYPE),
+            ).fetchone()
+            if changes <= 0 or check is None or int(check[1]) != int(tokens_saved):
+                return {"recorded": False, "reason": "readback_failed", "changes": 0}
+            return {"recorded": True, "idempotent_hit": False, "row_id": row_id, "changes": changes}
+        finally:
+            conn.close()
+    except Exception:
+        return {"recorded": False, "reason": "db_error", "changes": 0}
 
 
 def evaluate_cache_ttl_policy(

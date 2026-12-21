@@ -72,7 +72,8 @@ POPPED_EVENT_TYPES = (
     EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK,
     EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
 )
-LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm", "skill_listing_policy")
+CORE_LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm")
+LEVER_ORDER = CORE_LEVER_ORDER + ("skill_listing_policy",)
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "unused_setup": "Unused-setup trims",
@@ -916,12 +917,13 @@ def enrich_from_merged(levers: dict[str, dict[str, Any]], merged: Mapping[str, A
     return out
 
 
-def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Ordered 4-lever list for pilot_report.collect() / render(). Never fabricates."""
+def pilot_levers(dashboard_data: Optional[Mapping[str, Any]], *, include_optional: bool = True) -> list[dict[str, Any]]:
+    """Ordered lever list for pilot_report.collect() / render(). Never fabricates."""
     raw = (dashboard_data or {}).get("lever_savings")
     raw = raw if isinstance(raw, Mapping) else {}
+    order = LEVER_ORDER if include_optional else CORE_LEVER_ORDER
     out: list[dict[str, Any]] = []
-    for key in LEVER_ORDER:
+    for key in order:
         item = raw.get(key)
         default_tier = "measured" if key in ("carry_result_shrink", "skill_listing_policy") else "estimated"
         if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("cost_saved_usd") is not None:

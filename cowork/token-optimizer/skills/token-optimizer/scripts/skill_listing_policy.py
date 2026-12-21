@@ -929,9 +929,9 @@ def status_policy(facade) -> Dict[str, Any]:
     return _a.status_policy(facade)
 
 
-def cleanup_preview_and_revert(facade, *, dry_run: bool = False) -> Dict[str, Any]:
+def cleanup_preview_and_revert(facade, *, dry_run: bool = False, this_install_only: bool = False) -> Dict[str, Any]:
     import skill_listing_apply as _a  # noqa: PLC0415
-    return _a.cleanup_preview_and_revert(facade, dry_run=dry_run)
+    return _a.cleanup_preview_and_revert(facade, dry_run=dry_run, this_install_only=this_install_only)
 
 
 def main(facade=None, argv: Optional[Sequence[str]] = None) -> int:

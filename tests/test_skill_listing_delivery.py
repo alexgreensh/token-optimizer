@@ -639,3 +639,137 @@ def test_state_machine_non_vacuous_all_named_states_and_monotonic_generation(tmp
     reached.add(slp.STATE_IDLE)
 
     assert reached == slp.VALID_STATES
+
+
+def test_uninstall_reverts_first_keeps_backup_outside_then_removes_policy_dir(tmp_path, monkeypatch):
+    """KNOWN-BAD CONTROL (Fix 1): cleanup never creates skill-listing-policy/ when absent,
+    fails closed (keeps policy_dir) if revert fails, and on success reverts settings.json FIRST
+    with backup kept outside the deleted policy_dir, then removes policy_dir across identities."""
+    raw = '{\n  "theme": "dark",\n  "skillOverrides": {\n    "user-pinned-workflow": "on"\n  }\n}\n'
+    env = _make_env(tmp_path, monkeypatch, raw_settings=raw)
+    measure = env["measure"]
+    settings = env["user_settings"]
+    snap = env["snap_dir"]
+    pdir = slp.policy_dir(snap)
+
+    # 1. Absent policy_dir: cleanup creates NOTHING (no directory, no policy.json).
+    assert not pdir.exists()
+    r_absent = slp.cleanup_preview_and_revert(measure, dry_run=False)
+    assert r_absent["changed"] is False
+    assert r_absent["removed_policy_dirs"] == []
+    assert not pdir.exists()
+
+    # 2. Apply policy + observe session so policy.json, sessions/, backups/ all exist.
+    slp.apply_policy(measure, automatic=False, cwd=env["work_dir"])
+    slp.session_start_observe({"session_id": "s-uninst"}, snap, facade=measure)
+    assert pdir.is_dir() and slp.policy_path(snap).is_file()
+    pre_revert_bytes = settings.read_bytes()
+
+    # 3. Fail-closed: if settings.json is read-only, revert fails and policy_dir is KEPT!
+    if os.name != "nt":
+        os.chmod(settings, 0o444)
+        try:
+            r_fail = slp.cleanup_preview_and_revert(measure, dry_run=False)
+            assert r_fail["changed"] is False
+            assert r_fail["errors"]
+            assert str(pdir) in r_fail["kept_policy_dirs"]
+            assert pdir.is_dir() and slp.policy_path(snap).is_file()
+        finally:
+            os.chmod(settings, 0o644)
+
+    # 4. Real cleanup reverts settings.json FIRST, keeps backup OUTSIDE policy_dir, then deletes policy_dir.
+    r_ok = slp.cleanup_preview_and_revert(measure, dry_run=False)
+    assert r_ok["changed"] is True
+    assert not r_ok["errors"]
+    assert set(r_ok["removed_keys"]) == {"legacy-invoice-formatter", "quarterly-chart-renderer"}
+    assert settings.read_bytes() == raw.encode("utf-8")
+    assert not pdir.exists()
+    assert str(pdir) in r_ok["removed_policy_dirs"]
+
+    bpath = Path(r_ok["backup_path"])
+    assert bpath.is_file()
+    assert bpath.read_bytes() == pre_revert_bytes
+    assert pdir not in bpath.parents
+    assert bpath.parent == env["claude_dir"] / "_backups" / "token-optimizer"
+
+    # 5. Idempotent second run creates nothing.
+    r_again = slp.cleanup_preview_and_revert(measure, dry_run=False)
+    assert r_again["changed"] is False
+    assert r_again["removed_policy_dirs"] == []
+    assert not pdir.exists()
+
+    # 6. Multi-identity sweep respects this_install_only.
+    sibling = tmp_path / "sibling-data"
+    sib_pdir = slp.policy_dir(sibling)
+    sib_pdir.mkdir(parents=True)
+    (sib_pdir / "policy.json").write_text('{"schema_version": 2, "state": "idle", "generation": 1}\n', encoding="utf-8")
+    monkeypatch.setattr(measure, "_daemon_snapshot_sandboxed", lambda: False)
+    monkeypatch.setattr(measure, "_daemon_identity_snapshot_dirs", lambda _only: [snap, sibling])
+
+    r_only = slp.cleanup_preview_and_revert(measure, dry_run=False, this_install_only=True)
+    assert r_only["removed_policy_dirs"] == []
+    assert sib_pdir.is_dir()
+
+    r_all = slp.cleanup_preview_and_revert(measure, dry_run=False, this_install_only=False)
+    assert str(sib_pdir) in r_all["removed_policy_dirs"]
+    assert not sib_pdir.exists()
+
+
+def test_pilot_report_preserves_four_lever_contract_and_fifth_skill_listing_line():
+    """KNOWN-BAD CONTROL (Fix 2): fallback pilot_report keeps the 4 core levers at lines[-4:],
+    while explicit 5-lever reports keep all 5 within the 12-line Slack cap."""
+    from _measure import pilot_report  # noqa: E402
+
+    base = {
+        "version": "5.13.88",
+        "install_date": "2026-10-01",
+        "transformation_state": "net_negative",
+        "net_shortfall_usd": -8.50,
+        "paired_unavailable": True,
+        "paired": [
+            {"feature": "bash_compress", "verdict": "inconclusive", "paused": None, "pairs": 2,
+             "treatment": {"dropped": 0, "success": 2}, "control": {"dropped": 0, "success": 2},
+             "net_tokens": -500, "net_usd": 0.02, "missing_tokens": 0, "missing_usd": 0,
+             "median_token_change_pct": -5.0, "median_elapsed_change_pct": None,
+             "unpaired": 0, "partial": 0, "crossovers": 0, "incomplete": 0},
+        ],
+        "saved_since_install_usd": 20.0,
+        "saved_7d_usd": 5.0,
+        "split": {"measured_usd": 15.0, "estimated_usd": 2.0, "routing_usd": 3.0},
+        "split_7d": {"measured_usd": 4.0, "estimated_usd": 0.5, "routing_usd": 0.5},
+        "routing": {"on": True, "since": "2026-10-15"},
+        "setup_trims_applied": 2,
+        "nudges": {"followed": 3, "total": 5},
+    }
+    lines4 = pilot_report.render(base)
+    assert len(lines4) <= 12
+    assert lines4[-4:] == [
+        "Tool-result shrink: not measured yet",
+        "Unused-setup trims: not measured yet",
+        "Cache-write & breaks: not measured yet",
+        "Keep-warm: not measured yet",
+    ]
+
+    with_five = dict(base, levers=lever_savings.pilot_levers({
+        "lever_savings": {
+            "skill_listing_policy": {
+                "key": "skill_listing_policy",
+                "label": "Skill-listing policy",
+                "pilot_label": "Skill-listing policy",
+                "tier": "measured",
+                "status": "ok",
+                "events": 2,
+                "tokens_saved": 4000,
+                "cost_saved_usd": 0.42,
+            },
+        },
+    }))
+    lines5 = pilot_report.render(with_five)
+    assert len(lines5) <= 12
+    assert lines5[-5:] == [
+        "Tool-result shrink: not measured yet",
+        "Unused-setup trims: not measured yet",
+        "Cache-write & breaks: not measured yet",
+        "Keep-warm: not measured yet",
+        "Skill-listing policy: $0.42 [measured]",
+    ]

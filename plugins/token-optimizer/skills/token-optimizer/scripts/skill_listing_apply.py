@@ -15,9 +15,11 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import stat
 import sys
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import skill_listing_policy as _slp
 
@@ -84,7 +86,11 @@ def apply_policy(
         if not acquired:
             return {"state": "lock_denied", "changed": False, "applied_in_settings": False,
                     "owned_keys": [], "reason": "settings_lock_denied", "notice": None}
-        with _slp._PolicyWriterLock(_slp.policy_dir(snap)):
+        pdir = _slp.policy_dir(snap)
+        dir_existed = os.path.lexists(pdir)
+        cleanup_empty_dir = False
+        result: Optional[Dict[str, Any]] = None
+        with _slp._PolicyWriterLock(pdir):
             raw_existing, pstatus = _slp._read_regular_json(_slp.policy_path(snap))
             doc = _slp._normalize_existing_state(raw_existing, pstatus)
             prev_state = doc["state"]
@@ -303,7 +309,20 @@ def apply_policy(
                 )
 
             next_state = _slp.STATE_APPLIED if new_owned else _slp.STATE_IDLE
-            if (prev_state in (_slp.STATE_APPLYING, _slp.STATE_REVERTING)
+            if automatic and prev_state == _slp.STATE_ABSENT and not new_owned and not user_declined:
+                cleanup_empty_dir = not dir_existed
+                result = {
+                    "state": _slp.STATE_IDLE,
+                    "changed": False,
+                    "applied_in_settings": False,
+                    "owned_keys": [],
+                    "added_keys": [],
+                    "removed_keys": [],
+                    "backup_path": backup_path_str,
+                    "notice": None,
+                    "generation": prev_gen,
+                }
+            elif (prev_state in (_slp.STATE_APPLYING, _slp.STATE_REVERTING)
                     or prev_state != next_state
                     or new_owned != list(doc.get("owned_keys") or ())
                     or sorted(user_declined) != list(doc.get("user_declined_keys") or ())
@@ -332,11 +351,18 @@ def apply_policy(
                 )
                 _slp.validate_policy_payload(final_doc)
                 _slp._atomic_write_json(_slp.policy_path(snap), final_doc)
-                return dict(final_doc, changed=False, added_keys=[], removed_keys=[],
-                            backup_path=backup_path_str, notice=None)
+                result = dict(final_doc, changed=False, added_keys=[], removed_keys=[],
+                              backup_path=backup_path_str, notice=None)
+            else:
+                result = dict(doc, changed=False, added_keys=[], removed_keys=[],
+                              backup_path=backup_path_str, notice=None)
 
-            return dict(doc, changed=False, added_keys=[], removed_keys=[],
-                        backup_path=backup_path_str, notice=None)
+        if cleanup_empty_dir:
+            try:
+                os.rmdir(str(pdir))
+            except OSError:
+                pass
+        return result
 
 
 def revert_policy(
@@ -347,6 +373,9 @@ def revert_policy(
     user_initiated: bool = True,
     now: Optional[datetime] = None,
     before_settings_write=None,
+    snapshot_dir: Optional[Path] = None,
+    backup_dir: Optional[Path] = None,
+    create_if_absent: bool = True,
 ) -> Dict[str, Any]:
     """Remove ONLY TO-owned `"name-only"` entries from `~/.claude/settings.json`.
 
@@ -362,8 +391,12 @@ def revert_policy(
         return {"state": "platform_gap", "changed": False, "removed_keys": [],
                 "reason": "not_claude_code", "backup_path": None}
 
-    snap = Path(facade.SNAPSHOT_DIR)
+    snap = Path(snapshot_dir) if snapshot_dir is not None else Path(facade.SNAPSHOT_DIR)
     settings_path = Path(facade.SETTINGS_PATH)
+
+    if not create_if_absent and not os.path.lexists(_slp.policy_path(snap)):
+        return {"state": _slp.STATE_ABSENT, "changed": False, "owned_keys": [],
+                "removed_keys": [], "reason": reason, "backup_path": None}
 
     with _settings_lock_ctx(facade, user_initiated=user_initiated) as acquired:
         if not acquired:
@@ -379,6 +412,8 @@ def revert_policy(
             backup_path_str = doc.get("last_backup_path")
 
             if not candidates:
+                if not create_if_absent and prev_state == _slp.STATE_ABSENT:
+                    return dict(doc, changed=False, removed_keys=[], backup_path=backup_path_str)
                 if prev_state != target_state:
                     _slp.validate_transition(prev_state, target_state)
                     final_doc = _slp._build_state_payload(
@@ -435,7 +470,8 @@ def revert_policy(
                 _slp._atomic_write_json(_slp.policy_path(snap), final_doc)
                 return dict(final_doc, changed=False, removed_keys=[], backup_path=backup_path_str)
 
-            bpath = _sls.backup_settings_file(settings_path, _slp.backups_dir(snap))
+            effective_backup_dir = Path(backup_dir) if backup_dir is not None else _slp.backups_dir(snap)
+            bpath = _sls.backup_settings_file(settings_path, effective_backup_dir)
             if bpath is None:
                 return {"state": prev_state, "changed": False, "removed_keys": [],
                         "reason": "backup_failed_refusing_write", "backup_path": backup_path_str}
@@ -595,14 +631,188 @@ def status_policy(facade) -> Dict[str, Any]:
     }
 
 
-def cleanup_preview_and_revert(facade, *, dry_run: bool = False) -> Dict[str, Any]:
-    """Uninstall hook called by `measure.py cleanup`: preview or revert TO-owned entries."""
+def _uninstall_backup_dir(facade) -> Path:
+    claude_dir = getattr(facade, "CLAUDE_DIR", None)
+    if claude_dir is not None:
+        return Path(claude_dir) / "_backups" / "token-optimizer"
+    return Path(facade.SETTINGS_PATH).parent / "_backups" / "token-optimizer"
+
+
+def _cleanup_target_snapshot_dirs(facade, this_install_only: bool) -> List[Path]:
+    only = bool(this_install_only) or (
+        hasattr(facade, "_daemon_snapshot_sandboxed")
+        and bool(facade._daemon_snapshot_sandboxed())
+    )
+    raw_dirs: List[Path] = []
+    if not only and hasattr(facade, "_daemon_identity_snapshot_dirs"):
+        try:
+            raw_dirs.extend(Path(p) for p in facade._daemon_identity_snapshot_dirs(False))
+        except Exception:
+            pass
+    raw_dirs.append(Path(facade.SNAPSHOT_DIR))
+    seen = set()
+    out: List[Path] = []
+    for folder in raw_dirs:
+        try:
+            key = str(folder.resolve(strict=False))
+        except (OSError, RuntimeError, ValueError):
+            key = str(folder)
+        if key not in seen:
+            seen.add(key)
+            out.append(folder)
+    return out
+
+
+def _remove_policy_dir_safe(pdir: Path) -> Tuple[bool, Optional[str]]:
+    """Safely remove a TO-owned skill-listing-policy dir without following symlinks."""
+    try:
+        st = os.lstat(str(pdir))
+    except FileNotFoundError:
+        return True, None
+    except OSError as exc:
+        return False, str(exc)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False, "refusing non-directory or symlinked policy dir"
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        return False, "refusing policy dir owned by another user"
+    try:
+        for root, dirs, files in os.walk(str(pdir), topdown=False, followlinks=False):
+            for fname in files:
+                os.unlink(os.path.join(root, fname))
+            for dname in dirs:
+                dpath = os.path.join(root, dname)
+                if os.path.islink(dpath):
+                    os.unlink(dpath)
+                else:
+                    os.rmdir(dpath)
+        os.rmdir(str(pdir))
+        _slp._fsync_dir(pdir.parent)
+        return True, None
+    except OSError as exc:
+        return False, str(exc)
+
+
+def cleanup_preview_and_revert(
+    facade,
+    *,
+    dry_run: bool = False,
+    this_install_only: bool = False,
+) -> Dict[str, Any]:
+    """Uninstall hook called by `measure.py cleanup`: revert TO-owned entries FIRST
+    (backing up settings.json outside the deleted dir), then remove `skill-listing-policy/`."""
+    import skill_listing_settings as _sls  # noqa: PLC0415
+
     if not _slp._is_claude_only(facade):
-        return {"state": "platform_gap", "changed": False, "owned_keys": [], "removed_keys": []}
+        return {
+            "state": "platform_gap",
+            "changed": False,
+            "owned_keys": [],
+            "removed_keys": [],
+            "policy_dirs": [],
+            "removed_policy_dirs": [],
+            "kept_policy_dirs": [],
+            "backup_path": None,
+            "errors": [],
+        }
+
+    snaps = _cleanup_target_snapshot_dirs(facade, bool(this_install_only))
+
     if dry_run:
-        st = status_policy(facade)
-        return {"state": st["state"], "changed": False, "owned_keys": list(st["owned_keys"]), "removed_keys": []}
-    return revert_policy(facade, target_state=_slp.STATE_REVERTED, reason="uninstall", user_initiated=True)
+        settings_path = Path(facade.SETTINGS_PATH)
+        cur_so: Dict[str, Any] = {}
+        sdata, sstatus = _slp._read_regular_json(settings_path, max_bytes=_sls.MAX_SETTINGS_BYTES)
+        if sstatus == "ok" and isinstance(sdata, dict) and isinstance(sdata.get("skillOverrides"), dict):
+            cur_so = dict(sdata["skillOverrides"])
+        owned_all = set()
+        policy_dirs: List[str] = []
+        state = _slp.STATE_ABSENT
+        for snap in snaps:
+            pdir = _slp.policy_dir(snap)
+            if os.path.lexists(pdir):
+                policy_dirs.append(str(pdir))
+            raw, pstatus = _slp._read_regular_json(_slp.policy_path(snap))
+            doc = _slp._normalize_existing_state(raw, pstatus)
+            if doc["state"] != _slp.STATE_ABSENT:
+                state = doc["state"]
+            eff, _ = _slp._reconcile_owned_against_settings(doc, cur_so)
+            owned_all |= eff
+        return {
+            "state": state,
+            "changed": False,
+            "owned_keys": sorted(owned_all),
+            "removed_keys": [],
+            "policy_dirs": policy_dirs,
+            "removed_policy_dirs": [],
+            "kept_policy_dirs": [],
+            "backup_path": None,
+            "errors": [],
+        }
+
+    uninstall_bdir = _uninstall_backup_dir(facade)
+    removed_keys = set()
+    removed_policy_dirs: List[str] = []
+    kept_policy_dirs: List[str] = []
+    backup_paths: List[str] = []
+    errors: List[str] = []
+    any_changed = False
+    last_state = _slp.STATE_ABSENT
+
+    for snap in snaps:
+        pdir = _slp.policy_dir(snap)
+        if not os.path.lexists(pdir):
+            continue
+        if os.path.islink(pdir) or not os.path.isdir(pdir):
+            errors.append(f"refused non-directory policy path: {pdir}")
+            kept_policy_dirs.append(str(pdir))
+            continue
+
+        raw, pstatus = _slp._read_regular_json(_slp.policy_path(snap))
+        doc = _slp._normalize_existing_state(raw, pstatus)
+        candidates = set(doc.get("owned_keys") or ()) | set(doc.get("pending_add_keys") or ())
+
+        if candidates:
+            rev = revert_policy(
+                facade,
+                snapshot_dir=snap,
+                target_state=_slp.STATE_REVERTED,
+                reason="uninstall",
+                user_initiated=True,
+                backup_dir=uninstall_bdir,
+                create_if_absent=False,
+            )
+            if rev.get("backup_path"):
+                backup_paths.append(str(rev["backup_path"]))
+            if rev.get("changed"):
+                any_changed = True
+                removed_keys.update(rev.get("removed_keys") or ())
+            revert_ok = (rev.get("state") == _slp.STATE_REVERTED and not (rev.get("owned_keys") or ()))
+            if not revert_ok:
+                errors.append(f"revert failed for {pdir}: {rev.get('reason') or rev.get('state')}")
+                kept_policy_dirs.append(str(pdir))
+                last_state = str(rev.get("state") or doc["state"])
+                continue
+            last_state = _slp.STATE_REVERTED
+
+        ok_rm, rm_err = _remove_policy_dir_safe(pdir)
+        if ok_rm:
+            removed_policy_dirs.append(str(pdir))
+            if last_state == _slp.STATE_ABSENT:
+                last_state = _slp.STATE_REVERTED
+        else:
+            errors.append(f"could not remove {pdir}: {rm_err}")
+            kept_policy_dirs.append(str(pdir))
+
+    return {
+        "state": last_state,
+        "changed": any_changed,
+        "owned_keys": [],
+        "removed_keys": sorted(removed_keys),
+        "policy_dirs": removed_policy_dirs + kept_policy_dirs,
+        "removed_policy_dirs": removed_policy_dirs,
+        "kept_policy_dirs": kept_policy_dirs,
+        "backup_path": backup_paths[-1] if backup_paths else None,
+        "errors": errors,
+    }
 
 
 def cli_main(facade=None, argv: Optional[Sequence[str]] = None) -> int:

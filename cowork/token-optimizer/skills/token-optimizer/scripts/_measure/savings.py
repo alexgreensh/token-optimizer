@@ -1297,7 +1297,7 @@ def _net_realized_savings(rows, reprice_deltas):
     #     a counterfactual (file not read within the follow-up window).
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
-                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed", "task_boundary_restart"):
+                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed", "task_boundary_restart", "attachment_waste_reduction"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -1373,7 +1373,7 @@ def _get_savings_summary(days=None, since=None):
             # _session_model_reprice.
             unpriced_reprice = {}
             reprice_deltas, repriced_tokens, unmeasured_tokens = _measure_facade._session_model_reprice(
-                conn, cutoff, unpriced_out=unpriced_reprice); reprice_deltas.pop("nudge_followed", None); reprice_deltas.pop("autocompact_window_estimated", None)
+                conn, cutoff, unpriced_out=unpriced_reprice); reprice_deltas.pop("nudge_followed", None); reprice_deltas.pop("autocompact_window_estimated", None); reprice_deltas.pop("task_boundary_restart", None); reprice_deltas.pop("attachment_waste_reduction", None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
                                                 lambda model, day: _measure_facade._counted_exact_card(model, tier_data, None, day))
@@ -1405,7 +1405,7 @@ def _get_savings_summary(days=None, since=None):
             "period_days": days,
             # A1: one-time first-trim (compare). Reported separately, NEVER summed
             # into the realized total (structural_savings is the ongoing model).
-            "one_time_setup": one_time, "keepwarm_estimated": keepwarm_economics.headline_pool(_measure_facade, cutoff), "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
+            "one_time_setup": one_time, "keepwarm_estimated": keepwarm_economics.headline_pool(_measure_facade, cutoff), "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "task_boundary_restart_estimated": dict(popped['task_boundary_restart'], label='Task-boundary clean restarts') if popped['task_boundary_restart'] else None, "attachment_waste_estimated": dict(popped['attachment_waste_reduction'], label='Attachment waste avoided') if popped['attachment_waste_reduction'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
             # U-G: observed-trigger / estimated-magnitude avoided-search from
             # proactive hints. Estimated tier, never in the realized total.
             "hint_followed_estimated": hint_followed_est, "nudge_followed": popped["nudge_followed"],
@@ -6001,7 +6001,7 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated"):
+    for key in ("nudge_followed", "cold_guard_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated"):
         if summary.get(key) is not None:
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
@@ -6209,7 +6209,7 @@ def _get_merged_savings(days=None, since=None):
         # $ is already inside realized tool_archive (re-pops netted); not summed.
         "progressive_disclosure": _measure_facade._progressive_disclosure_summary(days=days),
         # A1: one-time first-trim, surfaced separately, never in the realized total.
-        "one_time_setup": savings.get("one_time_setup"), "keepwarm_estimated": savings.get("keepwarm_estimated"), "autocompact_window_estimated": savings.get("autocompact_window_estimated"), "mod_fresh_estimated": savings.get("mod_fresh_estimated"), "mod_compaction_actions": savings.get("mod_compaction_actions"),
+        "one_time_setup": savings.get("one_time_setup"), "keepwarm_estimated": savings.get("keepwarm_estimated"), "autocompact_window_estimated": savings.get("autocompact_window_estimated"), "task_boundary_restart_estimated": savings.get("task_boundary_restart_estimated"), "attachment_waste_estimated": savings.get("attachment_waste_estimated"), "mod_fresh_estimated": savings.get("mod_fresh_estimated"), "mod_compaction_actions": savings.get("mod_compaction_actions"),
         cold_guard.ESTIMATE_KEY: cold_guard.estimate(_measure_facade, days=days, since=since, handover=handover_rerun, mod_fresh=savings.get("mod_fresh_estimated")),
         # U-G: deterministically-triggered avoided-search from proactive hints
         # (observed hint->read), estimated magnitude. Estimated tier, never realized.
@@ -6845,6 +6845,10 @@ def savings_report(days=None, as_json=None):
         print(f"  + est. avoided search ({label}): ~${_money(_est_cents[avoided_source])}{per} "
               f"({detail}) [estimated]")
     cold_guard.print_estimate(summary, _est_cents, _money, per)
+    for _k, _lbl, _u in (("attachment_waste_estimated", "Attachment waste avoided", "event"), ("task_boundary_restart_estimated", "Task-boundary clean restarts", "fresh start")):
+        _row = summary.get(_k) or {}
+        if int(_row.get("events") or 0) > 0 and _est_cents.get(_k, 0):
+            print(f"  + est. {_lbl}: ~${_money(_est_cents[_k])}{per} ({savings_story.n(_row['events'], _u)}) [estimated]")
     from . import autocompact_advice; autocompact_advice.print_savings_line(summary, _est_cents, per, _money); print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated)")
     if routing_pending:
         print("  i  ALL IN leaves out model routing; the assumption stays separate.")

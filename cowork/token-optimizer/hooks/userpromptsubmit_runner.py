@@ -436,6 +436,26 @@ def _sub_task_boundary_guard(hook_input: dict):
     return None
 
 
+def _sub_attachment_guard(hook_input: dict):
+    env_mode = (os.environ.get("TOKEN_OPTIMIZER_ATTACHMENT_GUARD") or "").strip().lower()
+    if env_mode == "off":
+        return None
+    if env_mode != "warn":
+        if str(measure._read_config_flag("attachment_guard_mode", "off")).strip().lower() != "warn":
+            return None
+    import attachment_guard  # noqa: PLC0415
+
+    result = attachment_guard.evaluate(
+        hook_input,
+        snapshot_dir=Path(measure.SNAPSHOT_DIR),
+        config_path=Path(measure.CONFIG_PATH),
+        now=_time.time(),
+    )
+    if result["kind"] == "warn":
+        print(json.dumps({"systemMessage": result["text"]}))
+    return None
+
+
 def _sub_quality_cache_warn(hook_input: dict) -> None:
     """``quality-cache --warn --quiet`` (always runs). Mirrors __main__ L40696."""
     budget = _runner_budget(8)
@@ -824,6 +844,7 @@ def main() -> int:
         answer.on_time(print, json.dumps({"decision": "block", "reason": reason}))
         _clear_runner_deadline()
         return 0
+    _capture("attachment-guard", _sub_attachment_guard, hook_input)
 
     # 1-3: always-on subcommands. Ordering: the cheap,
     # user-visible subcommands (prompt-continuity, verbosity-steer) run BEFORE

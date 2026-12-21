@@ -422,3 +422,19 @@ def test_speed_budget_and_cold_compile_gate_clean(tmp_path: Path) -> None:
     timings_ms.sort()
     p95 = timings_ms[int(len(timings_ms) * 0.95)]
     assert p95 < 15.0, f"warm-path p95 too slow: {p95:.2f} ms"
+
+
+def test_format_notices_prices_net_savings_and_never_auto() -> None:
+    """Both long_idle_gt_60m and cwd_repo_switch notices show net priced savings and never auto-act."""
+    idle = tbg.format_notices("long_idle_gt_60m", 160_000, MODEL, 5400.0, "1h")
+    assert "est. ~$" in idle["warn"] and "net savings at API rates" in idle["warn"]
+    assert "Nothing was changed automatically" in idle["warn"]
+
+    cwd = tbg.format_notices("cwd_repo_switch", 120_000, MODEL, 120.0, "1h")
+    assert "est. ~$" in cwd["warn"] and "net savings at API rates" in cwd["warn"]
+    assert "rewrite at API rates" not in cwd["warn"]
+
+    # Fail-closed when model pricing is unknown: shows token count, no fabricated dollar figure.
+    unknown = tbg.format_notices("long_idle_gt_60m", 160_000, "unknown-model-xyz", 5400.0, "1h")
+    assert "160K tokens" in unknown["warn"]
+    assert "$" not in unknown["warn"]

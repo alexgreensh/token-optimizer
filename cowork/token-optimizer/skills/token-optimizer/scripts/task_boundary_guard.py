@@ -402,14 +402,36 @@ def _usage_context_and_ttl(usage: dict[str, Any]) -> tuple[int, str]:
     return inp + cr + total_cc, ttl
 
 
-def format_notices(boundary_type: str, context: int, model: Optional[str], idle_s: float, ttl: str) -> dict[str, str]:
-    """Build privacy-safe user notices (never include raw paths or prompt text)."""
+def _estimate_notice_net_savings_usd(
+    boundary_type: str, context: int, model: Optional[str], ttl: str
+) -> Optional[float]:
+    """Mirror `_compute_net_savings` for notice pricing (net of ~1.5K checkpoint write)."""
     card = _resolve_model_card(model, context) or {}
     wkey = "cache_write_1h" if ttl == "1h" else "cache_write"
-    rate = card.get(wkey)
+    w_rate, r_rate = card.get(wkey), card.get("cache_read")
+    if not (isinstance(w_rate, (int, float)) and isinstance(r_rate, (int, float))
+            and math.isfinite(w_rate) and math.isfinite(r_rate) and w_rate > 0 and r_rate >= 0):
+        return None
+    net_tok = max(0, context - CHECKPOINT_EST_TOKENS)
+    if net_tok <= 0:
+        return None
+    if boundary_type == "long_idle_gt_60m":
+        gross = context * max(0.0, float(w_rate) - float(r_rate)) / 1_000_000.0
+    else:
+        gross = (net_tok * float(r_rate) * 5.0) / 1_000_000.0
+    handover_card = _resolve_model_card(model, CHECKPOINT_EST_TOKENS) or card
+    h_rate = handover_card.get(wkey, w_rate)
+    handover_cost = (CHECKPOINT_EST_TOKENS * float(h_rate)) / 1_000_000.0
+    net = round(gross - handover_cost, 4)
+    return net if net > 0.0 else None
+
+
+def format_notices(boundary_type: str, context: int, model: Optional[str], idle_s: float, ttl: str) -> dict[str, str]:
+    """Build privacy-safe user notices with priced net savings (zero raw paths/prompts)."""
+    net_usd = _estimate_notice_net_savings_usd(boundary_type, context, model, ttl)
     size = f"{context / 1000:,.0f}K tokens"
-    if isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0:
-        size += f" (~${context * float(rate) / 1_000_000:,.2f} rewrite at API rates)"
+    if net_usd is not None:
+        size += f" (est. ~${net_usd:,.2f} net savings at API rates)"
     if boundary_type == "cwd_repo_switch":
         lead = f"switched project while carrying {size} of prior-repo history."
     else:
@@ -419,7 +441,7 @@ def format_notices(boundary_type: str, context: int, model: Optional[str], idle_
     return {
         "warn": (
             f"Token Optimizer: {lead} A clean /clear with checkpoint drops stale history "
-            "and avoids carrying it on every turn."
+            "and avoids carrying it on every turn. Nothing was changed automatically."
         ),
         "block": (
             "Token Optimizer held this prompt at a task boundary. Nothing was sent or lost.\n"

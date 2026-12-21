@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings
+from . import _compat, lever_savings, shared_prefix_savings
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -395,6 +395,7 @@ def _materialize_job_in_tx(
     project = str(job.get("project") or "")
 
     l2 = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
+    l_shared = {"inserted": 0}
     if not is_subagent:
         l2 = lever_savings.record_unused_setup_session(
             facade,
@@ -405,6 +406,7 @@ def _materialize_job_in_tx(
             session_start_epoch=sess_start,
             commit=False,
         )
+        l_shared = shared_prefix_savings.record_from_transcript(facade, conn, session_uuid=sid, path=tp)
 
     ttl_action, default_ttl_s = _resolve_ttl_action(
         facade, is_subagent=is_subagent, session_start_epoch=sess_start,
@@ -459,6 +461,7 @@ def _materialize_job_in_tx(
     return STATE_APPLIED, {
         "lever2_inserted": int(l2.get("inserted") or 0),
         "lever3_inserted": int(l3.get("inserted") or 0),
+        "shared_prefix_inserted": int(l_shared.get("inserted") or 0),
         "subagent_inserted": sub_inserted,
     }
 

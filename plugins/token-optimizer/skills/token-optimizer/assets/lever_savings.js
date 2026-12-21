@@ -1,5 +1,5 @@
 /* ========== PER-LEVER SAVINGS (assets/lever_savings.js) ==========
- * Renders the four per-user savings levers as separate lines with explicit
+ * Renders the per-user savings levers as separate lines with explicit
  * [measured] / [estimated] badges, or "not measured yet" when no action has
  * been observed in this user's sessions. Never fabricates zero or a guess.
  * Inlined into dashboard.html by scripts/dashboard_assets.py.
@@ -12,7 +12,8 @@ function leverSavingsHtml(data) {
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
-    { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' }
+    { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
+    { key: 'shared_prefix', label: 'Shared session listings', defTier: 'estimated' }
   ];
   function fmtUsd(v) {
     var n = Number(v);

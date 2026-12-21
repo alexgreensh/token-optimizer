@@ -581,6 +581,11 @@ export async function gather(
   }
 }
 
+/** Whether two sessions draw the same: `gatheredAt` always differs and is never shown. */
+export function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
+  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
+}
+
 /**
  * What to store when `fresh` lands on top of `current` (read inside
  * `update`): keeps a row toggle made while gathering, never across sessions

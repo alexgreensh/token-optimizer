@@ -963,11 +963,12 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert lines[-4:] == [
+    assert lines[-5:] == [
         "Tool-result shrink: $1.40 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
         "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",
+        "Shared session listings: not measured yet",
     ]
     joined = "\n".join(lines)
     assert "Routing guidance: on since 2026-10-05" in joined and "Setup trims: 3 applied" in joined

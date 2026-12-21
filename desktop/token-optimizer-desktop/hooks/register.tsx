@@ -66,6 +66,7 @@ import {
   findTokenOptimizerRoot,
   gather,
   mergeStored,
+  sameShown,
   readHome,
   runMeasure, bookModAction, logForkFailure,
   type DataIo,
@@ -151,8 +152,6 @@ const attempt = async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
   }
 }
 
-/** Session ids become file names; keep what Token Optimizer's sanitizer keeps (as data.ts does). */
-
 // ---- data ----
 
 /** The gatherer's port over `$` (data.ts never sees `$`). */
@@ -209,10 +208,6 @@ async function refresh($: EngineInterface, options: GatherOptions = {}): Promise
   await update($, sessionAtom, cur => gen === sessionGen ? mergeStored(cur, fresh, options.reset, options.savings === true) : cur)
   if (gen !== sessionGen) return
   await syncClock($, fresh, gen)
-}
-
-function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
-  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
 }
 
 /**

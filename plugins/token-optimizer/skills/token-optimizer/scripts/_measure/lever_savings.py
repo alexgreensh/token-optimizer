@@ -1,4 +1,4 @@
-"""Per-user savings accounting for the four combined savings levers.
+"""Per-user savings accounting for the combined savings levers.
 
 Measures each lever ONLY when the action actually occurred in that user's own
 session, priced with that session's real model card and actual cache state,
@@ -23,6 +23,8 @@ Levers:
   4. `keepwarm` (estimated): warm-resume reloads avoided net of actual ping
      spend from `keepwarm_detect_realized` + `keepwarm_economics.headline_pool`
      (parity with `scripts/oracle_cache_ttl.py::_eval_keepwarm`).
+  5. `shared_prefix` (estimated): session listings read from the shared system
+     prompt instead of rewritten (see `shared_prefix_savings`).
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -48,7 +50,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import structural_ledger, structural_value
+from . import shared_prefix_savings, structural_ledger, structural_value
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -65,19 +67,22 @@ EVENT_KEEPWARM = "keepwarm_estimated"
 # Popped out of raw _net_realized_savings measured totals so carry_result_shrink
 # never double-counts compression_events + counted_reread, unused_setup_trim never
 # double-counts structural_savings, and cache_* stay in the estimated tier.
-POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK)
-LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm")
+EVENT_SHARED_PREFIX = shared_prefix_savings.EVENT
+POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK, EVENT_SHARED_PREFIX)
+LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm", "shared_prefix")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
+    "shared_prefix": shared_prefix_savings.LABEL,
 }
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
+    "shared_prefix": shared_prefix_savings.LABEL,
 }
 NOT_MEASURED = "not measured yet"
 CACHE_BREAK_BASELINE_FILE = "cache_break_baseline.json"
@@ -811,7 +816,7 @@ def _lever_entry(key: str, *, tier: str, events: int, tokens_saved: int,
 def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
               keepwarm_pool: Optional[Mapping[str, Any]] = None,
               reconcile: bool = True) -> dict[str, dict[str, Any]]:
-    """Build the canonical 4-lever per-user summary from `savings_events`. Never fabricates."""
+    """Build the canonical per-lever summary from `savings_events`. Never fabricates."""
     agg: dict[str, dict[str, Any]] = {
         et: {"events": 0, "tokens": 0, "usd": 0.0, "tiers": set()} for et in POPPED_EVENT_TYPES
     }
@@ -885,6 +890,11 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             cost_saved_usd=_finite_float((kw or {}).get("cost_saved_usd")) if kw_ev > 0 else None,
             extra=kw_extra or None,
         ),
+        "shared_prefix": _lever_entry(
+            "shared_prefix", tier="estimated", events=agg[EVENT_SHARED_PREFIX]["events"],
+            tokens_saved=agg[EVENT_SHARED_PREFIX]["tokens"],
+            cost_saved_usd=agg[EVENT_SHARED_PREFIX]["usd"] if agg[EVENT_SHARED_PREFIX]["events"] > 0 else None,
+        ),
     }
 
 
@@ -908,7 +918,7 @@ def enrich_from_merged(levers: dict[str, dict[str, Any]], merged: Mapping[str, A
 
 
 def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Ordered 4-lever list for pilot_report.collect() / render(). Never fabricates."""
+    """Ordered lever list for pilot_report.collect() / render(). Never fabricates."""
     raw = (dashboard_data or {}).get("lever_savings")
     raw = raw if isinstance(raw, Mapping) else {}
     out: list[dict[str, Any]] = []

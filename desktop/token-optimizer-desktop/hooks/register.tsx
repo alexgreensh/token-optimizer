@@ -1060,6 +1060,7 @@ async function applySwitches($: EngineInterface): Promise<void> {
 }
 
 let loading: Awaited<ReturnType<typeof toolPolicy>> = null // this process's policy (src/tool-loading.ts)
+let reading: ReturnType<typeof toolPolicy> | undefined // begun once, by whichever start event comes first: session.start waits for it
 let firstToolList = false // main's own; cleared by the first agent.spawn too: `$.tool.list()` names tools a subagent lacks
 const movedTools = new Map<string, number>(); let listCut = 0 // what the receipt says: tools moved, and the most characters grouping took off one of main's lists
 let receiptChain: Promise<void> = Promise.resolve()
@@ -1077,11 +1078,9 @@ function saveReceipt($: EngineInterface): void {
 // ---- hooks ----
 
 export const register: Register = on => {
-  enabled = animate = true
-  hoverCards = savingsChip = true
-
+  enabled = animate = hoverCards = savingsChip = true
   on('session.start', async ($, e, next) => {
-    const reading = loading ?? toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
+    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     // After the band is live: a wait before that would drop a turn ending meanwhile.
@@ -1122,6 +1121,7 @@ export const register: Register = on => {
   // per skipped event, so each extra classic handler costs one notice there.
   // Without a path the status and checkpoint commands look the session up by id.
   on('classic.SessionStart', async ($, e, next) => {
+    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     const result = await next(e)
     noteTranscript(e.session_id, e.transcript_path)
     saveReceipt($) // a clear or a resume carries a new id under the same tools

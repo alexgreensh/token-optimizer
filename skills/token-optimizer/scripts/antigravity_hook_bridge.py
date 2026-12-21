@@ -71,9 +71,10 @@ _IS_MAIN = __name__ == "__main__"
 def _antigravity_home_fast() -> Path:
     if _IS_MAIN:
         raw = os.environ.get("TOKEN_OPTIMIZER_ANTIGRAVITY_HOME", "").strip()
-        if raw and os.path.isabs(raw):
-            return Path(raw)
-        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".gemini"
+        if not raw:
+            fallback = Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".gemini"
+            if not fallback.is_symlink():
+                return fallback
     from runtime_env import antigravity_home
     return antigravity_home()
 
@@ -680,8 +681,12 @@ def _touch_rollup_lease(home: Path) -> bool:
 def _spawn_coalesced_stop(measure_py: Path, env: dict) -> bool:
     """Coalesce rollup + dashboard into ONE detached process (zero subprocess import on POSIX)."""
     code = (
-        "import runpy, sys\n"
+        "import os, runpy, sys\n"
         "p = sys.argv[1]\n"
+        "d = os.path.dirname(os.path.abspath(p))\n"
+        "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
+        "if d not in sys.path:\n"
+        "    sys.path.insert(0, d)\n"
         "for cmd in (['antigravity-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
         "    try:\n"
         "        sys.argv = [p, *cmd]\n"

@@ -1088,7 +1088,7 @@ def main():
             _measure_facade.hook_input = _measure_facade._read_stdin_hook_input()
             _measure_facade.transcript = _measure_facade.hook_input.get("transcript_path") or _measure_facade.transcript
             _measure_facade.sid = _measure_facade.hook_input.get("session_id") or _measure_facade.sid
-            _measure_facade.result = _measure_facade.compact_capture(transcript_path=_measure_facade.transcript, session_id=_measure_facade.sid, trigger=_measure_facade.trigger)
+            import hook_checkpoint_fast as _hcf; _measure_facade.result = _hcf.run_ordered_compact_capture(_measure_facade, _measure_facade.args, transcript_path=_measure_facade.transcript, session_id=_measure_facade.sid, trigger=_measure_facade.trigger)
             if _measure_facade.result and "--quiet" not in _measure_facade.args:
                 # Only print for non-hook invocations (hooks should be quiet)
                 print(f"[Token Optimizer] Checkpoint saved: {_measure_facade.result}")

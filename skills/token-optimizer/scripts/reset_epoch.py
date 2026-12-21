@@ -80,22 +80,31 @@ class ResetEpochMixin:
         # between mkdir and touch, losing a reset.
         return bool(markers)
 
-    def _marker_reset_generation(self) -> int:
+    def _marker_reset_state(self) -> dict[str, Any]:
         try:
             import hook_state_markers
-            return hook_state_markers.read_reset_generation(self._store_dir.parent, self.session_id)
+            return hook_state_markers.read_reset_state(self._store_dir.parent, self.session_id)
         except Exception:
+            return {}
+
+    def _marker_reset_generation(self) -> int:
+        state = self._marker_reset_state()
+        try:
+            gen = int(state.get("gen", 0))
+            return gen if gen >= 0 else 0
+        except (ValueError, TypeError):
             return 0
 
-    def _applied_marker_gen(self, conn=None) -> int:
+    def _applied_marker_gen(self, conn=None, key: str = "marker_reset_applied") -> int:
         try:
             if conn is not None:
                 row = conn.execute(
-                    "SELECT value FROM session_meta WHERE key = 'marker_reset_applied'"
+                    "SELECT value FROM session_meta WHERE key = ?",
+                    (key,),
                 ).fetchone()
                 v = row[0] if row else None
             else:
-                v = self.get_meta("marker_reset_applied")
+                v = self.get_meta(key)
             return int(v) if v is not None else 0
         except (TypeError, ValueError):
             return 0
@@ -110,16 +119,25 @@ class ResetEpochMixin:
 
     def _sync_marker_reset(self, conn=None) -> bool:
         """Apply any unapplied fast reset-generation marker to SQLite."""
-        mgen = self._marker_reset_generation()
+        state = self._marker_reset_state()
+        try:
+            mgen = int(state.get("gen", 0))
+        except (ValueError, TypeError):
+            mgen = 0
         if mgen <= 0:
             return False
+        try:
+            ctx_gen = int(state.get("context_gen", 0))
+        except (ValueError, TypeError):
+            ctx_gen = 0
         own_tx = conn is None
         c = self._connect() if conn is None else conn
         try:
             if own_tx:
                 c.execute("BEGIN IMMEDIATE")
-            applied = self._applied_marker_gen(c)
-            if mgen <= applied:
+            applied = self._applied_marker_gen(c, "marker_reset_applied")
+            applied_ctx = self._applied_marker_gen(c, "marker_context_reset_applied")
+            if mgen <= applied and ctx_gen <= applied_ctx:
                 if own_tx:
                     c.rollback()
                 return False
@@ -130,16 +148,34 @@ class ResetEpochMixin:
                 db_epoch = int(row[0]) if row and row[0] is not None else 0
             except (TypeError, ValueError):
                 db_epoch = 0
-            new_epoch = db_epoch + (mgen - applied)
+            delta = max(0, mgen - applied)
+            new_epoch = db_epoch + delta
             c.execute("DELETE FROM file_reads")
-            c.execute(
-                "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('reset_epoch', ?)",
-                (str(new_epoch),),
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_reset_applied', ?)",
-                (str(mgen),),
-            )
+            if ctx_gen > applied_ctx:
+                # Full context reset (/clear or compact): mirror SessionStore.reset_context_state()
+                # verbatim so streaks, delta baselines, command outputs, hint serves,
+                # and shadow/active read markers never survive /clear.
+                c.execute("DELETE FROM cached_content")
+                c.execute("DELETE FROM command_outputs")
+                c.execute("DELETE FROM command_run_streaks")
+                c.execute("DELETE FROM hint_serves")
+                c.execute(
+                    "DELETE FROM session_meta WHERE key GLOB 'shadow_fr:*' "
+                    "OR key GLOB 'active_fr:*'"
+                )
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_context_reset_applied', ?)",
+                    (str(ctx_gen),),
+                )
+            if delta > 0:
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('reset_epoch', ?)",
+                    (str(new_epoch),),
+                )
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_reset_applied', ?)",
+                    (str(mgen),),
+                )
             if own_tx:
                 c.commit()
             return True

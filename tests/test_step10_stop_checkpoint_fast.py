@@ -83,11 +83,14 @@ def test_stop_immediately_restorable_by_next_session_and_sessionend_marks_ended(
     parsed = json.loads(r_next.stdout.decode("utf-8"))
     assert bhf.SID[:8] in parsed["systemMessage"]
 
-    # 3. SessionEnd writes keepwarm end marker immediately.
+    # 3. SessionEnd writes canonical keepwarm end marker immediately.
+    from _measure import keepwarm_safety
+    import time as _time
+    armed_at = _time.time() - 1.0
     _run("hooks/stop_runner.py", [],
          {"session_id": bhf.SID, "hook_event_name": "SessionEnd", "cwd": str(proj), "transcript_path": str(log)},
          home, proj, snap, "claude")
-    assert (snap / "keepwarm" / f"ended-{bhf.SID}").is_file()
+    assert keepwarm_safety.session_ended(snap, bhf.SID, armed_at) is True
 
 
 def test_stop_failure_fails_closed_and_warns_on_broken_redaction_config(tmp_path):

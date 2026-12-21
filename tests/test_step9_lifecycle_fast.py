@@ -68,18 +68,19 @@ def test_session_start_restores_once_and_isolates_workspaces(tmp_path):
                home, proj_b, snap, "claude")
     assert bhf.PRIOR_SID[:8] not in r_b.stdout.decode("utf-8")
 
-    # Project A first call restores prior checkpoint pointer once.
+    # Project A startup call restores prior checkpoint pointer.
     r_a1 = _run("hooks/sessionstart_runner.py",
                 {"session_id": "sess-a", "cwd": str(proj_a), "source": "startup"},
                 home, proj_a, snap, "claude")
     parsed = json.loads(r_a1.stdout.decode("utf-8"))
     assert bhf.PRIOR_SID[:8] in parsed["systemMessage"]
 
-    # Second call for same session MUST NOT repeat the one-time restore notice.
+    # Resume start for same session MUST NOT offer cross-session startup pointer
+    # (canonical sessionstart_runner only offers it on source == "startup").
     r_a2 = _run("hooks/sessionstart_runner.py",
-                {"session_id": "sess-a", "cwd": str(proj_a), "source": "startup"},
+                {"session_id": "sess-a", "cwd": str(proj_a), "source": "resume"},
                 home, proj_a, snap, "claude")
-    assert r_a2.stdout.strip() == b""
+    assert bhf.PRIOR_SID[:8] not in r_a2.stdout.decode("utf-8")
 
 
 def test_codex_user_prompt_submit_writes_once_marker_and_restores_once(tmp_path):

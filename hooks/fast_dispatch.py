@@ -339,6 +339,8 @@ def main() -> int:
         return 0
     if os.path.exists(os.path.join(_runtime_base_dir(runtime), "token-optimizer", "holdout.paused")):
         return 0
+    if os.path.exists(os.path.join(_runtime_base_dir(runtime), "_backups", "token-optimizer", "holdout.paused")):
+        return 0
 
     # Record parent pid/start for session-end-flush (Stop defers until flush spawn).
     if script_args[:1] == ["session-end-flush"]:

@@ -46,22 +46,24 @@ _AGENT_TOOLS = frozenset({"Agent", "TaskCreate", "TaskUpdate", "TaskGet", "TaskL
 
 
 def _snapshot_dir() -> str:
-    env_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
-    if env_dir:
-        return env_dir
-    pdata = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip() or os.environ.get("TOKEN_OPTIMIZER_PLUGIN_DATA", "").strip()
-    if pdata:
-        return pdata
-    return os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".claude", "token-optimizer")
+    return str(hook_state_markers.fast_snapshot_dir())
 
 
-def _quality_throttle_due(session_id: str, snap: str) -> bool:
+def _quality_throttle_due(session_id: str, _snap: str) -> bool:
     if not session_id:
         return False
+    safe_sid = hook_state_markers._safe_sid(session_id)
+    if not safe_sid:
+        return False
     try:
-        qfile = os.path.join(snap, f"quality-cache-{session_id}.json")
-        st = os.stat(qfile)
-        return (time.time() - st.st_mtime) >= _QUALITY_THROTTLE_S
+        qdir = hook_state_markers.fast_runtime_home() / "token-optimizer"
+        marker = qdir / f".quality-cache-throttle-{safe_sid}"
+        if marker.is_file():
+            return (time.time() - marker.stat().st_mtime) >= _QUALITY_THROTTLE_S
+        qfile = qdir / f"quality-cache-{safe_sid}.json"
+        if qfile.is_file():
+            return (time.time() - qfile.stat().st_mtime) >= _QUALITY_THROTTLE_S
+        return False
     except OSError:
         return False
 
@@ -74,12 +76,20 @@ def _below_archive_threshold(payload: dict[str, Any]) -> bool:
         return len(value) < _ARCHIVE_THRESHOLD
     if not isinstance(value, dict):
         return False
+    # Nested Read file payloads (e.g. {"file": {"content": ...}}) or any large
+    # dict response must delegate synchronously to archive_result.
+    if "file" in value:
+        return False
     values = [value.get(k, "") for k in ("stdout", "stderr", "error", "text", "output", "result", "content")]
-    return (
-        all(isinstance(v, str) for v in values)
-        and any(values)
-        and sum(map(len, values)) + 40 < _ARCHIVE_THRESHOLD
-    )
+    if not (all(isinstance(v, str) for v in values) and any(values)):
+        return False
+    # Check max single field AND combined text length conservatively so a
+    # 4,096-char dict response never slips past archive_result.
+    if max(map(len, values)) >= _ARCHIVE_THRESHOLD:
+        return False
+    if sum(map(len, values)) + 40 >= _ARCHIVE_THRESHOLD:
+        return False
+    return True
 
 
 def _classify_tool(tool_name: str, command: str = "") -> str:
@@ -159,22 +169,36 @@ def _delegate_to_runner(payload: dict[str, Any], hooks_dir: str) -> int:
 
 
 def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code: int | None) -> str | None:
-    """Lean SQLite streak tracker matching thrash_guard.check() for simple commands (no heredoc)."""
-    if not sid or not command or "<<" in command:
+    """Lean SQLite streak tracker matching thrash_guard.check() for simple commands.
+
+    Redacts commands via ``credential_patterns.redact_credentials(..., command=True)``
+    BEFORE persisting to SQLite or formatting nudges (fail-closed: never stores
+    unredacted commands). Delegates piped commands or heredocs to canonical
+    ``thrash_guard.check`` to preserve truncating-filter and heredoc semantics.
+    """
+    if not sid or not command or "<<" in command or "|" in command:
         return None
     safe_sid = hook_state_markers._safe_sid(sid)
     if not safe_sid or safe_sid != sid:
         return None
     import hashlib
     import sqlite3
-    cmd_norm = " ".join(command.strip().split())
+    cmd_norm = command.strip()
     if not cmd_norm:
         return None
-    is_fail = exit_code is not None and exit_code != 0
-    if len(output) < 2 and not is_fail:
+    if not output or len(output) < 2:
         return None
-    cmd_hash = hashlib.sha256(cmd_norm.encode("utf-8", "replace")).hexdigest()[:16]
-    out_hash = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()[:16]
+    is_fail = exit_code is not None and exit_code != 0
+
+    # Fail-closed credential redaction BEFORE any SQLite write or nudge output.
+    try:
+        from credential_patterns import redact_credentials
+        safe_command = redact_credentials(cmd_norm, command=True)[:500]
+    except Exception:
+        return None
+
+    cmd_hash = hashlib.sha256(cmd_norm.encode("utf-8", "replace")).hexdigest()
+    out_hash = hashlib.sha256(output.encode("utf-8", "replace")).hexdigest()
     db_path = os.path.join(snap, "session-store", f"{safe_sid}.db")
     os.makedirs(os.path.dirname(db_path), exist_ok=True, mode=0o700)
     now = time.time()
@@ -191,36 +215,62 @@ def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code
             "fail_streak INTEGER NOT NULL DEFAULT 0, fail_nudged_streak INTEGER, "
             "inline_run_count INTEGER NOT NULL DEFAULT 0, inline_nudged_count INTEGER)"
         )
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT output_hash, streak, nudged_streak, last_ts, fail_streak, fail_nudged_streak "
             "FROM command_run_streaks WHERE command_hash = ?",
             (cmd_hash,),
         ).fetchone()
-        if row is None or (now - float(row[3] or 0.0)) > 1800.0:
+        fresh = row is None or (now - float(row[3] or 0.0)) > 1800.0
+        workspace_changed = False
+        if row is not None and not fresh and row[0] == out_hash:
+            try:
+                ed = conn.execute(
+                    "SELECT 1 FROM activity_log WHERE tool_bucket = 'edit' AND timestamp > ? LIMIT 1",
+                    (float(row[3] or 0.0),),
+                ).fetchone()
+                workspace_changed = ed is not None
+            except sqlite3.Error:
+                workspace_changed = False
+
+        if row is not None and row[0] == out_hash and not fresh and not workspace_changed:
+            streak = int(row[1]) + 1
+            nudged_streak = int(row[2]) if row[2] is not None else None
+        else:
             streak = 1
             nudged_streak = None
+
+        fire_identical = streak >= 3 and (nudged_streak is None or streak >= nudged_streak + 3)
+
+        if fresh:
             fail_streak = 1 if is_fail else 0
             fail_nudged = None
+        elif not is_fail:
+            fail_streak = 0
+            fail_nudged = None
+        elif row is not None and row[0] == out_hash:
+            fail_streak = 0
+            fail_nudged = None
         else:
-            prev_out, prev_s, nudged_streak, _ts, prev_fs, fail_nudged = row
-            if prev_out == out_hash and len(output) >= 2:
-                streak = int(prev_s) + 1
-            else:
-                streak = 1
-                nudged_streak = None
-            fail_streak = (int(prev_fs) + 1) if is_fail else 0
-            if not is_fail:
-                fail_nudged = None
+            fail_streak = int(row[4] or 0) + 1
+            fail_nudged = int(row[5]) if row[5] is not None else None
+
+        fire_burn = (
+            fail_streak >= fail_thresh
+            and not fire_identical
+            and (fail_nudged is None or fail_streak >= fail_nudged + fail_thresh)
+        )
+
+        label = safe_command[:60].replace("`", "'").replace("\n", " ").replace("\r", " ")
         nudge = None
-        label = cmd_norm[:60]
-        if len(output) >= 2 and streak >= 3 and (nudged_streak is None or streak >= int(nudged_streak) + 3):
+        if fire_identical:
             nudged_streak = streak
             nudge = (
                 f"[Token Optimizer: `{label}` has run {streak} times this session with "
                 "byte-identical output. Before running again, state what you expect to "
                 "differ; prefer a targeted edit over rewriting the whole file.]"
             )
-        elif is_fail and fail_streak >= fail_thresh and (fail_nudged is None or fail_streak >= int(fail_nudged) + 3):
+        elif fire_burn:
             fail_nudged = fail_streak
             nudge = (
                 f"[Token Optimizer: `{label}` has failed {fail_streak} times this session "
@@ -236,7 +286,7 @@ def _fast_thrash_check(snap: str, sid: str, command: str, output: str, exit_code
             "streak=excluded.streak, nudged_streak=excluded.nudged_streak, "
             "last_ts=excluded.last_ts, fail_streak=excluded.fail_streak, "
             "fail_nudged_streak=excluded.fail_nudged_streak",
-            (cmd_hash, label, out_hash, streak, nudged_streak, now, fail_streak, fail_nudged),
+            (cmd_hash, safe_command, out_hash, streak, nudged_streak, now, fail_streak, fail_nudged),
         )
         conn.commit()
         return nudge
@@ -259,7 +309,7 @@ def _handle_failure_fast(payload: dict[str, Any]) -> int:
         snap = _snapshot_dir()
         exit_code = int(m.group(1))
         body = m.group(2) or ""
-        if "<<" not in command and sid:
+        if "<<" not in command and "|" not in command and sid:
             nudge = _fast_thrash_check(snap, sid, command, body, exit_code)
         else:
             if sid and not os.environ.get("CLAUDE_SESSION_ID"):
@@ -423,6 +473,11 @@ def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
 
 
 def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
+    # Any Read at/above archive threshold (including dict responses) MUST go
+    # through synchronous posttooluse_runner so archive_result redacts, stores,
+    # and indexes it without silent drops.
+    if not _below_archive_threshold(payload):
+        return _delegate_to_runner(payload, hooks_dir)
     if not _fast_confirm_read(snap, payload):
         try:
             import read_delivery
@@ -438,21 +493,6 @@ def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err:
             "timestamp": time.time(),
         }):
             return _delegate_to_runner(payload, hooks_dir)
-    if not _below_archive_threshold(payload):
-        try:
-            from pathlib import Path
-            import hook_bg_queue
-            hook_bg_queue.enqueue(
-                Path(snap),
-                "archive_native",
-                payload,
-                session_id=sid,
-                runtime=os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude"),
-                spawn_worker=True,
-                sync_fallback=True,
-            )
-        except Exception:
-            pass
     return 0
 
 
@@ -552,7 +592,7 @@ def main(hooks_dir: str) -> int:
                 stderr_text = tool_response.get("stderr", "") if isinstance(tool_response, dict) else ""
                 exit_code = tool_response.get("exit_code") if isinstance(tool_response, dict) else None
                 if cmd and (len(stdout_text) >= 2 or (exit_code is not None and exit_code != 0)):
-                    if "<<" not in cmd:
+                    if "<<" not in cmd and "|" not in cmd:
                         _fast_thrash_check(snap, sid, cmd, stdout_text, exit_code)
                     else:
                         from thrash_guard import check as _thrash_check

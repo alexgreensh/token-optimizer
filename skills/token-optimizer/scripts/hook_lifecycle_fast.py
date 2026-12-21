@@ -27,12 +27,7 @@ _MAX_CP_AGE_S = 7 * 86400.0
 
 
 def _runtime_home(runtime: str) -> str:
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    if runtime == "codex":
-        raw = os.environ.get("CODEX_HOME", "").strip()
-        return raw if (raw and os.path.isabs(raw)) else os.path.join(home, ".codex")
-    raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    return raw if (raw and os.path.isabs(raw)) else os.path.join(home, ".claude")
+    return str(hook_state_markers.fast_runtime_home(runtime))
 
 
 def _to_dir(runtime: str) -> str:
@@ -103,11 +98,27 @@ def _norm_cwd(path: str) -> str:
         return os.path.normcase(os.path.abspath(path))
 
 
+def _project_cwd_from_markdown(md_path: str) -> str:
+    """Extract '- Project: <cwd>' from checkpoint markdown when sidecar is absent."""
+    try:
+        with open(md_path, "rb") as fh:
+            head = fh.read(4096).decode("utf-8", errors="replace")
+        for line in head.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- Project:"):
+                return stripped[len("- Project:"):].strip()
+    except OSError:
+        pass
+    return ""
+
+
 def _find_prior_checkpoint(to_dir: str, cwd: str, own_session_id: str) -> tuple[str, str] | None:
     """Bounded restore index lookup: scans at most newest 16 checkpoints by mtime.
 
-    Returns ``(prior_sid, checkpoint_path)`` for the newest matching cross-session
-    checkpoint in this workspace, or None.
+    Fail-closed on project scoping: when ``cwd`` is given, a checkpoint MUST
+    prove it belongs to the same project (via sidecar ``project_cwd``/``cwd``
+    or markdown ``- Project:`` line). Checkpoints without a matching project
+    are rejected to prevent cross-project selection.
     """
     cp_dir = os.path.join(to_dir, "checkpoints")
     if not os.path.isdir(cp_dir):
@@ -145,9 +156,12 @@ def _find_prior_checkpoint(to_dir: str, cwd: str, own_session_id: str) -> tuple[
             continue
         sidecar_path = md_path[:-3] + ".json"
         side = _read_json_file(sidecar_path)
-        cp_cwd = str(side.get("project_cwd") or side.get("cwd") or "")
-        if target_cwd and cp_cwd and _norm_cwd(cp_cwd) != target_cwd:
-            continue
+        cp_cwd = str(side.get("project_cwd") or side.get("cwd") or "").strip()
+        if not cp_cwd:
+            cp_cwd = _project_cwd_from_markdown(md_path)
+        if target_cwd:
+            if not cp_cwd or _norm_cwd(cp_cwd) != target_cwd:
+                continue
         return cp_sid, md_path
     return None
 
@@ -163,134 +177,62 @@ def _delegate_runner(runner_name: str, payload: dict, hooks_dir: str) -> int:
     if hooks_dir not in sys.path:
         sys.path.insert(0, hooks_dir)
     import hook_io
+    prev_hook_io = hook_io.read_stdin_hook_input
     hook_io.read_stdin_hook_input = lambda *_a, **_k: dict(payload)
-    mod = __import__(runner_name)
-    mod._read_hook_input = lambda: dict(payload)
-    return int(mod.main() or 0)
-
-
-def _quality_needs_refresh(to_dir: str, snap_dir: str, sid: str, tpath: str) -> bool:
-    if not sid or not tpath or not os.path.isfile(tpath):
-        return False
-    qfile = os.path.join(snap_dir or to_dir, f"quality-cache-{hook_state_markers._safe_sid(sid)}.json")
     try:
-        st = os.stat(qfile)
-        if time.time() - st.st_mtime < 120.0:
-            return False
-    except OSError:
-        return True
+        # Use lean HOOK_IMPORT facade when measure is not loaded yet.
+        if "measure" not in sys.modules:
+            try:
+                import _measure
+                _measure.HOOK_IMPORT = True
+            except ImportError:
+                pass
+        mod = __import__(runner_name)
+        prev_reader = getattr(mod, "_read_hook_input", None)
+        mod._read_hook_input = lambda: dict(payload)
+        try:
+            return int(mod.main() or 0)
+        finally:
+            if prev_reader is not None:
+                mod._read_hook_input = prev_reader
+    finally:
+        hook_io.read_stdin_hook_input = prev_hook_io
+
+
+def _cold_guard_armed(to_dir: str) -> bool:
+    """Match canonical _measure.cold_guard._mode(): default is 'warn'; only 'off' disarms."""
+    raw = os.environ.get("TOKEN_OPTIMIZER_COLD_GUARD", "").strip().lower()
+    if raw:
+        return raw != "off"
+    cfg = _read_json_file(os.path.join(to_dir, "config.json"))
+    mode = str(cfg.get("cold_guard_mode") or "warn").strip().lower()
+    if mode == "off" and not cfg.get("cold_guard_enabled"):
+        return False
     return True
 
 
 def handle_session_start(hooks_dir: str, runtime: str = "claude") -> int:
+    """Delegate SessionStart to canonical sessionstart_runner for exact parity.
+
+    Preserves ensure-health execution, setup-budget monitoring, canonical
+    quality-cache scoring, /clear full context + MCP reset, compact-restore,
+    codemap hints, routing-default, keepwarm notice, and exact JSON envelope.
+    """
     payload = hook_state_markers.read_stdin_json(1_000_000)
     if not isinstance(payload, dict):
         payload = {}
-
-    to_dir = _to_dir(runtime)
-    if not _consent_granted(to_dir):
-        return _delegate_runner("sessionstart_runner", payload, hooks_dir)
-
-    source = str(payload.get("source") or "").strip().lower()
-    # Compact start restores full neutralized checkpoint body to model: delegate to full runner.
-    if source == "compact":
-        return _delegate_runner("sessionstart_runner", payload, hooks_dir)
-
-    sid = str(payload.get("session_id") or os.environ.get("CLAUDE_SESSION_ID") or "").strip()
-    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    tpath = str(payload.get("transcript_path") or "").strip()
-    snap_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip() or to_dir
-
-    # Latch once-markers (matching SessionStart --once-mark semantics).
-    if sid:
-        _write_once_marker(to_dir, "ensure-health", sid)
-        _write_once_marker(to_dir, "quality-cache-force", sid)
-
-    # Clear context state on /clear in O(1) without SQLite.
-    if source == "clear" and sid:
-        try:
-            import hook_fast_reset
-            hook_fast_reset.clear_session_fast(sid, snapshot_dir=Path(snap_dir), reason="clear", quiet=True)
-        except Exception:
-            pass
-
-    # Refresh quality cache incrementally if missing or stale.
-    if _quality_needs_refresh(to_dir, snap_dir, sid, tpath):
-        try:
-            import hook_quality_fast
-            hook_quality_fast.update_quality_cache(sid, tpath, force=True, quiet=True, runtime=runtime)
-        except Exception:
-            pass
-
-    messages: list[str] = []
-    # Cross-session checkpoint restore pointer (once per new session).
-    if not sid or _write_once_marker(to_dir, "compact-restore-new-session", sid):
-        found = _find_prior_checkpoint(to_dir, cwd, sid)
-        if found is not None:
-            messages.append(_format_cross_session_pointer(found[0], found[1]))
-
-    if messages:
-        print(json.dumps({"systemMessage": "\n\n".join(messages)}))
-    return 0
-
-
-def _cold_guard_armed(to_dir: str) -> bool:
-    if os.environ.get("TOKEN_OPTIMIZER_COLD_GUARD", "").strip().lower() in ("1", "true", "on", "block"):
-        return True
-    if os.path.isfile(os.path.join(to_dir, "cold-guard.json")):
-        return True
-    cfg = _read_json_file(os.path.join(to_dir, "config.json"))
-    return bool(cfg.get("cold_guard_enabled") or cfg.get("cold_guard_mode"))
+    return _delegate_runner("sessionstart_runner", payload, hooks_dir)
 
 
 def handle_user_prompt_submit(hooks_dir: str, runtime: str = "claude") -> int:
+    """Delegate UserPromptSubmit to canonical userpromptsubmit_runner for exact parity.
+
+    Preserves cold-guard (warn/ask), canonical quality-cache warning, prompt
+    continuity hints, verbosity steering, and Codex/harness bootstrap.
+    """
     if os.environ.get("TOKEN_OPTIMIZER_HOOKS_USERPROMPTSUBMIT", "").strip() == "0":
         return 0
     payload = hook_state_markers.read_stdin_json(1_000_000)
     if not isinstance(payload, dict):
         payload = {}
-
-    to_dir = _to_dir(runtime)
-    if not _consent_granted(to_dir):
-        return _delegate_runner("userpromptsubmit_runner", payload, hooks_dir)
-
-    # Preserve exact cold-guard block envelope when armed.
-    if _cold_guard_armed(to_dir):
-        return _delegate_runner("userpromptsubmit_runner", payload, hooks_dir)
-
-    sid = str(payload.get("session_id") or os.environ.get("CLAUDE_SESSION_ID") or "").strip()
-    cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    tpath = str(payload.get("transcript_path") or "").strip()
-    snap_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip() or to_dir
-
-    messages: list[str] = []
-
-    # Incremental quality check + warning when stale or missing.
-    if _quality_needs_refresh(to_dir, snap_dir, sid, tpath):
-        try:
-            import hook_quality_fast
-            res = hook_quality_fast.update_quality_cache(
-                sid, tpath, force=False, warn=False, quiet=True, runtime=runtime
-            )
-            score = int(res.get("score", 100))
-            if score < 70:
-                messages.append(
-                    f"Context quality: {score}/100 ({res.get('grade', 'D')}) — "
-                    "consider /compact or starting a fresh session."
-                )
-        except Exception:
-            pass
-
-    # Harness-only bootstrap on Codex (mirrors _harness_only_context() in userpromptsubmit_runner).
-    if runtime == "codex":
-        if sid:
-            _write_once_marker(to_dir, "ensure-health", sid)
-            _write_once_marker(to_dir, "quality-cache-force", sid)
-            if _write_once_marker(to_dir, "compact-restore-new-session", sid):
-                found = _find_prior_checkpoint(to_dir, cwd, sid)
-                if found is not None:
-                    messages.append(_format_cross_session_pointer(found[0], found[1]))
-
-    if messages:
-        print(json.dumps({"systemMessage": "\n\n".join(messages)}))
-    return 0
+    return _delegate_runner("userpromptsubmit_runner", payload, hooks_dir)

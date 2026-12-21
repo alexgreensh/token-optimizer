@@ -37,14 +37,8 @@ if _SCRIPTS_DIR and _SCRIPTS_DIR not in sys.path:
 
 
 def _snapshot_dir() -> Path:
-    env_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    try:
-        from plugin_env import resolve_snapshot_dir
-        return resolve_snapshot_dir()
-    except Exception:
-        return Path.home() / ".claude" / "token-optimizer"
+    import hook_state_markers
+    return hook_state_markers.fast_snapshot_dir()
 
 
 def _has_store_state(snap: Path, sid: str) -> bool:
@@ -87,11 +81,13 @@ def main() -> int:
     except Exception:
         print(COMPACT_FALLBACK)
 
-    # Step 2: Publish constant-time reset marker & unlink legacy read cache.
+    # Step 2: Publish durable constant-time reset marker & unlink legacy read cache.
     if clear_sid and clear_sid != "all":
         try:
             import hook_fast_reset
-            hook_fast_reset.clear_session_fast(clear_sid, snapshot_dir=snap, reason="precompact", quiet=True)
+            hook_fast_reset.clear_session_fast(
+                clear_sid, snapshot_dir=snap, reason="precompact", durable=True, quiet=True
+            )
         except Exception:
             pass
     return 0

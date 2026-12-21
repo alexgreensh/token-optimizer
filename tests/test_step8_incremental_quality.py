@@ -104,19 +104,20 @@ def test_incremental_matches_full_parse_across_append_partial_rotate_replace_tru
 def test_once_only_warning_on_low_score(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(tmp_path))
     log = tmp_path / "bad.jsonl"
-    # 5 compactions + high error ratio drives score below 70.
+    # Build a transcript whose canonical compute_quality_score drops below warn_threshold=85.
     lines = [_line("system", compact=True) for _ in range(5)]
     for _ in range(10):
         lines.append(_line("assistant", inp=10000, cache_read=0, tool=True))
         lines.append(_line("user", err=True))
     log.write_text("".join(lines), encoding="utf-8")
 
-    r1 = hook_quality_fast.update_quality_cache("s-warn", str(log), warn=True, warn_threshold=70, quiet=True)
+    r1 = hook_quality_fast.update_quality_cache("s-warn", str(log), warn=True, warn_threshold=85, quiet=True)
     out1 = capsys.readouterr().out
-    assert r1["score"] < 70
-    assert "systemMessage" in out1 and "Context quality:" in out1
+    assert r1["measured"] is True
+    assert r1["score"] < 85
+    assert "Quality " in out1
 
     # Second call within cooldown MUST NOT repeat warning.
-    hook_quality_fast.update_quality_cache("s-warn", str(log), warn=True, warn_threshold=70, quiet=True)
+    hook_quality_fast.update_quality_cache("s-warn", str(log), warn=True, warn_threshold=85, quiet=True)
     out2 = capsys.readouterr().out
     assert out2 == ""

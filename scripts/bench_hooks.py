@@ -26,7 +26,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from bench_hooks_fixtures import (  # noqa: E402
     DECISION_TEXT,
-    EXPECTED_BENCHMARK_CASES,
+    EXPECTED_BENCHMARK_CASES as _FIXTURES_EXPECTED_CASES,
     FIXTURE_CODE,
     FIXTURE_NAME,
     SID,
@@ -38,6 +38,67 @@ from bench_hooks_fixtures import (  # noqa: E402
     validate_benchmark_rows,
     verify_case_effects,
     write_transcript,
+)
+
+# Independent pinned registration inventory committed directly into bench_hooks.py
+# (49 total cases: 47 blocking [188 rows] + 2 async-only Claude PreToolUse Agent/Task).
+EXPECTED_BENCHMARK_CASES: tuple[tuple[str, str, str], ...] = (
+    # Claude Code (26: 24 blocking + 2 async-only)
+    ("claude", "PreToolUse", "Agent"),
+    ("claude", "PreToolUse", "Read"),
+    ("claude", "PreToolUse", "Task"),
+    ("claude", "PreToolUse", "mcp__fixture__lookup"),
+    ("claude", "PreCompact", ""),
+    ("claude", "SessionStart", ""),
+    ("claude", "SubagentStart", ""),
+    ("claude", "Stop", ""),
+    ("claude", "SessionEnd", ""),
+    ("claude", "StopFailure", ""),
+    ("claude", "UserPromptSubmit", ""),
+    ("claude", "PostToolUse", "Agent"),
+    ("claude", "PostToolUse", "Bash"),
+    ("claude", "PostToolUse", "Edit"),
+    ("claude", "PostToolUse", "Glob"),
+    ("claude", "PostToolUse", "Grep"),
+    ("claude", "PostToolUse", "MultiEdit"),
+    ("claude", "PostToolUse", "NotebookEdit"),
+    ("claude", "PostToolUse", "PowerShell"),
+    ("claude", "PostToolUse", "Read"),
+    ("claude", "PostToolUse", "Write"),
+    ("claude", "PostToolUse", "mcp__fixture__lookup"),
+    ("claude", "PostToolUseFailure", "Bash"),
+    ("claude", "PostToolUseFailure", "PowerShell"),
+    ("claude", "PostCompact", ""),
+    ("claude", "CwdChanged", ""),
+    # Codex (7)
+    ("codex", "Stop", ""),
+    ("codex", "SessionStart", ""),
+    ("codex", "UserPromptSubmit", ""),
+    ("codex", "SubagentStart", ""),
+    ("codex", "SubagentStop", ""),
+    ("codex", "PostToolUse", "Bash"),
+    ("codex", "PreToolUse", "Bash"),
+    # Cursor (12)
+    ("cursor", "sessionStart", ""),
+    ("cursor", "preToolUse", "Read"),
+    ("cursor", "preToolUse", "Shell"),
+    ("cursor", "postToolUse", ""),
+    ("cursor", "preCompact", ""),
+    ("cursor", "stop", ""),
+    ("cursor", "sessionEnd", ""),
+    ("cursor", "afterAgentResponse", ""),
+    ("cursor", "postToolUseFailure", ""),
+    ("cursor", "afterShellExecution", ""),
+    ("cursor", "subagentStart", ""),
+    ("cursor", "subagentStop", ""),
+    # Antigravity (4)
+    ("antigravity", "PreToolUse", "run_command"),
+    ("antigravity", "SessionStart", ""),
+    ("antigravity", "PreInvocation", ""),
+    ("antigravity", "Stop", ""),
+)
+assert EXPECTED_BENCHMARK_CASES == _FIXTURES_EXPECTED_CASES, (
+    "bench_hooks.EXPECTED_BENCHMARK_CASES diverged from bench_hooks_fixtures"
 )
 
 
@@ -99,9 +160,19 @@ def transcript(path, large, codex=False, runtime=None):
     write_transcript(Path(path), large, runtime=target_runtime)
 
 
+def _resolved_snap_dir(home: Path, runtime: str, installed_layout: bool) -> Path:
+    if not installed_layout:
+        return home / "snapshots"
+    if runtime == "claude":
+        return home / ".claude" / "plugins" / "data" / "token-optimizer-marketplace" / "data"
+    base = ".gemini" if runtime == "antigravity" else ("." + runtime)
+    return home / base / "_backups" / "token-optimizer"
+
+
 def sample(root, home, log, runtime, event, name, commands, profile=False,
-           store_template=None, is_cold=True, verify_effects=True):
-    snap = home / "snapshots"
+           store_template=None, is_cold=True, verify_effects=True,
+           installed_layout=False):
+    snap = _resolved_snap_dir(home, runtime, installed_layout)
     proj = home / "project"
     # Checkpoint capture rejects symlinks and paths outside the runtime's
     # session root. Hard links keep the large fixture at one copy per format.
@@ -119,15 +190,26 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
         if runtime == "antigravity":
             consent["antigravity_consent"] = True
         (config / "config.json").write_text(json.dumps(consent), encoding="utf-8")
+        if installed_layout and runtime == "claude":
+            plugins_dir = home / ".claude" / "plugins"
+            plugins_dir.mkdir(parents=True, exist_ok=True)
+            (plugins_dir / "installed_plugins.json").write_text(
+                json.dumps({"plugins": {"token-optimizer@marketplace": [{"installPath": str(root)}]}}),
+                encoding="utf-8",
+            )
         (proj / FIXTURE_NAME).write_text(FIXTURE_CODE, encoding="utf-8")
+        (proj / "fixture_module.py").write_text(FIXTURE_CODE, encoding="utf-8")
         seed_prior_checkpoint(home, proj, runtime)
     before_state = prepare_case_state(home, proj, snap, runtime, event, store_template, name=name)
 
-    env = dict(PATH=os.environ["PATH"], HOME=str(home),
-               TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(snap), TMPDIR=str(home))
+    env = dict(PATH=os.environ["PATH"], HOME=str(home), TMPDIR=str(home))
+    if not installed_layout:
+        env["TOKEN_OPTIMIZER_SNAPSHOT_DIR"] = str(snap)
     if runtime == "claude":
         env.update(CLAUDE_PLUGIN_ROOT=str(root), CLAUDE_CONFIG_DIR=str(home / ".claude"),
                    CLAUDE_PROJECT_DIR=str(proj))
+        if event == "SubagentStart":
+            env["TOKEN_OPTIMIZER_CODEMAP_HINT"] = "1"
     elif runtime == "codex":
         env["CODEX_HOME"] = str(home / ".codex")
     if profile:
@@ -160,18 +242,34 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
     return elapsed / 1e6, background / 1e6
 
 
+def _loadavg_str() -> str:
+    if hasattr(os, "getloadavg"):
+        try:
+            a, b, c = os.getloadavg()
+            return f"{a:.2f} {b:.2f} {c:.2f}"
+        except OSError:
+            pass
+    return "n/a"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("-n", type=int, default=30)
     parser.add_argument("--check-budget", type=float)
     parser.add_argument("--profile", action="store_true", help="collect -X importtime separately")
+    parser.add_argument(
+        "--installed-layout",
+        action="store_true",
+        help="run without TOKEN_OPTIMIZER_SNAPSHOT_DIR in an installed-plugin home layout",
+    )
     opts = parser.parse_args()
     if opts.n < 1 or (opts.profile and opts.check_budget is not None):
         parser.error("use positive N and separate profiling from budget checks")
     root = opts.root.resolve()
     scratch = Path(tempfile.mkdtemp(dir=str(ROOT), prefix=".scratch-bench-hooks-"))
     print("Scratch", scratch, flush=True)
+    print(f"LoadStart {_loadavg_str()} Layout {'installed' if opts.installed_layout else 'override'} N {opts.n}", flush=True)
     entries = [(runtime, *case) for runtime, manifest in registrations(root, scratch)
                for case in cases(manifest)]
     store_template = build_populated_store_template(root, scratch / "populated-session.db")
@@ -190,11 +288,13 @@ def main():
                 base = scratch / size / str(index) / state
                 if state == "warm":
                     sample(root, base, fixture, *case, profile=opts.profile,
-                           store_template=store_template, is_cold=True)
+                           store_template=store_template, is_cold=True,
+                           installed_layout=opts.installed_layout)
                 values = [
                     sample(root, base if state == "warm" else base / str(i),
                            fixture, *case, profile=opts.profile,
-                           store_template=store_template, is_cold=(state == "cold"))
+                           store_template=store_template, is_cold=(state == "cold"),
+                           installed_layout=opts.installed_layout)
                     for i in range(opts.n)
                 ]
                 blocking, background = zip(*values)
@@ -214,6 +314,7 @@ def main():
                 })
                 print(case[0], case[1], case[2] or "-", size, state,
                       *("%.3f" % value for value in numbers), flush=True)
+    print(f"LoadEnd {_loadavg_str()}", flush=True)
     ok, failures = validate_benchmark_rows(rows, EXPECTED_BENCHMARK_CASES, budget_ms=opts.check_budget)
     if not ok:
         for msg in failures:

@@ -65,8 +65,12 @@ def _spawn_coalesced(locate_measure_py, spawn_detached):
     if measure is None:
         return True
     code = (
-        "import runpy, sys\n"
+        "import os, runpy, sys\n"
         "p = sys.argv[1]\n"
+        "d = os.path.dirname(os.path.abspath(p))\n"
+        "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
+        "if d not in sys.path:\n"
+        "    sys.path.insert(0, d)\n"
         "for cmd in (['cursor-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
         "    try:\n"
         "        sys.argv = [p, *cmd]\n"

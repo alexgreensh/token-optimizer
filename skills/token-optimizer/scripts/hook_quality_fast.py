@@ -33,16 +33,8 @@ def _anchor_hash(fh, offset: int) -> str:
 
 
 def _quality_cache_dir(runtime: str = "") -> Path:
-    env_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    rt = (runtime or os.environ.get("TOKEN_OPTIMIZER_RUNTIME") or "claude").strip().lower()
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    if rt == "codex":
-        base = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
-    else:
-        base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-    return Path(base) / "token-optimizer"
+    """Resolve QUALITY_CACHE_DIR matching canonical measure.QUALITY_CACHE_DIR."""
+    return hook_state_markers.fast_runtime_home(runtime or None) / "token-optimizer"
 
 
 def _quality_cache_path(session_id: str, transcript_path: str = "", runtime: str = "") -> Path:
@@ -284,6 +276,22 @@ def scan_incremental(transcript_path: str, previous_state: dict | None = None) -
     return state
 
 
+def _load_canonical_measure():
+    """Import measure.py using the lean HOOK_IMPORT facade."""
+    import sys
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    if "measure" not in sys.modules:
+        try:
+            import _measure
+            _measure.HOOK_IMPORT = True
+        except ImportError:
+            pass
+    import measure
+    return measure
+
+
 def update_quality_cache(
     session_id: str,
     transcript_path: str = "",
@@ -295,52 +303,64 @@ def update_quality_cache(
     quiet: bool = True,
     runtime: str = "",
 ) -> dict:
-    """Update per-session quality cache incrementally without importing measure."""
-    cache_path = _quality_cache_path(session_id, transcript_path, runtime)
-    prev = _read_existing_cache(cache_path)
-    prev_state = prev.get("_fast_checkpoint") if isinstance(prev.get("_fast_checkpoint"), dict) else None
-    state = scan_incremental(transcript_path, prev_state)
+    """Delegate quality evaluation to canonical ``measure.quality_cache``.
 
-    compactions = int(state.get("compactions", 0))
-    if post_compact:
-        prev_comp = int(prev.get("compactions", 0) or 0)
-        if compactions <= prev_comp:
-            compactions = prev_comp + 1
-            state["compactions"] = compactions
-
-    score = _compute_score(state)
-    now = time.time()
-    result = dict(prev)
-    result.update({
-        "score": score,
-        "last_measured_score": score,
-        "grade": _grade_for_score(score),
-        "compactions": compactions,
-        "total_entries": state["total_entries"],
-        "tool_calls": state["tool_calls"],
-        "total_input": state["total_input"],
-        "cache_read": state["cache_read"],
-        "updated_at": now,
-        "_fast_checkpoint": state,
-    })
-    if post_compact:
-        result["_compact_bumped_at"] = now
-
-    # Emit once-only warning if requested and score crossed below threshold.
-    if warn and score < warn_threshold:
-        last_warned = float(prev.get("_last_warn_ts", 0.0) or 0.0)
-        if now - last_warned >= 300.0:
-            result["_last_warn_ts"] = now
-            msg = f"Context quality: {score}/100 ({result['grade']}) — consider /compact or starting a fresh session."
-            print(json.dumps({"systemMessage": msg}))
-
+    Restores exact canonical scoring (``compute_quality_score``), unmeasured
+    ``last_measured_score`` preservation on missing/unparseable input,
+    compaction deduplication (``_settled_compactions``, ``_recent_compact_boundary``,
+    ``_COMPACT_BUMP_WINDOW_S``), lock serialization, and warning cooldowns.
+    """
+    prev_runtime = os.environ.get("TOKEN_OPTIMIZER_RUNTIME")
+    if runtime:
+        os.environ["TOKEN_OPTIMIZER_RUNTIME"] = runtime
     try:
-        _atomic_write_json(cache_path, result)
-    except OSError:
-        pass
-    if not quiet:
-        print(f"Context quality: {score}/100 ({result['grade']})")
-    return result
+        measure = _load_canonical_measure()
+        qdir = _quality_cache_dir(runtime)
+        snap = hook_state_markers.fast_snapshot_dir(runtime or None)
+        # Keep measure's module-level paths synchronized with current env
+        # (needed when called in-process across tests with different HOME/env).
+        prev_snap = getattr(measure, "SNAPSHOT_DIR", None)
+        prev_qdir = getattr(measure, "QUALITY_CACHE_DIR", None)
+        prev_qpath = getattr(measure, "QUALITY_CACHE_PATH", None)
+        measure.SNAPSHOT_DIR = snap
+        measure.QUALITY_CACHE_DIR = qdir
+        measure.QUALITY_CACHE_PATH = qdir / "quality-cache.json"
+        try:
+            filepath = Path(transcript_path) if (transcript_path and os.path.isfile(transcript_path)) else None
+            cache_path = measure._quality_cache_path_for(filepath) if filepath else _quality_cache_path(session_id, transcript_path, runtime)
+            if filepath is None:
+                # Missing transcript: NEVER fabricate score=100; preserve prior
+                # measured cache verbatim (matches canonical quality_cache returning None).
+                prev = _read_existing_cache(cache_path)
+                if prev:
+                    return prev
+                return {"measured": False, "score": None, "last_measured_score": None}
+            measure.quality_cache(
+                throttle_seconds=120,
+                warn_threshold=warn_threshold,
+                quiet=quiet,
+                session_jsonl=str(filepath),
+                force=force,
+                pure_time_throttle=False,
+                session_id=session_id or None,
+                warn=warn,
+                post_compact=post_compact,
+            )
+            updated = _read_existing_cache(cache_path)
+            return updated if updated else {"measured": False, "score": None, "last_measured_score": None}
+        finally:
+            if prev_snap is not None:
+                measure.SNAPSHOT_DIR = prev_snap
+            if prev_qdir is not None:
+                measure.QUALITY_CACHE_DIR = prev_qdir
+            if prev_qpath is not None:
+                measure.QUALITY_CACHE_PATH = prev_qpath
+    finally:
+        if runtime:
+            if prev_runtime is None:
+                os.environ.pop("TOKEN_OPTIMIZER_RUNTIME", None)
+            else:
+                os.environ["TOKEN_OPTIMIZER_RUNTIME"] = prev_runtime
 
 
 def handle_cli(script_args: list[str], payload: dict | None = None) -> int:

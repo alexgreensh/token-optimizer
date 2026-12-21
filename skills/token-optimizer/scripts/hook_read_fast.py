@@ -37,7 +37,18 @@ def _snapshot_dir() -> Path:
 
 
 def _has_contextignore(file_path: str) -> bool:
-    """True if any ancestor directory of file_path (or cwd) holds a .contextignore."""
+    """True if global runtime .contextignore or any ancestor directory holds .contextignore.
+
+    Matches read_cache._load_contextignore_patterns() (which loads both project
+    Path('.contextignore') and runtime_home() / '.contextignore') plus ancestor
+    directories so access policy is never bypassed on the fast path.
+    """
+    try:
+        global_ignore = hook_state_markers.fast_runtime_home() / ".contextignore"
+        if global_ignore.exists():
+            return True
+    except OSError:
+        return True  # fail-safe: delegate to read_cache
     checked = set()
     for start in (os.path.dirname(file_path), os.getcwd()):
         cur = os.path.realpath(start) if start else ""
@@ -59,9 +70,8 @@ def _read_cache_disabled() -> bool:
     if raw in ("0", "false", "no", "off"):
         return True
     try:
-        home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ.get("HOME", os.path.expanduser("~")), ".claude")
-        cfg_p = os.path.join(home, "token-optimizer", "config.json")
-        if os.path.isfile(cfg_p):
+        cfg_p = hook_state_markers.fast_runtime_home() / "token-optimizer" / "config.json"
+        if cfg_p.is_file():
             with open(cfg_p, "rb") as fh:
                 cfg = json.loads(fh.read().decode("utf-8", errors="replace"))
             if isinstance(cfg, dict) and cfg.get("read_cache_enabled") is False:

@@ -38,22 +38,11 @@ _SAFE_TRIGGER_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def _runtime_home(runtime: str) -> str:
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    if runtime == "codex":
-        raw = os.environ.get("CODEX_HOME", "").strip()
-        return raw if (raw and os.path.isabs(raw)) else os.path.join(home, ".codex")
-    if runtime == "cursor":
-        raw = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip()
-        return raw if (raw and os.path.isabs(raw)) else os.path.join(home, ".cursor")
-    raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    return raw if (raw and os.path.isabs(raw)) else os.path.join(home, ".claude")
+    return str(hook_state_markers.fast_runtime_home(runtime))
 
 
 def _snapshot_dir(runtime: str) -> str:
-    env_dir = os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip()
-    if env_dir:
-        return env_dir
-    return os.path.join(_runtime_home(runtime), "token-optimizer")
+    return str(hook_state_markers.fast_snapshot_dir(runtime))
 
 
 def _confined_transcript(transcript_path: str, runtime: str) -> str | None:
@@ -319,6 +308,21 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
     except OSError:
         return None
 
+    # Redact BEFORE persisting intermediate cursor state (fail-closed: if
+    # redaction fails, raise so caller skips checkpoint and NEVER leaves
+    # unredacted prompts/text/paths in .cp_cursor.json).
+    from credential_patterns import redact_credentials_deep
+    redacted_fields = redact_credentials_deep({
+        "recent_prompts": state["recent_prompts"],
+        "files_read": state["files_read"],
+        "files_modified": state["files_modified"],
+        "last_assistant": state["last_assistant"],
+    })
+    state["recent_prompts"] = redacted_fields["recent_prompts"]
+    state["files_read"] = redacted_fields["files_read"]
+    state["files_modified"] = redacted_fields["files_modified"]
+    state["last_assistant"] = redacted_fields["last_assistant"]
+
     _atomic_write_bytes(cursor_path, json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     return state
 
@@ -331,6 +335,7 @@ def capture_checkpoint_fast(
     cwd: str,
     runtime: str,
     emit_redaction_warning: bool = False,
+    ordering_generation: int | None = None,
 ) -> str | None:
     """Capture a redacted checkpoint ``.md`` + ``.json`` sidecar atomically.
 
@@ -344,15 +349,17 @@ def capture_checkpoint_fast(
 
     snap = _snapshot_dir(runtime)
     cursor_path = os.path.join(snap, "session-store", f"{safe_sid}.cp_cursor.json")
-    raw_state = extract_state_incremental(confined, cursor_path, runtime)
-    if raw_state is None:
-        return None
-    if runtime == "cursor" and int(raw_state.get("accepted_lines", 0)) == 0:
-        return None
 
-    # Fail-closed credential redaction (matches _measure.continuity.compact_capture).
+    # Fail-closed credential redaction (matches _measure.continuity.compact_capture):
+    # extract_state_incremental redacts BEFORE writing .cp_cursor.json and raises
+    # on any redaction error so no raw text ever reaches disk.
     try:
-        from credential_patterns import RedactionConfigError, pop_redaction_warning, redact_credentials_deep
+        raw_state = extract_state_incremental(confined, cursor_path, runtime)
+        if raw_state is None:
+            return None
+        if runtime == "cursor" and int(raw_state.get("accepted_lines", 0)) == 0:
+            return None
+        from credential_patterns import redact_credentials_deep
         redacted = redact_credentials_deep({
             "session_id": safe_sid,
             "project_cwd": cwd,
@@ -366,6 +373,12 @@ def capture_checkpoint_fast(
             msg = f"[Token Optimizer] Checkpoint skipped: credential redaction unavailable ({type(exc).__name__})."
             print(json.dumps({"systemMessage": msg}))
         return None
+
+    if ordering_generation is not None and ordering_generation > 0:
+        if not hook_state_markers.try_commit_capture_generation(
+            Path(snap), safe_sid, int(ordering_generation), durable=True
+        ):
+            return None
 
     now = datetime.now().astimezone()
     ts = now.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -415,6 +428,8 @@ def capture_checkpoint_fast(
         "recent_prompts": redacted["recent_prompts"],
         "continuation": redacted["last_assistant"],
     }
+    if ordering_generation is not None and ordering_generation > 0:
+        sidecar["ordering_generation"] = int(ordering_generation)
     side_bytes = json.dumps(sidecar, ensure_ascii=False).encode("utf-8")
 
     if not _atomic_write_bytes(md_path, md_bytes):
@@ -424,20 +439,38 @@ def capture_checkpoint_fast(
 
 
 def _mark_session_ended(snap_dir: str, session_id: str) -> None:
-    sid = hook_state_markers._safe_sid(session_id)
-    if not sid:
+    """Write the canonical keepwarm SessionEnd marker (matches _measure/keepwarm_safety.py)."""
+    if not session_id:
         return
-    marker = os.path.join(snap_dir, "keepwarm", f"ended-{sid}")
-    _atomic_write_bytes(marker, f"{time.time():.3f}\n".encode("ascii"))
+    try:
+        from _measure import keepwarm_safety
+        if keepwarm_safety.mark_ended(snap_dir, session_id):
+            return
+    except Exception:
+        pass
+    # Fallback matching keepwarm_safety._end_path verbatim (kw2-ended-<sha256(session_id)>).
+    name = hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()
+    marker = os.path.join(snap_dir, f"kw2-ended-{name}")
+    _atomic_write_bytes(marker, f"{time.time()}\n".encode("ascii"))
 
 
 def _spawn_detached_flush(scripts_dir: str, runtime: str, trigger: str, sid: str, tpath: str) -> bool:
-    """Spawn detached session-end-flush-worker without importing subprocess on POSIX."""
+    """Spawn detached session-end-flush-worker with scripts_dir on sys.path under -I."""
     measure_py = os.path.join(scripts_dir, "measure.py")
     if not os.path.isfile(measure_py):
         return False
     py = sys.executable or "python3"
-    argv = [py, "-S", "-I", "-X", "utf8", measure_py, "session-end-flush-worker", "--trigger", trigger, "--defer"]
+    boot = (
+        "import os, runpy, sys\n"
+        "p = sys.argv[1]\n"
+        "d = os.path.dirname(os.path.abspath(p))\n"
+        "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
+        "if d not in sys.path:\n"
+        "    sys.path.insert(0, d)\n"
+        "sys.argv = [p, *sys.argv[2:]]\n"
+        "runpy.run_path(p, run_name='__main__')\n"
+    )
+    argv = [py, "-S", "-I", "-X", "utf8", "-c", boot, measure_py, "session-end-flush-worker", "--trigger", trigger, "--defer"]
     if sid:
         argv.extend(["--session-id", sid])
     if tpath:
@@ -513,8 +546,12 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
         return 0
 
     # Stop event: capture redacted checkpoint atomically so immediate next-session
-    # restore always succeeds.
+    # restore always succeeds. Claim an ordering generation so an older async
+    # PreCompact capture cannot supersede this newer Stop checkpoint.
     if tpath:
+        ord_gen = hook_state_markers.claim_capture_generation(
+            Path(snap), sid or "unknown", reason="stop", durable=True
+        )
         capture_checkpoint_fast(
             session_id=sid,
             transcript_path=tpath,
@@ -522,6 +559,7 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
             cwd=cwd,
             runtime=runtime,
             emit_redaction_warning=False,
+            ordering_generation=ord_gen,
         )
     # Coalesce background flush/keepwarm work: only spawn flush worker if keepwarm
     # is configured or flush throttle has expired (prevents fork storms on busy turns).
@@ -532,7 +570,10 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
         try:
             need_flush = (time.time() - os.stat(flush_stamp).st_mtime) >= 60.0
         except OSError:
-            need_flush = False  # Don't spawn cold flush worker on brand-new session's first Stop
+            # Initialize the absent flush timestamp so subsequent Stops >= 60s later
+            # actually trigger a flush instead of staying permanently uninitialized.
+            _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
+            need_flush = False
     if need_flush:
         _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
         _spawn_detached_flush(scripts_dir, runtime, "stop", sid, tpath)
@@ -548,6 +589,10 @@ def handle_stop_failure(runtime: str = "claude") -> int:
     tpath = str(payload.get("transcript_path") or "").strip()
     cwd = str(payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if tpath:
+        snap = _snapshot_dir(runtime)
+        ord_gen = hook_state_markers.claim_capture_generation(
+            Path(snap), sid or "unknown", reason="stop-failure", durable=True
+        )
         capture_checkpoint_fast(
             session_id=sid,
             transcript_path=tpath,
@@ -555,5 +600,68 @@ def handle_stop_failure(runtime: str = "claude") -> int:
             cwd=cwd,
             runtime=runtime,
             emit_redaction_warning=True,
+            ordering_generation=ord_gen,
         )
     return 0
+
+
+def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_id=None, trigger="auto"):
+    """Run canonical ``facade.compact_capture`` under an atomic ordering generation.
+
+    Honors ``--ordering-generation`` (auto-claims a monotonic generation) or
+    ``--generation N`` (explicit generation). If a strictly newer capture
+    generation commits before this capture finishes, removes the stale output
+    and returns None so an async PreCompact capture can never supersede a newer
+    checkpoint.
+    """
+    arg_list = list(args or ())
+    ord_gen = None
+    for idx, tok in enumerate(arg_list):
+        if tok == "--generation" and idx + 1 < len(arg_list):
+            try:
+                ord_gen = int(arg_list[idx + 1])
+            except (TypeError, ValueError):
+                ord_gen = None
+            break
+    snap = Path(getattr(facade, "SNAPSHOT_DIR", _snapshot_dir("claude")))
+    eff_sid = str(session_id or (Path(transcript_path).stem if transcript_path else "") or "unknown")
+    if ord_gen is None and "--ordering-generation" in arg_list:
+        ord_gen = hook_state_markers.claim_capture_generation(
+            snap, eff_sid, reason=str(trigger or "auto"), durable=True
+        )
+    if ord_gen is None or ord_gen <= 0:
+        return facade.compact_capture(
+            transcript_path=transcript_path, session_id=session_id, trigger=trigger
+        )
+    state = hook_state_markers.read_capture_state(snap, eff_sid)
+    try:
+        if int(state.get("committed", 0)) > ord_gen:
+            return None
+    except (TypeError, ValueError):
+        pass
+    result = facade.compact_capture(
+        transcript_path=transcript_path, session_id=session_id, trigger=trigger
+    )
+    if not result:
+        return result
+    if not hook_state_markers.try_commit_capture_generation(snap, eff_sid, ord_gen, durable=True):
+        # Superseded by a newer capture generation: discard stale files.
+        for stale in (Path(result), Path(result).with_suffix(".json")):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return None
+    sidecar_path = Path(result).with_suffix(".json")
+    if sidecar_path.is_file() and not sidecar_path.is_symlink():
+        try:
+            data = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data["ordering_generation"] = int(ord_gen)
+                _atomic_write_bytes(
+                    str(sidecar_path),
+                    json.dumps(data, indent=2, default=str).encode("utf-8"),
+                )
+        except (OSError, ValueError, TypeError):
+            pass
+    return result

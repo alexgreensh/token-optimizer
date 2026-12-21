@@ -136,6 +136,7 @@ EXPECTED = {
     # The failure event shares the runner; its only work is one thrash-guard
     # streak write, so it gets the same runner budget as PostToolUse.
     ("PostToolUseFailure", "posttooluse_runner", ""): BUDGET_POSTTOOL_RUNNER,
+    ("PreCompact", "precompact_runner", ""): BUDGET_POSTTOOL_MEASURE,
     ("PreCompact", "measure", "dynamic-compact-instructions"): BUDGET_POSTTOOL_MEASURE,
     ("PreCompact", "measure", "compact-capture"): BUDGET_PRECOMPACT_CAPTURE,
     ("PreCompact", "read_cache", "--clear"): BUDGET_POSTTOOL_MEASURE,

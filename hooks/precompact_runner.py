@@ -60,25 +60,27 @@ def _has_store_state(snap: Path, sid: str) -> bool:
 
 
 def main() -> int:
-    from hook_io import COMPACT_FALLBACK, read_stdin_hook_input
+    import hook_state_markers
 
-    payload = read_stdin_hook_input(65536) or {}
+    payload = hook_state_markers.read_stdin_json(65536) or {}
     if not isinstance(payload, dict):
         payload = {}
 
     sid = str(payload.get("session_id") or os.environ.get("CLAUDE_SESSION_ID") or "").strip()
     clear_sid = str(payload.get("agent_id") or sid).strip()
-    snap = _snapshot_dir()
+    snap = hook_state_markers.fast_snapshot_dir()
 
     # Step 1: Emit compaction guidance BEFORE clearing the read cache so active
     # files, decisions, and high-value outputs are captured in the guidance.
     try:
         if not sid or not _has_store_state(snap, sid):
+            from hook_io import COMPACT_FALLBACK
             print(COMPACT_FALLBACK)
         else:
             import hook_dynamic_compact
             hook_dynamic_compact.dynamic_compact_instructions(session_id=sid)
     except Exception:
+        from hook_io import COMPACT_FALLBACK
         print(COMPACT_FALLBACK)
 
     # Step 2: Publish durable constant-time reset marker & unlink legacy read cache.

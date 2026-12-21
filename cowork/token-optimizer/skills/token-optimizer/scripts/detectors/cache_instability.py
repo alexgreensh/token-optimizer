@@ -515,4 +515,44 @@ def detect_cache_instability(session_data):
     # Signal 5: process-library prompt prefix files (cached-prefix-resident).
     findings.extend(_scan_process_prefixes(Path.cwd()))
 
+    # Signal 6: runtime within-TTL prefix cache breaks from observed session turns.
+    turns = session_data.get("turns")
+    if isinstance(turns, list) and len(turns) >= 2:
+        findings.extend(_scan_runtime_cache_breaks(turns))
+
     return findings
+
+
+def _scan_runtime_cache_breaks(turns):
+    """Signal 6: detect actual within-TTL, same-model, non-compaction prefix breaks.
+
+    Lazy-imports cache_ttl_policy only when turns are supplied so callers without
+    transcript turns pay zero import cost and receive byte-identical findings.
+    Fail-open on any import or malformed-turn error.
+    """
+    try:
+        import cache_ttl_policy
+        default_ttl = 300.0 if os.environ.get("FORCE_PROMPT_CACHING_5M", "").strip() else 3600.0
+        res = cache_ttl_policy.detect_runtime_cache_breaks(turns, default_ttl_seconds=default_ttl)
+    except Exception:
+        return []
+    breaks = int(res.get("break_events") or 0)
+    rebuilt = int(res.get("rebuilt_tokens") or 0)
+    if breaks <= 0 or rebuilt < 1024:
+        return []
+    wasted_u = float(res.get("wasted_reference_units") or 0.0)
+    return [{
+        "name": "cache_instability",
+        "confidence": 0.8 if breaks >= 2 else 0.7,
+        "evidence": (
+            f"Observed {breaks} within-TTL same-model cache break(s) rewriting "
+            f"~{rebuilt:,} cached prefix tokens (~{wasted_u:,.0f} reference units wasted)"
+        ),
+        "savings_tokens": rebuilt,
+        "suggestion": (
+            "Stabilize prompt prefix elements that changed mid-session (CLAUDE.md headers, "
+            "MCP server/tool list, or dynamic system reminders) so warm turns read at 0.1x "
+            "instead of rewriting the prefix."
+        ),
+        "occurrence_count": breaks,
+    }]

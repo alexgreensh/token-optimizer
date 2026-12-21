@@ -76,6 +76,7 @@ _ENGINE_SCRIPTS = (
     "emit_safety_gate.py",
     "pipe_file_compress.py",
     "large_output_policy.py",
+    "carry_result_shrink.py",
     "archive_result.py",
     "archive_retention.py",
     "builtin_tool_compress.py",

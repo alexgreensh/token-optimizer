@@ -26,6 +26,7 @@ COMPRESSOR_FILES = {
     "skills/token-optimizer/scripts/builtin_tool_compress.py",
     "skills/token-optimizer/scripts/pipe_file_compress.py",
     "skills/token-optimizer/scripts/large_output_policy.py",
+    "skills/token-optimizer/scripts/carry_result_shrink.py",
 }
 EXEMPT_RE = re.compile(r"fixture:\s*none needed\s*\([^)]+\)", re.IGNORECASE)
 

@@ -32,6 +32,8 @@
 "tests/test_archive_kept_part.py": 0.89,
 "tests/test_archive_preview_clusters.py": 0.01,
 "tests/test_archive_result_kept.py": 1.67,
+"tests/test_archive_retention_p0.py": 2.58,
+"tests/test_archive_retention_p0_fixes.py": 3.5,
 "tests/test_archive_roundtrip_ids.py": 3.97,
 "tests/test_archive_unsafe_tool_use_id.py": 2.2,
 "tests/test_archive_verify.py": 0.5,
@@ -76,6 +78,7 @@
 "tests/test_candidate_cache_version.py": 0.0,
 "tests/test_capacity_gain_dashboard.py": 0.34,
 "tests/test_card_harness_parity.py": 1.68,
+"tests/test_carry_result_shrink.py": 4.5,
 "tests/test_change_list.py": 0.07,
 "tests/test_check_npm_published.py": 1.33,
 "tests/test_check_regression_guards_unreadable.py": 0.0,
@@ -460,6 +463,7 @@
 "tests/test_opener_injection.py": 0.08,
 "tests/test_opportunity_routing_split.py": 1.69,
 "tests/test_oracle_context_components.py": 1.4,
+"tests/test_oracle_result_carry.py": 4.5,
 "tests/test_oracle_workload.py": 2.32,
 "tests/test_oracle_workload_fixes.py": 2.5,
 "tests/test_orphan_plugin_identities.py": 0.03,
@@ -730,7 +734,5 @@
 "tests/test_windows_start_time_local.py": 0.03,
 "tests/test_windows_start_time_py39.py": 0.03,
 "tests/test_windowsapps_twin_cannot_vouch.py": 0.07,
-"tests/test_zz_worktree_immutable.py": 0.39,
-"tests/test_archive_retention_p0.py": 2.58,
-"tests/test_archive_retention_p0_fixes.py": 3.5
+"tests/test_zz_worktree_immutable.py": 0.39
 }

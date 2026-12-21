@@ -297,6 +297,8 @@ def _run(payload: dict) -> None:
             hook_try_cat_reread as _try_cat,
         )
         if _has_exp_lim(command):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+                return
             _cov("not_read_only", "explicit_limit", text=stdout)
             if _nudge:
                 _nudge_only()
@@ -325,6 +327,8 @@ def _run(payload: dict) -> None:
                     _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
                     _emit_updated_tool_output(_cat_out, tool_response, nudge=_nudge)
                 else:
+                    if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+                        return
                     _cov("not_read_only", "cat_file_read", text=stdout)
                     if _nudge:
                         _nudge_only()
@@ -333,6 +337,8 @@ def _run(payload: dict) -> None:
         # is unavailable or the file path cannot be resolved on disk.
         from large_output_policy import is_deliberate_content_read as _is_delib_read
         if _is_delib_read(command):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read",)):
+                return
             _cov("not_read_only", "deliberate_read", text=stdout)
             if _nudge:
                 _nudge_only()
@@ -344,6 +350,8 @@ def _run(payload: dict) -> None:
     try:
         from post_run_classify import unsafe_compound_output
         if unsafe_compound_output(command):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("search",), allow_search_cap=True):
+                return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("not_read_only", "mixed_output", text=stdout)
@@ -429,6 +437,8 @@ def _run(payload: dict) -> None:
                             return
                 except Exception:
                     pass  # Fail open: raw output stands
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search"), allow_search_cap=True):
+                return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("not_read_only", reason, text=stdout)
@@ -509,6 +519,8 @@ def _run(payload: dict) -> None:
                 pass
 
         if not comp_helped:
+            if not listing(compress_command) and _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search"), allow_search_cap=False):
+                return
             if not listing(compress_command) and _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
             _cov("under_10pct", "read_only", _detect_pattern(command), stdout)
@@ -792,6 +804,44 @@ def _try_build_output_compress(command: str, stdout: str, *, exit_code=None, nud
         return compressed
     except Exception:
         return None
+
+
+def _try_carry_shrink(command: str, stdout: str, stderr: str,
+                      payload: dict, nudge: str | None, cov_fn, *,
+                      exit_code: int | None = None,
+                      kinds: tuple[str, ...] = ("file_read", "search"),
+                      allow_search_cap: bool = False) -> bool:
+    """Reversible arrival-time shrink for top carried tool-result classes."""
+    if os.environ.get("TOKEN_OPTIMIZER_CARRY_SHRINK", "1").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if exit_code not in (None, 0) or (stderr and stderr.strip()) or not stdout or len(stdout) < 1000:
+        return False
+    try:
+        from carry_result_shrink import (
+            FEATURE_FILE_READ, FEATURE_SEARCH,
+            try_carry_file_read_shrink, try_carry_search_shrink,
+        )
+        sid = _dedup_store_id(
+            os.environ.get("CLAUDE_SESSION_ID", ""),
+            os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
+        )
+        _tr = payload.get("tool_response") if isinstance(payload, dict) else {}
+        for kind in kinds:
+            if kind == "file_read":
+                res = try_carry_file_read_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge)
+                feat = FEATURE_FILE_READ
+            else:
+                res = try_carry_search_shrink(command, stdout, payload, store_id=sid, exit_code=exit_code, nudge=nudge, allow_cap=allow_search_cap)
+                feat = FEATURE_SEARCH
+            if res is not None:
+                delivered, clean_orig = res
+                _log_event(command, clean_orig, _delivered(delivered, nudge), feature=feat)
+                cov_fn("compressed", feat, feat, stdout, _removed_tokens(clean_orig, delivered))
+                _emit_updated_tool_output(delivered, _tr, nudge=nudge)
+                return True
+        return False
+    except Exception:
+        return False
 
 
 def _try_large_output_policy(command: str, stdout: str, stderr: str,

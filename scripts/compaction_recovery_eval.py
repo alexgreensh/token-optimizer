@@ -309,8 +309,8 @@ def _continuation_tasks_status(repo: Path):
 
 
 def _milestone_shadow_eval(corpus_path: Path) -> dict:
-    """Evaluate a synthetic or recorded milestone-compaction shadow corpus."""
-    from _measure import milestone_compact_shadow  # noqa: PLC0415
+    """Evaluate a synthetic or recorded milestone-compaction shadow corpus (aggregates only)."""
+    import milestone_compact_shadow  # noqa: PLC0415
     data = json.loads(corpus_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
         raise ValueError("shadow milestone corpus must contain sessions[]")
@@ -319,6 +319,7 @@ def _milestone_shadow_eval(corpus_path: Path) -> dict:
         thresholds=tuple(data["thresholds"]) if data.get("thresholds") else milestone_compact_shadow.SHADOW_THRESHOLDS,
         budget=data.get("budget"),
         indispensable_floor_tokens=data.get("indispensable_floor_tokens"),
+        aggregates_only=True,
     )
 
 
@@ -404,7 +405,7 @@ def main(argv=None) -> int:
         print(f"- threshold votes: {advisor['threshold_votes']}")
         print(f"- blockers: {advisor['blocker_counts']}")
         if "milestone_shadow" in report:
-            from _measure import milestone_compact_shadow  # noqa: PLC0415
+            import milestone_compact_shadow  # noqa: PLC0415
             print("\n" + milestone_compact_shadow.format_shadow_report_markdown(report["milestone_shadow"]))
     else:
         print(text)

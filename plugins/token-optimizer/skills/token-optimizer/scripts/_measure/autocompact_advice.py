@@ -453,35 +453,82 @@ def undo_item(facade, receipt):
         return bool(facade._write_settings_atomic_locked(settings, allow_removing_keys=allow, expect_identity=identity))
 
 
+def _load_shadow_evaluator():
+    """Load the offline shadow evaluator (kept outside _measure/ mandatory hook sources)."""
+    scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import milestone_compact_shadow  # noqa: PLC0415
+    return milestone_compact_shadow
+
+
 def shadow_milestone_report(facade, *, sessions=None, days=30, thresholds=None,
-                            survival=None, budget=None, indispensable_floor_tokens=None):
+                            survival=None, budget=None, indispensable_floor_tokens=None,
+                            aggregates_only=True):
     """Evaluate 150K/200K/250K/300K milestone policies in pure shadow mode.
 
     Runs off hook paths only; never modifies settings or model-visible output.
+    Preserves observed compactions, cache reads, write TTLs, and timestamps;
+    never manufactures settled/safe_pause evidence or emits raw filenames.
     """
-    from . import milestone_compact_shadow
+    milestone_compact_shadow = _load_shadow_evaluator()
     if sessions is None:
         raw_sessions = _recent_sessions(facade, include_paths=True, days=days)
         sessions = []
         for idx, item in enumerate(raw_sessions):
             turns = item[0]
-            path = item[2] if len(item) > 2 else f"session-{idx + 1}"
+            boundaries = sorted(item[1]) if len(item) > 1 and item[1] else []
             model = next((t.get('model') for t in turns if t.get('model')), None)
+            has_1h = any(int(t.get('cache_creation_1h') or 0) > 0 for t in turns)
+            has_5m = any(
+                int(t.get('cache_creation_5m') or 0) > 0
+                or (int(t.get('cache_creation') or 0) > 0 and int(t.get('cache_creation_1h') or 0) == 0)
+                for t in turns
+            )
+            ttl = '1h' if has_1h else ('5m' if has_5m else '1h')
+            b_idx = 0
+            epoch = 0
+            adapted_turns = []
+            for t_idx, t in enumerate(turns):
+                stamp = t.get('stamp')
+                crossed_boundary = False
+                while b_idx < len(boundaries) and stamp is not None and boundaries[b_idx] <= stamp:
+                    epoch += 1
+                    crossed_boundary = True
+                    b_idx += 1
+                cw1 = int(t.get('cache_creation_1h') or 0)
+                cw_tot = int(t.get('cache_creation') or 0)
+                cw5 = int(t.get('cache_creation_5m') or max(0, cw_tot - cw1))
+                adapted = {
+                    'turn_id': f"turn-{t_idx + 1}",
+                    'model': t.get('model') or model,
+                    'timestamp': stamp.isoformat() if hasattr(stamp, 'isoformat') else t.get('timestamp'),
+                    'epoch': epoch,
+                    'compaction_boundary': crossed_boundary,
+                    'context_tokens': int(t.get('context') or 0),
+                    'cache_read_tokens': int(t.get('cache_read') or 0),
+                    'cache_write_1h_tokens': cw1,
+                    'cache_write_5m_tokens': cw5,
+                    'work_state_observed': bool(t.get('work_state_observed', False)),
+                }
+                for key in (
+                    'settled', 'safe_pause', 'completion_cue', 'unsettled_edit',
+                    'interrupted_edit', 'failing_test_mid_fix', 'pending_question',
+                    'unanswered_question', 'pending_work', 'unfinished_work',
+                    'incomplete_batch', 'open_tool_calls', 'checks', 'failures',
+                ):
+                    if key in t:
+                        adapted[key] = t[key]
+                adapted_turns.append(adapted)
             sessions.append({
-                'session_id': os.path.splitext(os.path.basename(str(path)))[0],
+                'session_id': f"session-{idx + 1}",
                 'model': model,
-                'turns': [
-                    {
-                        'turn_id': f"turn-{t_idx + 1}",
-                        'context_tokens': int(t.get('context') or 0),
-                        'settled': True,
-                        'safe_pause': True,
-                    }
-                    for t_idx, t in enumerate(turns)
-                ],
+                'cache_write_ttl': ttl,
+                'turns': adapted_turns,
             })
     kwargs = {'facade': facade, 'survival': survival, 'budget': budget,
-              'indispensable_floor_tokens': indispensable_floor_tokens}
+              'indispensable_floor_tokens': indispensable_floor_tokens,
+              'aggregates_only': aggregates_only}
     if thresholds is not None:
         kwargs['thresholds'] = thresholds
     return milestone_compact_shadow.evaluate_shadow_corpus(sessions, **kwargs)
@@ -494,10 +541,10 @@ def main(facade, args):
         print('Usage: measure.py autocompact-advice [--json] [--shadow-milestones]')
         return 2
     if '--shadow-milestones' in args:
-        from . import milestone_compact_shadow
-        report = shadow_milestone_report(facade)
+        milestone_compact_shadow = _load_shadow_evaluator()
+        report = shadow_milestone_report(facade, aggregates_only=True)
         if '--json' in args:
-            print(json.dumps(report))
+            print(json.dumps(milestone_compact_shadow.strip_private_details(report)))
         else:
             print(milestone_compact_shadow.format_shadow_report_markdown(report))
         return 0

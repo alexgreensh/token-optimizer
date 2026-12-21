@@ -8,6 +8,7 @@ import math
 import os
 import re
 import runpy
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -93,11 +94,28 @@ def codex_input(block):
         if isinstance(args, str):
             args = json.loads(args or "{}")
     name = name.removeprefix("functions.")
-    if name in ("exec_command", "shell_command", "shell"):
-        command = args.get("cmd", args.get("command", ""))
+    base_name = name.removeprefix("container.")
+    if base_name in ("exec_command", "exec", "shell_command", "shell", "local_shell"):
+        command = args.get("cmd")
+        if command is None:
+            command = args.get("command")
+        if command is None:
+            command = args.get("argv")
+        if command is None:
+            command = args.get("script", "")
         if isinstance(command, list):
-            command = command[-1] if "-lc" in command else " ".join(command)
-        return "Bash", dict(args, command=command)
+            parts = [str(x) for x in command]
+            flag_idx = next(
+                (i for i, tok in enumerate(parts[:-1]) if tok in ("-c", "-lc", "-cl", "-ec", "-elc")),
+                None,
+            )
+            command = parts[flag_idx + 1] if flag_idx is not None else shlex.join(parts)
+        elif not isinstance(command, str):
+            command = str(command or "")
+        out = dict(args, command=command)
+        if not out.get("workdir") and isinstance(out.get("cwd"), str) and out["cwd"]:
+            out["workdir"] = out["cwd"]
+        return "Bash", out
     return name, args
 
 

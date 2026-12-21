@@ -22,8 +22,9 @@ SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from _measure import autocompact_advice, compaction_survival, milestone_compact_shadow as mcs
+from _measure import autocompact_advice, compaction_survival
 import codex_compact_prompt
+import milestone_compact_shadow as mcs
 
 SHADOW_FIXTURE = REPO / "tests" / "fixtures" / "compaction-timing" / "milestone-shadow-v1.json"
 TIMING_FIXTURE = REPO / "tests" / "fixtures" / "compaction-timing" / "challenge-v1.json"
@@ -41,6 +42,9 @@ def _planted_state() -> dict:
         "settled": True,
         "safe_pause": True,
         "completion_cue": True,
+        "independent_recovery_passed": True,
+        "outcome_parity_passed": True,
+        "recovery_units": 20_000.0,
         "tool_calls": 20,
         "user_turns": 5,
         "active_instructions": [
@@ -244,12 +248,12 @@ def test_known_bad_control_superseded_decision_resurrection_fails():
 def test_sidecar_bridge_extracts_all_six_categories_without_touching_continuity():
     sidecar = {
         "open_questions": ["Confirm retry cap"],
-        "key_decisions": ["DEC-042: Disable WAL on NFS"],
-        "modified_files": [("src/billing/ledger.py", "rev-8b42c")],
+        "decisions": ["DEC-042: Disable WAL on NFS"],
+        "modified_files": [{"path": "src/billing/ledger.py", "version": "rev-8b42c"}],
         "archive_pointers": ["archive://ledger-audit-2026#L140-L188"],
     }
     task_state = {
-        "constraints": [{"text": "Never run migrations against prod", "source": {"kind": "user_message", "id": "u1"}}],
+        "user_constraints": [{"text": "Never run migrations against prod", "source": {"kind": "user_message", "id": "u1"}}],
         "dead_ends": [{"target": "pool_timeout=0", "error": "lock starvation"}],
     }
     checklist = mcs.checklist_from_sidecar(sidecar, task_state)
@@ -489,7 +493,7 @@ def test_milestone_compact_shadow_not_imported_on_hook_path():
         "import sys; sys.path.insert(0, sys.argv[1]); "
         "import _measure; _measure.HOOK_IMPORT = True; "
         "import measure; "
-        "print('_measure.milestone_compact_shadow' in sys.modules)"
+        "print('milestone_compact_shadow' in sys.modules or '_measure.milestone_compact_shadow' in sys.modules)"
     )
     proc = subprocess.run(
         [sys.executable, "-S", "-c", code, str(SCRIPTS)],

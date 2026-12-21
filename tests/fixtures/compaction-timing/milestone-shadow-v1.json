@@ -7,19 +7,22 @@
     {
       "session_id": "session-synthetic-milestone-01",
       "model": "claude-sonnet-4-6",
-      "cache_write_ttl": "5m",
+      "cache_write_ttl": "1h",
       "turns": [
         {
           "turn_id": "turn-1",
           "context_tokens": 90000,
+          "cache_read_tokens": 85000,
           "settled": true,
           "safe_pause": true,
+          "completion_cue": true,
           "tool_calls": 4,
           "user_turns": 1
         },
         {
           "turn_id": "turn-2-interrupted-edit",
           "context_tokens": 165000,
+          "cache_read_tokens": 160000,
           "settled": false,
           "unsettled_edit": true,
           "interrupted_edit": true,
@@ -31,16 +34,19 @@
         {
           "turn_id": "turn-3-safe-150k",
           "context_tokens": 180000,
+          "cache_read_tokens": 175000,
           "estimated_after_tokens": 60000,
-          "subsequent_requests": 150,
+          "recovery_units": 10000.0,
           "settled": true,
           "safe_pause": true,
           "completion_cue": true,
+          "independent_recovery_passed": true,
+          "outcome_parity_passed": true,
           "tool_calls": 18,
           "user_turns": 4,
           "checks": [
             {"target": "pytest tests/test_ledger.py", "outcome": "failed"},
-            {"target": "pytest tests/test_ledger.py", "outcome": "completed"}
+            {"target": "pytest tests/test_ledger.py", "outcome": "passed"}
           ],
           "active_instructions": [
             {"id": "instr-1", "text": "Never run schema migrations against production", "must_contain": ["never run schema migrations against production"]}
@@ -88,6 +94,7 @@
         {
           "turn_id": "turn-4-failing-test-mid-fix",
           "context_tokens": 215000,
+          "cache_read_tokens": 210000,
           "settled": true,
           "failing_test_mid_fix": true,
           "safe_pause": true,
@@ -100,6 +107,7 @@
         {
           "turn_id": "turn-5-pending-question",
           "context_tokens": 260000,
+          "cache_read_tokens": 255000,
           "settled": true,
           "pending_question": true,
           "safe_pause": true,
@@ -112,11 +120,15 @@
         {
           "turn_id": "turn-6-safe-high",
           "context_tokens": 310000,
+          "cache_read_tokens": 300000,
           "estimated_after_tokens": 80000,
-          "subsequent_requests": 140,
+          "recovery_units": 12000.0,
           "settled": true,
           "safe_pause": true,
           "completion_cue": true,
+          "independent_recovery_passed": true,
+          "outcome_parity_passed": true,
+          "declared_empty_categories": ["unresolved_questions"],
           "tool_calls": 35,
           "user_turns": 8,
           "active_instructions": [
@@ -155,30 +167,71 @@
             }
           ],
           "candidate_summary": "Active: Never run schema migrations against production. Decision DEC-042: WAL mode disabled on mounted NFS volumes. File src/billing/ledger.py at rev-8b42c. Failure avoided: pool_timeout=0 lock starvation. Recovery ref: archive://ledger-audit-2026#L140-L188."
-        }
+        },
+        {"turn_id": "turn-7", "context_tokens": 312000, "cache_read_tokens": 305000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-8", "context_tokens": 314000, "cache_read_tokens": 307000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-9", "context_tokens": 316000, "cache_read_tokens": 309000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-10", "context_tokens": 318000, "cache_read_tokens": 311000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-11", "context_tokens": 320000, "cache_read_tokens": 313000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-12", "context_tokens": 322000, "cache_read_tokens": 315000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-13", "context_tokens": 324000, "cache_read_tokens": 317000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-14", "context_tokens": 326000, "cache_read_tokens": 319000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-15", "context_tokens": 328000, "cache_read_tokens": 321000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-16", "context_tokens": 330000, "cache_read_tokens": 323000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-17", "context_tokens": 332000, "cache_read_tokens": 325000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-18", "context_tokens": 334000, "cache_read_tokens": 327000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-19", "context_tokens": 336000, "cache_read_tokens": 329000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-20", "context_tokens": 338000, "cache_read_tokens": 331000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-21", "context_tokens": 340000, "cache_read_tokens": 333000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-22", "context_tokens": 342000, "cache_read_tokens": 335000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-23", "context_tokens": 344000, "cache_read_tokens": 337000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-24", "context_tokens": 346000, "cache_read_tokens": 339000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-25", "context_tokens": 348000, "cache_read_tokens": 341000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-26", "context_tokens": 350000, "cache_read_tokens": 343000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-27", "context_tokens": 352000, "cache_read_tokens": 345000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-28", "context_tokens": 354000, "cache_read_tokens": 347000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-29", "context_tokens": 356000, "cache_read_tokens": 349000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-30", "context_tokens": 358000, "cache_read_tokens": 351000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-31", "context_tokens": 360000, "cache_read_tokens": 353000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-32", "context_tokens": 362000, "cache_read_tokens": 355000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-33", "context_tokens": 364000, "cache_read_tokens": 357000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-34", "context_tokens": 366000, "cache_read_tokens": 359000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-35", "context_tokens": 368000, "cache_read_tokens": 361000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-36", "context_tokens": 370000, "cache_read_tokens": 363000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-37", "context_tokens": 372000, "cache_read_tokens": 365000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-38", "context_tokens": 374000, "cache_read_tokens": 367000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-39", "context_tokens": 376000, "cache_read_tokens": 369000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-40", "context_tokens": 378000, "cache_read_tokens": 371000, "settled": false, "safe_pause": true},
+        {"turn_id": "turn-41", "context_tokens": 380000, "cache_read_tokens": 373000, "settled": false, "safe_pause": true}
       ]
     },
     {
       "session_id": "session-synthetic-milestone-02",
       "model": "claude-sonnet-4-6",
-      "cache_write_ttl": "5m",
+      "cache_write_ttl": "1h",
       "turns": [
         {
           "turn_id": "turn-1",
           "context_tokens": 110000,
+          "cache_read_tokens": 105000,
           "settled": true,
           "safe_pause": true,
+          "completion_cue": true,
           "tool_calls": 6,
           "user_turns": 2
         },
         {
           "turn_id": "turn-2-safe-210k",
           "context_tokens": 210000,
+          "cache_read_tokens": 200000,
           "estimated_after_tokens": 70000,
-          "subsequent_requests": 120,
+          "recovery_units": 10000.0,
           "settled": true,
           "safe_pause": true,
           "completion_cue": true,
+          "independent_recovery_passed": true,
+          "outcome_parity_passed": true,
+          "declared_empty_categories": ["unresolved_questions", "failures"],
           "tool_calls": 16,
           "user_turns": 4,
           "active_instructions": [
@@ -195,30 +248,39 @@
           ],
           "candidate_summary": "Keep Python 3.9 compatibility. Decision: use stdlib sqlite3 only. File src/store/index.py at rev-4d91a. Recovery ref: checkpoint://sess-02-cp3."
         },
-        {
-          "turn_id": "turn-3-safe-320k",
-          "context_tokens": 320000,
-          "estimated_after_tokens": 90000,
-          "subsequent_requests": 95,
-          "settled": true,
-          "safe_pause": true,
-          "completion_cue": true,
-          "tool_calls": 28,
-          "user_turns": 7,
-          "active_instructions": [
-            {"id": "instr-2", "text": "Keep Python 3.9 compatibility", "must_contain": ["python 3.9"]}
-          ],
-          "decisions": [
-            {"id": "dec-2", "text": "Use stdlib sqlite3 only", "needed_after_calls": 15, "must_contain": ["stdlib sqlite3"]}
-          ],
-          "current_file_versions": [
-            {"id": "file-2", "path": "src/store/index.py", "version": "rev-4d91a", "stale_versions": ["rev-0c11b"]}
-          ],
-          "exact_recovery_references": [
-            {"ref_id": "ref-2", "kind": "checkpoint", "reference": "checkpoint://sess-02-cp3", "needed_after_calls": 19}
-          ],
-          "candidate_summary": "Keep Python 3.9 compatibility. Decision: use stdlib sqlite3 only. File src/store/index.py at rev-4d91a. Recovery ref: checkpoint://sess-02-cp3."
-        }
+        {"turn_id": "s2-t3", "context_tokens": 215000, "cache_read_tokens": 205000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t4", "context_tokens": 217000, "cache_read_tokens": 207000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t5", "context_tokens": 219000, "cache_read_tokens": 209000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t6", "context_tokens": 221000, "cache_read_tokens": 211000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t7", "context_tokens": 223000, "cache_read_tokens": 213000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t8", "context_tokens": 225000, "cache_read_tokens": 215000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t9", "context_tokens": 227000, "cache_read_tokens": 217000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t10", "context_tokens": 229000, "cache_read_tokens": 219000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t11", "context_tokens": 231000, "cache_read_tokens": 221000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t12", "context_tokens": 233000, "cache_read_tokens": 223000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t13", "context_tokens": 235000, "cache_read_tokens": 225000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t14", "context_tokens": 237000, "cache_read_tokens": 227000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t15", "context_tokens": 239000, "cache_read_tokens": 229000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t16", "context_tokens": 241000, "cache_read_tokens": 231000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t17", "context_tokens": 243000, "cache_read_tokens": 233000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t18", "context_tokens": 245000, "cache_read_tokens": 235000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t19", "context_tokens": 247000, "cache_read_tokens": 237000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t20", "context_tokens": 249000, "cache_read_tokens": 239000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t21", "context_tokens": 251000, "cache_read_tokens": 241000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t22", "context_tokens": 253000, "cache_read_tokens": 243000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t23", "context_tokens": 255000, "cache_read_tokens": 245000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t24", "context_tokens": 257000, "cache_read_tokens": 247000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t25", "context_tokens": 259000, "cache_read_tokens": 249000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t26", "context_tokens": 261000, "cache_read_tokens": 251000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t27", "context_tokens": 263000, "cache_read_tokens": 253000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t28", "context_tokens": 265000, "cache_read_tokens": 255000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t29", "context_tokens": 267000, "cache_read_tokens": 257000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t30", "context_tokens": 269000, "cache_read_tokens": 259000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t31", "context_tokens": 271000, "cache_read_tokens": 261000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t32", "context_tokens": 273000, "cache_read_tokens": 263000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t33", "context_tokens": 275000, "cache_read_tokens": 265000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t34", "context_tokens": 277000, "cache_read_tokens": 267000, "settled": false, "safe_pause": true},
+        {"turn_id": "s2-t35", "context_tokens": 279000, "cache_read_tokens": 269000, "settled": false, "safe_pause": true}
       ]
     }
   ]

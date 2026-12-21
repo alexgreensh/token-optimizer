@@ -162,20 +162,34 @@ def user_history(m, earliest_event_utc):
     return history(projects, floor, cache)
 
 
-def survival_weighted_hits(survival, before_tokens, future_contexts):
+def survival_weighted_hits(survival, before_tokens, future_contexts, *, collapse_ratio=0.75):
     """Weight subsequent post-boundary requests by empirical survival probability.
 
-    Falls back to unweighted count when survival history is unusable or empty.
-    Used only by offline shadow milestone evaluation.
+    Detects context collapse (sharp drop below baseline or peak context) and
+    stops crediting collapsed/post-reset turns instead of assigning delta=0
+    full survival weight. Falls back to unweighted count before collapse when
+    survival history is unusable. Used only by offline shadow evaluation.
     """
     if not future_contexts:
         return 0.0
-    if survival is None or not getattr(survival, "usable", False):
-        return float(len(future_contexts))
-    total = 0.0
     baseline = max(0, int(before_tokens))
-    for ctx in future_contexts:
-        delta = max(0, int(ctx) - baseline)
+    peak = baseline
+    usable = survival is not None and bool(getattr(survival, "usable", False))
+    total = 0.0
+    for raw_ctx in future_contexts:
+        ctx = max(0, int(raw_ctx))
+        if ctx <= 0:
+            break
+        if baseline > 0 and ctx < baseline * collapse_ratio:
+            break
+        if peak > 0 and ctx < peak * collapse_ratio:
+            break
+        if ctx > peak:
+            peak = ctx
+        if not usable:
+            total += 1.0
+            continue
+        delta = max(0, peak - baseline)
         weight = survival.weight(delta)
         total += 1.0 if weight is None else max(0.0, min(1.0, float(weight)))
     return round(total, 4)

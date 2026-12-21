@@ -456,19 +456,20 @@ def _warn_content_reuse(reuse: dict, consequence: str) -> None:
               f"source_group_id values; {consequence}", file=sys.stderr)
 
 
-def evaluate_shadow_milestones(data: dict) -> dict:
+def evaluate_shadow_milestones(data: dict, *, aggregates_only: bool = True) -> dict:
     """Evaluate a shadow milestone-compaction fixture across 150K/200K/250K/300K."""
     if not isinstance(data, dict) or not isinstance(data.get("sessions"), list) or not data["sessions"]:
         raise ValueError("shadow milestone corpus must be an object with non-empty sessions[]")
     scripts_dir = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
-    from _measure import milestone_compact_shadow
+    import milestone_compact_shadow
     return milestone_compact_shadow.evaluate_shadow_corpus(
         data["sessions"],
         thresholds=tuple(data["thresholds"]) if data.get("thresholds") else milestone_compact_shadow.SHADOW_THRESHOLDS,
         budget=data.get("budget"),
         indispensable_floor_tokens=data.get("indispensable_floor_tokens"),
+        aggregates_only=aggregates_only,
     )
 
 
@@ -490,9 +491,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"{args.corpus}: input exceeds {MAX_INPUT_BYTES} bytes")
             with source.open(encoding="utf-8") as handle:
                 data = json.load(handle)
-            report = evaluate_shadow_milestones(data)
-            from _measure import milestone_compact_shadow
-            rendered = json.dumps(report, indent=2) + "\n" if args.json else milestone_compact_shadow.format_shadow_report_markdown(report)
+            report = evaluate_shadow_milestones(data, aggregates_only=True)
+            import milestone_compact_shadow
+            safe_report = milestone_compact_shadow.strip_private_details(report)
+            rendered = json.dumps(safe_report, indent=2) + "\n" if args.json else milestone_compact_shadow.format_shadow_report_markdown(safe_report)
             if args.output:
                 _write_output(_output_target(args.output, inputs, "--output"), rendered)
             else:

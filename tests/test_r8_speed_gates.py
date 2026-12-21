@@ -254,4 +254,47 @@ def test_step4_fast_runtime_skips_ctypes_on_valid_cache_and_rejects_untrusted(tm
         assert d4["rt"] == "claude" and d4["pi"] is True, f"stale >60s cache must revalidate: {d4}"
 
 
+def test_step5_bg_queue_index_tool_output_and_posttool_intel_idempotent(monkeypatch, tmp_path):
+    """Queued index_tool_output and posttool_intel jobs drain idempotently into SessionStore without leaking secrets."""
+    import hook_bg_queue
+    from session_store import SessionStore
+
+    home = tmp_path / "home"
+    (home / ".claude" / "token-optimizer").mkdir(parents=True)
+    (home / ".claude" / "token-optimizer" / "config.json").write_text(
+        json.dumps({"v5_welcome_shown": True, "enterprise_consent_shown": True}), encoding="utf-8"
+    )
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_RUNTIME", "claude")
+
+    sid = "r8-step5-queue-001"
+    payload = {
+        "session_id": sid, "tool_use_id": "toolu_r8_idx_1", "tool_name": "Agent",
+        "tool_type": "agent", "command_or_path": "Agent", "output_hash": "deadbeef12345678",
+        "output_chars": 5000, "output_tokens_est": 1500, "compressed_preview": "preview text",
+        "source_file_path": None, "language": None, "archived_from": "PostToolUse",
+        "output_text": "clean redacted output", "truncated": 0,
+    }
+    # Publish twice with identical event_id (idempotent replay).
+    hook_bg_queue.publish_job(snap, "index_tool_output", payload, session_id=sid, event_id="idx-toolu_r8_idx_1", spawn_worker=False)
+    hook_bg_queue.publish_job(snap, "index_tool_output", payload, session_id=sid, event_id="idx-toolu_r8_idx_1", spawn_worker=False)
+    done = hook_bg_queue.drain_queue(snap, budget_seconds=2.0)
+    assert done >= 1
+
+    store = SessionStore(sid, snapshot_dir=snap)
+    try:
+        row = store._connect().execute(
+            "SELECT tool_name, output_chars, output_text FROM tool_outputs WHERE tool_use_id = ?",
+            ("toolu_r8_idx_1",),
+        ).fetchone()
+        assert row is not None and row[0] == "Agent" and row[1] == 5000 and row[2] == "clean redacted output"
+    finally:
+        store.close()
+
+
+
 

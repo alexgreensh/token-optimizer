@@ -270,29 +270,7 @@ def _session_lock_path(archive_root: Path, session_id: str) -> Path:
 
 
 def _sweep_stale_lock_candidates(archive_root: Path) -> None:
-    """Best-effort: unlink orphan ``.{sid}.lease.candidate-{nonce}`` and
-    ``.{sid}.lease.reclaim-{digest}`` artifacts left in
-    ``archive_root/.locks/`` when ``os._exit`` bypasses ``LeaseLock.release``
-    or the ``finally`` that unlinks a reclaim claim.
-
-    ``cleanup_old_archives`` skips dot-dirs as *session* candidates (the
-    ``.locks`` directory is never pruned as a session); this is a separate,
-    bounded scan of its contents. Only artifacts whose ``st_mtime`` is older
-    than ``LOCK_SWEEP_STALE_SECONDS`` (the max lease duration for archive locks)
-    are reaped, so a live acquisition or in-flight reclaimer is never broken.
-
-    The reclaim claim name is **deterministic per generation**
-    (``sha256("owner:{nonce}")[:32]``); a reclaimer killed between ``os.link``
-    and the ``finally`` unlink orphans a claim that, because the name is
-    deterministic, permanently deadlocks every future same-generation
-    reclaimer (``FileExistsError`` -> fail open forever). Reaping the stale
-    claim here bounds that deadlock from *permanent* to *until the next
-    cleanup pass* WITHOUT touching the deterministic claim name in
-    ``hook_runtime._reclaim_path`` (the determinism is load-bearing
-    serialization: it is what makes concurrent same-generation reclaimers
-    exactly-one-winner). ``OSError`` is swallowed per entry so a locked or
-    vanishing file never aborts the hook.
-    """
+    """Best-effort sweep of expired .lease.candidate-* / .lease.reclaim-* files."""
     locks_dir = archive_root / ".locks"
     try:
         entries = list(locks_dir.iterdir())
@@ -695,7 +673,19 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
         conn.commit()
         refetch = None
         if verification and deferred:
-            archive_verify.defer(TRENDS_DB, session_id)
+            if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+                try:
+                    import hook_bg_queue
+                    hook_bg_queue.publish_job(
+                        SNAPSHOT_DIR, "archive_verify_defer", {"session_id": session_id or ""},
+                        runtime=detect_runtime(), session_id=session_id or "",
+                        event_id=f"av-{_safe_archive_key(session_id or 'anon')}-{int(time.time() // 10)}",
+                        durable=False, spawn_worker=False,
+                    )
+                except Exception:
+                    archive_verify.defer(TRENDS_DB, session_id)
+            else:
+                archive_verify.defer(TRENDS_DB, session_id)
         for suffix in ("", "-wal", "-shm"):
             _chmod_private_file(Path(str(TRENDS_DB) + suffix))
     except Exception:
@@ -1026,21 +1016,14 @@ def build_archive_pointer(preview: str, original_chars: int, key: str) -> str:
     )
 
 
+_LAST_ARCHIVE_ENTRY: Path | None = None
+
+
 def archive_original(content: str, session_id: str | None, key: str,
                      tool_name: str, quiet: bool = True,
                      file_path: str | None = None,
                      language: str | None = None) -> str | None:
-    """Persist a full original (credential-redacted) under `key`; return the key.
-
-    Reusable by non-MCP / PreToolUse compressors so nothing is ever lost. Mirrors
-    the MCP archive path (same dir layout + manifest) so expand_archived retrieves
-    it unchanged. Fail-open: returns None on any failure (caller serves raw).
-
-    `file_path`/`language`: when the caller knows which file is being
-    degraded (the first-read skeleton path does), record it so a degraded read is
-    self-identifiable from the archive without transcript archaeology. Additive
-    and always present (null when unknown) so the record schema stays uniform.
-    """
+    """Persist a credential-redacted original under `key` and return `key` (or None)."""
     try:
         if not key or not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or pinned_key(key):
             return None
@@ -1072,8 +1055,10 @@ def archive_original(content: str, session_id: str | None, key: str,
                 "archived_from": "compress_with_preservation",
             }
             _mark_session_active(archive_dir)
+            global _LAST_ARCHIVE_ENTRY
             entry_path = archive_dir / f"{key}.json"
             _atomic_write_json(entry_path, {**meta, "response": safe_response})
+            _LAST_ARCHIVE_ENTRY = entry_path
             _append_manifest_line(archive_dir / "manifest.jsonl", meta)
             return key
         finally:
@@ -1539,12 +1524,19 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
     finally:
         session_lock.release()
 
-    # The recursive cross-identity retention pass is throttled and separately
-    # leased, so ordinary synchronous PostToolUse calls do only O(1) metadata
-    # work instead of restatting the full archive tree.
+    _bg_hook = bool(os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
     try:
         if not pointer:
-            _cleanup_archives_if_due(session_id)
+            if _bg_hook:
+                import hook_bg_queue
+                hook_bg_queue.publish_job(
+                    SNAPSHOT_DIR, "archive_cleanup", {"session_id": session_id},
+                    runtime=detect_runtime(), session_id=session_id,
+                    event_id=f"ac-{_safe_archive_key(session_id)}-{int(time.time() // 60)}",
+                    durable=False, spawn_worker=False,
+                )
+            else:
+                _cleanup_archives_if_due(session_id)
     except Exception:
         pass
 
@@ -1554,7 +1546,6 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
     if not quiet:
         print(f"[Tool Archive] Archived {tool_name} result ({char_count:,} chars, ~{token_est:,} tokens): {tool_use_id}", file=sys.stderr)
 
-    # Record WS4 opportunity metric for 8KB-12KB Agent/Task results (larger ones are capped below).
     if tool_name in _AGENT_RESULT_TOOL_NAMES and original_char_count >= _AGENT_RESULT_MIN_CHARS:
         try:
             _log_agent_result_opportunity(tool_response, session_id)
@@ -1566,15 +1557,8 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
         tool_type = "mcp" if "__" in tool_name else tool_name.lower()
         tool_command = hook_input.get("tool_input", {}).get("command")
         command_or_path = tool_command or hook_input.get("tool_input", {}).get("file_path") or tool_name
-        # Redact before persisting: a command/path can embed a token or secret, and
-        # SessionStore is durable. Hash the REDACTED response so the identity hash
-        # matches the redacted preview/archive rather than pre-redaction plaintext.
         safe_command_or_path = _redact_credentials(str(command_or_path), command=bool(tool_command))
         output_hash = digest[:16]
-        # U5: source lineage tags. When the tool input carried a file_path,
-        # record it (redacted) plus the detected language and the archive
-        # origin so the row is self-identifiable and joinable to the file
-        # archive meta without transcript archaeology.
         raw_file_path = hook_input.get("tool_input", {}).get("file_path")
         lineage_source_file = _redact_credentials(str(raw_file_path)) if raw_file_path else None
         lineage_language = None
@@ -1582,23 +1566,38 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
             try:
                 from hook_state_markers import detect_language_fast; lineage_language = detect_language_fast(lineage_source_file)
             except Exception: lineage_language = None
-        from session_store import SessionStore
-        store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
-        store.insert_tool_output(
-            tool_use_id=tool_use_id,
-            tool_name=tool_name,
-            tool_type=tool_type,
-            command_or_path=safe_command_or_path[:500],
-            output_hash=output_hash,
-            output_chars=char_count,
-            output_tokens_est=token_est,
-            compressed_preview=_preview_slice(safe_response),
-            source_file_path=lineage_source_file[:500] if lineage_source_file else None,
-            language=lineage_language,
-            archived_from="PostToolUse",
-            output_text=safe_response,
-            truncated=1 if truncated else 0,
-        )
+        idx_payload = {
+            "session_id": session_id, "tool_use_id": tool_use_id, "tool_name": tool_name,
+            "tool_type": tool_type, "command_or_path": safe_command_or_path[:500],
+            "output_hash": output_hash, "output_chars": char_count, "output_tokens_est": token_est,
+            "compressed_preview": _preview_slice(safe_response),
+            "source_file_path": lineage_source_file[:500] if lineage_source_file else None,
+            "language": lineage_language, "archived_from": "PostToolUse",
+            "output_text": safe_response[:180_000], "truncated": 1 if truncated else 0,
+        }
+        queued_idx = False
+        if _bg_hook:
+            try:
+                import hook_bg_queue
+                hook_bg_queue.publish_job(
+                    SNAPSHOT_DIR, "index_tool_output", idx_payload,
+                    runtime=detect_runtime(), session_id=session_id,
+                    event_id=f"idx-{tool_use_id}", durable=False, spawn_worker=False,
+                )
+                queued_idx = True
+            except Exception:
+                queued_idx = False
+        if not queued_idx:
+            from session_store import SessionStore
+            store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
+            store.insert_tool_output(
+                tool_use_id=tool_use_id, tool_name=tool_name, tool_type=tool_type,
+                command_or_path=safe_command_or_path[:500], output_hash=output_hash,
+                output_chars=char_count, output_tokens_est=token_est,
+                compressed_preview=idx_payload["compressed_preview"],
+                source_file_path=idx_payload["source_file_path"], language=lineage_language,
+                archived_from="PostToolUse", output_text=safe_response, truncated=1 if truncated else 0,
+            )
     except Exception:
         if store is not None:
             try:

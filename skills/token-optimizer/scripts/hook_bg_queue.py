@@ -534,6 +534,79 @@ def _apply_job(snapshot_dir: Path, record: dict[str, Any], **hooks: Any) -> bool
             else:
                 os.environ["TOKEN_OPTIMIZER_RUNTIME"] = prev_rt
         return True
+    if kind == "index_tool_output":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            return True
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        sid = str(payload.get("session_id") or record.get("session_id") or "").strip()
+        if not sid:
+            return True
+        import sqlite3
+        from session_store import SessionStore
+        store = SessionStore(sid, snapshot_dir=Path(snapshot_dir), busy_timeout_ms=50)
+        try:
+            store.insert_tool_output(
+                tool_use_id=str(payload.get("tool_use_id") or ""),
+                tool_name=str(payload.get("tool_name") or ""),
+                tool_type=str(payload.get("tool_type") or ""),
+                command_or_path=payload.get("command_or_path"),
+                output_hash=str(payload.get("output_hash") or ""),
+                output_chars=int(payload.get("output_chars") or 0),
+                output_tokens_est=int(payload.get("output_tokens_est") or 0),
+                compressed_preview=payload.get("compressed_preview"),
+                source_file_path=payload.get("source_file_path"),
+                language=payload.get("language"),
+                archived_from=str(payload.get("archived_from") or "PostToolUse"),
+                output_text=payload.get("output_text"),
+                truncated=int(payload.get("truncated") or 0),
+            )
+            return True
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                return False
+            return True
+        finally:
+            store.close()
+    if kind == "archive_verify_defer":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        payload = record.get("payload") or {}
+        sid = str(payload.get("session_id") or record.get("session_id") or "").strip()
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import archive_verify
+        archive_verify.defer(Path(snapshot_dir) / "trends.db", sid)
+        return True
+    if kind == "archive_cleanup":
+        payload = record.get("payload") or {}
+        sid = str(payload.get("session_id") or record.get("session_id") or "").strip()
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import archive_result
+        try:
+            archive_result._cleanup_archives_if_due(sid)
+        except Exception:
+            pass
+        return True
+    if kind == "posttool_intel":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            return True
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import context_intel
+        context_intel.handle_post_tool_use(hook_input=payload)
+        return True
     # Unknown job kind: fail loudly (never silently succeed).
     raise ValueError(f"unknown background job kind: {kind!r}")
 

@@ -72,10 +72,18 @@ def _pending_redaction_warning() -> str | None:
         return None
 
 
-def run_payload(payload: dict) -> None:
-    """Process an already-parsed PostToolUse Bash payload with scoped env."""
+_LAST_RUN_EMITTED = False
+
+
+def run_payload(payload: dict) -> bool:
+    """Process an already-parsed PostToolUse Bash payload with scoped env.
+
+    Returns True when compressed output was emitted (and already archived).
+    """
+    global _LAST_RUN_EMITTED
+    _LAST_RUN_EMITTED = False
     if not payload:
-        return
+        return False
     _sid = str(payload.get("session_id", "") or "")
     _previous_sid = os.environ.get("CLAUDE_SESSION_ID")
     _injected = bool(_sid) and _sid != _previous_sid
@@ -88,6 +96,7 @@ def run_payload(payload: dict) -> None:
     os.environ[_DEDUP_AGENT_ENV] = _agent_context
     try:
         _run(payload)
+        return bool(_LAST_RUN_EMITTED)
     finally:
         if _agent_was_present:
             os.environ[_DEDUP_AGENT_ENV] = _previous_agent_context
@@ -827,6 +836,8 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
 
 def _emit_updated_tool_output(stdout: str, original: dict | str,
                               nudge: str | None = None, *, exit_code: int | None = None) -> None:
+    global _LAST_RUN_EMITTED
+    _LAST_RUN_EMITTED = True
     """Emit the PostToolUse updatedToolOutput envelope, with an optional nudge
     carried as additionalContext.
 

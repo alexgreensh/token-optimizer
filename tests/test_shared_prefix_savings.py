@@ -117,6 +117,14 @@ def test_a_listing_the_section_never_held_is_not_charged(measure):
     assert out["stale_rows"] == 0 and out["stale_usd"] == 0.0
 
 
+def test_a_listing_taken_back_in_words_is_never_credited(measure):
+    note = wrap(f"The listing of MCP server instructions {line.TAKEN_BACK}")
+    rows = [attachment("agent_listing_delta"), attachment("skill_listing", note)]
+    out = line.price(measure, line.read_session(session(write=WRITE_HIT, rows=rows)))
+    assert out["outcome"] == line.HIT and out["tokens"] == 0 and out["saved_usd"] == 0.0
+    assert out["usd"] < 0, "the text it took back is still billed on every request"
+
+
 @pytest.mark.parametrize("records", [
     session(write=WRITE_HIT, shared=False), [], [snapshot(CORE, SECTION)], [None, {"type": "assistant", "message": None}],
     session(write=WRITE_HIT)[:-3] + [reply(1, read=20000, write=WRITE_HIT, model="unknown-model")],
@@ -162,5 +170,6 @@ def test_the_module_and_this_line_name_the_section_the_same_way():
     source = (REPO / "desktop/token-optimizer-desktop/src/prefix.ts").read_text(encoding="utf-8")
     head = re.search(r"SECTION_HEAD\s*=\s*'([^']+)'", source).group(1).encode().decode("unicode_escape")
     assert head.startswith(line.SECTION_HEAD)
+    assert line.TAKEN_BACK in source
     for name in line.LISTINGS:
         assert f"'{name}'" in source

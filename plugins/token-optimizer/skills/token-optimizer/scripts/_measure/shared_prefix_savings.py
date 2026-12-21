@@ -19,7 +19,9 @@ One session, one outcome (`classify`):
   UNSURE      between the two: nothing is credited.
 In every outcome but NOT_SHARED, a listing that went out whole although the section held
 an earlier copy is charged: that copy is billed on every request after. A session can
-therefore lose money, and the line says so.
+therefore lose money, and the line says so. When the module had to take a listing back
+in words (this session never announced it), its size inside the section is not known,
+so the whole section is charged and none of it credited: the cautious side.
 
 Invariants: at most one row per first request (`backfill_key`), so a fork that copied it
 adds none; no row without a section; the
@@ -39,6 +41,8 @@ LEVER_KEY = "shared_prefix"
 LABEL = "Shared session listings"
 # First line of src/prefix.ts SECTION_HEAD; tests hold the two together.
 SECTION_HEAD = "# Session listings\n"
+# The end of the sentence src/prefix.ts onRow adds; tests hold the two together.
+TAKEN_BACK = 'under "Session listings" does not apply in this session.'
 LISTINGS = ("agent_listing_delta", "mcp_instructions_delta", "skill_listing")
 NOT_SHARED, HIT, MISS, UNSURE = "not_shared", "hit", "miss", "unsure"
 # Characters per token used only to tell a hit from a miss; the credit uses the session's own.
@@ -84,6 +88,7 @@ def read_session(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     requests: list[dict[str, Any]] = []
     index: dict[str, int] = {}
     repeats: list[tuple[int, int, str]] = []
+    taken_back = False
     for record in records:
         if not isinstance(record, Mapping) or record.get("isSidechain"):
             continue
@@ -100,6 +105,8 @@ def read_session(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             shown = _rendered(record)
             if not requests:
                 message_chars += len(shown)
+            if name in LISTINGS and not requests and TAKEN_BACK in shown:
+                taken_back = True
             if name in LISTINGS and shown.startswith(_OPEN):
                 repeats.append((len(requests), len(shown) - len(_OPEN) - len(_CLOSE), _heading(shown)))
         elif kind == "user" and not requests:
@@ -128,6 +135,9 @@ def read_session(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
                 index[key] = len(requests)
                 requests.append(row)
     stale = [(at, size) for at, size, heading in repeats if section and heading and heading in section]
+    if section and taken_back:
+        whole = len(section) - len(SECTION_HEAD) - sum(size for at, size in stale if at == 0)
+        stale.append((0, max(0, whole)))
     if not section:
         requests = []
     return {"section": section, "system_chars": len(system or ""), "message_chars": message_chars,

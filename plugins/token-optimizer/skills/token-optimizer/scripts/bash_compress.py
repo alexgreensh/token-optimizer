@@ -1278,17 +1278,34 @@ _FIND_RAW_ARGS = frozenset({"-print0", "-printf", "-exec", "-execdir", "-ok", "-
 
 def _detect_pattern(command_str):
     """Detect which compression pattern to use based on command."""
-    # U9: user exclude runs BEFORE built-in detection so a user can remove a
-    # built-in command from compression (returns None = raw passthrough).
-    # User add runs AFTER built-in detection (at the bottom) so it only
-    # extends, never replaces a built-in handler.
-    try:
-        from command_filters import get_effective_filters
-        eff = get_effective_filters()
-        if eff.is_user_excluded(command_str):
-            return None
-    except Exception:
-        pass
+    # U9: skip importing 727-line command_filters when no user filter config/env exists.
+    _env = os.environ
+    _has_filters = bool(
+        _env.get("TOKEN_OPTIMIZER_COMPRESS_EXCLUDE", "").strip()
+        or _env.get("TOKEN_OPTIMIZER_COMPRESS_INCLUDE", "").strip()
+        or _env.get("TOKEN_OPTIMIZER_COMMAND_FILTERS", "").strip()
+    )
+    if not _has_filters:
+        try:
+            from hook_state_markers import fast_runtime_home
+            if (fast_runtime_home() / "token-optimizer" / "command-filters.json").is_file():
+                _has_filters = True
+        except Exception:
+            _has_filters = True
+    if not _has_filters:
+        proj = _env.get("CLAUDE_PROJECT_DIR", "").strip()
+        if proj and os.path.isfile(os.path.join(proj, ".claude", "token-optimizer.json")):
+            _has_filters = True
+        elif os.path.isfile(os.path.join(".claude", "token-optimizer.json")):
+            _has_filters = True
+    if _has_filters:
+        try:
+            from command_filters import get_effective_filters
+            eff = get_effective_filters()
+            if eff.is_user_excluded(command_str):
+                return None
+        except Exception:
+            pass
 
     try:
         tokens = shlex.split(command_str)
@@ -2119,10 +2136,15 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     if original_tokens > 0 and (1.0 - compressed_tokens / original_tokens) < 0.10:
         return cleaned  # not worth the risk
 
+    _EXTRA_FEAT_CMDS = ("git", "gh", "terraform", "tofu", "mypy", "pnpm", "yarn", "pip", "uv", "brew", "kubectl", "npm")
     _gate_feat = (
         "bash_search_noise_fold"
         if (_is_search and "[Folded noisy matches:" in compressed)
-        else (_call_extra("feature_for_command", command_str, cleaned) or "bash_compress_pipeline")
+        else (
+            (_call_extra("feature_for_command", command_str, cleaned) or "bash_compress_pipeline")
+            if any(k in command_str for k in _EXTRA_FEAT_CMDS)
+            else "bash_compress_pipeline"
+        )
     )
     try:
         from visibility_rule import enforce_visibility_and_exact_hidden as _vis_guard

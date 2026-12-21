@@ -349,7 +349,7 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
     state["files_modified"] = redacted_fields["files_modified"]
     state["last_assistant"] = redacted_fields["last_assistant"]
 
-    _atomic_write_bytes(cursor_path, json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    _atomic_write_bytes(cursor_path, json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), durable=False)
     state["_already_redacted"] = True
     return state
 
@@ -484,16 +484,17 @@ def capture_checkpoint_fast(
         sidecar["ordering_generation"] = int(ordering_generation)
     side_bytes = json.dumps(sidecar, ensure_ascii=False).encode("utf-8")
 
-    # Crash-consistent ordering: durably stage body AND sidecar BEFORE committing
-    # the capture generation. If superseded at commit time, discard both files.
-    if not _atomic_write_bytes(md_path, md_bytes, durable=True):
+    # Crash-consistent ordering: durably stage body AND sidecar (file fsync +
+    # one shared directory fsync) BEFORE committing the capture generation.
+    if not _atomic_write_bytes(md_path, md_bytes, durable=False):
         return None
-    if not _atomic_write_bytes(json_path, side_bytes, durable=True):
+    if not _atomic_write_bytes(json_path, side_bytes, durable=False):
         try:
             os.unlink(md_path)
         except OSError:
             pass
         return None
+    hook_context.fsync_dir(Path(cp_dir))
 
     if ordering_generation is not None and ordering_generation > 0:
         if not hook_state_markers.try_commit_capture_generation(
@@ -655,7 +656,7 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
     # PreCompact capture cannot supersede this newer Stop checkpoint.
     if tpath:
         ord_gen = hook_state_markers.claim_capture_generation(
-            Path(snap), sid or "unknown", reason="stop", durable=True
+            Path(snap), sid or "unknown", reason="stop", durable=False
         )
         capture_checkpoint_fast(
             session_id=sid,
@@ -674,10 +675,10 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
         try:
             need_flush = (time.time() - os.stat(flush_stamp).st_mtime) >= 60.0
         except OSError:
-            _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
+            _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"), durable=False)
             need_flush = False
     if need_flush:
-        _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
+        _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"), durable=False)
         if not _publish_flush_receipt(snap, runtime, "stop", sid, tpath):
             _spawn_detached_flush(scripts_dir, runtime, "stop", sid, tpath)
     return 0

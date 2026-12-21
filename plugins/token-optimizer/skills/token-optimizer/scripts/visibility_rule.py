@@ -258,6 +258,22 @@ def format_line_ranges(line_numbers: list[int]) -> str:
     return ", ".join(f"line {a}" if a == b else f"lines {a}-{b}" for a, b in runs)
 
 
+@lru_cache(maxsize=2)
+def _whole_text_critical_re(strict_exception_only: bool) -> re.Pattern[str]:
+    """Combined multiline superset regex for fast whole-text critical pre-check."""
+    nonzero = _NONZERO_EXIT[4:] if _NONZERO_EXIT.startswith("(?i)") else _NONZERO_EXIT
+    parts = [
+        _EXCEPTION_NAME_RE.pattern,
+        f"(?i:{nonzero})",
+        _STRICT_ERROR,
+        _NON_ERROR_FAILURE,
+        "(?i:" + _STRICT_PANIC_RE.pattern + ")",
+    ]
+    if not strict_exception_only:
+        parts.append(_GENERAL_ERROR)
+    return re.compile("|".join(parts), re.MULTILINE)
+
+
 def find_missing_critical_lines(
     raw_text: str,
     compressed_text: str,
@@ -269,6 +285,12 @@ def find_missing_critical_lines(
     that is not visible verbatim in ``compressed_text`` (O(N+M))."""
     if not raw_text:
         return []
+    # Fast whole-text superset check on clean ASCII newline-delimited text:
+    # if no line anywhere in raw_text matches any error/failure pattern,
+    # zero lines can be missing critical lines (1 C-level scan vs O(N) Python loop).
+    if "\r" not in raw_text and raw_text.isascii():
+        if not _whole_text_critical_re(strict_exception_only).search(raw_text):
+            return []
     comp_lines = compressed_text.splitlines()
     comp_set = set(comp_lines)
     missing: list[tuple[int, str]] = []

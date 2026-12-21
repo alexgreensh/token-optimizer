@@ -31,18 +31,52 @@ OLD_INDEX_CLEANUP_LIMIT = 10
 OLD_INDEX_CLEANUP_INTERVAL_S = 86400
 # Subagents that never explore code: no hint for them.
 SKIP_AGENT_TYPES = frozenset({"statusline-setup", "claude-code-guide", "web-fetch"})
+_SCHEMA_VERSION = "2"
+_SUPPORTED_SUFFIXES = frozenset({".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
+_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
+    ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    "out", "target", ".next", ".nuxt", "coverage", "site-packages", "vendor",
+    "bower_components", ".cache", ".idea", ".vscode", ".gradle", "Pods",
+})
+_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "setup.py", "setup.cfg", "go.mod", "Cargo.toml")
+
+
+def _codemap_enabled_fast() -> bool:
+    raw = os.environ.get("TOKEN_OPTIMIZER_CODEMAP", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
+def _find_project_root_fast(start: Path) -> Path:
+    cur = start
+    while True:
+        for marker in _ROOT_MARKERS:
+            if (cur / marker).exists():
+                return cur
+        if cur.parent == cur:
+            return start
+        cur = cur.parent
+
+
+def _index_path_fast(root: Path) -> Path:
+    import hashlib
+    from hook_state_markers import fast_snapshot_dir
+    digest = hashlib.sha256(str(root).encode("utf-8", "replace")).hexdigest()[:16]
+    return fast_snapshot_dir() / "codemap" / f"{digest}-bounded-v1.db"
 
 
 def _has_code(root: Path) -> bool:
-    import codemap_index as ci
     seen = 0
     deadline = time.monotonic() + PROBE_MAX_S
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in ci.SKIP_DIRS and not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
         seen += 1 + len(dirnames)
         for fn in filenames:
             seen += 1
-            if Path(fn).suffix.lower() in ci.SUPPORTED_SUFFIXES:
+            _, ext = os.path.splitext(fn)
+            if ext.lower() in _SUPPORTED_SUFFIXES:
                 return True
         if seen > PROBE_MAX_ENTRIES or time.monotonic() > deadline:
             return False
@@ -50,7 +84,6 @@ def _has_code(root: Path) -> bool:
 
 
 def _project_root(cwd: str) -> Path | None:
-    import codemap_index as ci
     if not cwd:
         return None  # hosts always send cwd; never guess (and never index) an unknown dir
     try:
@@ -59,26 +92,41 @@ def _project_root(cwd: str) -> Path | None:
         return None
     if p == Path.home().resolve() or p.parent == p or not p.is_dir():
         return None
-    root = ci.find_project_root(p)
+    root = _find_project_root_fast(p)
     return root if _has_code(root) else None
+
+
+def _probe_index_single_open(db: Path) -> tuple[bool, str]:
+    """Read (is_complete_and_current, first_file_path) in ONE read-only SQLite open."""
+    if not db.is_file():
+        return False, ""
+    import sqlite3
+    from hook_state_markers import sqlite_file_uri
+    try:
+        conn = sqlite3.connect(sqlite_file_uri(db, "ro"), uri=True, timeout=0.05)
+        try:
+            row = conn.execute(
+                "SELECT (SELECT v FROM meta WHERE k='complete'), "
+                "(SELECT v FROM meta WHERE k='schema'), "
+                "(SELECT path FROM files ORDER BY path LIMIT 1)"
+            ).fetchone()
+        finally:
+            conn.close()
+        if row and row[0] == "1" and row[1] == _SCHEMA_VERSION:
+            return True, str(row[2] or "")
+    except (sqlite3.Error, OSError):
+        pass
+    return False, ""
 
 
 def warm_index(root: Path) -> bool:
     """Start a detached, niced index build unless one is fresh or running."""
-    import codemap_index as ci
-    db = ci.index_path(root)
+    db = _index_path_fast(root)
     lock = db.with_suffix(".building")
     try:
-        if db.exists():
-            import sqlite3
-            conn = sqlite3.connect(str(db), timeout=1.0)
-            try:
-                row = conn.execute("SELECT v FROM meta WHERE k='complete' AND "
-                                   "(SELECT v FROM meta WHERE k='schema')=?", (ci.SCHEMA_VERSION,)).fetchone()
-            finally:
-                conn.close()
-            if row and row[0] == "1":
-                return True  # an existing complete index needs no warm-up
+        ready, _ = _probe_index_single_open(db)
+        if ready:
+            return True
         if lock.exists() and time.time() - lock.stat().st_mtime < LOCK_FRESH_S:
             return False
         lock.parent.mkdir(parents=True, exist_ok=True)
@@ -86,8 +134,6 @@ def warm_index(root: Path) -> bool:
         from spawn_utils import spawn_detached
         script = str(Path(__file__).resolve().parent / "codemap.py")
         import subprocess
-        # DEVNULL streams: an inherited hook stdout pipe would hold the host's
-        # SessionStart/SubagentStart read open until the build finishes.
         proc = spawn_detached([sys.executable, script, "refresh", "--root", str(root),
                                "--budget", "120", "--quiet", "--background"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -96,20 +142,17 @@ def warm_index(root: Path) -> bool:
         return False
 
 
-def hint_text(root: Path) -> str:
+def _format_hint(first_path: str) -> str:
+    if not first_path:
+        return ""
     script = shlex.quote(str(Path(__file__).resolve().parent / "codemap.py"))
     py = shlex.quote(sys.executable or "python3")
-    import codemap_index as ci
-    import sqlite3
-    from hook_state_markers import sqlite_file_uri
-    conn = sqlite3.connect(sqlite_file_uri(ci.index_path(root), "ro"), uri=True)
-    try:
-        row = conn.execute("SELECT path FROM files ORDER BY path LIMIT 1").fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return ""
-    return f"[Token Optimizer] Code map: inspect a file with `{py} {script} outline {shlex.quote(row[0])}`."
+    return f"[Token Optimizer] Code map: inspect a file with `{py} {script} outline {shlex.quote(first_path)}`."
+
+
+def hint_text(root: Path) -> str:
+    _, first_path = _probe_index_single_open(_index_path_fast(root))
+    return _format_hint(first_path)
 
 
 def _clean_old_indexes(directory: Path) -> None:
@@ -231,23 +274,15 @@ def session_text(hook_input: dict) -> str:
             from plugin_env import is_v5_flag_enabled as _v5_flag
         if not _v5_flag("v5_codemap_hint", "TOKEN_OPTIMIZER_CODEMAP_HINT", default=False):
             return ""
-        import codemap_index as ci
-        if not ci.codemap_enabled():
+        if not _codemap_enabled_fast():
             return ""
         root = _project_root(str(hook_input.get("cwd") or ""))
         if root is None:
             return ""
-        if not warm_index(root):
-            return ""
-        import sqlite3
-        db = ci.index_path(root)
-        from hook_state_markers import sqlite_file_uri
-        conn = sqlite3.connect(sqlite_file_uri(db, "ro"), uri=True, timeout=1.0)
-        try:
-            row = conn.execute("SELECT v FROM meta WHERE k='complete'").fetchone()
-        finally:
-            conn.close()
-        if not row or row[0] != "1":
+        db = _index_path_fast(root)
+        ready, first_path = _probe_index_single_open(db)
+        if not ready:
+            warm_index(root)
             return ""
         sid = str(hook_input.get("session_id") or "")
         if not sid:
@@ -268,7 +303,7 @@ def session_text(hook_input: dict) -> str:
                 pass
         except FileExistsError:
             return ""
-        return hint_text(root)
+        return _format_hint(first_path)
     except Exception:
         return ""
 

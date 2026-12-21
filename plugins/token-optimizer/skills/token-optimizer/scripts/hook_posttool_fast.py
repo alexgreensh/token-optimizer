@@ -197,7 +197,6 @@ _CMD_SECRET_MARKERS = (
 
 
 def _custom_redaction_configured() -> bool:
-    """Fail-closed check: True if custom redact-patterns.json exists or is configured."""
     if os.environ.get("TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE", "").strip():
         return True
     try:
@@ -207,28 +206,17 @@ def _custom_redaction_configured() -> bool:
         sp = rhome / "settings.json"
         if sp.is_file():
             with open(sp, "rb") as fh:
-                if b"TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE" in fh.read(65536):
-                    return True
+                return b"TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE" in fh.read(65536)
     except OSError:
         return True
     return False
 
 
 def _command_may_have_secrets(cmd: str) -> bool:
-    """Conservative stdlib pre-check before importing credential_patterns.
-
-    Fail-closed: returns True if any custom pattern file is configured or any
-    literal marker of any built-in/command-syntax/assignment pattern appears.
-    """
-    if _custom_redaction_configured():
-        return True
-    if "-U" in cmd:
+    if _custom_redaction_configured() or "-U" in cmd:
         return True
     low = cmd.lower()
-    for marker in _CMD_SECRET_MARKERS:
-        if marker in low:
-            return True
-    return False
+    return any(m in low for m in _CMD_SECRET_MARKERS)
 
 
 def _can_fast_thrash(snap: str, sid: str, command: str, exit_code: int | None) -> bool:
@@ -559,6 +547,7 @@ def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
             ).fetchone():
                 conn.rollback()
                 return False
+            now_ts = time.time()
             conn.execute(
                 "UPDATE file_reads SET pending_read='', ranges_seen='[[0, 0]]', content_hash=?, "
                 "size_bytes=?, mtime_ns=?, tokens_est=?, last_access=?, "
@@ -566,8 +555,34 @@ def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
                 "last_structure_reason='', last_structure_confidence=0.0, consecutive_denials=0, "
                 "delta_debit_tokens=0, recovery='', revision=? "
                 "WHERE file_path=? AND pending_read=?",
-                (digest, st.st_size, st.st_mtime_ns, tokens_est, time.time(), os.urandom(16).hex(), path, ticket),
+                (digest, st.st_size, st.st_mtime_ns, tokens_est, now_ts, os.urandom(16).hex(), path, ticket),
             )
+            # Match read_delivery.confirm_read: populate cached_content for delta-eligible
+            # small non-sensitive files in the SAME transaction (zero extra SQLite opens).
+            if st.st_size <= 512_000:
+                c_row = conn.execute(
+                    "SELECT content_hash FROM cached_content WHERE file_path = ?", (path,)
+                ).fetchone()
+                if c_row and c_row[0] != digest:
+                    conn.execute("DELETE FROM cached_content WHERE file_path = ?", (path,))
+                    c_row = None
+                if c_row is None and hook_state_markers.fast_v5_flag(
+                    "v5_delta_mode", "TOKEN_OPTIMIZER_READ_CACHE_DELTA", default=True
+                ):
+                    try:
+                        from delta_diff import is_delta_eligible
+                        if is_delta_eligible(path):
+                            from credential_patterns import redact_credentials
+                            safe_text = redact_credentials(text)
+                            if safe_text is not None:
+                                safe_hash = hashlib.sha256(safe_text.encode("utf-8", errors="replace")).hexdigest()
+                                conn.execute(
+                                    "INSERT OR REPLACE INTO cached_content (file_path, content, content_hash, cached_at) "
+                                    "VALUES (?, ?, ?, ?)",
+                                    (path, safe_text, safe_hash, now_ts),
+                                )
+                    except Exception:
+                        pass
             conn.commit()
             return True
         finally:
@@ -598,6 +613,27 @@ def _run_intel_or_activity(snap: str, sid: str, payload: dict[str, Any], tool_na
         return 0
     tool_response = payload.get("tool_response", "")
     if isinstance(tool_response, str) and len(tool_response) > 500:
+        if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+            _spool_record_direct(snap, sid, {
+                "kind": "activity", "tool_name": tool_name[:64], "bucket": bucket,
+                "has_error": has_err, "timestamp": time.time(),
+            })
+            try:
+                from pathlib import Path
+                from credential_patterns import redact_credentials
+                import hook_bg_queue
+                tuid = str(payload.get("tool_use_id") or "")
+                hook_bg_queue.publish_job(
+                    Path(snap), "posttool_intel",
+                    {"session_id": sid, "tool_name": tool_name, "tool_use_id": tuid,
+                     "tool_response": redact_credentials(tool_response[:50_000])},
+                    runtime=os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude"), session_id=sid,
+                    event_id=f"intel-{hook_state_markers._safe_sid(tuid) or os.urandom(8).hex()}",
+                    durable=False, spawn_worker=False,
+                )
+            except Exception:
+                pass
+            return 0
         try:
             import context_intel
             context_intel.handle_post_tool_use(hook_input=payload, store=store)
@@ -768,13 +804,29 @@ def _handle_bash_posttool(snap: str, sid: str, payload: dict[str, Any], has_err:
                     pass
             return _run_intel_or_activity(snap, sid, payload, "Bash", _classify_tool("Bash", cmd), has_err, None, hooks_dir)
 
+    did_compress = False
     try:
         import bash_compress_hook
-        bash_compress_hook.run_payload(payload)
+        did_compress = bool(bash_compress_hook.run_payload(payload))
     except Exception:
         pass
     holder: list = []
-    if not _below_archive_threshold(payload):
+    if did_compress and not _below_archive_threshold(payload):
+        # bash_compress_hook already redacted & archived under its derived key;
+        # mirror the already-redacted archive entry to <tool_use_id>.json (0.1 ms,
+        # nlink=1, zero re-redaction or SQLite open) for parity with archive_result.
+        tuid = str(payload.get("tool_use_id") or "")
+        ar_mod = sys.modules.get("archive_result")
+        src_entry = getattr(ar_mod, "_LAST_ARCHIVE_ENTRY", None) if ar_mod is not None else None
+        if tuid and sid and src_entry is not None and src_entry.is_file():
+            try:
+                safe_key = ar_mod._safe_archive_key(tuid)
+                dst_entry = src_entry.parent / f"{safe_key}.json"
+                if dst_entry != src_entry and not dst_entry.exists():
+                    ar_mod._atomic_write_json(dst_entry, src_entry.read_text(encoding="utf-8"), durable=False)
+            except Exception:
+                pass
+    elif not did_compress and not _below_archive_threshold(payload):
         try:
             import archive_result
             archive_result.archive_result(quiet=True, hook_input=payload, store_out=holder)

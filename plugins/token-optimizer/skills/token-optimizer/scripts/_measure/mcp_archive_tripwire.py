@@ -201,6 +201,33 @@ def _recovery_cost(conn, session, archive_id, created, now, priced, debits):
 def decide(db, tool, active=True, now=None):
     """Recompute a sticky demotion on mature samples; shadow never blocks."""
     now = time.time() if now is None else now
+    db_path = Path(db)
+    if not db_path.is_file():
+        return False
+    # Fast read-only probe: avoid write-mode connect + DDL when < SAMPLE_SIZE mature rows.
+    try:
+        from hook_state_markers import sqlite_file_uri
+        with closing(sqlite3.connect(sqlite_file_uri(db_path, "ro"), uri=True, timeout=0)) as rconn:
+            tables = {
+                r[0] for r in rconn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                    "('mcp_archive_net_demotions', 'mcp_archive_net_observations')"
+                ).fetchall()
+            }
+            if "mcp_archive_net_demotions" in tables:
+                if rconn.execute("SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?", (tool,)).fetchone():
+                    return bool(active)
+            if "mcp_archive_net_observations" not in tables:
+                return False
+            cnt_row = rconn.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM mcp_archive_net_observations "
+                "WHERE tool=? AND created<=? LIMIT ?)",
+                (tool, now - WINDOW, SAMPLE_SIZE),
+            ).fetchone()
+            if not cnt_row or int(cnt_row[0]) < SAMPLE_SIZE:
+                return False
+    except (sqlite3.Error, OSError, ValueError):
+        pass
     blocked = False
     try:
         with closing(_connect(db)) as conn, conn:

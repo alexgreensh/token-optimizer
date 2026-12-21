@@ -3149,14 +3149,19 @@ def _collect_trends_from_jsonl(days=None):
     try:
         conn.executescript(_measure_facade._SCHEMA)
         _measure_facade.ensure_activity_schema(conn)
-        from . import usage_evidence
+        from . import usage_coverage, usage_evidence
         ledger = {}
         best = {}
         copy_extras = {}
-        for filepath, mtime, project in _measure_facade._find_all_jsonl_files(None):
+        incomplete_files = 0
+        files = _measure_facade._find_all_jsonl_files(None)
+        scan_incomplete = bool(getattr(_measure_facade, "_last_jsonl_scan_incomplete", False))
+        for filepath, mtime, project in files:
             parsed = _measure_facade._parse_session_jsonl(filepath)
-            if not parsed:
-                continue
+            if not parsed or parsed.get("incomplete"):
+                incomplete_files += 1
+                if not parsed:
+                    continue
             key = _measure_facade._canonical_session_uuid(filepath) or str(filepath)
             rank = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"), parsed.get("total_output_tokens"))
             if key not in best:
@@ -3219,6 +3224,15 @@ def _collect_trends_from_jsonl(days=None):
             conn.execute("INSERT INTO session_log (" + ",".join(values) + ") VALUES ("
                          + ",".join("?" for _ in values) + ")", tuple(values.values()))
         _measure_facade._rebuild_aggregate_tables(conn)
+        usage_coverage.record_collect_coverage(
+            conn,
+            complete=not (incomplete_files > 0 or scan_incomplete),
+            truncated=False,
+            unreadable_count=1 if scan_incomplete else 0,
+            incomplete_count=incomplete_files,
+            reason=("incomplete_transcripts" if incomplete_files > 0
+                    else ("unreadable_files" if scan_incomplete else "complete")),
+        )
         return _measure_facade._query_trends_db(conn, days)
     finally:
         conn.close()

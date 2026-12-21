@@ -7813,7 +7813,7 @@ _settings_write_atomic_silent = _measure_compat.bind(_measure_providers['lifecyc
 _settings_reconstruct_extra_known_marketplaces = _measure_compat.bind(_measure_providers['lifecycle']._settings_reconstruct_extra_known_marketplaces, __name__)
 
 
-_settings_scan_transcripts_for_plugin_evidence = _measure_compat.bind(_measure_providers['lifecycle']._settings_scan_transcripts_for_plugin_evidence, __name__, defaults=(14, 3.0,))
+_settings_scan_transcripts_for_plugin_evidence = _measure_compat.bind(_measure_providers['lifecycle']._settings_scan_transcripts_for_plugin_evidence, __name__, defaults=(30, 5.0,))
 
 
 _settings_reconstruct_enabled_plugins = _measure_compat.bind(_measure_providers['lifecycle']._settings_reconstruct_enabled_plugins, __name__)

@@ -2872,31 +2872,21 @@ def _query_trends_db(conn, days):
             pass
     total_tools = dict(sorted(total_tools.items(), key=lambda x: ((_measure_facade := _compat.facade()), -x[1])[1]))
 
-    # Installed skills vs used (normalize names: usage logs use SKILL.md name, install list uses dir name)
+    # Installed skills vs used (shared identity resolution across dir, SKILL.md alias,
+    # project/global collisions, and plugin-qualified names; ambiguity protects all matches).
+    from . import usage_evidence, usage_coverage
     components = _measure_facade.measure_components()
     installed_skills = set(components.get("skills", {}).get("names", []))
-    name_to_dir = components.get("skills", {}).get("name_to_dir", {})
     used_skills_raw = set(skill_sessions.keys())
-    # Map used skill names to directory names where possible.
-    # Handles: exact match, SKILL.md name mapping, and namespaced sub-skills
-    # (e.g., "compound-engineering:ce-brainstorm" counts "compound-engineering" as used).
-    used_skills = set()
-    for s in used_skills_raw:
-        if s in installed_skills:
-            used_skills.add(s)
-        elif s in name_to_dir:
-            used_skills.add(name_to_dir[s])
-        elif ":" in s:
-            parent = s.split(":")[0]
-            if parent in installed_skills:
-                used_skills.add(parent)
-            elif parent in name_to_dir:
-                used_skills.add(name_to_dir[parent])
-            else:
-                used_skills.add(s)
-        else:
-            used_skills.add(s)
-    never_used = set() if _measure_facade.detect_runtime() == "codex" else installed_skills - used_skills  # Codex counts no skill use
+    used_skills = usage_evidence.expand_used_skills(used_skills_raw, components)
+    _rt_now = _measure_facade.detect_runtime()
+    _cov_meta = usage_coverage.read_collect_coverage(conn)
+    _coverage_incomplete = not bool(_cov_meta.get("complete", True))
+    never_used = (
+        set()
+        if (_rt_now != "claude" or _coverage_incomplete)
+        else installed_skills - used_skills
+    )
     never_used_overhead = len(never_used) * _measure_facade.TOKENS_PER_SKILL_APPROX
 
     # Trajectory
@@ -3094,6 +3084,7 @@ def _query_trends_db(conn, days):
             "never_used": sorted(never_used),
             "never_used_overhead": never_used_overhead,
         },
+        "coverage_incomplete": _coverage_incomplete,
         "subagents": subagents,
         "model_mix": model_mix,
         "billable_model_mix": billable_model_mix,
@@ -3158,16 +3149,31 @@ def _collect_trends_from_jsonl(days=None):
     try:
         conn.executescript(_measure_facade._SCHEMA)
         _measure_facade.ensure_activity_schema(conn)
+        from . import usage_coverage, usage_evidence
         ledger = {}
         best = {}
-        for filepath, mtime, project in _measure_facade._find_all_jsonl_files(None):
+        copy_extras = {}
+        incomplete_files = 0
+        files = _measure_facade._find_all_jsonl_files(None)
+        scan_incomplete = bool(getattr(_measure_facade, "_last_jsonl_scan_incomplete", False))
+        for filepath, mtime, project in files:
             parsed = _measure_facade._parse_session_jsonl(filepath)
-            if not parsed:
-                continue
+            if not parsed or parsed.get("incomplete"):
+                incomplete_files += 1
+                if not parsed:
+                    continue
             key = _measure_facade._canonical_session_uuid(filepath) or str(filepath)
             rank = _measure_facade._session_rank(parsed.get("message_count"), parsed.get("total_input_tokens"), parsed.get("total_output_tokens"))
-            if key not in best or rank > best[key][0]:
-                best[key] = (rank, filepath, mtime, project, parsed)
+            if key not in best:
+                best[key] = (rank, filepath, mtime, project, _measure_facade.copy.deepcopy(parsed))
+            elif rank > best[key][0]:
+                copy_extras.setdefault(key, []).append(best[key][4])
+                best[key] = (rank, filepath, mtime, project, _measure_facade.copy.deepcopy(parsed))
+            else:
+                copy_extras.setdefault(key, []).append(parsed)
+        for key, extras in copy_extras.items():
+            for extra in extras:
+                usage_evidence.merge_parsed_usage(best[key][4], extra)
         for _, filepath, mtime, project, original in best.values():
             subagent_files = _measure_facade._session_subagent_files(filepath)
             merged = _measure_facade._session_merged_requests(filepath, original, subagent_files)
@@ -3218,6 +3224,15 @@ def _collect_trends_from_jsonl(days=None):
             conn.execute("INSERT INTO session_log (" + ",".join(values) + ") VALUES ("
                          + ",".join("?" for _ in values) + ")", tuple(values.values()))
         _measure_facade._rebuild_aggregate_tables(conn)
+        usage_coverage.record_collect_coverage(
+            conn,
+            complete=not (incomplete_files > 0 or scan_incomplete),
+            truncated=False,
+            unreadable_count=1 if scan_incomplete else 0,
+            incomplete_count=incomplete_files,
+            reason=("incomplete_transcripts" if incomplete_files > 0
+                    else ("unreadable_files" if scan_incomplete else "complete")),
+        )
         return _measure_facade._query_trends_db(conn, days)
     finally:
         conn.close()

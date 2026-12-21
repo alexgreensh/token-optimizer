@@ -42,7 +42,7 @@ def _time(value):
 _EVENTS = {}
 _EVENTS_MAX = 20000
 _TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"', '"cwd"',
-         '"input_schema"', '"inputSchema"', '"tool_result"')
+         '"input_schema"', '"inputSchema"', 'mcp__', '"tool_result"')
 
 
 def _call(call_id):
@@ -158,27 +158,41 @@ def _events(source, cache=None):
 
 
 def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped=False):
-    from . import schema_cost, report_work
+    from . import schema_cost, report_work, usage_evidence
     history, listed, scoped_samples, looked_up = {}, set(), {}, set()
     unmatched = dict(calls=0, bytes=0, tokens=0)
+    unmatched_in_window = False
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     week = now - timedelta(days=7)
-    listing, samples, used, seen_calls = [], {}, set(), set()
+    listing, samples, used = [], {}, set()
+    used_keys, looked_up_keys = set(), set()
     incomplete = False
     for path in paths:
         path = Path(path)
         tools, instructions = {}, {}
+        # Scope call-id dedup per session (and per server), so a call id reused
+        # across sessions can never suppress a second MCP server.
+        seen_calls = set()
         local = project is not None and not path.is_symlink() and path.parent.resolve() == project
         files = [path] + sorted((path.parent / path.stem / 'subagents').glob('*.jsonl'))
         for source in files:
             report_work.checkpoint()
             ev = _events(source, cache)
             incomplete = incomplete or ev['bad'] or ev['error']
-            # A lookup is evidence against disabling the server even if it
-            # predates the latest priced sample or never yielded a schema.
-            looked_up.update(name for stamp, kind, name, _, _ in ev.get('surface', ())
-                             if kind == 'lookup' and (stamp is None or cutoff <= stamp <= now))
+            # A lookup, multi-server result, resource read, or MCP prompt is
+            # evidence against disabling the server across the full window.
+            for stamp, kind, name, _, _ in ev.get('surface', ()):
+                in_win = stamp is None or cutoff <= stamp <= now
+                if not in_win:
+                    continue
+                if kind in ('lookup', 'server_hint'):
+                    looked_up.add(name)
+                    mk = usage_evidence.mcp_match_key(name)
+                    if mk:
+                        looked_up_keys.add(mk)
+                elif kind == 'miss' and name == 'unknown':
+                    unmatched_in_window = True
             if source == path:
                 local = local and schema_cost.same_directory(ev.get('surface', ()))
                 if local:
@@ -206,10 +220,14 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
                         target[name] = size
             for stamp, call_id, server in ev['calls']:
                 if stamp is None or cutoff <= stamp <= now:
-                    if not call_id or call_id not in seen_calls:
+                    mk = usage_evidence.mcp_match_key(server)
+                    call_key = (call_id, mk or server) if call_id else None
+                    if not call_key or call_key not in seen_calls:
                         used.add(server)
-                    if call_id:
-                        seen_calls.add(call_id)
+                        if mk:
+                            used_keys.add(mk)
+                    if call_key:
+                        seen_calls.add(call_key)
         session = {}
         for name, size in tools.items():
             server = _server(name)
@@ -235,9 +253,13 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
         counts = [count for _, count in plateau]
         if len(counts) >= 5 and max(counts) >= min(counts) * 1.1:
             at_cap, basis = True, 'observed plateau'
+    protected_keys = used_keys | looked_up_keys
     unused = []
-    if not incomplete:
-        for server in sorted(set(samples) - used):
+    if not incomplete and not unmatched_in_window:
+        for server in sorted(samples):
+            mk = usage_evidence.mcp_match_key(server)
+            if server in used or server in looked_up or (mk and mk in protected_keys):
+                continue
             rows = samples[server]
             tool = int(statistics.median(r[0] for r in rows))
             instruction = int(statistics.median(r[1] for r in rows))
@@ -248,11 +270,13 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
         surface = schema_cost.compare(history, unmatched)
         connectors = []
         for name, row in sorted(surface.items()):
-            if (name in used or row['used'] or row['incomplete'] or row['lookup_calls']
-                    or unmatched['calls'] or incomplete):
+            mk = usage_evidence.mcp_match_key(name)
+            if (name in used or (mk and mk in used_keys) or row['used'] or row['incomplete'] or row['lookup_calls']
+                    or unmatched['calls'] or unmatched_in_window or incomplete):
                 row['net_context_tokens'] = None if row['loading'] != 'deferred' else 0
                 continue
-            if name in looked_up or any(sample['incomplete'] or sample['used'] for sample in history[name]):
+            if (name in looked_up or (mk and mk in looked_up_keys)
+                    or any(sample['incomplete'] or sample['used'] for sample in history[name])):
                 continue  # Keep measured comparisons, including negative savings, visible.
             instructions = scoped_samples.get(name)
             extra_tokens = int(statistics.median(r[1] for r in instructions)) // 4 if instructions else 0

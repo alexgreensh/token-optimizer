@@ -8,8 +8,10 @@ from pathlib import Path
 
 from token_estimate import estimate_tokens
 
-KINDS = ('menu', 'remove', 'schema', 'lookup', 'loaded', 'reference', 'miss', 'called', 'listed', 'cwd')
+KINDS = ('menu', 'remove', 'schema', 'lookup', 'loaded', 'reference', 'miss', 'called', 'listed', 'cwd', 'server_hint')
 _TOOL = re.compile(r'mcp__[A-Za-z0-9_.:-]+?__[A-Za-z0-9_.:-]+\Z')
+_RESOURCE_TOOLS = frozenset(('ListMcpResourcesTool', 'ReadMcpResourceTool', 'list_mcp_resources', 'read_mcp_resource'))
+_SERVER_SAFE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}\Z')
 
 
 def server(name):
@@ -72,6 +74,12 @@ class Collector:
                     add('schema', tool['name'], _text(tool))
 
         message = record.get('message')
+        if record.get('type') == 'user':
+            from . import usage_evidence
+            for cmd_name, _ in usage_evidence.extract_slash_commands(record):
+                srv = usage_evidence.mcp_server_from_tool(cmd_name)
+                if srv and _SERVER_SAFE.fullmatch(srv):
+                    add('server_hint', srv)
         if not isinstance(message, dict) or not isinstance(message.get('content'), list):
             return
         for item in message['content']:
@@ -80,9 +88,19 @@ class Collector:
             kind = item.get('type')
             if kind == 'tool_use' and record.get('type') == 'assistant':
                 name, ident = item.get('name'), item.get('id')
+                inp = item.get('input') if isinstance(item.get('input'), dict) else {}
                 if server(name):
                     add('called', name)
+                elif name in _RESOURCE_TOOLS:
+                    rsrv = inp.get('server') or inp.get('server_name')
+                    if isinstance(rsrv, str) and _SERVER_SAFE.fullmatch(rsrv.strip()):
+                        add('server_hint', rsrv.strip())
                 elif name in ('ToolSearch', 'tool_search_tool_regex', 'tool_search_tool_bm25'):
+                    q = inp.get('query') or inp.get('pattern') or ''
+                    if isinstance(q, str):
+                        for m in re.finditer(r'\bmcp__([A-Za-z0-9_.:-]+?)__[A-Za-z0-9_.:-]+', q):
+                            if _SERVER_SAFE.fullmatch(m.group(1)):
+                                add('server_hint', m.group(1))
                     if not isinstance(ident, str) or not ident:
                         add('miss', 'unknown', _text(item))
                     elif ident not in self.seen:
@@ -105,6 +123,11 @@ class Collector:
                 elif block.get('type') == 'tool_reference' and server(block.get('tool_name')):
                     found.setdefault(block['tool_name'], None)
             owners = {server(name) for name in found}
+            owners.discard(None)
+            # Multi-server ToolSearch results still prove lookup/use of every returned server.
+            for o in sorted(owners):
+                if _SERVER_SAFE.fullmatch(o):
+                    add('server_hint', o)
             matched = len(owners) == 1 and not item.get('is_error')
             owner = owners.pop() if matched else 'unknown'
             size, tokens = _size(_text(item))
@@ -132,6 +155,8 @@ def summarize(events, week, now):
             continue
         if kind == 'listed':
             listed.add(name)
+            continue
+        if kind == 'server_hint':
             continue
         if kind in ('lookup', 'miss'):
             counts[name] += 1
@@ -232,11 +257,25 @@ def observed_components(components, check):
 def applicable(inventory, check):
     if check.get('incomplete') or inventory.get('sources_skipped'):
         return {}
+    from . import usage_evidence
     out = {}
+    costs = check.get('schema_costs', {}) or {}
+    costs_by_key = {}
+    for k, v in costs.items():
+        mk = usage_evidence.mcp_match_key(k)
+        if mk:
+            costs_by_key.setdefault(mk, []).append(v)
+    ambiguous = set(inventory.get('ambiguous_servers', ()))
+    ambiguous_keys = {usage_evidence.mcp_match_key(a) for a in ambiguous if isinstance(a, str)}
     for name in inventory.get('server_names', ()):
         key = re.sub(r'[^A-Za-z0-9_-]', '_', name)
-        row = check.get('schema_costs', {}).get(key)
-        if row and key not in inventory.get('ambiguous_servers', ()):
+        mk = usage_evidence.mcp_match_key(name)
+        if key in ambiguous or (mk and mk in ambiguous_keys):
+            continue
+        row = costs.get(key)
+        if row is None and mk and len(costs_by_key.get(mk, ())) == 1:
+            row = costs_by_key[mk][0]
+        if row:
             out[name] = row
     return out
 

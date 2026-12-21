@@ -409,7 +409,11 @@ def read(name, filepath):
             _reading.reset(token)
 
     m = _compat.facade()
-    return cached(name, filepath, compute, m._use_codex_session_adapter(filepath),
+    extra = m._use_codex_session_adapter(filepath)
+    if name in ("_parse_session_jsonl", "_extract_skills_and_agents_from_subagent"):
+        from . import usage_evidence
+        extra = (extra, usage_evidence.inventory_generation(m))
+    return cached(name, filepath, compute, extra,
                   priced=name == "parse_session_turns",
                   valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
 

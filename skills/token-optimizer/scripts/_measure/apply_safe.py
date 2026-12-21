@@ -151,7 +151,7 @@ def build_plan(facade):
             inventory.append(dict(name=name, kind='skill', tokens=tokens, uses=0, duplicate=duplicate,
                                   usage_status=usage_coverage.STATE_COMPLETE_ZERO, target_scope=target))
     settings_old = _old_enough(facade.SETTINGS_PATH)
-    unmatched_mcp = bool(observations.get('unmatched_lookups_any'))
+    unmatched_mcp = bool((observations.get('unmatched_lookups') or {}).get('calls'))
     if coverage['complete'] and tools_known and settings_old and not unmatched_mcp:
         connector_rows = {
             usage_evidence.mcp_match_key(item['server']): item
@@ -163,8 +163,6 @@ def build_plan(facade):
             srv = usage_evidence.mcp_server_from_tool(tool)
             if srv:
                 called_keys.add(usage_evidence.mcp_match_key(srv))
-        called_keys.update(observations.get('used_mcp_keys') or ())
-        called_keys.update(observations.get('looked_up_mcp_keys') or ())
         for server in (management.get('mcp_servers') or {}).get('active', []):
             name = server.get('name')
             key = usage_evidence.mcp_match_key(name) if isinstance(name, str) else ''

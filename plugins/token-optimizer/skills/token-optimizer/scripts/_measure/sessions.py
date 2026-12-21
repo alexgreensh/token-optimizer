@@ -21,16 +21,55 @@ def _find_all_jsonl_files(days=None):
 
     cutoff = _measure_facade.datetime.now().timestamp() - (days * 86400) if days is not None else float("-inf")
     results = []
+    scan_incomplete = False
     for project_dir in projects_base.iterdir():
         if not project_dir.is_dir():
             continue
-        for jf in project_dir.glob("*.jsonl"):
+        parent_stems = set()
+        try:
+            jsonl_entries = list(project_dir.glob("*.jsonl"))
+        except OSError:
+            scan_incomplete = True
+            continue
+        for jf in jsonl_entries:
+            parent_stems.add(jf.stem)
             try:
                 st = jf.stat()
-                if st.st_mtime >= cutoff:
-                    results.append((jf, st.st_mtime, project_dir.name, st.st_size))
+                eff_mtime = st.st_mtime
+                # An old parent session can have a freshly active delegated child.
+                if eff_mtime < cutoff:
+                    sub_dir = project_dir / jf.stem / "subagents"
+                    if sub_dir.is_dir():
+                        for sub in sub_dir.glob("*.jsonl"):
+                            try:
+                                sub_st = sub.stat()
+                                if sub_st.st_size > 0 and sub_st.st_mtime > eff_mtime:
+                                    eff_mtime = sub_st.st_mtime
+                            except OSError:
+                                scan_incomplete = True
+                if eff_mtime >= cutoff:
+                    results.append((jf, eff_mtime, project_dir.name, st.st_size))
             except OSError:
+                scan_incomplete = True
                 continue
+        # Discover orphaned sidechain transcripts whose parent .jsonl is missing.
+        try:
+            for sub_parent in project_dir.iterdir():
+                if not sub_parent.is_dir() or sub_parent.name in parent_stems:
+                    continue
+                sub_dir = sub_parent / "subagents"
+                if not sub_dir.is_dir():
+                    continue
+                for sub in sub_dir.glob("*.jsonl"):
+                    try:
+                        sub_st = sub.stat()
+                        if sub_st.st_size > 0 and sub_st.st_mtime >= cutoff:
+                            results.append((sub, sub_st.st_mtime, project_dir.name, sub_st.st_size))
+                    except OSError:
+                        scan_incomplete = True
+        except OSError:
+            scan_incomplete = True
+    _measure_facade._last_jsonl_scan_incomplete = scan_incomplete
     # Newest first. Copies of one session can share an mtime (a copy that kept
     # it, or a coarse clock tick on Windows), and the first one collected bills
     # their shared requests, so a tie never falls to listing order: the larger
@@ -59,56 +98,19 @@ def _find_subagent_jsonl_files(session_jsonl_path):
     return results
 
 def _extract_skills_and_agents_from_subagent(filepath):
-    """Parse a subagent JSONL file for Skill and Task tool calls only.
+    """Parse a subagent JSONL file for Skill, slash, indirect, and Agent calls.
 
-    Returns (skills_dict, subagents_dict) without extracting token usage.
-    Model-level token attribution is handled separately in collect_sessions()
-    via _parse_session_jsonl() on each subagent file (the model attribution fix).
+    Shares the canonical parser with _parse_session_jsonl so child slash
+    commands, indirect skill uses, and duplicate tool_use ID rejection stay in
+    strict parity between daily metrics and lifetime totals.
     """
     _measure_facade = _compat.facade()
     if _measure_facade._report_work.cacheable("_extract_skills_and_agents_from_subagent"):
         return _measure_facade._report_work.read("_extract_skills_and_agents_from_subagent", filepath)
-    from . import transcript_stream
-    skills = {}
-    subagents = {}
-    try:
-        with transcript_stream.open_transcript(filepath) as f:
-            for line in f:
-                if len(line) > _measure_facade.codex_session.MAX_JSONL_LINE_CHARS:
-                    continue  # bounded per-line work, same limit as the Codex adapter
-                try:
-                    record = _measure_facade.json.loads(line)
-                except _measure_facade.json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                if record.get("type") != "assistant":
-                    continue
-                msg = record.get("message", {})
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content", [])
-                if not isinstance(content, list):
-                    continue
-                for block in content:
-                    if not isinstance(block, dict) or block.get("type") != "tool_use":
-                        continue
-                    tool_name = block.get("name", "")
-                    inp = block.get("input", {})
-                    if not isinstance(inp, dict):
-                        inp = {}
-                    if tool_name == "Skill":
-                        skill = inp.get("skill", "unknown")
-                        skills[skill] = skills.get(skill, 0) + 1
-                    elif tool_name in ("Task", "Agent"):
-                        # Current Claude Code names the sub-agent tool "Agent";
-                        # older transcripts used "Task". Match both, exactly, so
-                        # the TaskCreate/TaskUpdate todo tools are not miscounted.
-                        agent_type = inp.get("subagent_type", "unknown")
-                        subagents[agent_type] = subagents.get(agent_type, 0) + 1
-    except (PermissionError, OSError):
-        pass
-    return skills, subagents
+    parsed = _measure_facade._parse_session_jsonl(filepath)
+    if not isinstance(parsed, dict):
+        return {}, {}
+    return dict(parsed.get("skills_used") or {}), dict(parsed.get("subagents_used") or {})
 
 
 def _extract_agent_type(subagent_file):
@@ -375,35 +377,17 @@ def _leading_user_text(message):
 
 
 def _resolve_installed_skill(name):
-    """Map a slash-command name to the INSTALLED skill's directory name, or None.
-
-    Mirrors the never-used normalization (exact dir name / SKILL.md name via
-    name_to_dir / namespaced ``plugin:skill``). Returns None for anything that is
-    not an installed skill -- built-in commands (/clear, /compact, ...) and custom
-    non-skill commands resolve to None, so they never pollute skill-usage stats.
-    """
+    """Map a slash-command name to an installed skill/plugin skill identifier, or None."""
     _measure_facade = _compat.facade()
     if not name:
         return None
     try:
+        from . import usage_evidence
         comp = _measure_facade._cached_measure_components()
-        skills = comp.get("skills", {})
-        installed = set(skills.get("names", []))
-        name_to_dir = skills.get("name_to_dir", {}) or {}
+        targets = usage_evidence.resolve_slash_targets(name, comp, _measure_facade._LOCAL_SLASH_COMMANDS)
+        return targets[0] if targets else None
     except Exception:
         return None
-    if name in installed:
-        return name
-    if name in name_to_dir:
-        return name_to_dir[name]
-    if ":" in name:
-        parent, _, child = name.partition(":")
-        for cand in (parent, child):
-            if cand in installed:
-                return cand
-            if cand in name_to_dir:
-                return name_to_dir[cand]
-    return None
 
 
 def _sidechain_path_reason(filepath):
@@ -557,11 +541,12 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     _measure_facade = _compat.facade()
     if _measure_facade._report_work.cacheable("_parse_session_jsonl") and window_start is None and window_end is None:
         return _measure_facade._report_work.read("_parse_session_jsonl", filepath)
-    from . import transcript_stream
-    # Memoization: skip re-parse if the file hasn't changed since we last saw it.
+    from . import transcript_stream, usage_evidence
+    _inv_gen = usage_evidence.inventory_generation(_measure_facade)
+    # Memoization: skip re-parse if the file and skill inventory haven't changed.
     try:
         st = _measure_facade.os.stat(filepath)
-        cache_key = (str(filepath), st.st_mtime_ns, st.st_size, st.st_ino, window_start, window_end) if st.st_size <= transcript_stream.LARGE_BYTES else None
+        cache_key = (str(filepath), st.st_mtime_ns, st.st_size, st.st_ino, window_start, window_end, _inv_gen) if st.st_size <= transcript_stream.LARGE_BYTES else None
         if cache_key in _measure_facade._parse_session_jsonl_cache and not transcript_stream.needs_resume(filepath):
             return _measure_facade._parse_session_jsonl_cache[cache_key]
     except OSError:
@@ -581,6 +566,13 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
     skills_used = {}
     subagents_used = {}
     tool_calls = {}
+    mcp_servers_used = set()
+    seen_tool_use_ids = set()
+    try:
+        _comp_snapshot = _measure_facade._cached_measure_components()
+    except Exception:
+        _comp_snapshot = {}
+    _skill_idx = usage_evidence.build_skill_index(_comp_snapshot)
     request_usage_map = {}        # v5.4.9: per-requestId MAX usage (streaming-aware)
     total_input = 0
     total_output = 0
@@ -754,22 +746,32 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
                     else:
                         message_count += 1
 
-                # Count slash-command invocations of INSTALLED skills as usage. A
-                # skill run via /name (e.g. /briefing) emits no Skill tool_use, so
-                # it would otherwise be scored "unused". Gate strictly so nothing
-                # else leaks into skill stats: a real invocation IS the whole user
-                # turn, so require the command block to be the LEADING user-authored
-                # text (a pasted fragment in prose or a tool_result echo is not),
-                # require the <command-args> sibling Claude Code always emits, and
-                # count ONLY names that resolve to an installed skill (so /clear,
-                # /compact and other non-skill commands never pollute skill stats).
+                # Count slash-command invocations across all supported formats
+                # using the shared recognizer in usage_evidence.
                 if rec_type == "user":
-                    _lead = _measure_facade._leading_user_text(record.get("message", {})).lstrip()
-                    if _lead.startswith("<command-name>") and "<command-args>" in _lead:
-                        for _cn in _measure_facade._SLASH_COMMAND_RE.findall(_lead):
-                            _sk = _measure_facade._resolve_installed_skill(_cn)
-                            if _sk:
-                                skills_used[_sk] = skills_used.get(_sk, 0) + 1
+                    for _cn, _args in usage_evidence.extract_slash_commands(record, _skill_idx["subdir_cmds"]):
+                        _mcp_srv = usage_evidence.mcp_server_from_tool(_cn)
+                        if _mcp_srv:
+                            mcp_servers_used.add(_mcp_srv)
+                            _ptool = f"mcp__{_mcp_srv}__prompt"
+                            tool_calls[_ptool] = tool_calls.get(_ptool, 0) + 1
+                            continue
+                        for _sk in usage_evidence.resolve_slash_targets(
+                            _cn, _comp_snapshot, _measure_facade._LOCAL_SLASH_COMMANDS
+                        ):
+                            skills_used[_sk] = skills_used.get(_sk, 0) + 1
+
+                # Count indirect skill usage (SKILL.md reads, frontmatter loads,
+                # hook/shell executions, and result-only launch evidence).
+                for _ind_sk in usage_evidence.extract_indirect_skills(
+                    record, _comp_snapshot, seen_tool_ids=seen_tool_use_ids
+                ):
+                    skills_used[_ind_sk] = skills_used.get(_ind_sk, 0) + 1
+
+                # Extract MCP resource/prompt/ToolSearch server evidence.
+                _mcp_hits, _ = usage_evidence.extract_mcp_usage_from_record(record)
+                if _mcp_hits:
+                    mcp_servers_used.update(_mcp_hits)
 
                 # Extract tool usage from assistant messages
                 if rec_type == "assistant":
@@ -784,6 +786,12 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
                                 continue
                             if block.get("type") != "tool_use":
                                 continue
+
+                            _tid = block.get("id")
+                            if isinstance(_tid, str) and _tid:
+                                if _tid in seen_tool_use_ids:
+                                    continue
+                                seen_tool_use_ids.add(_tid)
 
                             tool_name = block.get("name", "")
                             tool_calls[tool_name] = tool_calls.get(tool_name, 0) + 1
@@ -801,6 +809,11 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
                                 # tools) are never miscounted as sub-agents.
                                 agent_type = inp.get("subagent_type", "unknown")
                                 subagents_used[agent_type] = subagents_used.get(agent_type, 0) + 1
+                            elif tool_name in usage_evidence._MCP_RESOURCE_TOOLS:
+                                _rsrv = inp.get("server") or inp.get("server_name")
+                                if isinstance(_rsrv, str) and _rsrv.strip():
+                                    _rtool = f"mcp__{_rsrv.strip()}__resource"
+                                    tool_calls[_rtool] = tool_calls.get(_rtool, 0) + 1
 
                     # v5.4.9 (P1 fix): Streaming-aware dedup. Claude Code writes
                     # MULTIPLE assistant records per requestId during streaming;
@@ -971,6 +984,7 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
         "skills_used": skills_used,
         "subagents_used": subagents_used,
         "tool_calls": tool_calls,
+        "mcp_servers_used": sorted(mcp_servers_used),
         "message_count": message_count,
         "api_calls": api_calls,
         "first_ts": first_ts.isoformat() if first_ts else None,
@@ -3713,7 +3727,7 @@ def _session_daily_metrics(parsed, subagent_files):
         for day, values in (child.get("daily_metrics") or {}).items():
             target = metrics.setdefault(day, {"message_count": 0, "duration_minutes": 0,
                                                "skills": {}, "subagents": {}, "tool_calls": {}})
-            for name in ("skills", "subagents"):
+            for name in ("skills", "subagents", "tool_calls"):
                 for key, count in values.get(name, {}).items():
                     target.setdefault(name, {})[key] = target.get(name, {}).get(key, 0) + count
     return metrics
@@ -4195,6 +4209,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         parse_deadline = (_measure_facade.time.monotonic() + budgets["parse_seconds"]
                           if budgets["parse_seconds"] is not None else None)
         parse_truncated = False
+        incomplete_files = 0
+        scan_incomplete = bool(getattr(_measure_facade, "_last_jsonl_scan_incomplete", False))
         for filepath, mtime, project_name, evidence, stamp in rows:
             if not rebuild:
                 _measure_facade._report_work.checkpoint()
@@ -4215,6 +4231,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 stamp = _measure_facade._report_work.group_stamp(_measure_facade, filepath)
                 evidence = history_rebuild.scan(_measure_facade, filepath, False)
                 if not evidence:
+                    incomplete_files += 1
                     continue
             if stamp != _measure_facade._report_work.group_stamp(_measure_facade, filepath):
                 parse_truncated = True
@@ -4317,7 +4334,8 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                     if merged and (winner[2] or winner[3]) and not (own_shares or retained):
                         continue
                     if merged and history_rebuild.merge_copy(
-                            _measure_facade, conn, winner, owner_id, merged, own_shares, raw_requests or {}):
+                            _measure_facade, conn, winner, owner_id, merged, own_shares, raw_requests or {},
+                            parsed=parsed, daily_metrics=session_daily_metrics):
                         new_count += 1
                     conn.execute(
                         "INSERT OR REPLACE INTO session_log_aliases (jsonl_path, session_uuid, collected_at) "
@@ -4549,6 +4567,21 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         # prior aggregates survive intact. NEVER insert a conn.commit() between the DELETE and the
         # re-INSERTs -- a half-applied commit would leave the dashboard reading empty aggregates.
         _measure_facade._rebuild_aggregate_tables(conn)
+        from . import usage_coverage
+        _cov_complete = not (parse_truncated or incomplete_files > 0 or scan_incomplete)
+        _cov_reason = (
+            "capped_or_timed_out" if parse_truncated
+            else ("incomplete_transcripts" if incomplete_files > 0
+                  else ("unreadable_files" if scan_incomplete else "complete"))
+        )
+        usage_coverage.record_collect_coverage(
+            conn,
+            complete=_cov_complete,
+            truncated=parse_truncated,
+            unreadable_count=1 if scan_incomplete else 0,
+            incomplete_count=incomplete_files,
+            reason=_cov_reason,
+        )
         conn.commit()
         try:
             if drain == "full" and not (parse_truncated or daily_truncated or counted_pending):
@@ -4606,7 +4639,7 @@ def _read_path_upkeep(conn, days):
         # backfill never spends its budget on rows about to be deleted.
         if _measure_facade._dedupe_session_rows(conn):
             _measure_facade._rebuild_aggregate_tables(conn)
-        conn.commit()
+            conn.commit()
         _measure_facade._backfill_session_metrics(conn, days=days)
         _measure_facade._backfill_daily_usage(conn, days=days, budget_seconds=3.0)
     except _measure_facade.sqlite3.Error:

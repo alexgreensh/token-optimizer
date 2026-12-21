@@ -27636,6 +27636,8 @@
     "cleanup_targets",
     "schema_cost",
     "session_cleanup",
+    "usage_coverage",
+    "usage_evidence",
     "dated_cards",
     "report_work",
     "run_memo",

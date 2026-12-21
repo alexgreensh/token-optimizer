@@ -299,8 +299,8 @@ def test_f3_plugin_only_slash_command_preserved(tmp_path, monkeypatch):
 
 
 def test_f3_qualified_skill_call_protects_local_bare_name(tmp_path, monkeypatch):
-    """Skill('pkg:review') must protect local 'review' from never_used in dashboard and savings."""
-    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("review",), plugin_skills=(("pkg", "review"),))
+    """Skill('pkg:review') must protect local 'review' while leaving truly unused 'other' visible as never_used."""
+    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("review", "other"), plugin_skills=(("pkg", "review"),))
     ts = datetime.now(timezone.utc).isoformat()
     _write_jsonl(root / "projects" / "p" / "s1.jsonl", [
         _user_msg(ts, "run review"),
@@ -309,8 +309,30 @@ def test_f3_qualified_skill_call_protects_local_bare_name(tmp_path, monkeypatch)
     measure.collect_sessions(days=30, quiet=True)
     trends = measure._collect_trends_data(days=30)
     assert "review" not in trends["skills"]["never_used"]
+    assert "other" in trends["skills"]["never_used"]
     _, unused_count = measure._unused_skill_overhead_tokens(days=30)
-    assert unused_count == 0
+    assert unused_count == 1
+
+
+def test_f3_renamed_skill_aliases_preserve_historical_identity(tmp_path, monkeypatch):
+    """A renamed skill declaring prior names in frontmatter aliases/previous_names stays protected."""
+    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("idle-skill",))
+    sdir = root / "skills" / "code-review-v2"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text(
+        "---\nname: code-review-v2\nprevious_names:\n  - legacy-review\ndescription: renamed skill\n---\nbody\n",
+        encoding="utf-8",
+    )
+    _clear_caches()
+    ts = datetime.now(timezone.utc).isoformat()
+    _write_jsonl(root / "projects" / "p" / "ren.jsonl", [
+        _user_msg(ts, "<command-name>/legacy-review</command-name>"),
+        _assistant_tool(ts, "Read", {"file_path": str(tmp_path / "x")}),
+    ])
+    measure.collect_sessions(days=30, quiet=True)
+    trends = measure._collect_trends_data(days=30)
+    assert "code-review-v2" not in trends["skills"]["never_used"]
+    assert "idle-skill" in trends["skills"]["never_used"]
 
 
 def test_f3_global_and_project_alias_collision_protects_both(tmp_path, monkeypatch):
@@ -376,8 +398,8 @@ def test_f4_indirect_use_read_frontmatter_shell_and_result_only(tmp_path, monkey
 
 
 def test_f4_cleanup_targets_dependencies_protect_scripts_and_hooks(tmp_path, monkeypatch):
-    """Skill referenced in a hook or script must be protected by cleanup_targets.skill_target."""
-    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("hooked-skill", "scripted-skill"))
+    """Skill referenced in a hook or script must be protected while unreferenced skill stays eligible."""
+    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("hooked-skill", "scripted-skill", "plain-skill"))
     (root / "settings.json").write_text(json.dumps({
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/skills/hooked-skill/run.py"}]}]}
     }), encoding="utf-8")
@@ -388,6 +410,7 @@ def test_f4_cleanup_targets_dependencies_protect_scripts_and_hooks(tmp_path, mon
     docs = cleanup_targets.dependencies(measure, data)
     assert cleanup_targets.skill_target(measure, "hooked-skill", scope, data, docs) is None
     assert cleanup_targets.skill_target(measure, "scripted-skill", scope, data, docs) is None
+    assert cleanup_targets.skill_target(measure, "plain-skill", scope, data, docs) is not None
 
 
 def test_f4_delegated_child_mcp_tool_calls_and_slash_commands_preserved(tmp_path, monkeypatch):
@@ -498,11 +521,11 @@ def test_f5_capped_collect_marks_coverage_partial_and_blocks_apply_safe(tmp_path
 # ---------------------------------------------------------------------------
 
 def test_f6_reused_call_id_across_sessions_does_not_suppress_second_server(tmp_path):
-    """Reusing tool_use id across two sessions must never suppress the second MCP server."""
+    """Reusing tool_use id across two sessions must protect both servers while reporting a truly unused control."""
     now = datetime(2026, 12, 20, tzinfo=timezone.utc)
     ts = "2026-12-18T10:00:00Z"
     s1 = _write_jsonl(tmp_path / "s1.jsonl", [
-        {"type": "attachment", "timestamp": ts, "attachment": {"type": "deferred_tools_delta", "addedNames": ["mcp__alpha__op"], "addedLines": ["mcp__alpha__op"]}},
+        {"type": "attachment", "timestamp": ts, "attachment": {"type": "deferred_tools_delta", "addedNames": ["mcp__alpha__op", "mcp__gamma__op"], "addedLines": ["mcp__alpha__op", "mcp__gamma__op"]}},
         _assistant_tool(ts, "mcp__alpha__op", {}, call_id="shared-id"),
     ])
     s2 = _write_jsonl(tmp_path / "s2.jsonl", [
@@ -510,47 +533,56 @@ def test_f6_reused_call_id_across_sessions_does_not_suppress_second_server(tmp_p
         _assistant_tool(ts, "mcp__beta__op", {}, call_id="shared-id"),
     ])
     res = transcript_product.scan([s1, s2], now=now)
-    assert [x["server"] for x in res["unused_connectors"]] == []
+    assert [x["server"] for x in res["unused_connectors"]] == ["gamma"]
 
 
 def test_f6_dash_underscore_mcp_normalization_consistent(tmp_path):
-    """Dash and underscore MCP server variants must normalize identically."""
+    """Dash and underscore MCP server variants normalize identically while leaving an unused control reported."""
     now = datetime(2026, 12, 20, tzinfo=timezone.utc)
     ts = "2026-12-18T10:00:00Z"
     p = _write_jsonl(tmp_path / "dash.jsonl", [
-        {"type": "attachment", "timestamp": ts, "attachment": {"type": "mcp_instructions_delta", "addedNames": ["my-server"], "addedBlocks": ["instructions text here"]}},
+        {"type": "attachment", "timestamp": ts, "attachment": {"type": "mcp_instructions_delta", "addedNames": ["my-server", "idle-srv"], "addedBlocks": ["instructions text here", "idle instructions here"]}},
         _assistant_tool(ts, "mcp__my_server__ping", {}, call_id="c1"),
     ])
     res = transcript_product.scan([p], now=now)
-    assert res["unused_connectors"] == []
+    assert [x["server"] for x in res["unused_connectors"]] == ["idle-srv"]
 
 
 def test_f6_toolsearch_multiserver_resources_prompts_count_as_use(tmp_path):
-    """Matched ToolSearch, multi-server ToolSearch, MCP resources, and MCP prompts count as use."""
+    """Single ToolSearch, resources, and prompts each protect their server (non-vacuous with idle control); multi-server and unmatched ToolSearch fail closed."""
     now = datetime(2026, 12, 20, tzinfo=timezone.utc)
     ts = "2026-12-18T10:00:00Z"
-    p = _write_jsonl(tmp_path / "mcp_use.jsonl", [
+    # Case A: single-server ToolSearch, MCP resource read, and MCP prompt slash command protect their own servers while `idle` stays unused
+    p_direct = _write_jsonl(tmp_path / "mcp_direct.jsonl", [
         {"type": "attachment", "timestamp": ts, "attachment": {
             "type": "deferred_tools_delta",
-            "addedNames": ["mcp__one__a", "mcp__two__b", "mcp__three__c", "mcp__res__d", "mcp__prm__e"],
-            "addedLines": ["mcp__one__a", "mcp__two__b", "mcp__three__c", "mcp__res__d", "mcp__prm__e"],
+            "addedNames": ["mcp__one__a", "mcp__res__d", "mcp__prm__e", "mcp__idle__z"],
+            "addedLines": ["mcp__one__a", "mcp__res__d", "mcp__prm__e", "mcp__idle__z"],
         }},
-        # Single-server ToolSearch for `one`
         _assistant_tool(ts, "ToolSearch", {"query": "one"}, call_id="ts1", req_id="r1"),
         _user_msg(ts, [{"type": "tool_result", "tool_use_id": "ts1", "content": [{"type": "tool_reference", "tool_name": "mcp__one__a"}]}]),
-        # Multi-server ToolSearch returning both `two` and `three`
-        _assistant_tool(ts, "ToolSearch", {"query": "multi"}, call_id="ts2", req_id="r2"),
-        _user_msg(ts, [{"type": "tool_result", "tool_use_id": "ts2", "content": [
+        _assistant_tool(ts, "ReadMcpResourceTool", {"server": "res", "uri": "res://doc"}, call_id="ts3", req_id="r3"),
+        _user_msg(ts, "<command-name>/mcp__prm__hello</command-name>"),
+    ])
+    res_direct = transcript_product.scan([p_direct], now=now)
+    assert [x["server"] for x in res_direct["unused_connectors"]] == ["idle"]
+
+    # Case B: multi-server ToolSearch and unmatched ToolSearch outside 7-day sample fail closed (no false unused)
+    ts_old_search = "2026-12-05T10:00:00Z"  # 15 days ago: outside 7-day sample, inside 30-day window
+    p_multi = _write_jsonl(tmp_path / "mcp_multi.jsonl", [
+        {"type": "attachment", "timestamp": ts, "attachment": {
+            "type": "deferred_tools_delta",
+            "addedNames": ["mcp__two__b", "mcp__three__c"],
+            "addedLines": ["mcp__two__b", "mcp__three__c"],
+        }},
+        _assistant_tool(ts_old_search, "ToolSearch", {"query": "multi"}, call_id="ts2", req_id="r2"),
+        _user_msg(ts_old_search, [{"type": "tool_result", "tool_use_id": "ts2", "content": [
             {"type": "tool_reference", "tool_name": "mcp__two__b"},
             {"type": "tool_reference", "tool_name": "mcp__three__c"},
         ]}]),
-        # MCP resource read for `res`
-        _assistant_tool(ts, "ReadMcpResourceTool", {"server": "res", "uri": "res://doc"}, call_id="ts3", req_id="r3"),
-        # MCP prompt slash command for `prm`
-        _user_msg(ts, "<command-name>/mcp__prm__hello</command-name>"),
     ])
-    res = transcript_product.scan([p], now=now)
-    assert res["unused_connectors"] == []
+    res_multi = transcript_product.scan([p_multi], now=now)
+    assert res_multi["unused_connectors"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -578,14 +610,15 @@ def test_f7_codex_mcp_audit_unreadable_and_normalized(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(codex_dir))
     monkeypatch.setattr(measure, "HOME", tmp_path)
 
-    # Case A: dash vs underscore match
+    # Case A: dash vs underscore match (non-vacuous: unused_one must still be flagged)
     log = _write_jsonl(codex_dir / "sessions" / "r1.jsonl", [
         {"type": "response_item", "timestamp": "2026-11-15T00:00:00Z", "payload": {"type": "function_call", "name": "mcp__my_docs__search"}},
     ])
     findings = subscription_audits.audit_codex_mcp_unused(measure, cwd=tmp_path, session_files=[log])
-    if findings:
-        names = [u["name"] for u in findings[0]["unused_servers"]]
-        assert "my-docs" not in names
+    assert findings, "expected unused_one to be reported"
+    names = [u["name"] for u in findings[0]["unused_servers"]]
+    assert "my-docs" not in names
+    assert "unused_one" in names
 
     # Case B: unreadable file must NOT be counted as scanned (coverage unknown -> [])
     unreadable = codex_dir / "sessions" / "unreadable.jsonl"
@@ -678,3 +711,51 @@ def test_f7_differential_parity_live_db_and_replay_idempotency(tmp_path, monkeyp
     db2 = measure._collect_trends_data(days=30)
     assert live["skills"]["never_used"] == db1["skills"]["never_used"] == db2["skills"]["never_used"] == ["idle-skill"]
     assert db1["skills"]["used"] == db2["skills"]["used"]
+
+
+def test_f7_corrupt_transcript_fails_closed_in_live_trends_and_state_machine(tmp_path, monkeypatch):
+    """Corrupt JSONL must mark live trends coverage_incomplete and reach every coverage state cleanly."""
+    from _measure import usage_coverage
+
+    root = _setup_claude_home(tmp_path, monkeypatch, skill_names=("idle-skill",))
+    bad = root / "projects" / "p" / "corrupt.jsonl"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(
+        json.dumps(_user_msg(datetime.now(timezone.utc).isoformat(), "hello")) + "\n{truncated json\n",
+        encoding="utf-8",
+    )
+    live = measure._collect_trends_from_jsonl(days=30)
+    assert live["coverage_incomplete"] is True
+    assert live["skills"]["never_used"] == []
+
+    # Verify every state in usage_coverage.VALID_STATES is reachable (non-vacuous).
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    reached = set()
+    # UNKNOWN (incomplete live)
+    reached.add(usage_coverage.assess_window_coverage({"incomplete": False, "all_days": [], "reasons": []}, None, days=30, now=now)["state"])
+    # OBSERVING (10d observed)
+    reached.add(usage_coverage.assess_window_coverage(
+        {"incomplete": False, "all_days": ["2026-12-10", "2026-12-20"], "observed_days": ["2026-12-10", "2026-12-20"], "earliest_day": "2026-12-10", "span_days": 10, "reasons": []},
+        {"complete": True, "observed_days": ["2026-12-10", "2026-12-20"], "earliest_day": "2026-12-10", "earliest_ts": "2026-12-10T12:00:00+00:00"},
+        days=30, now=now,
+    )["state"])
+    # COMPLETE_ZERO (30d observed)
+    reached.add(usage_coverage.assess_window_coverage(
+        {"incomplete": False, "all_days": ["2026-11-20", "2026-12-20"], "observed_days": ["2026-11-20", "2026-12-20"], "earliest_day": "2026-11-20", "span_days": 30, "reasons": []},
+        {"complete": True, "observed_days": ["2026-11-20", "2026-12-20"], "earliest_day": "2026-11-20", "earliest_ts": "2026-11-20T12:00:00+00:00"},
+        days=30, now=now,
+    )["state"])
+    # USED and AMBIGUOUS via prefix_cost_report
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE session_log (session_id TEXT, parent_daily_usage_json TEXT, daily_calls_json TEXT)")
+    conn.execute("INSERT INTO session_log VALUES ('s1', ?, ?)", (json.dumps({"2026-11-20": {"claude-opus-5-5": {"requests": 2}}, "2026-12-20": {"claude-opus-5-5": {"requests": 2}}}), json.dumps({"2026-11-20": 2, "2026-12-20": 2})))
+    rep = prefix_cost.prefix_cost_report(
+        measure, conn, days=30, coverage_complete=True,
+        inventory=[
+            {"name": "used_item", "kind": "skill", "tokens": 100, "uses": 3},
+            {"name": "ambig_item", "kind": "skill", "tokens": 100, "uses": 0, "usage_status": usage_coverage.STATE_AMBIGUOUS},
+        ],
+    )
+    for row in rep["all_components"]:
+        reached.add(row["usage_status"])
+    assert reached == usage_coverage.VALID_STATES

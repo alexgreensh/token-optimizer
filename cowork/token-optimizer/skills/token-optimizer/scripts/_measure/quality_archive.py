@@ -146,36 +146,14 @@ def _extract_user_text(record):
 
 
 def _command_task_text(text):
-    """Unwrap a complete command once, with bounded, non-backtracking scans."""
+    """Unwrap a complete command once, sharing the recognizer with usage tracking."""
+    from . import usage_evidence
     _measure_facade = _compat.facade()
-    fields = {}
-    pos = 0
-    while pos < len(text):
-        if not text[pos:].strip():
-            break
-        tag = _measure_facade._COMMAND_TASK_TAG_RE.match(text, pos)
-        if tag is None or tag.group(1) in fields:
-            return ""
-        name = tag.group(1)
-        close = "</command-" + name + ">"
-        end = text.find(close, tag.end())
-        if end < 0:
-            return ""
-        fields[name] = text[tag.end():end]
-        pos = end + len(close)
-    command = _measure_facade._SLASH_COMMAND_RE.fullmatch(
-        "<command-name>" + fields.get("name", "") + "</command-name>")
-    if command is None:
-        return ""
-    name = command.group(1)
-    if name.lower() in ("compact", "clear"):
-        return ""
-    # Some versions omit an empty <command-args>: treat a missing tag as empty.
-    args = fields.get("args", "").strip()
-    if (not args and name.lower() in _measure_facade._LOCAL_SLASH_COMMANDS
-            and not _measure_facade._resolve_installed_skill(name)):
-        return ""
-    return "/" + name + (" " + args if args else "")
+    return usage_evidence.unwrap_command_task_text(
+        text,
+        _measure_facade._LOCAL_SLASH_COMMANDS,
+        _measure_facade._resolve_installed_skill,
+    )
 
 
 def _task_user_text(record):

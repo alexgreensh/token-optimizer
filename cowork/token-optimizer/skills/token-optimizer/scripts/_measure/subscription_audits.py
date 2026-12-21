@@ -496,23 +496,31 @@ def audit_monorepo_claude_md(components: dict, facade, cwd: Path | None = None) 
 # 5. Codex MCP: servers whose tools are never used in Codex session logs
 # ---------------------------------------------------------------------------
 
-def _extract_codex_mcp_servers_used(session_files: list[Path]) -> tuple[set[str], int]:
-    """Return (set of used MCP server names, number of readable sessions)."""
+def _extract_codex_mcp_servers_used(session_files: list[Path]) -> tuple[set[str], int, bool]:
+    """Return (set of normalized used MCP server keys, readable session count, incomplete flag)."""
+    from . import usage_evidence
     used: set[str] = set()
     sessions_read = 0
+    incomplete = False
     for jf in session_files:
         path = Path(jf)
         if not path.is_file():
+            incomplete = True
             continue
-        sessions_read += 1
         try:
             with path.open("r", encoding="utf-8", errors="replace") as handle:
                 for line in handle:
+                    if not line.strip():
+                        continue
                     if "mcp" not in line.lower():
                         continue
                     try:
                         rec = json.loads(line)
                     except json.JSONDecodeError:
+                        incomplete = True
+                        continue
+                    if not isinstance(rec, dict):
+                        incomplete = True
                         continue
                     payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else rec
                     if not isinstance(payload, dict):
@@ -520,22 +528,24 @@ def _extract_codex_mcp_servers_used(session_files: list[Path]) -> tuple[set[str]
                     ptype = str(payload.get("type") or "")
                     if ptype in ("function_call", "custom_tool_call"):
                         name = str(payload.get("name") or "")
-                        if name.startswith("mcp__"):
-                            parts = name.split("__")
-                            if len(parts) >= 3 and parts[1]:
-                                used.add(parts[1])
+                        srv = usage_evidence.mcp_server_from_tool(name)
+                        if srv:
+                            used.add(usage_evidence.mcp_match_key(srv))
                     elif ptype in ("mcp_tool_call_begin", "mcp_tool_call_end"):
                         inv = payload.get("invocation") if isinstance(payload.get("invocation"), dict) else {}
                         srv = payload.get("server") or payload.get("server_name") or inv.get("server") or inv.get("server_name")
                         if isinstance(srv, str) and srv.strip():
-                            used.add(srv.strip())
+                            used.add(usage_evidence.mcp_match_key(srv.strip()))
+            sessions_read += 1
         except OSError:
+            incomplete = True
             continue
-    return used, sessions_read
+    return used, sessions_read, incomplete
 
 
 def audit_codex_mcp_unused(facade, cwd: Path | None = None, session_files=None) -> list[dict]:
     """Flag enabled Codex MCP servers never used in Codex session logs; suggest enabled_tools/disabled_tools."""
+    from . import usage_evidence
     cfg, _ = _load_merged_codex_config(facade, cwd=cwd)
     servers = cfg.get("mcp_servers")
     if not isinstance(servers, dict) or not servers:
@@ -548,22 +558,27 @@ def audit_codex_mcp_unused(facade, cwd: Path | None = None, session_files=None) 
     if not enabled_servers:
         return []
 
+    truncated = False
     if session_files is None:
         try:
-            session_paths = [Path(e[0]) for e in facade.codex_session.find_all_jsonl_files(days=30, max_files=200)]
+            session_paths = [Path(e[0]) for e in facade.codex_session.find_all_jsonl_files(days=30, max_files=None)]
+            truncated = bool(getattr(facade.codex_session, "_LAST_FIND_TRUNCATED", False))
         except Exception:
-            session_paths = []
+            return []
     else:
         session_paths = [Path(p) for p in session_files]
 
-    used_servers, sessions_read = _extract_codex_mcp_servers_used(session_paths)
-    if sessions_read == 0:
+    if truncated or not session_paths:
+        return []
+
+    used_keys, sessions_read, incomplete = _extract_codex_mcp_servers_used(session_paths)
+    if sessions_read == 0 or incomplete:
         return []
 
     unused = [
         {"name": _clean_label(name, facade), "has_tool_filter": bool(sdict.get("enabled_tools") or sdict.get("disabled_tools"))}
         for name, sdict in sorted(enabled_servers.items())
-        if name not in used_servers
+        if usage_evidence.mcp_match_key(name) not in used_keys
     ]
     if not unused:
         return []

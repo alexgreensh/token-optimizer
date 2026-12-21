@@ -572,6 +572,7 @@ def _scan_plugin_skills_and_commands():
     registry = _measure_facade.CLAUDE_DIR / "plugins" / "installed_plugins.json"
     result = {
         "plugin_skill_count": 0, "plugin_skill_tokens": 0, "plugin_skill_names": [],
+        "plugin_skill_aliases": {},
         "plugin_cmd_count": 0, "plugin_cmd_tokens": 0, "plugin_cmd_names": [],
         "plugins_found": [], "plugins_skipped_disabled": [],
     }
@@ -645,6 +646,19 @@ def _scan_plugin_skills_and_commands():
                             result["plugin_skill_names"].append(skill_key)
                             result["plugin_skill_tokens"] += _measure_facade.estimate_tokens_from_frontmatter(skill_md)
                             skill_sources.setdefault(skill_key, []).append(path_str)
+                            try:
+                                _phead = skill_md.read_text(encoding="utf-8", errors="ignore")[:2000]
+                                if _phead.startswith("---"):
+                                    _pend = _phead.find("---", 3)
+                                    if _pend > 0:
+                                        for _pline in _phead[3:_pend].splitlines():
+                                            _ps = _pline.strip()
+                                            if _ps.startswith("name:"):
+                                                _pfm = _ps[5:].strip().strip('"').strip("'")
+                                                if _pfm:
+                                                    result["plugin_skill_aliases"].setdefault(_pfm, []).append(skill_key)
+                            except OSError:
+                                pass
 
                 # Commands
                 cmds_dir = install_path / "commands"
@@ -794,8 +808,9 @@ def measure_components():
     skill_names = []
     verbose_skills = []
     skills_detail = {}
-    skill_name_to_dir = {}   # SKILL.md name -> directory name (for usage matching)
+    skill_name_to_dir = {}   # SKILL.md name -> first (global-preferred) directory name
     skill_dir_to_name = {}   # directory name -> SKILL.md name
+    skill_alias_to_dirs = {}  # SKILL.md name/alias -> list of all matching dir names (global + project)
     # Claude Code injects PROJECT-scoped skills (<cwd>/.claude/skills) into
     # the skill listing for every session in that cwd, exactly like the global
     # ones. Scanning only CLAUDE_DIR under-reported any project that uses them --
@@ -853,10 +868,31 @@ def measure_components():
                                 stripped = line.strip()
                                 if stripped.startswith("name:"):
                                     fm_name = stripped[5:].strip().strip('"').strip("'")
+                                    if fm_name:
+                                        skill_alias_to_dirs.setdefault(fm_name, [])
+                                        if item.name not in skill_alias_to_dirs[fm_name]:
+                                            skill_alias_to_dirs[fm_name].append(item.name)
                                     if fm_name and fm_name != item.name:
                                         detail["skill_name"] = fm_name
-                                        skill_name_to_dir[fm_name] = item.name
-                                        skill_dir_to_name[item.name] = fm_name
+                                        skill_name_to_dir.setdefault(fm_name, item.name)
+                                        skill_dir_to_name.setdefault(item.name, fm_name)
+                                elif stripped.startswith(("aliases:", "previous_names:", "former_names:")):
+                                    raw_aliases = stripped.split(":", 1)[1].strip().strip("[]")
+                                    alias_vals = [a.strip().strip('"').strip("'") for a in raw_aliases.split(",") if a.strip()] if raw_aliases else []
+                                    if not alias_vals:
+                                        fm_lines = fm_block.split("\n")
+                                        idx_line = fm_lines.index(line)
+                                        for al_line in fm_lines[idx_line + 1:]:
+                                            al_s = al_line.strip()
+                                            if al_s.startswith("- "):
+                                                alias_vals.append(al_s[2:].strip().strip('"').strip("'"))
+                                            elif al_s and not al_s.startswith("#"):
+                                                break
+                                    for _al in alias_vals:
+                                        if _al:
+                                            skill_alias_to_dirs.setdefault(_al, [])
+                                            if item.name not in skill_alias_to_dirs[_al]:
+                                                skill_alias_to_dirs[_al].append(item.name)
                                 elif stripped.startswith("description:"):
                                     desc_text = stripped[12:].strip().strip("|").strip(">").strip()
                                     if not desc_text:
@@ -878,13 +914,14 @@ def measure_components():
                                 break
                 except (OSError, UnicodeDecodeError):
                     pass
-                skills_detail[item.name] = detail
+                skills_detail.setdefault(item.name, detail)
     components["skills"] = {
         "count": skill_count,
         "tokens": skill_tokens,
         "names": skill_names,
         "name_to_dir": skill_name_to_dir,
         "dir_to_name": skill_dir_to_name,
+        "alias_to_dirs": skill_alias_to_dirs,
     }
     components["skills_detail"] = skills_detail
 
@@ -942,6 +979,7 @@ def measure_components():
         "count": plugin_data["plugin_skill_count"],
         "tokens": plugin_data["plugin_skill_tokens"],
         "names": plugin_data["plugin_skill_names"],
+        "alias_to_qualified": plugin_data.get("plugin_skill_aliases", {}),
         "plugins": plugin_data["plugins_found"],
         "disabled_plugins": plugin_data["plugins_skipped_disabled"],
         "duplicate_skills": plugin_data.get("duplicate_skills", {}),
@@ -4458,25 +4496,25 @@ def generate_auto_recommendations(components, trends=None, days=None):
             f"~{est_waste:,} tokens recoverable."
         )
 
-    # --- Rule 6: High command count ---
+    # --- Rule 6: High command count (command usage is not tracked; never claim unused) ---
     cmds = components.get("commands", {})
     cmd_count = cmds.get("count", 0)
     cmd_tokens = cmds.get("tokens", 0)
     if cmd_count > 30:
         quick.append(
-            f"**Archive unused commands ({cmd_count} commands, {cmd_tokens:,} tokens)**: "
+            f"**Review command menu overhead ({cmd_count} commands, {cmd_tokens:,} tokens)**: "
             f"You have {cmd_count} custom commands. Each adds ~50 tokens to the command menu, every session. "
-            f"Review the list and archive rarely-used commands to ~/.claude/commands/_archived/.\n"
-            f"  Good archive candidates: one-time setup commands, project-specific commands for finished projects, "
+            f"Command-level usage is not measured here, so verify before removing any command.\n"
+            f"  Candidates to review manually: one-time setup commands, project-specific commands for finished projects, "
             f"and commands superseded by skills. Keep: daily-use commands, automation triggers, "
             f"and anything referenced in hooks or scripts. "
-            f"~{cmd_tokens:,} tokens recoverable."
+            f"~{cmd_tokens:,} tokens in menu overhead."
         )
     elif cmd_count > 20:
         medium.append(
             f"**Review {cmd_count} commands ({cmd_tokens:,} tokens)**: "
-            f"Consider archiving rarely-used commands to ~/.claude/commands/_archived/ to reduce menu overhead. "
-            f"~{cmd_tokens:,} tokens recoverable."
+            f"Command-level usage is not measured here; review whether any old commands are no longer needed to reduce menu overhead. "
+            f"~{cmd_tokens:,} tokens in menu overhead."
         )
 
     # --- Rule 7: Model mix imbalance (requires trends) ---
@@ -4877,7 +4915,10 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
     if product_check:
         patterns_bad.extend(_measure_facade._transcript_product.coach_patterns(product_check))
     unused_ratio = unused_count / skill_count if skill_count > 0 else 0
-    if unused_count > 20 and skill_pct > 2 and unused_ratio > 0.8:
+    _trends_days = int((trends or {}).get("period_days") or 30)
+    _window_label = f"{_trends_days} days"
+    _coverage_ok = not bool((trends or {}).get("coverage_incomplete"))
+    if _coverage_ok and _trends_days >= 30 and unused_count > 20 and skill_pct > 2 and unused_ratio > 0.8:
         skill_fix = (
             "Review unused Codex skills and plugins. Disable truly stale user skills with "
             "`measure.py codex-skill disable --path ...`; do not edit plugin cache directories directly."
@@ -4888,17 +4929,17 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         patterns_bad.append({
             "name": "Unused Skill Overhead",
             "severity": "high",
-            "detail": f"{unused_count} of {skill_count} skills unused in 30 days ({skill_tokens:,} tokens, {skill_pct:.1f}% of context)",
+            "detail": f"{unused_count} of {skill_count} skills not invoked in {_window_label} ({skill_tokens:,} tokens, {skill_pct:.1f}% of context)",
             "fix": skill_fix,
             "savings": unused_savings,
         })
         score -= 7
-    elif unused_count > 15 and unused_ratio > 0.6:
+    elif _coverage_ok and _trends_days >= 30 and unused_count > 15 and unused_ratio > 0.6:
         # Moderate: many unused but could be seasonal
         patterns_bad.append({
             "name": "Many Unused Skills",
             "severity": "low",
-            "detail": f"{unused_count} of {skill_count} skills unused in 30 days. Some may be seasonal.",
+            "detail": f"{unused_count} of {skill_count} skills not invoked in {_window_label}. Some may be seasonal.",
             "fix": "Review for skills you've truly abandoned vs. ones you use occasionally",
             "savings": unused_savings,
         })

@@ -876,10 +876,19 @@ def measure_components():
                                         detail["skill_name"] = fm_name
                                         skill_name_to_dir.setdefault(fm_name, item.name)
                                         skill_dir_to_name.setdefault(item.name, fm_name)
-                                elif stripped.startswith("aliases:"):
-                                    raw_aliases = stripped[8:].strip().strip("[]")
-                                    for _al in raw_aliases.split(","):
-                                        _al = _al.strip().strip('"').strip("'")
+                                elif stripped.startswith(("aliases:", "previous_names:", "former_names:")):
+                                    raw_aliases = stripped.split(":", 1)[1].strip().strip("[]")
+                                    alias_vals = [a.strip().strip('"').strip("'") for a in raw_aliases.split(",") if a.strip()] if raw_aliases else []
+                                    if not alias_vals:
+                                        fm_lines = fm_block.split("\n")
+                                        idx_line = fm_lines.index(line)
+                                        for al_line in fm_lines[idx_line + 1:]:
+                                            al_s = al_line.strip()
+                                            if al_s.startswith("- "):
+                                                alias_vals.append(al_s[2:].strip().strip('"').strip("'"))
+                                            elif al_s and not al_s.startswith("#"):
+                                                break
+                                    for _al in alias_vals:
                                         if _al:
                                             skill_alias_to_dirs.setdefault(_al, [])
                                             if item.name not in skill_alias_to_dirs[_al]:

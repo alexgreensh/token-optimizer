@@ -42,7 +42,7 @@ def _time(value):
 _EVENTS = {}
 _EVENTS_MAX = 20000
 _TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"', '"cwd"',
-         '"input_schema"', '"inputSchema"', '"mcp__"', '"tool_result"')
+         '"input_schema"', '"inputSchema"', 'mcp__', '"tool_result"')
 
 
 def _call(call_id):
@@ -284,9 +284,7 @@ def scan(paths, budget=None, now=None, days=30, cache=None, project=None, scoped
         extra = dict(schema_costs=surface, unmatched_lookups=unmatched,
                      listed_skills=sorted(listed), project_connectors=connectors)
     return {**extra, 'listing': {'median_chars': median, 'samples': len(listing), 'budget_chars': budget, 'at_cap': at_cap, 'basis': basis},
-            'unused_connectors': unused, 'used_mcp_keys': sorted(used_keys),
-            'looked_up_mcp_keys': sorted(looked_up_keys),
-            'unmatched_lookups_any': unmatched_in_window, 'incomplete': incomplete}
+            'unused_connectors': unused, 'incomplete': incomplete}
 
 
 def from_facade(facade, days=30):

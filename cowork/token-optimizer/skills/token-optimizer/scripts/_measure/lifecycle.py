@@ -4466,35 +4466,39 @@ def _settings_scan_transcripts_for_plugin_evidence(
         if not isinstance(plugins, dict):
             return set()
         name_to_keys: dict[str, set[str]] = {}
-        for plugin_key in plugins:
+        install_paths: dict[str, str] = {}
+        for plugin_key, records in plugins.items():
             parts = plugin_key.split("@", 1)
             if len(parts) == 2:
                 name_to_keys.setdefault(parts[0], set()).add(plugin_key)
+            if isinstance(records, list):
+                for rec in records:
+                    if isinstance(rec, dict) and isinstance(rec.get("installPath"), str):
+                        install_paths[plugin_key] = rec["installPath"]
+                        break
         if not name_to_keys:
             return set()
 
-        # Build a single regex matching any known plugin name.
-        names_sorted = sorted(name_to_keys.keys(), key=len, reverse=True)
-        name_alt = "|".join(_measure_facade.re.escape(n) for n in names_sorted)
-        mcp_re = _measure_facade.re.compile(r"mcp__plugin_(" + name_alt + r")_\w")
-        skill_re = _measure_facade.re.compile(r'"skill"\s*:\s*"(' + name_alt + r'):\w')
-
+        from . import usage_evidence
         evidence_keys: set[str] = set()
         start = _measure_facade.time.time()
         jsonl_files = _measure_facade._find_all_jsonl_files(days=days)
         for jf, _mtime, _project in jsonl_files:
             if _measure_facade.time.time() - start > deadline_seconds:
-                break  # bail out: partial evidence is better than blocking
+                break
+            targets = [jf]
             try:
-                content = jf.read_text(encoding="utf-8", errors="ignore")
-                for m in mcp_re.finditer(content):
-                    for key in name_to_keys.get(m.group(1), ()):
-                        evidence_keys.add(key)
-                for m in skill_re.finditer(content):
-                    for key in name_to_keys.get(m.group(1), ()):
-                        evidence_keys.add(key)
-            except OSError:
-                continue
+                targets.extend(_measure_facade._session_subagent_files(jf))
+            except Exception:
+                pass
+            for target in targets:
+                if _measure_facade.time.time() - start > deadline_seconds:
+                    break
+                evidence_keys.update(
+                    usage_evidence.extract_plugin_evidence_from_transcript(
+                        target, name_to_keys, install_paths=install_paths
+                    )
+                )
         return evidence_keys
     except Exception:
         return set()

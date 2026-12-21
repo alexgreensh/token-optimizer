@@ -2760,42 +2760,40 @@ def _compute_structural_savings(days=None):
 def _unused_skill_overhead_tokens(days=None):
     """Estimate recoverable prefix tokens from skills never used in the window.
 
-    Claude listing savings require transcript evidence, so inventory is not priced.
+    Non-Claude runtimes (Codex, Cursor, Copilot, Grok, Antigravity, Hermes) do
+    not have complete skill-use evidence, and an absent or incomplete DB can
+    never turn missing history into unused skills. Claude listing savings
+    require transcript evidence, so inventory is not priced.
     """
     _measure_facade = _compat.facade()
     try:
+        from . import usage_coverage, usage_evidence
+        runtime = _measure_facade.detect_runtime()
+        if runtime != "claude":
+            return 0, 0
         components = _measure_facade._cached_measure_components()
         skills_info = components.get("skills", {})
         installed = set(skills_info.get("names", []))
         if not installed:
             return 0, 0
-        name_to_dir = skills_info.get("name_to_dir", {})
-        count = skills_info.get("count", 0) or len(installed)
-        avg_per_skill = (skills_info.get("tokens", 0) // max(count, 1)) or _measure_facade.TOKENS_PER_SKILL_APPROX
+        if not _measure_facade.TRENDS_DB.exists():
+            return 0, 0
 
-        used = set()
-        if _measure_facade.TRENDS_DB.exists():
-            cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
-            conn = _measure_facade._init_trends_db()
-            try:
-                rows = conn.execute(
-                    "SELECT DISTINCT skill FROM " + own_price_card.own_table(_measure_facade, conn, "skill_daily") + " WHERE date >= ? AND invocations > 0",
-                    (cutoff,),
-                ).fetchall()
-            finally:
-                conn.close()
-            for (s,) in rows:
-                if s in installed:
-                    used.add(s)
-                elif s in name_to_dir:
-                    used.add(name_to_dir[s])
-                elif ":" in s:
-                    parent = s.split(":")[0]
-                    used.add(parent if parent in installed else name_to_dir.get(parent, s))
-                else:
-                    used.add(s)
+        cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days or 30)).strftime("%Y-%m-%d")
+        conn = _measure_facade._init_trends_db()
+        try:
+            cov_meta = usage_coverage.read_collect_coverage(conn)
+            if not cov_meta.get("complete", True):
+                return 0, 0
+            rows = conn.execute(
+                "SELECT DISTINCT skill FROM " + own_price_card.own_table(_measure_facade, conn, "skill_daily") + " WHERE date >= ? AND invocations > 0",
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+        used = usage_evidence.expand_used_skills((s for (s,) in rows if s), components)
         unused = installed - used
-        return (0 if _measure_facade.detect_runtime() == "claude" else len(unused) * avg_per_skill), len(unused)
+        return 0, len(unused)
     except Exception:
         return 0, 0
 

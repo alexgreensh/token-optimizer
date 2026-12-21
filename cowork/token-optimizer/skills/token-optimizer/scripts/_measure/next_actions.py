@@ -155,14 +155,34 @@ def _number(value):
         return None
 
 
-def _cached_plan(path, now):
+_USAGE_SENSITIVE_KINDS = frozenset(('unused_skill', 'duplicate_skill', 'unused_mcp'))
+
+
+def _has_usage_sensitive_items(items):
+    return any(isinstance(i, dict) and i.get('kind') in _USAGE_SENSITIVE_KINDS for i in (items or ()))
+
+
+def _evidence_stamp(facade):
+    try:
+        from . import usage_coverage
+        return usage_coverage.evidence_fingerprint(facade)
+    except Exception:
+        return None
+
+
+def _cached_plan(path, now, facade=None):
     cached = _read(path)
     try:
         stamp = datetime.fromisoformat(cached['computed_at'])
         age = (now - stamp).total_seconds()
         # A plan without its item list is an older record: its total cannot be split by overlap.
         if 0 <= age < 3600 and isinstance(cached['plan'], dict) and isinstance(cached['plan'].get('items'), list):
-            return cached['plan'], stamp.isoformat()
+            plan = cached['plan']
+            if _has_usage_sensitive_items(plan.get('items')) and facade is not None:
+                expected = _evidence_stamp(facade)
+                if expected is not None and cached.get('evidence_stamp') != expected:
+                    return None, None
+            return plan, stamp.isoformat()
     except (KeyError, TypeError, ValueError):
         pass
     return None, None
@@ -305,6 +325,9 @@ def _refresh(facade):
     if not isinstance(pool, dict):
         return 1
     report = _report(summary, _now().isoformat(), plan, pool)
+    stamp = _evidence_stamp(facade)
+    if stamp:
+        report['evidence_stamp'] = stamp
     _write(Path(facade.SNAPSHOT_DIR) / REPORT_NAME, report)
     return 0
 
@@ -340,9 +363,13 @@ def _foreground_report(facade):
     # Reports stored before their item list was kept are rebuilt like a missing one.
     complete = (report.get('schema') == 1 and isinstance(report.get('candidates'), list)
                 and isinstance(report.get('items'), list))
+    if complete and _has_usage_sensitive_items(report.get('items')):
+        expected = _evidence_stamp(facade)
+        if not expected or report.get('evidence_stamp') != expected:
+            complete = False
     if not complete:
         summary, as_of = _cached_summary(facade)
-        plan, plan_as_of = _cached_plan(directory / PLAN_NAME, _now())
+        plan, plan_as_of = _cached_plan(directory / PLAN_NAME, _now(), facade=facade)
         if plan is None:
             # Skill and cold recommendations can overlap a plan still being built.
             summary.pop('skill_listing_budget', None)

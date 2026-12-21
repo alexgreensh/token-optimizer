@@ -278,21 +278,21 @@ def is_codex_session_path(path: str | Path) -> bool:
         return False
 
 
-def find_all_jsonl_files(days: int = 30, max_files: int = 500) -> list[tuple[Path, float, str]]:
+_LAST_FIND_TRUNCATED = False
+
+def find_all_jsonl_files(days: int = 30, max_files: int | None = 500) -> list[tuple[Path, float, str]]:
+    global _LAST_FIND_TRUNCATED
     cutoff = datetime.now(timezone.utc).timestamp() - (days * 86400)
     results: list[tuple[Path, float]] = []
     for root in session_roots():
-        if not root.exists():
-            continue
+        if not root.exists(): continue
         for jf in root.rglob("*.jsonl"):
-            try:
-                mtime = jf.stat().st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff:
-                continue
-            results.append((jf, mtime))
-    newest = heapq.nlargest(max_files, results, key=lambda item: (item[1], str(item[0])))
+            try: mtime = jf.stat().st_mtime
+            except OSError: continue
+            if mtime >= cutoff: results.append((jf, mtime))
+    _LAST_FIND_TRUNCATED = bool(max_files is not None and len(results) > max_files)
+    key_fn = lambda item: (item[1], str(item[0]))
+    newest = sorted(results, key=key_fn, reverse=True) if max_files is None else heapq.nlargest(max_files, results, key=key_fn)
     return [(jf, mtime, _project_name_from_file(jf)) for jf, mtime in newest]
 
 

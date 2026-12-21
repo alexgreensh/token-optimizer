@@ -10,7 +10,16 @@ import uuid
 from datetime import datetime, timedelta
 
 from . import cleanup_targets as targets
-from . import autocompact_advice, limit_units, own_price_card, prefix_cost, structural_ledger, transcript_product
+from . import (
+    autocompact_advice,
+    limit_units,
+    own_price_card,
+    prefix_cost,
+    structural_ledger,
+    transcript_product,
+    usage_coverage,
+    usage_evidence,
+)
 
 
 def _old_enough(path):
@@ -32,29 +41,15 @@ def _price_prefix(facade, activity, tokens):
 
 
 def _live_usage(facade, cutoff):
-    """Check current transcripts too, so an outdated database cannot hide a use."""
-    used, tools = set(), set()
-    files = facade._find_all_jsonl_files(days=30)
-    if not files:
+    """Check current transcripts too, so an outdated database cannot hide a use.
+
+    Fail-closed: returns None if any transcript is missing, unreadable, or
+    marked incomplete.
+    """
+    info = usage_coverage.scan_live_usage(facade, cutoff, days=30)
+    if info is None:
         return None
-    for path, _, _ in files:
-        for transcript in [path, *facade._find_subagent_jsonl_files(path)]:
-            parsed = facade._parse_session_jsonl(transcript)
-            if not isinstance(parsed, dict) or not isinstance(parsed.get('daily_metrics'), dict):
-                return None
-            for field, target in (('skills_used', used), ('tool_calls', tools)):
-                lifetime = parsed.get(field) or {}
-                if not isinstance(lifetime, dict):
-                    return None
-                target.update(name for name, count in lifetime.items() if count)
-            for day, metrics in parsed['daily_metrics'].items():
-                if day < cutoff:
-                    continue
-                if not isinstance(metrics, dict) or not isinstance(metrics.get('skills'), dict) or not isinstance(metrics.get('tool_calls'), dict):
-                    return None
-                used.update(name for name, count in metrics['skills'].items() if count)
-                tools.update(name for name, count in metrics['tool_calls'].items() if count)
-    return used, tools
+    return info['used'], info['tools']
 
 
 def _mcp_binding(path, raw):
@@ -89,6 +84,7 @@ def build_plan(facade):
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
         activity = prefix_cost._ledger_activity(facade, conn, 30)
+        db_cov = usage_coverage.db_observed_history(conn, days=30, now=now)
         cutoff = (now - timedelta(days=30)).date().isoformat()
         used = {row[0] for row in conn.execute('SELECT DISTINCT skill FROM ' + own_price_card.own_table(facade, conn, 'skill_daily') + ' WHERE date >= ? AND invocations > 0', (cutoff,))}
         metrics = conn.execute('SELECT daily_metrics_json FROM session_log WHERE COALESCE(last_activity_day,date) >= ? ' + own_price_card.own_rows_sql(facade), (cutoff,)).fetchall()
@@ -109,24 +105,25 @@ def build_plan(facade):
     finally:
         conn.close()
 
-    live = _live_usage(facade, cutoff)
-    if live is None:
+    live_info = usage_coverage.scan_live_usage(facade, cutoff, days=30)
+    coverage = usage_coverage.assess_window_coverage(db_cov, live_info, days=30, now=now)
+    live_mcp_keys = set()
+    if live_info is None or not coverage['complete']:
         used = set((components.get('skills') or {}).get('names') or ())
         tools_known = False
     else:
-        used.update(live[0])
-        tools.update(live[1])
+        used.update(live_info['used'])
+        tools.update(live_info['tools'])
+        live_mcp_keys.update(usage_evidence.mcp_match_key(s) for s in live_info.get('mcp_servers', ()) if s)
 
     skill_info = components.get('skills') or {}
     observations = transcript_product.from_facade(facade, days=30)
-    listing_eligible = not observations.get('incomplete') and (observations.get('listing') or {}).get('at_cap') is False
-    aliases = skill_info.get('name_to_dir') or {}
-    used_dirs = set()
-    for name in used:
-        if isinstance(name, str):
-            for part in (name, *name.split(':')):
-                used_dirs.add(part)
-                used_dirs.add(aliases.get(part, part))
+    listing_eligible = (
+        coverage['complete']
+        and not observations.get('incomplete')
+        and (observations.get('listing') or {}).get('at_cap') is False
+    )
+    used_dirs = usage_evidence.expand_used_skills(used, components)
     plugin_names = {name.split(':', 1)[-1] for name in (components.get('plugin_skills') or {}).get('names', [])}
     details = components.get('skills_detail') or {}
     inventory = []
@@ -137,7 +134,7 @@ def build_plan(facade):
         if not targets._safe_name(name) or names.count(name) != 1 or name in used_dirs:
             continue
         alias = (skill_info.get('dir_to_name') or {}).get(name, name)
-        if listed is not None and alias not in listed:
+        if listed is not None and alias not in listed and name not in listed:
             continue
         path = facade.CLAUDE_DIR / 'skills' / name
         if not path.is_dir() or not _old_enough(path):
@@ -152,29 +149,40 @@ def build_plan(facade):
             continue
         if target:
             inventory.append(dict(name=name, kind='skill', tokens=tokens, uses=0, duplicate=duplicate,
-                                  target_scope=target))
+                                  usage_status=usage_coverage.STATE_COMPLETE_ZERO, target_scope=target))
     settings_old = _old_enough(facade.SETTINGS_PATH)
-    if tools_known and settings_old:
-        connector_rows = {item['server']: item for item in observations.get('project_connectors', [])
-                          if item.get('server')}
+    unmatched_mcp = bool((observations.get('unmatched_lookups') or {}).get('calls'))
+    if coverage['complete'] and tools_known and settings_old and not unmatched_mcp:
+        connector_rows = {
+            usage_evidence.mcp_match_key(item['server']): item
+            for item in observations.get('project_connectors', [])
+            if item.get('server')
+        }
+        called_keys = set(live_mcp_keys)
+        for tool in tools:
+            srv = usage_evidence.mcp_server_from_tool(tool)
+            if srv:
+                called_keys.add(usage_evidence.mcp_match_key(srv))
         for server in (management.get('mcp_servers') or {}).get('active', []):
             name = server.get('name')
-            normalized = lambda text: ''.join(ch.lower() for ch in text if ch.isalnum())
-            called = any(tool.startswith('mcp__') and normalized(tool.split('__', 2)[1]) == normalized(name) for tool in tools if isinstance(tool, str) and isinstance(name, str))
-            observed = connector_rows.get(transcript_product._normalize(name)) if isinstance(name, str) else None
+            key = usage_evidence.mcp_match_key(name) if isinstance(name, str) else ''
+            called = bool(key and key in called_keys)
+            observed = connector_rows.get(key) if key else None
             tokens = int((observed or {}).get('estimated_tokens_per_call') or 0)
             if name and tokens > 0 and not called and not observations.get('incomplete'):
                 target = targets.server_target(facade, name, scope, data, docs, components.get('mcp_tools', {}))
                 if target and server.get('source') == 'local':
                     inventory.append(dict(name=name, kind='mcp_server', tokens=tokens, uses=0,
-                                          target_scope=target))
+                                          usage_status=usage_coverage.STATE_COMPLETE_ZERO, target_scope=target))
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
-        report = prefix_cost.prefix_cost_report(facade, conn, days=30, inventory=inventory)
+        report = prefix_cost.prefix_cost_report(
+            facade, conn, days=30, inventory=inventory, coverage_complete=coverage['complete']
+        )
     finally:
         conn.close()
     source_rows = {(row['kind'], row['name']): row for row in report['all_components']}
-    for row in inventory if activity['total_requests'] > 0 else ():
+    for row in inventory if (coverage['complete'] and activity['total_requests'] > 0) else ():
         name, tokens = row['name'], row['tokens']
         evidence = source_rows.get((row['kind'], name))
         if not evidence or not evidence['unused_here']:
@@ -188,7 +196,7 @@ def build_plan(facade):
         items.append({'id': kind + ':' + name, 'kind': kind, 'label': ('Archive skill ' if kind != 'unused_mcp' else 'Disable unused server ') + name,
                       'tokens_per_request': tokens, 'net_usd_month': net, 'own_cost_usd_month': 0.0,
                       'target_scope': row['target_scope'],
-                      'basis': '0 uses in 30 days, ~{} tokens when present'.format(tokens),
+                      'basis': '0 uses in 30 observed days, ~{} tokens when present'.format(tokens),
                       'undo': 'measure.py apply-safe --undo <receipt_id>', 'default_selected': True})
     items.sort(key=lambda item: (('duplicate_skill', 'unused_skill', 'unused_mcp').index(item['kind']), item['id']))
     advice = autocompact_advice.recommend(facade)

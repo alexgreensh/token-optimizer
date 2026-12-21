@@ -69,7 +69,7 @@ def _capture_compact_checkpoint(fields, home, locate_measure_py=None):
     if not transcript_path or not sid:
         return None
     # Lean incremental measure-free checkpoint capture (Speed Step 10/11).
-    if home is not None and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1":
+    if home is not None and "measure" not in sys.modules and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1":
         try:
             import hook_checkpoint_fast
             old_cursor_home = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME")

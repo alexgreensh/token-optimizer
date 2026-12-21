@@ -44,13 +44,11 @@ else:
             pass
 
 
-_CONVERSATION_ID_RE = None
-try:
-    import re as _re
+_HEX_DASH = frozenset("0123456789abcdef-")
 
-    _CONVERSATION_ID_RE = _re.compile(r"^[0-9a-f-]{1,64}$")
-except Exception:  # pragma: no cover
-    pass
+
+def _is_valid_conversation_id(value: str) -> bool:
+    return bool(value) and len(value) <= 64 and all(ch in _HEX_DASH for ch in value)
 
 _STDIN_MAX_BYTES = 4 * 1024 * 1024  # 4 MB (R15)
 _RESTORE_MAX_BYTES = 16 * 1024  # 16 KB (R11)
@@ -430,7 +428,7 @@ def _live_fill(surface_dir: Path, conversation_id: str) -> float | None:
 
 def _current_fill_from_payload(home: Path, payload: dict) -> float | None:
     conversation_id = str(payload.get("conversationId") or "")
-    if not _CONVERSATION_ID_RE or not _CONVERSATION_ID_RE.match(conversation_id):
+    if not _is_valid_conversation_id(conversation_id):
         return None
     surface_dir = _surface_dir_for_transcript(home, payload.get("transcriptPath") or "")
     if surface_dir is None:
@@ -453,13 +451,28 @@ def _nudge_already_sent(home: Path, conversation_id: str, threshold: str) -> boo
         return False
 
 
-def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
-    _sweep_nudge_state(home)
+def _atomic_write_nudge_json(path: Path, state: dict) -> None:
+    tmp = str(path.parent / f".nudge.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    data = json.dumps(state).encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, str(path))
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _claim_nudge(home: Path, conversation_id: str, threshold: str) -> bool:
+    """Atomically claim a nudge threshold once per conversation (single lock RMW)."""
     path = _nudge_state_path(home, conversation_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Two hook processes can fire for the same conversation concurrently; an
-    # unlocked read-modify-write loses one writer's threshold key and the
-    # nudge fires twice. Serialize the whole RMW on a sidecar lock file.
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_fd = None
     try:
         lock_fd = os.open(str(path.parent / f".{path.name}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
@@ -471,7 +484,7 @@ def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
                 os.close(lock_fd)
             except OSError:
                 pass
-        lock_fd = None  # no lock available: proceed, best-effort
+        lock_fd = None
     try:
         state: dict = {}
         try:
@@ -481,18 +494,11 @@ def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
                     state = {}
         except (OSError, json.JSONDecodeError, ValueError):
             state = {}
+        if state.get(threshold):
+            return False
         state[threshold] = True
-        import tempfile
-        fd, tmp = tempfile.mkstemp(prefix=".nudge.", suffix=".tmp", dir=str(path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(state, fh)
-            os.replace(tmp, str(path))
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        _atomic_write_nudge_json(path, state)
+        return True
     finally:
         if lock_fd is not None:
             try:
@@ -504,6 +510,10 @@ def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
                 os.close(lock_fd)
             except OSError:
                 pass
+
+
+def _record_nudge(home: Path, conversation_id: str, threshold: str) -> None:
+    _claim_nudge(home, conversation_id, threshold)
 
 
 def _sweep_nudge_state(home: Path) -> None:
@@ -536,9 +546,7 @@ def _invocation_num(payload: dict) -> int | None:
 
 def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
     conversation_id = str(payload.get("conversationId") or "")
-    has_id = bool(_CONVERSATION_ID_RE and _CONVERSATION_ID_RE.match(conversation_id))
-    # Without a valid id there is nothing to dedupe on; live agy payloads
-    # always carry conversationId, so that path is legacy/synthetic only.
+    has_id = _is_valid_conversation_id(conversation_id)
     if has_id and _nudge_already_sent(home, conversation_id, "restore"):
         return {}
     reply = _restore_reply(home, payload)
@@ -546,7 +554,8 @@ def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
         return {}
     if has_id:
         try:
-            _record_nudge(home, conversation_id, "restore")
+            if not _claim_nudge(home, conversation_id, "restore"):
+                return {}
         except OSError:
             return {}  # cannot record: do not risk a repeat injection
     return reply
@@ -558,9 +567,6 @@ def handle_pre_invocation(payload: dict) -> dict:
     except Exception:
         return {}
 
-    # Fallback restore for installs whose hooks.json predates SessionStart.
-    # agy 1.5.18 numbers the first invocation 0; older builds used 1. Accept
-    # both, and dedupe per conversation so a 0 followed by a 1 injects once.
     invocation_num = _invocation_num(payload)
     if invocation_num in (0, 1) and not _session_start_hook_installed(home):
         restored = _fallback_restore(home, payload, invocation_num)
@@ -577,17 +583,21 @@ def handle_pre_invocation(payload: dict) -> dict:
     conversation_id = str(payload.get("conversationId") or "")
 
     if fill >= 0.85:
-        if _nudge_already_sent(home, conversation_id, "85"):
+        try:
+            if not _claim_nudge(home, conversation_id, "85"):
+                return {}
+        except OSError:
             return {}
-        _record_nudge(home, conversation_id, "85")
         return _inject_system_message(
             "[Token Optimizer] Context is above 85% full. Prefer small, focused "
             "changes; start a fresh conversation soon to avoid truncation."
         )
     if fill >= 0.70:
-        if _nudge_already_sent(home, conversation_id, "70"):
+        try:
+            if not _claim_nudge(home, conversation_id, "70"):
+                return {}
+        except OSError:
             return {}
-        _record_nudge(home, conversation_id, "70")
         return _inject_system_message(
             "[Token Optimizer] Context is above 70% full. Keep prompts tight."
         )
@@ -678,11 +688,25 @@ def _touch_rollup_lease(home: Path) -> bool:
         return False
 
 
-def _spawn_coalesced_stop(measure_py: Path, env: dict) -> bool:
-    """Coalesce rollup + dashboard into ONE detached process (zero subprocess import on POSIX)."""
+def _spawn_coalesced_stop(measure_py: Path, env: dict, home: Path | None = None) -> bool:
+    """Coalesce nudge-state sweep + rollup + dashboard into ONE detached process."""
+    sweep_dir = str(_to_dir(home) / "nudge-state") if home is not None else ""
     code = (
-        "import os, runpy, sys\n"
+        "import os, runpy, sys, time\n"
         "p = sys.argv[1]\n"
+        "sdir = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if sdir and os.path.isdir(sdir):\n"
+        "    cut = time.time() - 604800\n"
+        "    try:\n"
+        "        for e in os.scandir(sdir):\n"
+        "            if e.name.endswith('.json'):\n"
+        "                try:\n"
+        "                    if e.stat(follow_symlinks=False).st_mtime < cut:\n"
+        "                        os.unlink(e.path)\n"
+        "                except OSError:\n"
+        "                    pass\n"
+        "    except OSError:\n"
+        "        pass\n"
         "d = os.path.dirname(os.path.abspath(p))\n"
         "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
         "if d not in sys.path:\n"
@@ -697,7 +721,7 @@ def _spawn_coalesced_stop(measure_py: Path, env: dict) -> bool:
         "        pass\n"
     )
     py = sys.executable or "python3"
-    argv = [py, "-S", "-I", "-X", "utf8", "-c", code, str(measure_py)]
+    argv = [py, "-S", "-I", "-X", "utf8", "-c", code, str(measure_py), sweep_dir]
     merged_env = {**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"}
     if os.name == "posix" and hasattr(os, "posix_spawn"):
         try:
@@ -740,7 +764,7 @@ def handle_stop(payload: dict) -> dict:
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
     }
-    if _IS_MAIN and _spawn_coalesced_stop(measure_py, env):
+    if _IS_MAIN and _spawn_coalesced_stop(measure_py, env, home):
         return {}
 
     try:

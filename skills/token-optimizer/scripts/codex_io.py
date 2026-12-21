@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import stat
 from pathlib import Path
 
 
@@ -155,6 +153,7 @@ def edit_install_config(home, edit, expected, *, prepare=None, cleanup=None, uni
         rollback = prepare() if prepare else None
         try:
             if updated != text:
+                import stat
                 atomic_write(path, updated, mode=stat.S_IMODE(info[4]) if info else 0o600,
                              crlf=crlf, replace_symlink=True, before_replace=unchanged)
             if path.is_symlink() or path.resolve(strict=False) != target or read_install_config(path)[0] != updated:
@@ -175,6 +174,7 @@ def _table_spans(text, loads, header):
     Never trust offsets alone. The caller compares the full parsed result to
     the expected edit, so header-like text in strings cannot redirect a write.
     """
+    import re
     headers = list(re.finditer(r"(?m)^[ \t]*\[.*?\][ \t]*(?:#.*)?\r?$", text))
     for index, match in enumerate(headers):
         try:
@@ -195,6 +195,7 @@ def _toggle(text, entry, span, enabled):
     block = text[start:end]
     literal = "true" if enabled else "false"
     if "enabled" in entry:
+        import re
         pattern = r"""(?m)^([ \t]*(?:enabled|"enabled"|'enabled')[ \t]*=[ \t]*)(?:true|false)(?=[ \t]*(?:#.*)?\r?$)"""
         block, matches = re.subn(pattern, lambda m: m[1] + literal, block)
         if matches != 1:

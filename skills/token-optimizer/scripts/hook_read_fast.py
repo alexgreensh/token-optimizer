@@ -17,7 +17,6 @@ import os
 import stat as stat_module
 import time
 from pathlib import Path
-from typing import Any
 
 import hook_state_markers
 
@@ -275,16 +274,19 @@ def handle_pretool_read(script_args: list[str]) -> int:
     except (TypeError, ValueError):
         ctx_gen = 0
 
-    # Check existing DB entry read-only first (avoids importing read_cache on first/unconfirmed reads).
-    existing_row = None
-    applied = 0
-    applied_ctx = 0
+    # Single short transaction for read-check-update when DB exists (avoids
+    # opening separate ro + rw SQLite connections and validates revision).
+    tool_use_id = str(payload.get("tool_use_id") or "")
+    ticket = _pending_ticket(tool_use_id, offset, limit, st)
+    now = time.time()
     db_existed = db_path.is_file()
     if db_existed:
         import sqlite3
         try:
-            conn = sqlite3.connect(hook_state_markers.sqlite_file_uri(db_path, "ro"), uri=True, timeout=0.025)
+            conn = sqlite3.connect(str(db_path), timeout=0.05)
             try:
+                conn.execute("PRAGMA busy_timeout=50")
+                conn.execute("BEGIN IMMEDIATE")
                 applied_r = conn.execute(
                     "SELECT value FROM session_meta WHERE key = 'marker_reset_applied'"
                 ).fetchone()
@@ -300,53 +302,34 @@ def handle_pretool_read(script_args: list[str]) -> int:
                         "FROM file_reads WHERE file_path = ?",
                         (file_path,),
                     ).fetchone()
+                    if existing_row is not None:
+                        ranges_raw, pending_raw, recovery_raw, debit, _last_tid, _old_m, _old_s, rev = existing_row
+                        if (ranges_raw and ranges_raw != "[]") or recovery_raw or debit or pending_raw == "legacy":
+                            conn.rollback()
+                            return _delegate_to_read_cache(payload, script_args)
+                        cur = conn.execute(
+                            "UPDATE file_reads SET mtime_ns=?, size_bytes=?, last_access=?, "
+                            "last_tool_use_id=?, pending_read=?, revision=? "
+                            "WHERE file_path=? AND revision=?",
+                            (st.st_mtime_ns, st.st_size, now, tool_use_id, ticket, os.urandom(16).hex(), file_path, rev),
+                        )
+                        if cur.rowcount != 1:
+                            conn.rollback()
+                            return _delegate_to_read_cache(payload, script_args)
+                    else:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO file_reads "
+                            "(file_path, mtime_ns, size_bytes, ranges_seen, tokens_est, read_count, "
+                            "content_hash, last_access, last_tool_use_id, pending_read, revision) "
+                            "VALUES (?, ?, ?, '[]', 0, 1, NULL, ?, ?, ?, ?)",
+                            (file_path, st.st_mtime_ns, st.st_size, now, tool_use_id, ticket, os.urandom(16).hex()),
+                        )
+                    conn.commit()
+                    return 0
+                conn.rollback()
             finally:
                 conn.close()
         except (sqlite3.Error, OSError, ValueError):
-            return _delegate_to_read_cache(payload, script_args)
-
-    # If the file has confirmed ranges, recovery debt, or pending delta debit,
-    # full read_cache owns substitution/delta/block decisions.
-    if existing_row is not None:
-        ranges_raw, pending_raw, recovery_raw, debit, last_tid, old_m, old_s, rev = existing_row
-        if (ranges_raw and ranges_raw != "[]") or recovery_raw or debit:
-            return _delegate_to_read_cache(payload, script_args)
-        if pending_raw == "legacy":
-            return _delegate_to_read_cache(payload, script_args)
-
-    # First read OR repeated unconfirmed read of a small non-binary file with no
-    # .contextignore: allow read and record/update pending_read ticket cleanly.
-    tool_use_id = str(payload.get("tool_use_id") or "")
-    ticket = _pending_ticket(tool_use_id, offset, limit, st)
-    now = time.time()
-
-    # Fast in-place UPDATE/INSERT when DB already exists and no marker reset is pending.
-    if db_existed and marker_gen <= applied and ctx_gen <= applied_ctx:
-        import sqlite3
-        try:
-            conn = sqlite3.connect(str(db_path), timeout=0.05)
-            try:
-                conn.execute("PRAGMA busy_timeout=50")
-                conn.execute("BEGIN IMMEDIATE")
-                if existing_row is not None:
-                    conn.execute(
-                        "UPDATE file_reads SET mtime_ns=?, size_bytes=?, last_access=?, "
-                        "last_tool_use_id=?, pending_read=?, revision=? WHERE file_path=?",
-                        (st.st_mtime_ns, st.st_size, now, tool_use_id, ticket, os.urandom(16).hex(), file_path),
-                    )
-                else:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO file_reads "
-                        "(file_path, mtime_ns, size_bytes, ranges_seen, tokens_est, read_count, "
-                        "content_hash, last_access, last_tool_use_id, pending_read, revision) "
-                        "VALUES (?, ?, ?, '[]', 0, 1, NULL, ?, ?, ?, ?)",
-                        (file_path, st.st_mtime_ns, st.st_size, now, tool_use_id, ticket, os.urandom(16).hex()),
-                    )
-                conn.commit()
-                return 0
-            finally:
-                conn.close()
-        except sqlite3.Error:
             return _delegate_to_read_cache(payload, script_args)
 
     # Brand-new DB or pending marker reset: fast-create new DB directly, fall back to SessionStore on reset.

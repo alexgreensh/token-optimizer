@@ -78,6 +78,7 @@ _PAYLOAD_MODULES = (
     "_tomli.py",
     "hook_io.py",
     "hook_state_markers.py",
+    "hook_context.py",
     "hook_checkpoint_fast.py",
     "plugin_env.py",
     "runtime_env.py",

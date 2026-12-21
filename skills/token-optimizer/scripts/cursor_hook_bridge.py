@@ -16,10 +16,8 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 _observed_warned = False
@@ -250,59 +248,59 @@ def _load_tally(path):
         return None
 
 
-@contextmanager
+class _SessionLock:
+    """Bounded portable lease around a tally read-modify-write (no contextlib import)."""
+    __slots__ = ("_to_dir", "_sid", "_ctx")
+
+    def __init__(self, to_dir, sid):
+        self._to_dir = to_dir
+        self._sid = sid
+        self._ctx = None
+
+    def __enter__(self):
+        if self._to_dir is None or self._sid in (None, "", "unknown"):
+            return False
+        lock_dir = self._to_dir / ".locks"
+        try:
+            lock_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return True
+        if lease_lock is None:
+            return True
+        self._ctx = lease_lock(
+            lock_dir / f"{self._sid}.lock",
+            acquire_timeout=0.075,
+            cohort_throttle=False,
+            reclaim_released=True,
+            durable=False,
+        )
+        return self._ctx.__enter__()
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._ctx is not None:
+            return self._ctx.__exit__(exc_type, exc, tb)
+        return False
+
+
 def _session_lock(to_dir, sid):
-    """Bounded portable lease around a tally read-modify-write.
-
-    Fail-open on contention: a contender skips after 75ms rather than blocking
-    a Cursor hot path. The tally is a soft counter, so a skipped update is
-    tolerable. A missing ``hook_runtime`` (broken install) proceeds unlocked.
-
-    Every Cursor hook event is its own process, so the default cohort
-    throttle (reuse_wall = lease expiry) would suppress every distinct-PID
-    acquirer for ~10s after a clean release and silently drop tally updates
-    (G2 P1, executed repro: 2 of 3 sequential events lost). Distinct
-    mutation writers opt out via ``cohort_throttle=False``;
-    ``reclaim_released=True`` lets a cleanly FINISHED event's successor in
-    without ever stealing a LIVE lease (release marker is written only on
-    clean finish).
-    """
-    if to_dir is None or sid in (None, "", "unknown"):
-        yield False
-        return
-    lock_dir = to_dir / ".locks"
-    try:
-        lock_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        yield True  # fail open: tally update proceeds, just unlocked
-        return
-    if lease_lock is None:
-        yield True
-        return
-    lock_path = lock_dir / f"{sid}.lock"
-    with lease_lock(lock_path, acquire_timeout=0.075,
-                    cohort_throttle=False, reclaim_released=True, durable=False) as acquired:
-        yield acquired
+    return _SessionLock(to_dir, sid)
 
 
 def _update_tally(fields, *, terminal=False, end_reason=None,
                   increment_turns=False, count_tool=False, compaction=None,
                   bump_nudge=False, hook_tokens=None, failure=False,
-                  subagent=False, compact_checkpoint=None, restore_pending=None):
-    """Read-modify-write the session tally; returns ``(tally, nudge_emitted)``.
-
-    Non-terminal activity reopens an idle/sessionEnd-finalised tally (final set
-    back to False) so a long-lived IDE composer resumed after lunch is never
-    frozen at the old ``idle`` verdict. ``terminal=True`` is sessionEnd only.
-    """
+                  subagent=False, compact_checkpoint=None, restore_pending=None,
+                  claim_restore=False):
+    """Read-modify-write the session tally; returns ``(tally, nudge_emitted)``
+    (or ``(tally, nudge_emitted, claimed_cp)`` when ``claim_restore=True``)."""
     to_dir = _to_dir()
     path = _tally_path(fields) if to_dir is not None else None
     if path is None:
-        return None, False
+        return (None, False, None) if claim_restore else (None, False)
     sid = fields.get("conversation_id") or "unknown"
     with _session_lock(to_dir, sid) as acquired:
         if not acquired:
-            return None, False
+            return (None, False, None) if claim_restore else (None, False)
         tally = _load_tally(path)
         now = time.time()
         if tally is None:
@@ -386,10 +384,13 @@ def _update_tally(fields, *, terminal=False, end_reason=None,
                 tally["nudge_level"] = new_level
                 nudge_emitted = True
 
-        # The emit decision travels as the tuple's second element, never as a
-        # key in the tally: no caller can accidentally persist it.
+        claimed_cp = None
+        if claim_restore and tally.get("restore_pending"):
+            tally["restore_pending"] = False
+            claimed_cp = tally.get("compact_checkpoint")
+
         _atomic_write_json(path, tally)
-        return tally, nudge_emitted
+        return (tally, nudge_emitted, claimed_cp) if claim_restore else (tally, nudge_emitted)
 
 
 def _claim_restore(fields):
@@ -415,6 +416,9 @@ def _claim_restore(fields):
         tally["updated_at"] = time.time()
         _atomic_write_json(path, tally)
         return tally.get("compact_checkpoint")
+
+
+_ORIG_CLAIM_RESTORE = _claim_restore
 
 
 # ---------------------------------------------------------------------------
@@ -662,16 +666,18 @@ def handle_post_tool_use(payload):
                      path=read_path,
                      rewrite=rewrite)
 
-    tally, nudge_emitted = _update_tally(fields, count_tool=True, bump_nudge=True)
-    if tally is None:
-        return
+    if _claim_restore is _ORIG_CLAIM_RESTORE:
+        tally, nudge_emitted, cp = _update_tally(
+            fields, count_tool=True, bump_nudge=True, claim_restore=True
+        )
+        if tally is None:
+            return
+    else:
+        tally, nudge_emitted = _update_tally(fields, count_tool=True, bump_nudge=True)
+        if tally is None:
+            return
+        cp = _claim_restore(fields)
     nudges = [_NUDGE_TEXT] if nudge_emitted else []
-    # U3: post-compaction restore - exactly one bounded inject, then clear.
-    # Consecutive compactions without a tool call coalesce to this one.
-    # The claim pops restore_pending inside ONE locked RMW: with distinct
-    # hook processes no longer suppressed, a check-then-clear across two
-    # locks would let concurrent postToolUse events both emit (G2 P2).
-    cp = _claim_restore(fields)
     if isinstance(cp, str) and cp:
         restore_text = _read_checkpoint_bounded(cp)
         if restore_text:

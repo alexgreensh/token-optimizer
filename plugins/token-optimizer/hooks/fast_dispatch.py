@@ -179,6 +179,26 @@ def _has_env_edge_case() -> bool:
     return False
 
 
+def _parent_start_stamp(ppid: int, scripts_dir: str) -> str | None:
+    """Return parent process creation stamp to prevent PID-reuse attribution forgery."""
+    if ppid <= 1:
+        return None
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{ppid}/stat", "r", encoding="utf-8", errors="replace") as fh:
+                stat = fh.read()
+            return stat.rsplit(")", 1)[1].split()[19]
+        except (OSError, ValueError, IndexError):
+            return None
+    try:
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from process_identity import process_start
+        return process_start(ppid)
+    except Exception:
+        return None
+
+
 def _fast_runtime(plugin_root: str, scripts_dir: str) -> str | None:
     env = os.environ
     override = env.get("TOKEN_OPTIMIZER_RUNTIME", "").strip().lower()
@@ -191,15 +211,22 @@ def _fast_runtime(plugin_root: str, scripts_dir: str) -> str | None:
         return "codex"
     if not env.get("CLAUDE_PLUGIN_ROOT"):
         return None
-    # Check if opencode ancestor scan is disabled or cached negative for this ppid.
+    # Check if opencode ancestor scan is disabled or cached negative for (ppid, pstart).
     if not env.get("TOKEN_OPTIMIZER_NO_PROC_SCAN", "").strip():
         xdg = env.get("XDG_CACHE_HOME", "").strip()
         cbase = xdg if (xdg and os.path.isabs(xdg)) else os.path.join(_home_dir(), ".cache")
         cpath = os.path.join(cbase, "token-optimizer", "fast-anc.json")
         ppid = os.getppid()
+        pstart = _parent_start_stamp(ppid, scripts_dir)
         now = time.time()
         cached = _read_json_small(cpath)
-        if isinstance(cached, dict) and cached.get("ppid") == ppid and 0 <= now - float(cached.get("ts") or 0) < 300:
+        if (
+            isinstance(cached, dict)
+            and pstart is not None
+            and cached.get("ppid") == ppid
+            and cached.get("pstart") == pstart
+            and 0 <= now - float(cached.get("ts") or 0) < 300
+        ):
             return "claude"
         try:
             if scripts_dir not in sys.path:
@@ -212,21 +239,22 @@ def _fast_runtime(plugin_root: str, scripts_dir: str) -> str | None:
             for args in snap.get("cmdlines", {}).values():
                 if "opencode" in args.lower():
                     return None
-            try:
-                os.makedirs(os.path.dirname(cpath), exist_ok=True, mode=0o700)
-                tmp = f"{cpath}.{os.getpid()}.tmp"
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            if pstart is not None:
                 try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        fh.write(json.dumps({"ppid": ppid, "ts": now}))
-                    os.replace(tmp, cpath)
-                except OSError:
+                    os.makedirs(os.path.dirname(cpath), exist_ok=True, mode=0o700)
+                    tmp = f"{cpath}.{os.getpid()}.tmp"
+                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     try:
-                        os.unlink(tmp)
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            fh.write(json.dumps({"ppid": ppid, "pstart": pstart, "ts": now}))
+                        os.replace(tmp, cpath)
                     except OSError:
-                        pass
-            except OSError:
-                pass
+                        try:
+                            os.unlink(tmp)
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
         except Exception:
             return None
     return "claude"

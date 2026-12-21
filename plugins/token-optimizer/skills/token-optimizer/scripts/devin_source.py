@@ -58,6 +58,7 @@ REPO_MODULES = frozenset((
     'hook_bg_queue', 'hook_checkpoint_fast', 'hook_config_cache', 'hook_context', 'hook_continuity',
     'hook_dynamic_compact', 'hook_fast_reset', 'hook_lifecycle', 'hook_lifecycle_fast',
     'hook_posttool_fast', 'hook_quality', 'hook_quality_fast', 'hook_quality_score', 'hook_read_fast', 'hook_state_markers',
+    'install_pointer',
 ))
 
 class SourceOnly(importlib.abc.MetaPathFinder, importlib.abc.Loader):

@@ -1,4 +1,4 @@
-"""Per-user savings accounting for the four combined savings levers.
+"""Per-user savings accounting for the combined savings levers.
 
 Measures each lever ONLY when the action actually occurred in that user's own
 session, priced with that session's real model card and actual cache state,
@@ -23,6 +23,8 @@ Levers:
   4. `keepwarm` (estimated): warm-resume reloads avoided net of actual ping
      spend from `keepwarm_detect_realized` + `keepwarm_economics.headline_pool`
      (parity with `scripts/oracle_cache_ttl.py::_eval_keepwarm`).
+  5. `tool_loading` (measured): schemas of hardly used built-in tools kept behind
+     ToolSearch, net of every cost; recorded by `_measure/tool_loading.py`.
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -61,20 +63,26 @@ EVENT_UNUSED_SETUP = "unused_setup_trim"
 EVENT_CACHE_TTL = "cache_ttl_policy_estimated"
 EVENT_CACHE_BREAK = "cache_break_avoided_estimated"
 EVENT_KEEPWARM = "keepwarm_estimated"
+EVENT_TOOL_LOADING = "tool_schema_deferral"
 
 # Popped out of raw _net_realized_savings measured totals so carry_result_shrink
 # never double-counts compression_events + counted_reread, unused_setup_trim never
 # double-counts structural_savings, and cache_* stay in the estimated tier.
 POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK)
-LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm")
+# tool_schema_deferral is counted nowhere else, so it stays in the measured total.
+LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING,)
+LEVER_ORDER = ("carry_result_shrink", "tool_loading", "unused_setup", "cache_write_policy", "keepwarm")
+MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
+    "tool_loading": "Tools loaded on demand",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
 }
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
+    "tool_loading": "Tools on demand",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
@@ -811,20 +819,20 @@ def _lever_entry(key: str, *, tier: str, events: int, tokens_saved: int,
 def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
               keepwarm_pool: Optional[Mapping[str, Any]] = None,
               reconcile: bool = True) -> dict[str, dict[str, Any]]:
-    """Build the canonical 4-lever per-user summary from `savings_events`. Never fabricates."""
+    """Build the canonical per-lever, per-user summary from `savings_events`. Never fabricates."""
     agg: dict[str, dict[str, Any]] = {
-        et: {"events": 0, "tokens": 0, "usd": 0.0, "tiers": set()} for et in POPPED_EVENT_TYPES
+        et: {"events": 0, "tokens": 0, "usd": 0.0, "tiers": set()} for et in LEVER_EVENT_TYPES
     }
     if conn is not None:
         try:
             if reconcile:
                 _reconcile_carry_from_db(facade, conn, cutoff)
             table = facade._counted_table(conn, "savings_events")
-            marks = ",".join("?" for _ in POPPED_EVENT_TYPES)
+            marks = ",".join("?" for _ in LEVER_EVENT_TYPES)
             for et, tok, usd, detail_raw in conn.execute(
                 f"SELECT event_type, tokens_saved, cost_saved_usd, detail "
-                f"FROM {table} WHERE event_type IN ({marks}) AND timestamp >= ?",
-                (*POPPED_EVENT_TYPES, cutoff),
+                f"FROM {table} WHERE event_type IN ({marks}) AND timestamp >= ? ORDER BY timestamp",
+                (*LEVER_EVENT_TYPES, cutoff),
             ).fetchall():
                 bucket = agg.get(et)
                 if bucket is None:
@@ -837,13 +845,15 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                         parsed = json.loads(detail_raw)
                         if isinstance(parsed, dict) and parsed.get("tier") in ("measured", "estimated"):
                             bucket["tiers"].add(parsed["tier"])
+                            if et == EVENT_TOOL_LOADING:
+                                bucket["tools"] = [str(t) for t in parsed.get("tools") or ()]
                     except ValueError:
                         pass
         except sqlite3.Error:
             pass
 
     c1, c2, c3a, c3b = agg[EVENT_CARRY_SHRINK], agg[EVENT_UNUSED_SETUP], agg[EVENT_CACHE_TTL], agg[EVENT_CACHE_BREAK]
-    c3_ev = c3a["events"] + c3b["events"]
+    c3_ev, c5 = c3a["events"] + c3b["events"], agg[EVENT_TOOL_LOADING]
     kw = keepwarm_pool if isinstance(keepwarm_pool, Mapping) else None
     kw_ev = int((kw or {}).get("events") or 0)
     kw_extra: dict[str, Any] = {}
@@ -862,6 +872,11 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
         "carry_result_shrink": _lever_entry(
             "carry_result_shrink", tier="measured", events=c1["events"],
             tokens_saved=c1["tokens"], cost_saved_usd=c1["usd"] if c1["events"] > 0 else None,
+        ),
+        "tool_loading": _lever_entry(
+            "tool_loading", tier="measured", events=c5["events"], tokens_saved=c5["tokens"],
+            cost_saved_usd=c5["usd"] if c5["events"] > 0 else None,
+            extra={"tools": c5["tools"]} if c5.get("tools") else None,
         ),
         "unused_setup": _lever_entry(
             "unused_setup", tier="measured" if (c2["tiers"] == {"measured"}) else "estimated",
@@ -908,13 +923,13 @@ def enrich_from_merged(levers: dict[str, dict[str, Any]], merged: Mapping[str, A
 
 
 def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Ordered 4-lever list for pilot_report.collect() / render(). Never fabricates."""
+    """Ordered lever list for pilot_report.collect() / render(). Never fabricates."""
     raw = (dashboard_data or {}).get("lever_savings")
     raw = raw if isinstance(raw, Mapping) else {}
     out: list[dict[str, Any]] = []
     for key in LEVER_ORDER:
         item = raw.get(key)
-        default_tier = "measured" if key == "carry_result_shrink" else "estimated"
+        default_tier = "measured" if key in MEASURED_BY_DEFAULT else "estimated"
         if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("cost_saved_usd") is not None:
             tier, usd = str(item.get("tier") or default_tier), float(item["cost_saved_usd"])
             entry = {
@@ -925,7 +940,7 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, 
                 "cost_saved_usd": round(usd, 4), "is_loss": bool(usd < 0),
                 "display_value": _format_display_value(usd, tier),
             }
-            for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count"):
+            for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count", "tools"):
                 if item.get(extra_key) is not None:
                     entry[extra_key] = item[extra_key]
             out.append(entry)

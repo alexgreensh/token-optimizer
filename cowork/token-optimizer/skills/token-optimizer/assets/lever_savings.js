@@ -1,5 +1,5 @@
 /* ========== PER-LEVER SAVINGS (assets/lever_savings.js) ==========
- * Renders the four per-user savings levers as separate lines with explicit
+ * Renders the per-user savings levers as separate lines with explicit
  * [measured] / [estimated] badges, or "not measured yet" when no action has
  * been observed in this user's sessions. Never fabricates zero or a guess.
  * Inlined into dashboard.html by scripts/dashboard_assets.py.
@@ -10,6 +10,7 @@ function leverSavingsHtml(data) {
   if (!raw || typeof raw !== 'object') return '';
   var order = [
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
+    { key: 'tool_loading', label: 'Tools loaded on demand', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' }
@@ -49,6 +50,7 @@ function leverSavingsHtml(data) {
       subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ' - pings ' + fmtUsd(item.ping_cost_usd));
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
+    if (Array.isArray(item.tools) && item.tools.length) subParts.push('waiting behind ToolSearch: ' + item.tools.join(', '));
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
     var lossAttr = isLoss ? ' data-loss="true"' : '';
     var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');
@@ -59,6 +61,6 @@ function leverSavingsHtml(data) {
   return '<div class="card st-card st-levers" data-card="lever-savings">' +
     '<h2 class="st-h">Savings by lever</h2>' +
     '<ul class="st-rows">' + rows + '</ul>' +
-    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them.</p>' +
+    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Tools you hardly use stay listed by name and load when needed; TOKEN_OPTIMIZER_TOOL_LOADING=0 keeps them all in front.</p>' +
     '</div>';
 }

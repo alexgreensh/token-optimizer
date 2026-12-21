@@ -21,6 +21,8 @@ import {
   type StatusBar,
   type TokenOptimizerRoot,
 } from '../src/parse.ts'
+import { switchedOff } from '../src/switches.ts'
+import { readPolicy, type ToolPolicy } from '../src/tool-loading.ts'
 
 /** Redraw once a second, but only inside the cache warning window. */
 export const TICK_WARNING_MS = 1_000
@@ -166,7 +168,7 @@ export function transcriptClock(raw: string): { lastRequestEpoch: number | null;
   return { lastRequestEpoch, cacheLifetime }
 }
 
-async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
+export async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
   try {
     return await work()
   } catch {
@@ -200,6 +202,17 @@ export async function claudeDir(io: DataIo, home: string): Promise<string> {
   return absolute ? dir : home ? `${home}/.claude` : ''
 }
 
+/** Token Optimizer's data folders: each plugin install's, then the legacy `~/.claude/token-optimizer`. */
+async function dataDirs(io: DataIo, claude: string): Promise<string[]> {
+  const dataRoot = `${claude}/plugins/data`
+  const entries = await attempt(() => io.list(dataRoot), [])
+  const dirs = entries
+    .filter(entry => entry.name.includes('token-optimizer'))
+    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
+  dirs.push(`${claude}/token-optimizer`)
+  return dirs
+}
+
 /**
  * The freshest `quality-cache-<sid>.json` across Token Optimizer's storage
  * directories: each plugin install's data dir, then the legacy
@@ -210,13 +223,7 @@ export async function readQuality(io: DataIo, home: string, sid: string): Promis
     return null
   }
 
-  const claude = await claudeDir(io, home)
-  const dataRoot = `${claude}/plugins/data`
-  const entries = await attempt(() => io.list(dataRoot), [])
-  const dirs = entries
-    .filter(entry => entry.name.includes('token-optimizer'))
-    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
-  dirs.push(`${claude}/token-optimizer`)
+  const dirs = await dataDirs(io, await claudeDir(io, home))
 
   let freshest: { path: string; mtimeMs: number } | null = null
 
@@ -669,4 +676,29 @@ export function savedLimitsShape(raw: unknown): { fiveHour: Limit | null; week: 
   }
   const r = raw as Record<string, unknown>
   return { fiveHour: limit(r.fiveHour), week: limit(r.week) }
+}
+
+/** Whether two readings draw the same band (gatheredAt always differs). */
+export function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
+  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
+}
+
+/** The transcript Claude Code named for one session: never handed to another session's read. */
+export function transcripts(): { note: (sessionId: unknown, path: unknown) => void; of: (sid: string) => string | undefined } {
+  let named: { sessionId: string; path: string } | null = null
+  return {
+    note: (sessionId, path) => {
+      if (typeof path === 'string' && path && typeof sessionId === 'string' && sessionId) named = { sessionId: cleanId(sessionId), path }
+    },
+    of: sid => (named !== null && sid !== '' && named.sessionId === sid ? named.path : undefined),
+  }
+}
+
+/** The frozen tool policy this process runs under, or null: switched off, or nothing fresh and valid to read. */
+export function toolPolicy(io: DataIo, setting: Promise<string | undefined>): Promise<{ policy: ToolPolicy; dir: string } | null> {
+  // Every session waits for this once, so nothing here waits for something it does not need.
+  return attempt(async () => {
+    const [value, home, set] = await Promise.all([setting, readHome(io), claudeDir(io, '')])
+    return switchedOff(value) ? null : readPolicy(io, await dataDirs(io, set || `${home}/.claude`))
+  }, null)
 }

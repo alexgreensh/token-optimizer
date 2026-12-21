@@ -678,6 +678,20 @@ def _dispatch_here(cmd, env):
     return True
 
 
+def _mcp_preflight_stamp(allow: bool) -> None:
+    try:
+        if len(sys.argv) < 3 or sys.argv[1] != "skills/token-optimizer/scripts/refetch_guard.py" or sys.argv[2:] != ["--quiet"]:
+            return
+        hooks_dir = str(Path(__file__).resolve().parent)
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        import mcp_preflight_cache
+        root = Path(sys.argv[0]).parent.parent
+        mcp_preflight_cache.record_allow(root) if allow else mcp_preflight_cache.clear_allow(root)
+    except Exception:
+        pass
+
+
 def main() -> int:
     global subprocess
     if len(sys.argv) < 2:
@@ -694,8 +708,10 @@ def main() -> int:
     if __name__ == "__main__":
         os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"] = repr(_STARTED_WALL)
     if _plugin_disabled_by_host():
+        _mcp_preflight_stamp(False)
         return 0
     if _cowork_copy_should_stand_down():
+        _mcp_preflight_stamp(False)
         return 0
 
     script_rel = sys.argv[1]
@@ -787,7 +803,10 @@ def main() -> int:
     if is_exempt and script_path.stem in ("sessionstart_runner", "userpromptsubmit_runner") and _sampling():
         is_exempt = False
     if not is_exempt and not _check_consent(root_resolved):
+        _mcp_preflight_stamp(False)
         return 0
+    if not _sampling():
+        _mcp_preflight_stamp(True)
 
     # Force UTF-8 in every dispatched script regardless of the host locale, so
     # non-ASCII session paths / transcript content (Hebrew, CJK, accented names)

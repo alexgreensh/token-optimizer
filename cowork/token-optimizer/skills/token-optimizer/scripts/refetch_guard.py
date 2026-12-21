@@ -26,21 +26,24 @@ _NEUTRAL = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse"}})
 
 try:
     from hook_io import read_stdin_hook_input
-    from plugin_env import resolve_snapshot_dir
-    from refetch_fingerprint import (
-        ARGS_HASH_KEY,
-        REFETCH_GUARD_WINDOW_SECONDS,
-        archive_session,
-        is_archive_exempt,
-        is_live_state_tool,
-        learned,
-        matches_archive,
-        pinned_key,
-        recovery_command,
-        recovery_window,
-        unique_location,
-    )
-    from runtime_env import detect_runtime
+    # Avoid importing the archive/fingerprint stack on direct PreToolUse fallback
+    # invocations (refetch_guard() only drains stdin and emits _NEUTRAL).
+    if __name__ != "__main__":
+        from plugin_env import resolve_snapshot_dir
+        from refetch_fingerprint import (
+            ARGS_HASH_KEY,
+            REFETCH_GUARD_WINDOW_SECONDS,
+            archive_session,
+            is_archive_exempt,
+            is_live_state_tool,
+            learned,
+            matches_archive,
+            pinned_key,
+            recovery_command,
+            recovery_window,
+            unique_location,
+        )
+        from runtime_env import detect_runtime
 except Exception:
     if __name__ != "__main__":
         raise  # imported by archive_result: never exit the importer

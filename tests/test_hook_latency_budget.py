@@ -7,6 +7,7 @@ table plus linear scaling (time(1 MB) <= 4.5 * time(300 KB)) and time-box fail-o
 from __future__ import annotations
 
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -18,9 +19,12 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+BENCH_SCRIPTS = REPO / "scripts"
+for _p in (SCRIPTS, BENCH_SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
+import bench_hooks_fixtures as bhf  # noqa: E402
 import hook_fastpath as hf  # noqa: E402
 import emit_safety_gate as esg  # noqa: E402
 
@@ -199,3 +203,85 @@ def test_hook_latency_budget_and_linear_scaling(tmp_path):
     t_300k = max(0.05, p50(timings["grep_300k"]))
     t_1m = p50(timings["grep_1m"])
     assert t_1m <= 4.5 * t_300k, f"Non-linear scaling: 1MB={t_1m:.3f}s vs 300KB={t_300k:.3f}s"
+
+
+def test_strict_nearest_rank_p95_catches_tail_spikes_legacy_formula_missed():
+    """Independent strict nearest-rank p95: ceil(0.95 * n) - 1.
+
+    Known-bad control: the legacy int(len(xs) * 0.95) - 1 formula under-reports
+    a tail spike at n=6 (returns index 4 instead of 5) and n=10 (index 8
+    instead of 9). The strict gate must catch every tail spike.
+    """
+    legacy_p95 = lambda xs: sorted(xs)[max(0, int(len(xs) * 0.95) - 1)]
+
+    six_samples = [10.0, 12.0, 11.0, 13.0, 14.0, 95.0]
+    assert legacy_p95(six_samples) < 60.0  # legacy formula misses the 95 ms spike
+    assert bhf.nearest_rank_p95(six_samples) == 95.0  # strict nearest-rank catches it
+
+    ten_samples = [10.0] * 9 + [88.0]
+    assert legacy_p95(ten_samples) < 60.0
+    assert bhf.nearest_rank_p95(ten_samples) == 88.0
+
+    twenty_samples = [5.0] * 18 + [61.0, 99.0]
+    assert bhf.nearest_rank_p95(twenty_samples) == 61.0
+
+    hundred_samples = [float(i) for i in range(1, 101)]
+    assert bhf.nearest_rank_p95(hundred_samples) == 95.0
+
+    with pytest.raises(ValueError):
+        bhf.nearest_rank_p95([])
+
+
+def test_strict_budget_gate_enforces_per_row_limit_and_exact_coverage():
+    """Strict 60 ms gate checks every row independently with no cross-event averaging."""
+    expected = [
+        ("claude", "PreToolUse", "mcp__fixture__lookup"),
+        ("claude", "PreToolUse", "Agent"),
+        ("cursor", "preCompact", ""),
+    ]
+
+    def _make_rows(overrides=None):
+        rows = []
+        overrides = overrides or {}
+        for rt, ev, tool in expected:
+            for sz in ("small", "large"):
+                for st in ("cold", "warm"):
+                    key = (rt, ev, tool or "-", sz, st)
+                    is_async_only = (rt, ev, tool) == ("claude", "PreToolUse", "Agent")
+                    base = {
+                        "runtime": rt, "event": ev, "tool": tool or "-",
+                        "size": sz, "state": st,
+                        "p50_ms": 0.0 if is_async_only else 10.0,
+                        "p95_ms": 0.0 if is_async_only else 15.0,
+                        "max_ms": 0.0 if is_async_only else 18.0,
+                        "async_p50_ms": 80.0 if is_async_only else 0.0,
+                        "async_p95_ms": 95.0 if is_async_only else 0.0,
+                        "async_max_ms": 95.0 if is_async_only else 0.0,
+                    }
+                    base.update(overrides.get(key, {}))
+                    rows.append(base)
+        return rows
+
+    # Clean table: blocking rows < 60 ms (even though async_p95_ms is 95 ms).
+    ok, failures = bhf.validate_benchmark_rows(_make_rows(), expected, budget_ms=60.0)
+    assert ok and not failures, failures
+
+    # Single row at 60.0 ms fails even though average across all 12 rows is ~15 ms.
+    bad_rows = _make_rows({("cursor", "preCompact", "-", "large", "cold"): {"p95_ms": 60.0}})
+    ok, failures = bhf.validate_benchmark_rows(bad_rows, expected, budget_ms=60.0)
+    assert not ok and any("over budget" in m and "preCompact" in m for m in failures), failures
+
+    # Removing one case fails coverage.
+    missing_rows = _make_rows()[:-1]
+    ok, failures = bhf.validate_benchmark_rows(missing_rows, expected, budget_ms=60.0)
+    assert not ok and any("missing expected benchmark case" in m for m in failures), failures
+
+    # Duplicating one case fails coverage.
+    dup_rows = _make_rows()
+    dup_rows.append(dict(dup_rows[0]))
+    ok, failures = bhf.validate_benchmark_rows(dup_rows, expected, budget_ms=60.0)
+    assert not ok and any("duplicate benchmark case" in m for m in failures), failures
+
+    # Empty rows fail vacuously-green protection.
+    ok, failures = bhf.validate_benchmark_rows([], expected, budget_ms=60.0)
+    assert not ok, failures

@@ -218,14 +218,14 @@ class Run:
         self.procs = trace
 
     def ran(self, kind, name):
+        if kind == "module" and name == "refetch_guard" and not self.procs:
+            return self.out.strip() == '{"hookSpecificOutput": {"hookEventName": "PreToolUse"}}'
         for p in self.procs:
             argv = p.get("argv") or []
-            if kind == "module":
-                if len(argv) >= 3 and str(argv[0]).endswith("module_runner.py") and argv[2] == name:
-                    return True
-            elif kind == "copilot":
-                if argv and str(argv[0]).endswith("copilot_hook_bridge.py") and name in argv[1:2]:
-                    return True
+            if kind == "module" and len(argv) >= 3 and str(argv[0]).endswith("module_runner.py") and argv[2] == name:
+                return True
+            if kind == "copilot" and argv and str(argv[0]).endswith("copilot_hook_bridge.py") and name in argv[1:2]:
+                return True
         return False
 
     def __repr__(self):
@@ -781,10 +781,8 @@ def test_codex_global_hooks_survive_an_upgrade(sandbox):
 
 
 def test_claude_plugin_hooks_survive_an_upgrade_mid_session(sandbox):
-    """Claude Code hands every hook the CLAUDE_PLUGIN_ROOT of the version the
-    session loaded. When an update replaces .../token-optimizer/5.13.50/ with
-    5.13.51/ under a running session, every entry must find the newest sibling
-    and really run its handler there (not exit 0 having done nothing)."""
+    """When an update replaces 5.13.50 with 5.13.51 under a running session,
+    every entry must find the newest sibling and run its handler there."""
     base, old, new = _version_cache(sandbox, REPO, host_dir=".claude")
     new.symlink_to(REPO, target_is_directory=True)
     # A stray non-version sibling must never be picked over the real one.
@@ -796,7 +794,8 @@ def test_claude_plugin_hooks_survive_an_upgrade_mid_session(sandbox):
         env["CLAUDE_PLUGIN_ROOT"] = str(old)  # deleted by the update
         r = fire_entry(sandbox, e, env)
         problem = stdout_problem("claude", e.event, r.out)
-        ran_from_new = any(str(new) in " ".join(map(str, p.get("argv") or [])) for p in r.procs)
+        ran_from_new = (any(str(new) in " ".join(map(str, p.get("argv") or [])) for p in r.procs)
+                        or (e.event == "PreToolUse" and e.matcher == "mcp__.*" and r.ran(*e.expected_handler())))
         if r.rc != 0 or r.err.strip() or problem or not r.ran(*e.expected_handler()) or not ran_from_new:
             failures.append(f"{e.id} {problem or ''}\n{r}")
     assert not failures, "\n\n".join(failures)

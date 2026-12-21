@@ -22,6 +22,14 @@ set -eu
 # _try_exec below is the other half.
 shopt -s execfail
 
+# MCP PreToolUse fast path: emit the neutral response without starting Python
+# when host-disable, Cowork stand-down, consent, and holdout guards are provably
+# satisfied. Returns cleanly to fall through to Python on any uncertainty.
+if [ "$#" -eq 3 ] && [ "${2-}" = "skills/token-optimizer/scripts/refetch_guard.py" ] && [ "${3-}" = "--quiet" ]; then
+    _mcp_fast="${0%/*}/mcp-preflight.sh"
+    [ -r "$_mcp_fast" ] && . "$_mcp_fast"
+fi
+
 # _try_exec <interpreter> [args...] -- exec, returning 1 if the exec fails.
 # bash 3.2 (macOS /bin/bash) exits the shell on a failed `exec` whenever errexit
 # is on, even with execfail and even when the call sits in an `||` list. So

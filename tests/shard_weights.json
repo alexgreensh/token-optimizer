@@ -32,6 +32,7 @@
 "tests/test_archive_kept_part.py": 0.89,
 "tests/test_archive_preview_clusters.py": 0.01,
 "tests/test_archive_result_kept.py": 1.67,
+"tests/test_archive_retention_p0.py": 2.58,
 "tests/test_archive_roundtrip_ids.py": 3.97,
 "tests/test_archive_unsafe_tool_use_id.py": 2.2,
 "tests/test_archive_verify.py": 0.5,

@@ -41,6 +41,7 @@ REQUIRED_FILES = (
     "skills/token-optimizer/scripts/bash_compress.py",
     "skills/token-optimizer/scripts/context_intel.py",
     "skills/token-optimizer/scripts/archive_result.py",
+    "skills/token-optimizer/scripts/archive_retention.py",
     "skills/token-optimizer/scripts/archive_verify.py",
     "skills/token-optimizer/scripts/visibility_rule.py",
     "skills/token-optimizer/scripts/measure.py",

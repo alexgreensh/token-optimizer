@@ -82,7 +82,7 @@ REQUIRED_ENGINE_SCRIPTS = (
     "hermes_tool_hooks.py", "adapter_mcp.py",
     "bash_compress_hook.py",
     "visibility_rule.py",
-    "archive_result.py",
+    "archive_result.py", "archive_retention.py",
     "builtin_tool_compress.py",
     "archive_verify.py",
     "context_intel.py",

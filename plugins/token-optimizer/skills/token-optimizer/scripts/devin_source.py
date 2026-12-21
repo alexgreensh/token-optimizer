@@ -20,7 +20,7 @@ REPO_MODULES = frozenset((
     '_measure', '_tomli', 'hook_late_output', 'hook_skip_log', 'lean_resume_carry', 'structural',
     'activity_tracker', 'adapter_bash_compress', 'adapter_hook_command', 'adapter_mcp',
     'antigravity_doctor', 'antigravity_hook_bridge', 'antigravity_install',
-    'antigravity_proto', 'antigravity_session', 'antigravity_state', 'archive_result',
+    'antigravity_proto', 'antigravity_session', 'antigravity_state', 'archive_result', 'archive_retention',
     'bash_compress', 'bash_search_results', 'bash_compress_hook', 'bash_hook', 'bash_whitelist', 'benchmark', 'big_noncode_read', 'delta_serve', 'cloud_kit',
     'build_output_compress', 'compact_markers', 'process_identity', 'codex_command_compress', 'codex_compact_prompt', 'codex_doctor',
     'codex_hook_bridge', 'codex_hook_provenance', 'codex_install', 'codex_io', 'codex_log_index', 'codex_models',

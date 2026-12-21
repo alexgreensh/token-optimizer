@@ -77,6 +77,7 @@ _ENGINE_SCRIPTS = (
     "pipe_file_compress.py",
     "large_output_policy.py",
     "archive_result.py",
+    "archive_retention.py",
     "builtin_tool_compress.py",
     "archive_verify.py",
     "context_intel.py",

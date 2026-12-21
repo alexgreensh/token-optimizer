@@ -663,10 +663,21 @@ def _entry_proves_full_unchanged_in_context(
     *,
     tool_use_id: str,
     now: float,
+    expected_content_hash: str = "",
 ) -> bool:
-    """Strict proof that ``entry`` represents a full, unchanged, un-edited read
-    that is still in context."""
+    """Strict proof that ``entry`` represents a verified full, unchanged,
+    un-edited read that is still in context."""
     if not entry or not isinstance(entry, dict):
+        return False
+    # Require a verified delivery with a matching content hash (never metadata-only).
+    if not expected_content_hash or not isinstance(expected_content_hash, str):
+        return False
+    entry_hash = entry.get("content_hash")
+    if not isinstance(entry_hash, str) or not entry_hash or entry_hash != expected_content_hash:
+        return False
+    # Unconfirmed pending reads, legacy pre-confirmation rows, and active
+    # recovery/delta substitutions do not prove full delivery.
+    if entry.get("pending_read") or entry.get("recovery") or entry.get("delta_debit_tokens"):
         return False
     # Exact file identity check (mtime_ns + size_bytes).
     if int(entry.get("mtime_ns", 0) or 0) != st.st_mtime_ns:
@@ -674,7 +685,7 @@ def _entry_proves_full_unchanged_in_context(
     if int(entry.get("size_bytes", 0) or 0) != st.st_size:
         return False
     # Duplicate hook fire for the same tool_use_id is NOT a second read.
-    if tool_use_id and entry.get("last_tool_use_id") == tool_use_id:
+    if not str(tool_use_id or "").strip() or entry.get("last_tool_use_id") == tool_use_id:
         return False
     # Must have a recorded full-file read `[0, 0]`. An Edit/Write clears
     # `ranges_seen` to `[]`, and a ranged Read records `[offset, limit]`.
@@ -691,7 +702,7 @@ def _entry_proves_full_unchanged_in_context(
         return False
     # Recency check: only reference a read within the last hour.
     last_access = float(entry.get("last_access") or 0.0)
-    if last_access <= 0 or (now - last_access) > MAX_REREAD_AGE_SECONDS:
+    if last_access <= 0 or (now - last_access) < 0 or (now - last_access) > MAX_REREAD_AGE_SECONDS:
         return False
     return True
 
@@ -716,7 +727,7 @@ def try_bash_reread_unchanged(
     Never skeletonizes source code. Fail-open on any doubt or error.
     """
     try:
-        if not session_id or not store_id:
+        if not session_id or not store_id or not str(tool_use_id or "").strip():
             return None
         if exit_code not in (None, 0) or (stderr and stderr.strip()):
             return None
@@ -740,13 +751,30 @@ def try_bash_reread_unchanged(
         except OSError:
             return None
 
-        # Stat target file on disk (must be a regular file).
+        from delta_diff import content_hash
+        from read_delivery import (
+            MAX_SNAPSHOT,
+            _delivered,
+            snapshot as _read_snapshot,
+            version as _file_version,
+        )
+        from reset_epoch import snapshot_reset_epoch
+
+        # Verify stable regular-file identity and complete delivery against
+        # the actual file bytes before certifying or recording evidence.
+        real_path = str(Path(file_path).resolve())
         try:
-            st = os.stat(file_path)
-            if not stat_module.S_ISREG(st.st_mode) or st.st_size < MIN_CAT_BYTES:
+            st = os.stat(real_path)
+            if not stat_module.S_ISREG(st.st_mode) or st.st_size < MIN_CAT_BYTES or st.st_size > MAX_SNAPSHOT:
                 return None
-        except OSError:
+            text = _read_snapshot(real_path, st, MAX_SNAPSHOT)
+        except (OSError, UnicodeDecodeError):
             return None
+        if text is None or not _delivered(text, stdout, 0, 0):
+            return None
+
+        file_ver = _file_version(st)
+        digest = content_hash(text)
 
         from session_store import SessionStore, mark_context_reset
         from read_cache import _scan_for_compaction
@@ -762,27 +790,37 @@ def try_bash_reread_unchanged(
                     mark_context_reset(session_id)
                 return None
 
-            # Look up by normalized path (and realpath if symlinked).
-            real_path = os.path.realpath(file_path)
-            entry = store.get_file_entry(file_path)
+            epoch = snapshot_reset_epoch(store)
+            entry = store.get_file_entry(real_path)
             if entry is None and real_path != file_path:
-                entry = store.get_file_entry(real_path)
+                entry = store.get_file_entry(file_path)
+
+            if _file_version(os.stat(real_path)) != file_ver:
+                return None
 
             now = time.time()
             if _entry_proves_full_unchanged_in_context(
-                entry, st, tool_use_id=tool_use_id, now=now
+                entry,
+                st,
+                tool_use_id=tool_use_id,
+                now=now,
+                expected_content_hash=digest,
             ):
-                return _unchanged_note(file_path, len(stdout.splitlines()), st.st_size)
+                return _unchanged_note(file_path, len(text.splitlines()), st.st_size)
 
-            # Record this unranged full `cat` in file_reads so a subsequent
-            # unchanged `cat` in the same session (with no edits or compaction)
-            # can be proven in context.
-            from token_estimate import estimate_tokens_from_bytes
+            # Record this verified complete `cat` in file_reads so a subsequent
+            # unchanged `cat` in the same session (with matching content hash
+            # and no edits or compaction) can be proven in context.
+            from token_estimate import estimate_tokens
             new_entry = {
                 "mtime_ns": st.st_mtime_ns,
                 "size_bytes": st.st_size,
                 "ranges_seen": [[0, 0]],
-                "tokens_est": estimate_tokens_from_bytes(st.st_size),
+                "content_hash": digest,
+                "pending_read": "",
+                "recovery": "",
+                "delta_debit_tokens": 0,
+                "tokens_est": estimate_tokens(text),
                 "read_count": int((entry or {}).get("read_count", 0) or 0) + 1,
                 "last_access": now,
                 "last_replacement_fingerprint": "",
@@ -790,9 +828,9 @@ def try_bash_reread_unchanged(
                 "repeat_replacement_count": 0,
                 "last_structure_reason": "",
                 "last_structure_confidence": 0.0,
-                "last_tool_use_id": tool_use_id or "",
+                "last_tool_use_id": tool_use_id,
             }
-            store.upsert_file_entry(file_path, new_entry)
+            store.upsert_file_entry(real_path, new_entry, expected_reset_epoch=epoch)
             return None
         finally:
             store.close()

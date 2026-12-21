@@ -853,6 +853,34 @@ def fold_runs(text):
     return result if len(result) < len(text) * .90 else None
 
 
+def delivery_preflight_ok(raw, rendered, nudge=None):
+    """Pure savings, redaction, and visibility checks before archiving to disk."""
+    try:
+        import os
+        import archive_result
+        from bash_compress import _baseline_visible_chars
+        from refetch_fingerprint import measure_py_path
+        from token_estimate import estimate_tokens
+
+        if not rendered or rendered == raw or not os.path.isfile(measure_py_path()):
+            return False
+        baseline = raw[:_baseline_visible_chars(len(raw))]
+        if estimate_tokens(rendered) + estimate_tokens(nudge or "") >= estimate_tokens(baseline):
+            return False
+        safe = archive_result._redact_credentials(raw)
+        if safe != raw:
+            if safe.count("\n") != raw.count("\n"):
+                return False
+            visible = set(rendered.split("\n"))
+            if any(a != b and a not in visible for a, b in zip(raw.split("\n"), safe.split("\n"))):
+                return False
+        return enforce_visibility_and_exact_hidden(
+            raw, rendered, is_search=rendered.startswith("[Search results:"), skip_hidden_check=True
+        ) == rendered
+    except Exception:
+        return False
+
+
 def archived_preview(command, raw, preview, *, feature, exit_code, nudge=None):
     """Only deliver a net saving with a readable, exact snapshot and working pointer."""
     try:
@@ -872,22 +900,35 @@ def archived_preview(command, raw, preview, *, feature, exit_code, nudge=None):
         # Qualify the generated key without exposing a session id in shell output.
         identity = "\0".join((detect_runtime(), session, command, raw))
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-        key = archive_result.archive_original(raw, session, key, "Bash")
-        if not key or not _ID.fullmatch(key) or key.startswith("-") or not archive_result.archive_entry_exists(session, key):
+        if not key or not _ID.fullmatch(key) or key.startswith("-"):
             return None
         pointer = archive_result.build_archive_pointer(preview, len(raw), key)
         rendered = _enforce_baseline_invariant(pointer, raw, key)
         if rendered != pointer and (listing(command) or preview.startswith("[Grep ") or "[repeat previous line " in preview):
             return None
-        if not verified_delivery(raw, rendered, nudge, key=key):
+        if not delivery_preflight_ok(raw, rendered, nudge):
             return None
-        return gate_or_none(raw, rendered, feature=feature, tool_name="Bash", command=command,
-                            exit_code=exit_code, require_expand=True)
+        gated = gate_or_none(raw, rendered, feature=feature, tool_name="Bash", command=command,
+                             exit_code=exit_code, require_expand=True)
+        if not gated:
+            return None
+        try:
+            archived_key = archive_result.archive_original(
+                raw, session, key, "Bash",
+                verify_fn=lambda _p: verified_delivery(raw, gated, nudge, key=key, session_id=session),
+            )
+        except TypeError:
+            archived_key = archive_result.archive_original(raw, session, key, "Bash")
+            if not archived_key or not verified_delivery(raw, gated, nudge, key=key, session_id=session):
+                return None
+        if not archived_key or not archive_result.archive_entry_exists(session, archived_key):
+            return None
+        return gated
     except Exception:
         return None
 
 
-def verified_delivery(raw, rendered, nudge=None, *, key=None):
+def verified_delivery(raw, rendered, nudge=None, *, key=None, session_id=None):
     """Apply the same final check to wrapped pipeline, read and build output."""
     try:
         import os
@@ -906,7 +947,7 @@ def verified_delivery(raw, rendered, nudge=None, *, key=None):
         baseline = raw[:_baseline_visible_chars(len(raw))]
         if estimate_tokens(rendered) + estimate_tokens(nudge or "") >= estimate_tokens(baseline):
             return False
-        session = os.environ.get("CLAUDE_SESSION_ID") or "unknown"
+        session = (session_id if session_id is not None else os.environ.get("CLAUDE_SESSION_ID")) or "unknown"
         path = archive_result._archive_dir_for_session(session) / (key + ".json")
         data = delivery_entry(path, rendered)
         if not data or data.get("truncated") or data.get("tool_name") != "Bash":

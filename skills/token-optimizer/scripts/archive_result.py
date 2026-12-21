@@ -297,21 +297,17 @@ def cleanup_old_archives(
     *,
     usage=None,
     held_session_dir: Path | None = None,
+    headroom_files: int = 0,
+    headroom_bytes: int = 0,
 ) -> int:
     """Delete expired archives and enforce aggregate file/byte caps."""
     return _retention.cleanup_old_archives(
-        max_age_hours=max_age_hours,
-        skip_session_id=skip_session_id,
-        usage=usage,
-        archive_roots_fn=_archive_roots,
-        lock_path_fn=_session_lock_path,
-        sanitize_sid_fn=_sanitize_session_id,
-        usage_fn=_archive_tree_usage,
-        drop_index_fn=_drop_index,
-        lock_cls=LeaseLock,
-        held_session_dir=held_session_dir,
-        lock_stale_s=LOCK_SWEEP_STALE_SECONDS,
-        reclaim_stale_s=RECLAIM_SWEEP_STALE_SECONDS,
+        max_age_hours=max_age_hours, skip_session_id=skip_session_id, usage=usage,
+        archive_roots_fn=_archive_roots, lock_path_fn=_session_lock_path,
+        sanitize_sid_fn=_sanitize_session_id, usage_fn=_archive_tree_usage,
+        drop_index_fn=_drop_index, lock_cls=LeaseLock, held_session_dir=held_session_dir,
+        lock_stale_s=LOCK_SWEEP_STALE_SECONDS, reclaim_stale_s=RECLAIM_SWEEP_STALE_SECONDS,
+        headroom_files=headroom_files, headroom_bytes=headroom_bytes,
     )
 
 
@@ -322,18 +318,15 @@ def _cleanup_archives_if_due(
     existing_files: int = 0,
     existing_bytes: int = 0,
     held_session_dir: Path | None = None,
+    need_fn=None,
+    publish_fn=None,
 ) -> bool:
     """Rebase reservations during the existing scan. Never rescan for each pointer."""
     return _retention.cleanup_archives_if_due(
-        session_id,
-        reserve=reserve,
-        existing_files=existing_files,
-        existing_bytes=existing_bytes,
-        snapshot_dir=SNAPSHOT_DIR,
-        cleanup_fn=cleanup_old_archives,
-        atomic_write_fn=_atomic_write_json,
-        lock_cls=LeaseLock,
-        held_session_dir=held_session_dir,
+        session_id, reserve=reserve, existing_files=existing_files, existing_bytes=existing_bytes,
+        snapshot_dir=SNAPSHOT_DIR, cleanup_fn=cleanup_old_archives,
+        atomic_write_fn=_atomic_write_json, lock_cls=LeaseLock,
+        held_session_dir=held_session_dir, need_fn=need_fn, publish_fn=publish_fn,
     )
 
 
@@ -715,7 +708,8 @@ def build_archive_pointer(preview: str, original_chars: int, key: str) -> str:
 def archive_original(content: str, session_id: str | None, key: str,
                      tool_name: str, quiet: bool = True,
                      file_path: str | None = None,
-                     language: str | None = None) -> str | None:
+                     language: str | None = None,
+                     verify_fn=None) -> str | None:
     """Persist a full original (credential-redacted) under `key`; return the key.
 
     Reserves capacity and protects the key for its active-session lifetime.
@@ -759,6 +753,7 @@ def archive_original(content: str, session_id: str | None, key: str,
             append_manifest_fn=_append_manifest_line,
             lock_cls=LeaseLock,
             require_snapshot_parent=False,
+            verify_fn=verify_fn,
         )
         return key if ok else None
     except Exception:
@@ -1204,64 +1199,45 @@ def archive_result(quiet: bool = False) -> None:
 
     archive_dir = _archive_dir_for_session(session_id)
     if pointer or builtin_pointer:
+        verify_fn = None
+        if builtin_pointer and not pointer:
+            def _verify_builtin(entry_path: Path) -> bool:
+                from builtin_tool_compress import _builtin_expand_instruction
+                from visibility_rule import delivery_entry
+                exp = _builtin_expand_instruction(tool_use_id) + " --session " + session_id
+                ent = delivery_entry(entry_path, exp)
+                return bool(
+                    ent and not ent.get("truncated")
+                    and ent.get("response") == safe_response
+                    and ent.get("tool_name") == tool_name
+                )
+            verify_fn = _verify_builtin
         ok = _retention.write_protected_entry(
-            archive_dir=archive_dir,
-            session_id=session_id,
-            key=tool_use_id,
-            meta=meta,
-            safe_response=safe_response,
-            is_mcp=bool(pointer),
-            snapshot_dir=SNAPSHOT_DIR,
-            ensure_dir_fn=_ensure_private_archive_dir,
-            lock_path_fn=_session_lock_path,
-            reserve_fn=_cleanup_archives_if_due,
-            atomic_write_fn=_atomic_write_json,
-            append_manifest_fn=_append_manifest_line,
-            lock_cls=LeaseLock,
-            require_snapshot_parent=True,
+            archive_dir=archive_dir, session_id=session_id, key=tool_use_id, meta=meta,
+            safe_response=safe_response, is_mcp=bool(pointer), snapshot_dir=SNAPSHOT_DIR,
+            ensure_dir_fn=_ensure_private_archive_dir, lock_path_fn=_session_lock_path,
+            reserve_fn=_cleanup_archives_if_due, atomic_write_fn=_atomic_write_json,
+            append_manifest_fn=_append_manifest_line, lock_cls=LeaseLock,
+            require_snapshot_parent=True, verify_fn=verify_fn,
         )
         if not ok:
             if not quiet:
                 print(f"[Tool Archive] Failed to reserve/archive {tool_name}; leaving output unchanged.", file=sys.stderr)
             return
     else:
-        if archive_dir.parent.is_symlink():  # The lease creates .locks under this root.
-            return
-        session_lock = LeaseLock(_session_lock_path(archive_dir.parent, session_id),
-                                 acquire_timeout=0, cohort_throttle=False, durable=False)
-        if not session_lock.acquire():
+        ok = _retention.write_unprotected_entry(
+            archive_dir=archive_dir, session_id=session_id, key=tool_use_id, meta=meta,
+            safe_response=safe_response, snapshot_dir=SNAPSHOT_DIR,
+            ensure_dir_fn=_ensure_private_archive_dir, lock_path_fn=_session_lock_path,
+            reserve_fn=_cleanup_archives_if_due, atomic_write_fn=_atomic_write_json,
+            append_manifest_fn=_append_manifest_line, lock_cls=LeaseLock,
+            require_snapshot_parent=True,
+            on_skip_cleanup=lambda: _cleanup_archives_if_due(session_id),
+        )
+        if not ok:
             if not quiet:
-                print(f"[Tool Archive] Archive busy for {tool_name}; leaving output unchanged.", file=sys.stderr)
+                print(f"[Tool Archive] Skipped silent archive for {tool_name}; leaving output unchanged.", file=sys.stderr)
             return
-        try:
-            # Only the lease owner may prepare a session directory for the bound ledger and quota.
-            if archive_dir.parent.parent != _retention.effective_snapshot_dir(SNAPSHOT_DIR) or not _ensure_private_archive_dir(archive_dir):
-                if not quiet:
-                    print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
-                return
-            entry_path = archive_dir / f"{tool_use_id}.json"
-            if _retention.is_protected_entry(entry_path):
-                # Never let a silent/unreferenced archive clobber a delivered recovery key.
-                return
-            manifest_path = archive_dir / "manifest.jsonl"
-            serialized = _retention.serialize_entry(meta, safe_response, protected=False, is_mcp=False)
-            _mark_session_active(archive_dir)
-            _atomic_write_json(entry_path, serialized)
-            _append_manifest_line(manifest_path, meta)
-        except OSError:
-            if not quiet:
-                print(f"[Tool Archive] Failed to archive {tool_name} result; leaving output unchanged.", file=sys.stderr)
-            return
-        finally:
-            session_lock.release()
-
-        # The recursive cross-identity retention pass is throttled and separately
-        # leased, so ordinary synchronous PostToolUse calls do only O(1) metadata
-        # work instead of restatting the full archive tree.
-        try:
-            _cleanup_archives_if_due(session_id)
-        except Exception:
-            pass
 
     if not archive_entry_exists(session_id, tool_use_id):
         return

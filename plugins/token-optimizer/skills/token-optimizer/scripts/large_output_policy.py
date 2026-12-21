@@ -372,8 +372,10 @@ def handle_post_tool_use(
     exit_code: int | None = 0,
     stderr: str = "",
     interrupted: bool = False,
+    nudge: str | None = None,
+    verify_delivery: bool = False,
 ) -> tuple[str | None, str]:
-    """PostToolUse entry point (default OFF; archive-first + emit safety gate + time box)."""
+    """PostToolUse entry point (default OFF; preflight + emit safety gate + verified archive)."""
     try:
         if not is_enabled():
             return None, ""
@@ -399,12 +401,6 @@ def handle_post_tool_use(
         if ev is None:
             return None, ""
 
-        from archive_result import archive_entry_exists, archive_original
-        if archive_original(stdout, session_id, archive_key, "Bash") is None:
-            return None, ""
-        if not archive_entry_exists(session_id, archive_key):
-            return None, ""
-
         compressed = ev["preview_with_pointer"]
         from emit_safety_gate import gate_or_none as _emit_gate
         compressed = _emit_gate(
@@ -412,6 +408,28 @@ def handle_post_tool_use(
             tool_name="Bash", command=command, exit_code=exit_code, require_expand=True,
         )
         if compressed is None:
+            return None, ""
+        vfn = None
+        if verify_delivery:
+            from visibility_rule import delivery_preflight_ok, verified_delivery
+            if not delivery_preflight_ok(stdout, compressed, nudge):
+                return None, ""
+            vfn = lambda _p: verified_delivery(
+                stdout, compressed, nudge, key=archive_key, session_id=session_id
+            )
+
+        from archive_result import archive_entry_exists, archive_original
+        try:
+            saved_key = archive_original(
+                stdout, session_id, archive_key, "Bash", verify_fn=vfn,
+            )
+        except TypeError:
+            saved_key = archive_original(stdout, session_id, archive_key, "Bash")
+            if not saved_key or (vfn is not None and not vfn(None)):
+                return None, ""
+        if saved_key is None:
+            return None, ""
+        if not archive_entry_exists(session_id, archive_key):
             return None, ""
         return compressed, _strip_ansi(stdout)
     except Exception:

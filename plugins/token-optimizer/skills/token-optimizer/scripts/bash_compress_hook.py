@@ -306,7 +306,9 @@ def _run(payload: dict) -> None:
                 os.environ.get("CLAUDE_SESSION_ID", ""),
                 os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
             )
-            _is_cat, _cat_out = _try_cat(command, stdout, payload, _cat_sid, exit_code, stderr)
+            _is_cat, _cat_out = _try_cat(
+                command, stdout, payload, _cat_sid, exit_code, stderr, nudge=_nudge
+            )
             if _is_cat:
                 if _cat_out is not None:
                     try:
@@ -383,7 +385,7 @@ def _run(payload: dict) -> None:
                     _pipe_cls = classify_safe_pipeline(command)
                     _pipe_is_search = bool(_pipe_cls and _pipe_cls[1] == "search_results")
                     if _pipe_cls is not None and not _stdout_has_error_patterns(stdout, is_search=_pipe_is_search):
-                        _pr = hook_try_pipe_compress(command, stdout, exit_code, stderr)
+                        _pr = hook_try_pipe_compress(command, stdout, exit_code, stderr, nudge=_nudge)
                         if _pr is not None and verified_delivery(stdout, _pr[0], _nudge):
                             _pipe_out, _clean_orig, _pipe_pat = _pr
                             _log_event(command, _clean_orig, _delivered(_pipe_out, _nudge), feature=FEATURE_PIPE_COMPRESS)
@@ -818,6 +820,8 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
             exit_code=exit_code,
             stderr=stderr,
             interrupted=_interrupted,
+            nudge=nudge,
+            verify_delivery=True,
         )
         from visibility_rule import verified_delivery
         if compressed is None or not verified_delivery(stdout, compressed, nudge):

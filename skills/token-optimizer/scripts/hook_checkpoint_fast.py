@@ -251,7 +251,8 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
                     resumed = False
 
             offset = int(state["offset"]) if resumed else 0
-            if offset < size:
+            had_new_bytes = offset < size
+            if had_new_bytes:
                 fh.seek(offset)
                 unread = size - offset
                 if unread <= 16 * 1024 * 1024:
@@ -318,6 +319,21 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
     except OSError:
         return None
 
+    # Fast path on warm unchanged transcript: cursor on disk was already
+    # redacted before write; skip re-importing credential_patterns and
+    # re-writing .cp_cursor.json unless a custom redaction file is configured.
+    custom_configured = bool(os.environ.get("TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE", "").strip())
+    if not custom_configured:
+        try:
+            rhome = _runtime_home(runtime)
+            if os.path.exists(os.path.join(rhome, "token-optimizer", "redact-patterns.json")):
+                custom_configured = True
+        except OSError:
+            custom_configured = True
+    if resumed and not had_new_bytes and not custom_configured:
+        state["_already_redacted"] = True
+        return state
+
     # Redact BEFORE persisting intermediate cursor state (fail-closed: if
     # redaction fails, raise so caller skips checkpoint and NEVER leaves
     # unredacted prompts/text/paths in .cp_cursor.json).
@@ -334,6 +350,7 @@ def extract_state_incremental(transcript_path: str, cursor_path: str, runtime: s
     state["last_assistant"] = redacted_fields["last_assistant"]
 
     _atomic_write_bytes(cursor_path, json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    state["_already_redacted"] = True
     return state
 
 
@@ -379,15 +396,36 @@ def capture_checkpoint_fast(
             return None
         if runtime == "cursor" and int(raw_state.get("accepted_lines", 0)) == 0:
             return None
-        from credential_patterns import redact_credentials_deep
-        redacted = redact_credentials_deep({
-            "session_id": safe_sid,
-            "project_cwd": cwd,
-            "recent_prompts": raw_state["recent_prompts"],
-            "files_read": raw_state["files_read"],
-            "files_modified": raw_state["files_modified"],
-            "last_assistant": raw_state["last_assistant"],
-        })
+        if raw_state.get("_already_redacted"):
+            # raw_state fields were already redacted in extract_state_incremental;
+            # only redact project_cwd if it may hold a secret or custom rules apply.
+            safe_cwd = cwd
+            cwd_low = (cwd or "").lower()
+            if (
+                os.environ.get("TOKEN_OPTIMIZER_REDACT_PATTERNS_FILE", "").strip()
+                or os.path.exists(os.path.join(_runtime_home(runtime), "token-optimizer", "redact-patterns.json"))
+                or any(k in cwd_low for k in ("=", ":", "@", "token", "secret", "key", "pass", "akia", "ghp_", "sk-"))
+            ):
+                from credential_patterns import redact_credentials
+                safe_cwd = redact_credentials(cwd)
+            redacted = {
+                "session_id": safe_sid,
+                "project_cwd": safe_cwd,
+                "recent_prompts": raw_state["recent_prompts"],
+                "files_read": raw_state["files_read"],
+                "files_modified": raw_state["files_modified"],
+                "last_assistant": raw_state["last_assistant"],
+            }
+        else:
+            from credential_patterns import redact_credentials_deep
+            redacted = redact_credentials_deep({
+                "session_id": safe_sid,
+                "project_cwd": cwd,
+                "recent_prompts": raw_state["recent_prompts"],
+                "files_read": raw_state["files_read"],
+                "files_modified": raw_state["files_modified"],
+                "last_assistant": raw_state["last_assistant"],
+            })
     except Exception as exc:
         if emit_redaction_warning:
             msg = f"[Token Optimizer] Checkpoint skipped: credential redaction unavailable ({type(exc).__name__})."

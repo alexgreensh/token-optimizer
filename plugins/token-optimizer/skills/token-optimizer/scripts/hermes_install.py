@@ -84,6 +84,8 @@ _ENGINE_SCRIPTS = (
     "prefix_instruction_levers.py",
     "skill_listing_policy.py",
     "skill_listing_classify.py",
+    "skill_listing_settings.py",
+    "skill_listing_apply.py",
     "mcp_cache_stability.py",
     "task_boundary_guard.py",
     "attachment_guard.py",

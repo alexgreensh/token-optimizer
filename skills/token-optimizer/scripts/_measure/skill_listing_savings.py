@@ -1,34 +1,36 @@
-"""Per-user accounting ledger for the automatic skill-listing policy lever.
+"""Per-user observed-only accounting ledger for the automatic skill-listing policy lever.
 
-Keeps observed (`tier="measured"`) and estimated (`tier="estimated"`) savings
-strictly separate in both `savings_events` rows and dashboard summaries:
-  - `skill_listing_policy_observed`  (measured): verified pre-policy vs
-    post-policy `skill_listing` attachment token drop in real transcripts,
-    minus restore-on-use overhead tokens, priced per request with each turn's
-    exact dated model card and actual cache state.
-  - `skill_listing_policy_estimated` (estimated): policy-projected per-request
-    token delta on sessions governed by an active policy without paired
-    transcript `skill_listing` attachments, minus restore-on-use overhead.
+Credits ONLY verified observed drops:
+  - `skill_listing_policy_observed` (measured): recorded ONLY when TO-owned
+    `skillOverrides` were actually applied in `~/.claude/settings.json` AND a
+    later session's actual `skill_listing` attachment token size is smaller
+    than the stored pre-policy baseline (`baseline_listing.json`), minus
+    restore-on-use overhead tokens, priced per request with each turn's exact
+    dated model card and actual cache state.
   - `skill_listing_policy_reversal`: compensating negative receipt for a
-    reversed/quarantined event (never silently deletes immutable receipts).
+    reversed/quarantined observed event (never silently deletes observed rows).
+  - Never emits `skill_listing_policy_estimated`; `zero_unapplied_estimated_credits`
+    removes any legacy estimated rows where overrides were not in force.
+  - Before any observed drop is recorded, `summarize()` returns
+    `status="not_measured"` / `"not measured yet"` (never estimated, never 0).
 
-Every DB write verifies `rowcount == 1` and reads the row back before claiming
-it. Runs strictly off blocking hook hot paths (0 ms added hook latency).
+Every DB write verifies `rowcount` and reads back before claiming success.
+Runs strictly off blocking hook hot paths (0 ms added hook latency).
 Python 3.9+ stdlib only.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import sqlite3
 import stat
 import tempfile
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 EVENT_OBSERVED = "skill_listing_policy_observed"
+# Retained as a constant so legacy rows from the dead overlay path can be purged/ignored.
 EVENT_ESTIMATED = "skill_listing_policy_estimated"
 EVENT_REVERSAL = "skill_listing_policy_reversal"
 ALL_EVENT_TYPES = (EVENT_OBSERVED, EVENT_ESTIMATED, EVENT_REVERSAL)
@@ -140,6 +142,43 @@ def extract_initial_skill_listing(records: Iterable[Mapping[str, Any]]) -> Optio
     return fallback
 
 
+def zero_unapplied_estimated_credits(
+    conn: sqlite3.Connection,
+    *,
+    commit: bool = True,
+) -> int:
+    """Remove every legacy `skill_listing_policy_estimated` row (and estimated reversals)
+    where overrides were never observed in force. Verifies removal via read-back."""
+    try:
+        existing = conn.execute(
+            "SELECT COUNT(*) FROM savings_events WHERE event_type = ?",
+            (EVENT_ESTIMATED,),
+        ).fetchone()
+        if not existing or int(existing[0] or 0) == 0:
+            return 0
+        cur = conn.execute(
+            "DELETE FROM savings_events WHERE event_type = ?",
+            (EVENT_ESTIMATED,),
+        )
+        removed = int(cur.rowcount or 0)
+        # Also remove compensating reversals that pointed at estimated rows.
+        conn.execute(
+            "DELETE FROM savings_events WHERE event_type = ? AND detail LIKE ?",
+            (EVENT_REVERSAL, '%"tier":"estimated"%'),
+        )
+        if commit:
+            conn.commit()
+        rem_check = conn.execute(
+            "SELECT COUNT(*) FROM savings_events WHERE event_type = ?",
+            (EVENT_ESTIMATED,),
+        ).fetchone()
+        if rem_check is None or int(rem_check[0] or 0) != 0:
+            return 0
+        return removed
+    except sqlite3.Error:
+        return 0
+
+
 def _insert_verified(
     conn: sqlite3.Connection,
     *,
@@ -243,7 +282,6 @@ def _price_turns(
     if restore_overhead_tokens > 0 and first_card is not None:
         inp = float(first_card["input"])
         r_cr = float(first_card.get("cache_read", inp * 0.1))
-        # Charge restore arrival at 1.0x input plus remaining carry turns at cache_read.
         carry_turns = max(0, priced_reqs - 1)
         restore_usd = (restore_overhead_tokens * inp + restore_overhead_tokens * carry_turns * r_cr) / 1e6
         restore_ref_units = restore_overhead_tokens * (1.0 + carry_turns * (r_cr / inp if inp > 0 else 0.1))
@@ -279,16 +317,19 @@ def record_session(
     commit: bool = True,
     quarantine_on_net_loss: bool = True,
 ) -> Dict[str, Any]:
-    """Price and record idempotent per-user savings_events for one session.
+    """Price and record idempotent OBSERVED-ONLY savings_events for one session.
 
-    Observed (`measured`) and estimated (`estimated`) tiers are strictly separate:
-      - If BOTH pre-policy baseline listing tokens AND this session's observed
-        post-policy listing tokens are available -> records `skill_listing_policy_observed`
-        (`tier="measured"`). Never writes an estimated row for the same session.
-      - Otherwise, if a verified active `session_meta` receipt governed this session ->
-        records `skill_listing_policy_estimated` (`tier="estimated"`).
-      - If no active policy governed this session -> records nothing (and may store
-        an observed baseline listing for future before/after comparisons).
+    Strict observed-only contract:
+      - Records `skill_listing_policy_observed` (`tier="measured"`) ONLY when:
+          1. TO-owned `skillOverrides` were actually APPLIED in `~/.claude/settings.json`
+             (`meta["state"] == "applied"` and `meta["applied_in_settings"] is True`),
+          2. A stored pre-policy baseline listing exists (`base_tok > 0`), AND
+          3. This later session has an observed `skill_listing` attachment (`after_tok > 0`)
+             showing an actual drop (`base_tok - after_tok > 0`) or restore overhead.
+      - NEVER writes `skill_listing_policy_estimated`.
+      - When overrides were NOT applied in settings for this session, captures
+        `baseline_listing.json` from the transcript's `skill_listing` attachment
+        (if absent) and records 0 credit.
     """
     import skill_listing_policy as slp  # noqa: PLC0415
     from . import lever_savings  # noqa: PLC0415
@@ -299,9 +340,9 @@ def record_session(
     meta = dict(session_meta) if isinstance(session_meta, Mapping) else slp.load_session_meta(snap, session_uuid)
     records_list = list(transcript_records or ())
 
-    # If no active policy governed this session, capture pre-policy baseline if observed.
-    if not meta or meta.get("state") != slp.STATE_ACTIVE:
-        if records_list and slp.load_active_policy(snap).get("state") != slp.STATE_ACTIVE:
+    # Overrides were NOT in force in settings.json for this session -> capture pre-policy baseline, credit 0.
+    if not meta or meta.get("state") != slp.STATE_APPLIED or meta.get("applied_in_settings") is not True:
+        if records_list and not slp.load_active_policy(snap).get("applied_in_settings"):
             obs_pair = extract_initial_skill_listing(records_list)
             if obs_pair is not None and load_baseline_listing(snap) is None:
                 save_baseline_listing(
@@ -314,23 +355,27 @@ def record_session(
         return {
             "inserted": 0, "tier": None, "tokens_saved": 0,
             "cost_saved_usd": 0.0, "reference_units": 0.0,
+            "invoked_shortened": [],
         }
 
     gen = int(meta.get("policy_generation") or 0)
-    shortened = list(meta.get("shortened_skills") or ())
+    shortened = list(meta.get("owned_keys") or meta.get("shortened_skills") or ())
     if gen <= 0 or not shortened or not turns:
         return {
             "inserted": 0, "tier": None, "tokens_saved": 0,
             "cost_saved_usd": 0.0, "reference_units": 0.0,
+            "invoked_shortened": [],
         }
 
-    # Detect restore-on-use overhead via canonical usage_evidence.
+    # Always detect shortened skill invocations so restore-on-use promotes them on next apply,
+    # even if this session has no skill_listing attachment.
     restore_info = slp.detect_shortened_skill_invocations(
         records_list, shortened, components=components,
     ) if records_list else {"invoked": [], "restore_events": 0, "restore_overhead_tokens": 0}
     restore_overhead = int(restore_info.get("restore_overhead_tokens") or 0)
+    invoked_list = list(restore_info.get("invoked") or ())
 
-    # Determine observed vs estimated tier strictly.
+    # Resolve observed before/after listing sizes strictly.
     after_tok = observed_after_listing_tokens
     if after_tok is None and records_list:
         obs_pair = extract_initial_skill_listing(records_list)
@@ -343,37 +388,23 @@ def record_session(
         if base_rec is not None:
             base_tok = int(base_rec.get("listing_tokens") or 0)
 
-    if base_tok is not None and base_tok > 0 and after_tok is not None and after_tok > 0:
-        tier = "measured"
-        event_type = EVENT_OBSERVED
-        delta_per_req = max(0, int(base_tok) - int(after_tok))
-        idem_key = f"lever:skill_listing:obs:{gen}:{session_uuid}"
-        # If listing was at cap and remained unchanged with no restores, credit 0 (never fabricate).
-        if delta_per_req == 0 and restore_overhead == 0:
-            return {
-                "inserted": 0, "tier": "measured", "tokens_saved": 0,
-                "cost_saved_usd": 0.0, "reference_units": 0.0, "cap_absorbed": True,
-            }
-    else:
-        # Never record an estimated row if an observed row already exists for this session/gen.
-        obs_exists = conn.execute(
-            "SELECT 1 FROM savings_events WHERE backfill_key = ?",
-            (f"lever:skill_listing:obs:{gen}:{session_uuid}",),
-        ).fetchone()
-        if obs_exists is not None:
-            return {
-                "inserted": 0, "tier": "measured", "tokens_saved": 0,
-                "cost_saved_usd": 0.0, "reference_units": 0.0, "deduped_by_observed": True,
-            }
-        tier = "estimated"
-        event_type = EVENT_ESTIMATED
-        delta_per_req = max(0, int(meta.get("tokens_saved_per_request") or 0))
-        idem_key = f"lever:skill_listing:est:{gen}:{session_uuid}"
-        if delta_per_req == 0 and restore_overhead == 0:
-            return {
-                "inserted": 0, "tier": "estimated", "tokens_saved": 0,
-                "cost_saved_usd": 0.0, "reference_units": 0.0,
-            }
+    # Observed-only: without BOTH stored baseline and this session's observed skill_listing, credit 0.
+    if base_tok is None or base_tok <= 0 or after_tok is None or after_tok <= 0:
+        return {
+            "inserted": 0, "tier": None, "tokens_saved": 0,
+            "cost_saved_usd": 0.0, "reference_units": 0.0,
+            "reason": "no_observed_before_after",
+            "invoked_shortened": invoked_list,
+        }
+
+    delta_per_req = max(0, int(base_tok) - int(after_tok))
+    if delta_per_req == 0 and restore_overhead == 0:
+        return {
+            "inserted": 0, "tier": "measured", "tokens_saved": 0,
+            "cost_saved_usd": 0.0, "reference_units": 0.0,
+            "cap_absorbed": True,
+            "invoked_shortened": invoked_list,
+        }
 
     priced = _price_turns(
         facade,
@@ -383,18 +414,20 @@ def record_session(
     )
     if priced["priced_requests"] <= 0:
         return {
-            "inserted": 0, "tier": tier, "tokens_saved": 0,
+            "inserted": 0, "tier": "measured", "tokens_saved": 0,
             "cost_saved_usd": 0.0, "reference_units": 0.0,
+            "invoked_shortened": invoked_list,
         }
 
+    idem_key = f"lever:skill_listing:obs:{gen}:{session_uuid}"
     detail = {
-        "tier": tier,
+        "tier": "measured",
         "lever": LEVER_KEY,
         "policy_generation": gen,
         "shortened_count": len(shortened),
         "tokens_per_request": delta_per_req,
-        "baseline_listing_tokens": base_tok,
-        "observed_after_listing_tokens": after_tok,
+        "baseline_listing_tokens": int(base_tok),
+        "observed_after_listing_tokens": int(after_tok),
         "requests": priced["priced_requests"],
         "write_requests": priced["write_requests"],
         "restore_events": int(restore_info.get("restore_events") or 0),
@@ -406,7 +439,7 @@ def record_session(
     inserted = _insert_verified(
         conn,
         timestamp=lever_savings._local_naive_iso(priced["last_ts"]),
-        event_type=event_type,
+        event_type=EVENT_OBSERVED,
         tokens_saved=priced["net_tokens"],
         cost_saved_usd=priced["net_usd"],
         session_id=session_uuid,
@@ -418,22 +451,22 @@ def record_session(
     if commit:
         conn.commit()
 
-    # Falsifier tripwire: net-negative session quarantines the policy.
+    # Falsifier tripwire: net-negative observed session quarantines AND reverts TO-owned entries.
     if quarantine_on_net_loss and inserted > 0 and priced["net_usd"] < 0:
         try:
-            slp.quarantine_policy(snap, reason=f"net_loss_session:{session_uuid}")
+            slp.quarantine_policy(snap, reason=f"net_loss_session:{session_uuid}", facade=facade)
         except Exception:
             pass
 
     return {
         "inserted": inserted,
-        "tier": tier,
-        "event_type": event_type,
+        "tier": "measured",
+        "event_type": EVENT_OBSERVED,
         "idempotency_key": idem_key,
         "tokens_saved": priced["net_tokens"] if inserted else 0,
         "cost_saved_usd": round(priced["net_usd"], 6) if inserted else 0.0,
         "reference_units": round(priced["net_ref_units"], 4) if inserted else 0.0,
-        "invoked_shortened": list(restore_info.get("invoked") or ()),
+        "invoked_shortened": invoked_list,
     }
 
 
@@ -444,7 +477,7 @@ def record_reversal(
     reason: str = "policy_reversed",
     commit: bool = True,
 ) -> Dict[str, Any]:
-    """Create an idempotent compensating receipt reversing a prior skill-listing event."""
+    """Create an idempotent compensating receipt reversing a prior observed event."""
     from . import lever_savings  # noqa: PLC0415
 
     lever_savings.ensure_schema(conn)
@@ -495,20 +528,23 @@ def summarize(
     conn: Optional[sqlite3.Connection],
     cutoff: str,
 ) -> Dict[str, Any]:
-    """Summarize per-user skill-listing savings with observed and estimated strictly separate."""
+    """Summarize per-user skill-listing savings strictly from OBSERVED events only.
+
+    Ignores any legacy `skill_listing_policy_estimated` rows completely.
+    Before an observed drop is recorded, returns `status="not_measured"` and
+    `display_value="not measured yet"`.
+    """
     from . import lever_savings  # noqa: PLC0415
 
     obs = {"events": 0, "tokens": 0, "usd": 0.0}
-    est = {"events": 0, "tokens": 0, "usd": 0.0}
 
     if conn is not None:
         try:
             table = facade._counted_table(conn, "savings_events")
-            marks = ",".join("?" for _ in ALL_EVENT_TYPES)
             rows = conn.execute(
                 f"SELECT event_type, tokens_saved, cost_saved_usd, detail "
-                f"FROM {table} WHERE event_type IN ({marks}) AND timestamp >= ?",
-                (*ALL_EVENT_TYPES, cutoff),
+                f"FROM {table} WHERE event_type IN (?, ?) AND timestamp >= ?",
+                (EVENT_OBSERVED, EVENT_REVERSAL, cutoff),
             ).fetchall()
             for et, tok, usd, detail_raw in rows:
                 t_val = int(tok or 0)
@@ -517,22 +553,18 @@ def summarize(
                     obs["events"] += 1
                     obs["tokens"] += t_val
                     obs["usd"] += u_val
-                elif et == EVENT_ESTIMATED:
-                    est["events"] += 1
-                    est["tokens"] += t_val
-                    est["usd"] += u_val
                 elif et == EVENT_REVERSAL:
-                    rev_tier = "estimated"
+                    rev_tier = None
                     if detail_raw:
                         try:
                             parsed = json.loads(detail_raw)
-                            if isinstance(parsed, dict) and parsed.get("tier") == "measured":
-                                rev_tier = "measured"
+                            if isinstance(parsed, dict):
+                                rev_tier = parsed.get("tier")
                         except ValueError:
                             pass
-                    bucket = obs if rev_tier == "measured" else est
-                    bucket["tokens"] += t_val
-                    bucket["usd"] += u_val
+                    if rev_tier == "measured":
+                        obs["tokens"] += t_val
+                        obs["usd"] += u_val
         except sqlite3.Error:
             pass
 
@@ -540,12 +572,8 @@ def summarize(
         "observed_events": obs["events"],
         "observed_tokens": obs["tokens"],
         "observed_usd": round(obs["usd"], 4) if obs["events"] > 0 else None,
-        "estimated_events": est["events"],
-        "estimated_tokens": est["tokens"],
-        "estimated_usd": round(est["usd"], 4) if est["events"] > 0 else None,
     }
 
-    # Never blend observed and estimated into one combined dollar number.
     if obs["events"] > 0:
         return lever_savings._lever_entry(
             LEVER_KEY,
@@ -555,18 +583,9 @@ def summarize(
             cost_saved_usd=obs["usd"],
             extra=extra,
         )
-    if est["events"] > 0:
-        return lever_savings._lever_entry(
-            LEVER_KEY,
-            tier="estimated",
-            events=est["events"],
-            tokens_saved=est["tokens"],
-            cost_saved_usd=est["usd"],
-            extra=extra,
-        )
     return lever_savings._lever_entry(
         LEVER_KEY,
-        tier="estimated",
+        tier="measured",
         events=0,
         tokens_saved=0,
         cost_saved_usd=None,

@@ -391,14 +391,16 @@ def _observe_setup_budget(hook_input: dict) -> None:
 
 
 def _sub_skill_listing_policy(hook_input: dict) -> None:
-    """Record active session skill-listing policy receipt in <=1 ms (zero scans).
+    """Record applied skill-listing session receipt & emit one-time notice (<=1 ms).
 
-    Skips importing `skill_listing_policy` entirely when opted out via env or
-    when no pre-built `policy.json` exists (<0.05 ms stat-only fast path).
+    Skips importing `skill_listing_policy` entirely when no `policy.json` exists
+    (<0.05 ms stat-only fast path). When `TOKEN_OPTIMIZER_SKILL_LISTING_POLICY=off`
+    is set while TO-owned entries still exist in `policy.json`, runs a one-shot
+    revert so opt-out immediately restores `~/.claude/settings.json`.
     """
-    if str(os.environ.get("TOKEN_OPTIMIZER_SKILL_LISTING_POLICY", "")).strip().lower() in ("0", "false", "off", "no"):
-        return
     if measure.detect_runtime() != "claude":
+        return
+    if hasattr(measure, "is_cowork") and measure.is_cowork():
         return
     snap = getattr(measure, "SNAPSHOT_DIR", None)
     if snap is None:
@@ -407,9 +409,16 @@ def _sub_skill_listing_policy(hook_input: dict) -> None:
     if not os.path.isfile(policy_file):
         return
     import skill_listing_policy  # noqa: PLC0415
-    skill_listing_policy.session_start_observe(
-        hook_input, Path(snap), config_path=getattr(measure, "CONFIG_PATH", None), runtime="claude",
+    res = skill_listing_policy.session_start_observe(
+        hook_input,
+        Path(snap),
+        config_path=getattr(measure, "CONFIG_PATH", None),
+        runtime="claude",
+        facade=measure,
     )
+    notice = res.get("notice") if isinstance(res, dict) else None
+    if notice:
+        print(json.dumps({"systemMessage": notice}))
 
 
 def _sub_ensure_health(hook_input: dict) -> None:

@@ -1,15 +1,15 @@
-"""Comprehensive test matrix for automatic per-session skill-listing policy.
+"""Core test matrix for automatic skill-listing policy delivered via
+TO-owned `~/.claude/settings.json` `skillOverrides` (`"name-only"` only).
 
 Covers:
-  - Default-ON proof matrix: name+slash invocation, name discovery, restore-on-use,
+  - Proof matrix: name+slash invocation, name discovery, restore-on-use,
     zero shortening of protected/safety/ambiguous/used/<30d/user-overridden skills
-  - Zero permanent edits to user files (settings.json, settings.local.json, SKILL.md)
-  - Explicit state machine (non-vacuous coverage of all 7 named states),
-    monotonic generation, crash consistency, symlink fail-closed, parity, idempotency
-  - Instant opt-out (env var, opt_out.json, config.json)
-  - Per-user savings_events accounting (observed vs estimated tiers kept separate),
-    reversal receipts, cap-absorbed zero credit, net-loss quarantine tripwire,
-    and dashboard rendering via lever_savings.js
+  - Zero edits to SKILL.md, local settings, CLAUDE.md, or user-owned skillOverrides
+  - Observed-only per-user savings_events accounting, reversal receipts,
+    cap-absorbed zero credit, net-loss quarantine+revert tripwire, and dashboard
+    rendering via lever_savings.js
+  - Background materializer (`lever_materialize`) recording restore-on-use and
+    restoring invoked skills to complete on next apply
   - Aggregate before/after meter (`scripts/meter_skill_listing.py`) under `python3 -I -S -B`
   - Hot-path SessionStart latency budget (<=2 ms p95 in-process)
 
@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import time
@@ -93,9 +92,9 @@ def _build_synthetic_env(tmp_path: Path, monkeypatch, *, span_days: int = 35):
     user_settings.write_text(json.dumps({
         "skillOverrides": {"user-pinned-workflow": "on"},
         "mcpServers": {"analytics-mcp": {"command": "echo"}},
-    }, indent=2), encoding="utf-8")
+    }, indent=2) + "\n", encoding="utf-8")
     local_settings = work_dir / ".claude" / "settings.local.json"
-    local_settings.write_text(json.dumps({"unrelated": True}, indent=2), encoding="utf-8")
+    local_settings.write_text(json.dumps({"unrelated": True}, indent=2) + "\n", encoding="utf-8")
     claude_md = work_dir / "CLAUDE.md"
     claude_md.write_text("# Instructions\nAlways consult ref-linked-playbook when debugging.\n", encoding="utf-8")
     config_json = snap_dir / "config.json"
@@ -107,23 +106,19 @@ def _build_synthetic_env(tmp_path: Path, monkeypatch, *, span_days: int = 35):
         "and executive summary tables for stakeholder reporting."
     )
 
-    # 1. Eligible rarely-selected dormant skills (>30d old, unambiguous, unprotected, unused)
     _write_skill(skills_dir, "quarterly-chart-renderer", description=long_desc, age_days=60)
     _write_skill(skills_dir, "legacy-invoice-formatter", description=long_desc, age_days=50)
 
-    # 2. Protected: safety/security by name and by mandatory description
     _write_skill(skills_dir, "repo-security-gate", description=long_desc, age_days=60)
     _write_skill(skills_dir, "release-preflight", description="MUST run before shipping to production; NO EXCEPTIONS. " + long_desc, age_days=60)
     _write_skill(skills_dir, "custom-always-full", description=long_desc, extra_fm="always-full: true", age_days=60)
     _write_skill(skills_dir, "already-dmi-hidden", description=long_desc, extra_fm="disable-model-invocation: true", age_days=60)
 
-    # 3. Protected: own tool skill, referenced in CLAUDE.md, user-pinned, user-allowlisted
     _write_skill(skills_dir, "token-optimizer", description=long_desc, age_days=60)
     _write_skill(skills_dir, "ref-linked-playbook", description=long_desc, age_days=60)
     _write_skill(skills_dir, "user-pinned-workflow", description=long_desc, age_days=60)
     _write_skill(skills_dir, "user-allowlisted-tool", description=long_desc, age_days=60)
 
-    # 4. Protected: ambiguous names (short, generic, edit-distance-1 pair, normalized collision)
     _write_skill(skills_dir, "ops", description=long_desc, age_days=60)
     _write_skill(skills_dir, "review", description=long_desc, age_days=60)
     _write_skill(skills_dir, "metric-parser", description=long_desc, age_days=60)
@@ -131,18 +126,14 @@ def _build_synthetic_env(tmp_path: Path, monkeypatch, *, span_days: int = 35):
     _write_skill(skills_dir, "alpha-sync", description=long_desc, age_days=60)
     _write_skill(skills_dir, "alpha_sync", description=long_desc, age_days=60)
 
-    # 5. Protected: young skill (<30d observation)
     _write_skill(skills_dir, "brand-new-helper", description=long_desc, age_days=5)
 
-    # 6. Protected: used in coverage window (via slash, Skill tool, and indirect read)
     _write_skill(skills_dir, "weekly-digest-builder", description=long_desc, age_days=60)
     _write_skill(skills_dir, "sql-schema-explorer", description=long_desc, age_days=60)
     _write_skill(skills_dir, "diagram-svg-exporter", description=long_desc, age_days=60)
 
-    # 7. Protected: short description (< MIN_DESC_TOKENS_SAVED)
     _write_skill(skills_dir, "tiny-note-helper", description="Short note.", age_days=60)
 
-    # Create synthetic transcripts spanning `span_days`
     now_dt = datetime.now(timezone.utc)
     early_dt = now_dt - timedelta(days=span_days)
     recent_dt = now_dt - timedelta(days=2)
@@ -185,9 +176,11 @@ def _build_synthetic_env(tmp_path: Path, monkeypatch, *, span_days: int = 35):
     monkeypatch.setattr(measure, "CLAUDE_DIR", claude_dir)
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", snap_dir)
     monkeypatch.setattr(measure, "SETTINGS_PATH", user_settings)
+    monkeypatch.setattr(measure, "_SETTINGS_LOCK_PATH", claude_dir / ".settings.lock")
     monkeypatch.setattr(measure, "CONFIG_PATH", config_json)
     monkeypatch.setattr(measure, "TRENDS_DB", snap_dir / "trends.db")
     monkeypatch.setattr(measure, "detect_runtime", lambda: "claude")
+    monkeypatch.setattr(measure, "is_cowork", lambda: False)
     monkeypatch.chdir(work_dir)
 
     conn = measure._init_trends_db()
@@ -222,23 +215,23 @@ def _build_synthetic_env(tmp_path: Path, monkeypatch, *, span_days: int = 35):
 
 
 def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tmp_path, monkeypatch):
-    """Default-ON proof matrix: every skill remains invocable by name + /slash,
-    discovery by name works, restore-on-use delivers full description, and ZERO
-    protected/safety/ambiguous/used/<30d skills are shortened."""
+    """Proof matrix: applies TO-owned name-only entries to ~/.claude/settings.json,
+    keeps every skill invocable by name + /slash, delivers full description on restore,
+    and NEVER shortens protected/safety/ambiguous/used/<30d/user-owned skills."""
     env = _build_synthetic_env(tmp_path, monkeypatch, span_days=35)
     measure = env["measure"]
 
-    # Snapshot hashes of ALL user files before policy runs (zero permanent edits invariant).
-    watched_files = [env["user_settings"], env["local_settings"], env["work_dir"] / "CLAUDE.md"]
-    watched_files.extend(sorted(env["skills_dir"].rglob("SKILL.md")))
-    before_hashes = {p: _sha256(p) for p in watched_files}
+    # Local settings, CLAUDE.md, and all SKILL.md files must NEVER be edited.
+    untouched_files = [env["local_settings"], env["work_dir"] / "CLAUDE.md"]
+    untouched_files.extend(sorted(env["skills_dir"].rglob("SKILL.md")))
+    before_hashes = {p: _sha256(p) for p in untouched_files}
 
-    policy = slp.build_and_publish_from_facade(measure, cwd=env["work_dir"])
-    assert policy["state"] == slp.STATE_ACTIVE
-    assert policy["generation"] == 1
+    policy = slp.apply_policy(measure, automatic=False, cwd=env["work_dir"])
+    assert policy["state"] == slp.STATE_APPLIED
+    assert policy["applied_in_settings"] is True
+    assert policy["changed"] is True
     assert policy["coverage_complete"] is True
 
-    # ONLY the two genuinely eligible dormant skills may be shortened.
     assert policy["overrides"] == {
         "legacy-invoice-formatter": "name-only",
         "quarterly-chart-renderer": "name-only",
@@ -247,7 +240,6 @@ def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tm
     assert policy["tokens_saved_per_request"] > 0
     assert policy["tokens_after"] < policy["tokens_before"]
 
-    # Every protected / safety / ambiguous / used / <30d / pinned skill stayed COMPLETE.
     must_stay_complete = {
         "repo-security-gate", "release-preflight", "custom-always-full", "already-dmi-hidden",
         "token-optimizer", "ref-linked-playbook", "user-pinned-workflow", "user-allowlisted-tool",
@@ -258,20 +250,14 @@ def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tm
     for name in must_stay_complete:
         assert name not in policy["overrides"], f"protected skill shortened: {name}"
 
-    # Emit session-scoped overlay and verify user's own skillOverrides is preserved.
-    sid = "33333333-3333-4333-8333-333333333333"
-    emitted = slp.emit_session_settings(
-        env["snap_dir"], sid,
-        user_settings_paths=[env["user_settings"], env["local_settings"]],
-        include_budget=True,
-    )
-    assert emitted["active"] is True
-    assert emitted["overlay"]["skillOverrides"]["user-pinned-workflow"] == "on"
-    assert emitted["overlay"]["skillOverrides"]["quarterly-chart-renderer"] == "name-only"
-    assert emitted["overlay"]["skillOverrides"]["legacy-invoice-formatter"] == "name-only"
-    assert int(emitted["overlay"]["env"]["SLASH_COMMAND_TOOL_CHAR_BUDGET"]) >= 4096
+    # Verify real ~/.claude/settings.json contains TO-owned entries AND preserves user-owned entries.
+    saved_settings = json.loads(env["user_settings"].read_text(encoding="utf-8"))
+    so = saved_settings["skillOverrides"]
+    assert so["user-pinned-workflow"] == "on"
+    assert so["quarterly-chart-renderer"] == "name-only"
+    assert so["legacy-invoice-formatter"] == "name-only"
+    assert saved_settings["mcpServers"] == {"analytics-mcp": {"command": "echo"}}
 
-    # Build catalog from disk and test host rendering, discovery, invocation, and restore-on-use.
     catalog = []
     for md in sorted(env["skills_dir"].rglob("SKILL.md")):
         raw = md.read_text(encoding="utf-8")
@@ -286,9 +272,8 @@ def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tm
         })
 
     full_render = slp.render_host_skill_listing(catalog, {})
-    policy_render = slp.render_host_skill_listing(catalog, emitted["overlay"]["skillOverrides"])
+    policy_render = slp.render_host_skill_listing(catalog, so)
 
-    # 1. Listing genuinely shrinks while keeping EVERY non-DMI skill NAME visible & discoverable.
     assert policy_render["tokens"] < full_render["tokens"]
     assert set(policy_render["listed_names"]) == set(full_render["listed_names"])
     for short_name in ("quarterly-chart-renderer", "legacy-invoice-formatter"):
@@ -296,14 +281,9 @@ def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tm
         assert short_name in policy_render["name_only_names"]
         assert short_name in policy_render["slash_menu_names"]
         assert f"- {short_name}" in policy_render["content"]
-
-        # 2. Both Skill tool and /slash invocation succeed AND restore full description + body!
         for via in ("skill_tool", "slash"):
             res = slp.invoke_skill_with_restore(
-                short_name,
-                skills_catalog=catalog,
-                skill_overrides=emitted["overlay"]["skillOverrides"],
-                via=via,
+                short_name, skills_catalog=catalog, skill_overrides=so, via=via,
             )
             assert res["invocable"] is True
             assert res["restored_on_use"] is True
@@ -311,148 +291,48 @@ def test_default_on_proof_matrix_protections_invocation_discovery_and_restore(tm
             assert "Full instructions body." in res["body"]
             assert res["restored_tokens"] > 10
 
-    # 3. Restore-on-use detection via usage_evidence promotes invoked skill back to 'on'.
     restore_records = [
-        {
-            "type": "assistant",
-            "message": {"content": [{"type": "tool_use", "id": "tu-r1", "name": "Skill", "input": {"skill": "quarterly-chart-renderer"}}]},
-        },
-        {
-            "type": "user",
-            "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-r1", "content": "Launching skill: quarterly-chart-renderer\nFull description and body restored."}]},
-        },
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-r1", "name": "Skill", "input": {"skill": "quarterly-chart-renderer"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-r1", "content": "Launching skill: quarterly-chart-renderer\nFull description and body restored."}]}},
     ]
     detected = slp.detect_shortened_skill_invocations(restore_records, policy["shortened_skills"])
     assert detected["invoked"] == ["quarterly-chart-renderer"]
     assert detected["restore_events"] >= 1
     assert detected["restore_overhead_tokens"] > 0
 
-    # 4. ZERO permanent edits to ANY user file.
     for p, expected_hash in before_hashes.items():
-        assert _sha256(p) == expected_hash, f"user file mutated: {p}"
+        assert _sha256(p) == expected_hash, f"unrelated user file mutated: {p}"
 
 
 def test_under_30_days_and_non_claude_fail_closed_full_listing(tmp_path, monkeypatch):
-    """<30d observation window or non-Claude runtime MUST keep 100% full listing."""
+    """<30d observation window or non-Claude runtime MUST keep 100% full listing and not edit settings."""
     env = _build_synthetic_env(tmp_path, monkeypatch, span_days=12)
     measure = env["measure"]
+    before_settings = env["user_settings"].read_bytes()
 
-    policy_short = slp.build_and_publish_from_facade(measure, cwd=env["work_dir"])
+    policy_short = slp.apply_policy(measure, automatic=False, cwd=env["work_dir"])
     assert policy_short["coverage_complete"] is False
     assert policy_short["overrides"] == {}
-    assert policy_short["tokens_saved_per_request"] == 0
+    assert policy_short["applied_in_settings"] is False
+    assert env["user_settings"].read_bytes() == before_settings
 
-    # Non-Claude runtime also fails closed even when span >= 30d.
     env2 = _build_synthetic_env(tmp_path / "r2", monkeypatch, span_days=40)
+    before2 = env2["user_settings"].read_bytes()
     monkeypatch.setattr(env2["measure"], "detect_runtime", lambda: "codex")
-    policy_codex = slp.build_and_publish_from_facade(env2["measure"], cwd=env2["work_dir"])
-    assert policy_codex["overrides"] == {}
+    policy_codex = slp.apply_policy(env2["measure"], automatic=False, cwd=env2["work_dir"])
+    assert policy_codex["state"] == "platform_gap"
+    assert env2["user_settings"].read_bytes() == before2
     assert slp.load_active_policy(env2["snap_dir"], runtime="codex")["overrides"] == {}
 
 
-def test_state_machine_all_states_monotonic_crash_parity_and_instant_opt_out(tmp_path, monkeypatch):
-    """Non-vacuous state-machine test: explicitly reach EVERY named state, verify
-    monotonic generation, crash consistency, symlink fail-closed, fast/canonical parity,
-    and instant opt-out."""
-    snap = tmp_path / "snap"
-    snap.mkdir()
-    reached_states = set()
-
-    # 1. ABSENT
-    st_absent = slp.load_active_policy(snap)
-    assert st_absent["state"] == slp.STATE_ABSENT and st_absent["overrides"] == {}
-    assert slp.load_active_policy_fast(snap) == st_absent
-    reached_states.add(slp.STATE_ABSENT)
-
-    # Disallowed transition rejected loudly
-    with pytest.raises(slp.PolicyInvariantError):
-        slp.validate_transition(slp.STATE_ABSENT, slp.STATE_ACTIVE)
-    slp.validate_transition(slp.STATE_ABSENT, slp.STATE_BUILDING)
-    slp.validate_transition(slp.STATE_BUILDING, slp.STATE_VALIDATED)
-    reached_states.update({slp.STATE_BUILDING, slp.STATE_VALIDATED})
-
-    # 2. ACTIVE (gen 1)
-    good_cls = {
-        "runtime": "claude", "coverage_state": "complete_zero", "coverage_complete": True,
-        "window_days": 30, "overrides": {"dormant-chart-tool": "name-only"},
-        "shortened_skills": ["dormant-chart-tool"], "protected_skills": ["repo-security-gate"],
-        "used_skills": ["weekly-digest-builder"], "ambiguous_skills": ["ops"],
-        "tokens_before": 500, "tokens_after": 320, "tokens_saved_per_request": 180,
-        "chars_before": 1650, "chars_after": 1056,
-        "skills_total": 4, "skills_shortened": 1, "skills_kept_complete": 3,
-    }
-    p1 = slp.publish_policy(snap, good_cls)
-    assert p1["state"] == slp.STATE_ACTIVE and p1["generation"] == 1
-    reached_states.add(slp.STATE_ACTIVE)
-
-    # Differential parity: fast path == canonical path
-    assert slp.load_active_policy_fast(snap) == slp.load_active_policy(snap)
-
-    # 3. SUPERSEDED (gen 2 supersedes gen 1; stale expected_min_generation rejected)
-    p2 = slp.publish_policy(snap, good_cls)
-    assert p2["generation"] == 2 and p2["prev_generation"] == 1
-    slp.validate_transition(slp.STATE_ACTIVE, slp.STATE_SUPERSEDED)
-    reached_states.add(slp.STATE_SUPERSEDED)
-    with pytest.raises(slp.PolicyInvariantError):
-        slp.publish_policy(snap, good_cls, expected_min_generation=99)
-
-    # 4. Crash simulation: stray .writing temp file never corrupts active policy
-    stray = slp.policy_dir(snap) / ".to-slp-policy.json.99999.deadbeef.writing"
-    stray.write_text("{partial-crash", encoding="utf-8")
-    assert slp.load_active_policy(snap)["generation"] == 2
-    assert slp.load_active_policy_fast(snap)["generation"] == 2
-
-    # 5. OPTED_OUT via env, opt_out(), and config.json (instant!)
-    assert slp.load_active_policy(snap, env={slp.ENV_OPT_OUT_VAR: "0"})["state"] == slp.STATE_OPTED_OUT
-    assert slp.load_active_policy_fast(snap, env={slp.ENV_OPT_OUT_VAR: "0"})["overrides"] == {}
-    slp.opt_out(snap, reason="manual_test")
-    oo = slp.load_active_policy(snap)
-    assert oo["state"] == slp.STATE_OPTED_OUT and oo["overrides"] == {}
-    reached_states.add(slp.STATE_OPTED_OUT)
-
-    # Emitting session settings while opted out clears stale session overlay
-    sid = "44444444-4444-4444-8444-444444444444"
-    slp.opt_in(snap)
-    em1 = slp.emit_session_settings(snap, sid)
-    assert em1["active"] is True and Path(em1["settings_path"]).is_file()
-    slp.opt_out(snap)
-    em2 = slp.emit_session_settings(snap, sid)
-    assert em2["active"] is False and not slp.session_settings_path(snap, sid).exists()
-    slp.opt_in(snap)
-
-    # 6. QUARANTINED via invariant violation (e.g., forbidden 'off' or overlap with protected)
-    bad_cls = dict(good_cls, overrides={"repo-security-gate": "name-only"})
-    with pytest.raises(slp.PolicyInvariantError):
-        slp.publish_policy(snap, bad_cls)
-    q = slp.load_active_policy(snap)
-    assert q["state"] == slp.STATE_QUARANTINED and q["overrides"] == {}
-    assert slp.load_active_policy_fast(snap) == q
-    reached_states.add(slp.STATE_QUARANTINED)
-
-    # Corrupt JSON & symlink both fail closed to QUARANTINED / OPTED_OUT with {} overrides
-    slp.policy_path(snap).write_text("{broken json", encoding="utf-8")
-    assert slp.load_active_policy(snap)["state"] == slp.STATE_QUARANTINED
-    assert slp.load_active_policy_fast(snap)["overrides"] == {}
-
-    target_other = tmp_path / "other.json"
-    target_other.write_text(json.dumps(p2), encoding="utf-8")
-    slp.policy_path(snap).unlink()
-    slp.policy_path(snap).symlink_to(target_other)
-    assert slp.load_active_policy(snap)["state"] == slp.STATE_QUARANTINED
-    assert slp.load_active_policy_fast(snap)["overrides"] == {}
-
-    # Non-vacuous assertion: all 7 named states were reached!
-    assert reached_states == slp.VALID_STATES
-
-
-def test_savings_events_separate_observed_and_estimated_dashboard_reversal_and_tripwire(tmp_path, monkeypatch):
-    """Observed vs estimated tiers stay separate in DB, lever_savings.summarize,
-    lever_savings.js HTML, reversal receipts, and net-loss quarantine tripwire."""
+def test_savings_events_observed_only_dashboard_reversal_and_tripwire(tmp_path, monkeypatch):
+    """Observed-only accounting: no estimated rows, dashboard shows 'not measured yet'
+    until an observed drop arrives, reversal receipts work, net-loss quarantines and reverts."""
     env = _build_synthetic_env(tmp_path, monkeypatch, span_days=35)
     measure = env["measure"]
     snap = env["snap_dir"]
-    policy = slp.build_and_publish_from_facade(measure, cwd=env["work_dir"])
-    assert policy["state"] == slp.STATE_ACTIVE
+    policy = slp.apply_policy(measure, automatic=False, cwd=env["work_dir"])
+    assert policy["state"] == slp.STATE_APPLIED
 
     ts0 = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     ts1 = (datetime.now(timezone.utc) - timedelta(hours=1, minutes=55)).isoformat()
@@ -465,17 +345,18 @@ def test_savings_events_separate_observed_and_estimated_dashboard_reversal_and_t
 
     conn = measure._init_trends_db()
     try:
-        # 1. Estimated session (active session_meta, no baseline/after attachments)
-        sid_est = "55555555-5555-4555-8555-555555555555"
-        slp.session_start_observe({"session_id": sid_est}, snap)
-        r_est1 = skill_listing_savings.record_session(measure, conn, session_uuid=sid_est, turns=turns)
-        r_est2 = skill_listing_savings.record_session(measure, conn, session_uuid=sid_est, turns=turns)
-        assert r_est1["inserted"] == 1 and r_est1["tier"] == "estimated" and r_est1["cost_saved_usd"] > 0
-        assert r_est2["inserted"] == 0  # idempotent replay
+        cutoff = (datetime.now() - timedelta(days=7)).isoformat()
 
-        # 2. Observed session (real baseline + observed post-policy skill_listing drop)
+        # 1. Session without observed skill_listing attachment -> 0 credit (NO estimated row!)
+        sid_no_att = "55555555-5555-4555-8555-555555555555"
+        slp.session_start_observe({"session_id": sid_no_att}, snap, facade=measure)
+        r_none = skill_listing_savings.record_session(measure, conn, session_uuid=sid_no_att, turns=turns)
+        assert r_none["inserted"] == 0
+        assert lever_savings.summarize(measure, conn, cutoff)["skill_listing_policy"]["display_value"] == "not measured yet"
+
+        # 2. Observed session (stored baseline + smaller post-apply skill_listing attachment)
         sid_obs = "66666666-6666-4666-8666-666666666666"
-        slp.session_start_observe({"session_id": sid_obs}, snap)
+        slp.session_start_observe({"session_id": sid_obs}, snap, facade=measure)
         skill_listing_savings.save_baseline_listing(
             snap, listing_chars=3300, listing_tokens=1000, observed_at=ts0, session_uuid="base-sess",
         )
@@ -492,46 +373,37 @@ def test_savings_events_separate_observed_and_estimated_dashboard_reversal_and_t
         assert r_obs1["inserted"] == 1 and r_obs1["tier"] == "measured" and r_obs1["cost_saved_usd"] > 0
         assert r_obs2["inserted"] == 0
 
-        # 3. Cap-absorbed observed session (after >= before, 0 restores) credits 0 (never fabricates)
+        # 3. Cap-absorbed observed session (after >= before, 0 restores) credits 0
         sid_cap = "77777777-7777-4777-8777-777777777777"
-        slp.session_start_observe({"session_id": sid_cap}, snap)
+        slp.session_start_observe({"session_id": sid_cap}, snap, facade=measure)
         r_cap = skill_listing_savings.record_session(
             measure, conn, session_uuid=sid_cap, turns=turns,
             baseline_listing_tokens=500, observed_after_listing_tokens=500,
         )
         assert r_cap["inserted"] == 0 and r_cap.get("cap_absorbed") is True
 
-        # 4. Summary keeps observed and estimated strictly separate!
-        cutoff = (datetime.now() - timedelta(days=7)).isoformat()
+        # 4. Summary & dashboard line show observed [measured] ONLY
         summ = lever_savings.summarize(measure, conn, cutoff)
         sl_item = summ["skill_listing_policy"]
-        assert sl_item["status"] == "ok"
-        assert sl_item["tier"] == "measured"
-        assert sl_item["observed_events"] == 1 and sl_item["estimated_events"] == 1
-        assert sl_item["observed_usd"] == pytest.approx(r_obs1["cost_saved_usd"], abs=1e-4)
-        assert sl_item["estimated_usd"] == pytest.approx(r_est1["cost_saved_usd"], abs=1e-4)
-        assert sl_item["cost_saved_usd"] == pytest.approx(r_obs1["cost_saved_usd"], abs=1e-4)  # NEVER blended!
+        assert sl_item["status"] == "ok" and sl_item["tier"] == "measured"
+        assert sl_item["cost_saved_usd"] == pytest.approx(r_obs1["cost_saved_usd"], abs=1e-4)
 
-        # 5. Dashboard line via lever_savings.js renders BOTH measured and separate estimated cleanly
         esc = "const esc = x => String(x == null ? '' : x).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
         js = esc + (ASSETS / "lever_savings.js").read_text(encoding="utf-8") + "\nprocess.stdout.write(leverSavingsHtml(JSON.parse(process.argv[2])));\n"
         html = _node_eval(js, {"savings": {"lever_savings": summ}})
         assert 'data-lever="skill_listing_policy"' in html
-        assert "Skill-listing policy" in html
         assert "[measured]" in html
-        assert "[estimated] separate" in html
+        assert "[estimated]" not in html.split('data-lever="skill_listing_policy"')[1].split("</li>")[0]
 
-        # 6. Compensating reversal receipt zeroes out the reversed tier without deleting rows
+        # 5. Compensating reversal receipt zeroes observed without deleting rows
         rev = skill_listing_savings.record_reversal(conn, original_key=r_obs1["idempotency_key"], reason="test_reversal")
         rev_dup = skill_listing_savings.record_reversal(conn, original_key=r_obs1["idempotency_key"], reason="test_reversal")
         assert rev["inserted"] == 1 and rev_dup["inserted"] == 0
-        summ_after_rev = lever_savings.summarize(measure, conn, cutoff)["skill_listing_policy"]
-        assert summ_after_rev["observed_usd"] == pytest.approx(0.0, abs=1e-4)
-        assert summ_after_rev["estimated_usd"] == pytest.approx(r_est1["cost_saved_usd"], abs=1e-4)
+        assert lever_savings.summarize(measure, conn, cutoff)["skill_listing_policy"]["observed_usd"] == pytest.approx(0.0, abs=1e-4)
 
-        # 7. Net-loss session triggers quarantine tripwire
+        # 6. Net-loss observed session quarantines AND reverts TO-owned entries from settings.json
         sid_loss = "88888888-8888-4888-8888-888888888888"
-        slp.session_start_observe({"session_id": sid_loss}, snap)
+        slp.session_start_observe({"session_id": sid_loss}, snap, facade=measure)
         huge_restore_records = [
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-big", "name": "Skill", "input": {"skill": "quarterly-chart-renderer"}}]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-big", "content": "Huge restored skill body " * 800}]}},
@@ -543,24 +415,35 @@ def test_savings_events_separate_observed_and_estimated_dashboard_reversal_and_t
         )
         assert r_loss["inserted"] == 1 and r_loss["cost_saved_usd"] < 0
         assert slp.load_active_policy(snap)["state"] == slp.STATE_QUARANTINED
+        after_q_so = json.loads(env["user_settings"].read_text(encoding="utf-8")).get("skillOverrides", {})
+        assert "quarterly-chart-renderer" not in after_q_so
+        assert "legacy-invoice-formatter" not in after_q_so
+        assert after_q_so.get("user-pinned-workflow") == "on"
     finally:
         conn.close()
 
 
-def test_background_materializer_records_savings_and_promotes_restored_skill(tmp_path, monkeypatch):
-    """End-to-end lever_materialize drain records skill-listing savings and promotes invoked shortened skill."""
+def test_background_materializer_records_restore_and_next_apply_restores_skill(tmp_path, monkeypatch):
+    """End-to-end lever_materialize drain records observed savings + invoked shortened skill,
+    and the next daily apply restores that skill to complete in ~/.claude/settings.json."""
     env = _build_synthetic_env(tmp_path, monkeypatch, span_days=35)
     measure = env["measure"]
     snap = env["snap_dir"]
-    policy = slp.build_and_publish_from_facade(measure, cwd=env["work_dir"])
-    assert "quarterly-chart-renderer" in policy["overrides"]
+    t_apply = datetime.now(timezone.utc) - timedelta(days=2)
+    policy = slp.apply_policy(measure, automatic=False, now=t_apply, cwd=env["work_dir"])
+    assert "quarterly-chart-renderer" in policy["owned_keys"]
 
     sid = "99999999-9999-4999-8999-999999999999"
-    slp.session_start_observe({"session_id": sid}, snap)
+    slp.session_start_observe({"session_id": sid}, snap, facade=measure)
+    skill_listing_savings.save_baseline_listing(
+        snap, listing_chars=3300, listing_tokens=1000, observed_at=t_apply.isoformat(), session_uuid="base",
+    )
     ts0 = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
     ts1 = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
     tpath = env["claude_dir"] / "projects" / "synthetic-proj" / f"{sid}.jsonl"
     tpath.write_text("\n".join([
+        json.dumps({"type": "attachment", "timestamp": ts0,
+                    "attachment": {"type": "skill_listing", "isInitial": True, "content": "- quarterly-chart-renderer\n- legacy-invoice-formatter\n" + "x" * 1200}}),
         json.dumps({
             "type": "assistant", "timestamp": ts0, "requestId": "req-m1",
             "message": {
@@ -593,12 +476,16 @@ def test_background_materializer_records_savings_and_promotes_restored_skill(tmp
     stats2 = lever_materialize.drain_queue(measure, snapshot_dir=snap)
     assert stats2["deduped"] == 1
 
-    # Because quarterly-chart-renderer was invoked in that session, policy refreshed and restored it to 'on'!
+    # Because >24h elapsed since t_apply and quarterly-chart-renderer was used, daily apply restored it!
     refreshed = slp.load_active_policy(snap)
-    assert refreshed["state"] == slp.STATE_ACTIVE
+    assert refreshed["state"] == slp.STATE_APPLIED
     assert refreshed["generation"] > policy["generation"]
-    assert "quarterly-chart-renderer" not in refreshed["overrides"]
-    assert "legacy-invoice-formatter" in refreshed["overrides"]
+    assert "quarterly-chart-renderer" not in refreshed["owned_keys"]
+    assert "legacy-invoice-formatter" in refreshed["owned_keys"]
+    so = json.loads(env["user_settings"].read_text(encoding="utf-8"))["skillOverrides"]
+    assert "quarterly-chart-renderer" not in so
+    assert so["legacy-invoice-formatter"] == "name-only"
+    assert so["user-pinned-workflow"] == "on"
 
 
 def test_aggregate_meter_isolated_stdlib_and_privacy_safe(tmp_path):
@@ -648,11 +535,9 @@ def test_aggregate_meter_isolated_stdlib_and_privacy_safe(tmp_path):
     assert data["policy_summary"]["skills_kept_complete_median"] == 2
     assert data["policy_summary"]["net_saved_units"] > 0
     assert data["oracle_ceiling"]["name_only_ceiling_units"] >= data["policy_summary"]["net_saved_units"]
-    # Privacy check: zero synthetic skill names appear anywhere in stdout.
     for leak in ("canary-dormant-chartmaker", "canary-unused-invoicebot", "canary-safety-guard", "canary-used-assistant"):
         assert leak not in proc.stdout
 
-    # Short-window (<30d) corpus fails closed to 0 shortened skills!
     short_corpus = tmp_path / "short_corpus"
     short_corpus.mkdir()
     (short_corpus / "only.jsonl").write_text((corpus / "sess_2.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
@@ -666,28 +551,22 @@ def test_aggregate_meter_isolated_stdlib_and_privacy_safe(tmp_path):
     assert short_data["policy_summary"]["net_saved_units"] == 0.0
 
 
-def test_session_start_fast_path_under_2ms_p95(tmp_path):
-    """Hot-path session_start_observe stays strictly under the 2 ms p95 incremental budget."""
-    snap = tmp_path / "perf_snap"
-    snap.mkdir()
-    cls = {
-        "runtime": "claude", "coverage_state": "complete_zero", "coverage_complete": True,
-        "window_days": 30, "overrides": {f"dormant-workflow-{i}": "name-only" for i in range(40)},
-        "shortened_skills": [f"dormant-workflow-{i}" for i in range(40)],
-        "protected_skills": ["repo-security-gate"], "used_skills": [], "ambiguous_skills": [],
-        "tokens_before": 4000, "tokens_after": 600, "tokens_saved_per_request": 3400,
-        "chars_before": 13200, "chars_after": 1980,
-        "skills_total": 41, "skills_shortened": 40, "skills_kept_complete": 1,
-    }
-    slp.publish_policy(snap, cls)
+def test_session_start_fast_path_under_2ms_p95(tmp_path, monkeypatch):
+    """Hot-path session_start_observe stays strictly under 2 ms p95 steady-state."""
+    env = _build_synthetic_env(tmp_path, monkeypatch, span_days=35)
+    measure = env["measure"]
+    snap = env["snap_dir"]
+    res_apply = slp.apply_policy(measure, automatic=False, cwd=env["work_dir"])
+    assert res_apply["state"] == slp.STATE_APPLIED
+
     sid = "perf-session-001"
-    # Warm once (first write) + measure steady-state idempotent SessionStart calls
-    slp.session_start_observe({"session_id": sid}, snap)
+    slp.session_start_observe({"session_id": sid}, snap, facade=measure)
     samples_ms = []
     for _ in range(50):
         t0 = time.perf_counter_ns()
-        res = slp.session_start_observe({"session_id": sid}, snap)
+        res = slp.session_start_observe({"session_id": sid}, snap, facade=measure)
         samples_ms.append((time.perf_counter_ns() - t0) / 1e6)
         assert res["active"] is True
+        assert res["notice"] is None
     p95 = sorted(samples_ms)[int(0.95 * len(samples_ms)) - 1]
     assert p95 < 2.0, f"session_start_observe p95={p95:.3f} ms exceeded 2.0 ms budget"

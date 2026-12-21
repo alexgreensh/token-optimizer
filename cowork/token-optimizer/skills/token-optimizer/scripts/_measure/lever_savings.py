@@ -923,7 +923,7 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, 
     out: list[dict[str, Any]] = []
     for key in LEVER_ORDER:
         item = raw.get(key)
-        default_tier = "measured" if key == "carry_result_shrink" else "estimated"
+        default_tier = "measured" if key in ("carry_result_shrink", "skill_listing_policy") else "estimated"
         if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("cost_saved_usd") is not None:
             tier, usd = str(item.get("tier") or default_tier), float(item["cost_saved_usd"])
             entry = {

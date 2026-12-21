@@ -534,6 +534,7 @@ def drain_queue(
         try:
             ensure_receipt_schema(conn)
             lever_savings.ensure_schema(conn)
+            skill_listing_savings.zero_unapplied_estimated_credits(conn, commit=False)
             conn.commit()
         except sqlite3.OperationalError as exc:
             conn.rollback()
@@ -600,7 +601,7 @@ def drain_queue(
                     if detail.get("invoked_shortened"):
                         try:
                             import skill_listing_policy as _slp  # noqa: PLC0415
-                            _slp.build_and_publish_from_facade(facade)
+                            _slp.record_recently_used_skills(snap, detail["invoked_shortened"])
                         except Exception:
                             pass
                 else:
@@ -637,6 +638,12 @@ def drain_queue(
             conn.rollback()
         if owned_conn and conn is not None:
             conn.close()
+    if stats["applied"] > 0:
+        try:
+            import skill_listing_policy as _slp  # noqa: PLC0415
+            _slp.maybe_daily_apply(facade)
+        except Exception:
+            pass
     return stats
 
 

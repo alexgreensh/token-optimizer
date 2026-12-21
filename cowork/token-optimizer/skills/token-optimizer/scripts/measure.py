@@ -240,7 +240,7 @@ _CLAUDE_TARGET_CMDS = frozenset(
         "ensure-health", "setup-hook", "setup-all-hooks",
         "cleanup-duplicate-hooks", "setup-daemon", "setup-quality-bar",
         "setup-smart-compact", "inject-routing", "inject-coach",
-        "setup-coach-injection", "check-staleness", "subagent-cache",
+        "setup-coach-injection", "check-staleness", "subagent-cache", "skill-listing",
         # The dashboard daemon serves Claude-targeted data and derives its
         # port/label identity from the runtime ternaries, which default to
         # Claude for unknown runtimes — wrong identity under a foreign host.

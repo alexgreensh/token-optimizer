@@ -223,6 +223,8 @@ def classify_skills(
     runtime: str = "claude",
     settings_data: Optional[Mapping[str, Any]] = None,
     settings_paths: Sequence[Optional[Path]] = (),
+    to_owned_keys: Iterable[str] = (),
+    extra_used_skills: Iterable[str] = (),
     keep_complete_allowlist: Iterable[str] = (),
     own_check=None,
     safe_name_check=None,
@@ -241,11 +243,17 @@ def classify_skills(
     dir_to_name = dict(skill_info.get("dir_to_name") or {})
     plugin_names = list(plugin_info.get("names") or ())
 
-    user_overrides = _slp._read_user_skill_overrides(settings_paths, extra_settings_data=settings_data)
+    owned_set = {str(x).strip() for x in (to_owned_keys or ()) if isinstance(x, str) and x.strip()}
+    user_overrides = _slp._read_user_skill_overrides(
+        settings_paths,
+        extra_settings_data=settings_data,
+        ignore_to_owned_in_extra=owned_set,
+    )
     allowlist = {str(x).strip() for x in (keep_complete_allowlist or ()) if isinstance(x, str) and x.strip()}
     mcp_blob = {None: json.dumps((settings_data or {}).get("mcpServers", {}))}
     ambiguous_set = detect_ambiguous_names(names, dir_to_name, plugin_names)
-    used_norm = {norm_ident(u) for u in used_dirs if u}
+    combined_used = set(used_dirs) | {str(x).strip() for x in (extra_used_skills or ()) if isinstance(x, str) and x.strip()}
+    used_norm = {norm_ident(u) for u in combined_used if u}
 
     cov_state = str(coverage.get("state") or "unknown")
     cov_complete = bool(coverage.get("complete")) and cov_state == "complete_zero" and int(coverage.get("span_days") or 0) >= window_days
@@ -288,8 +296,8 @@ def classify_skills(
             keep_reasons.append("own_tool_skill")
 
         if (
-            name in used_dirs
-            or alias in used_dirs
+            name in combined_used
+            or alias in combined_used
             or norm_ident(name) in used_norm
             or norm_ident(alias) in used_norm
         ):
@@ -317,6 +325,14 @@ def classify_skills(
 
         fm_text, fm_name, desc_text = parse_frontmatter(raw_text)
         effective_name = fm_name or alias
+        if effective_name in user_overrides and "user_override_present" not in keep_reasons:
+            keep_reasons.append("user_override_present")
+        if (
+            effective_name in combined_used
+            or norm_ident(effective_name) in used_norm
+        ) and "used_in_window" not in keep_reasons:
+            keep_reasons.append("used_in_window")
+            used_skills.append(effective_name)
         if fm_name and fm_name != name and own_check(fm_name):
             keep_reasons.append("own_tool_skill")
         if _DISABLE_MODEL_INV_RE.search(fm_text):
@@ -478,26 +494,24 @@ def detect_shortened_skill_invocations(
     }
 
 
-def build_and_publish_from_facade(
+def classify_from_facade(
     facade,
     *,
     now: Optional[datetime] = None,
     window_days: int = _slp.DEFAULT_WINDOW_DAYS,
     cwd: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """Background/CLI builder using ONLY `_measure.usage_coverage` + `usage_evidence`."""
+    to_owned_keys: Iterable[str] = (),
+    extra_used_skills: Iterable[str] = (),
+) -> Tuple[Dict[str, Any], str]:
+    """Compute skill classification + inventory digest ONLY from usage_evidence + usage_coverage."""
     from _measure import cleanup_targets as targets  # noqa: PLC0415
     from _measure import own_price_card, usage_coverage, usage_evidence  # noqa: PLC0415
+    import skill_listing_settings as _sls  # noqa: PLC0415
 
     now_dt = now or datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
-    snapshot_dir = Path(facade.SNAPSHOT_DIR)
     runtime = str(facade.detect_runtime() or "claude")
-
-    opted, oo_reason = _slp.is_opted_out(snapshot_dir, config_path=getattr(facade, "CONFIG_PATH", None))
-    if opted:
-        return {"state": _slp.STATE_OPTED_OUT, "reason": oo_reason, "overrides": {}}
 
     components = facade.measure_components()
     cutoff = (now_dt - timedelta(days=window_days)).date().isoformat()
@@ -528,19 +542,23 @@ def build_and_publish_from_facade(
         used.update(live_info.get("used") or ())
     else:
         used.update((components.get("skills") or {}).get("names") or ())
+    for sk in (extra_used_skills or ()):
+        if isinstance(sk, str) and sk.strip():
+            used.add(sk.strip())
 
     used_dirs = usage_evidence.expand_used_skills(used, components)
 
     settings_data: Dict[str, Any] = {}
-    settings_paths: List[Optional[Path]] = [getattr(facade, "SETTINGS_PATH", None)]
     project_root = Path(cwd) if cwd else Path.cwd()
-    settings_paths.extend([
+    # External settings files only (user settings_data passed separately so TO-owned keys can be excluded).
+    external_paths: List[Optional[Path]] = [
+        _sls.managed_settings_path(),
         project_root / ".claude" / "settings.json",
         project_root / ".claude" / "settings.local.json",
-    ])
+    ]
     sp0 = getattr(facade, "SETTINGS_PATH", None)
     if sp0 is not None:
-        sdata, sstatus = _slp._read_regular_json(Path(sp0), max_bytes=1_000_000)
+        sdata, sstatus = _slp._read_regular_json(Path(sp0), max_bytes=_sls.MAX_SETTINGS_BYTES)
         if sstatus == "ok" and isinstance(sdata, dict):
             settings_data = sdata
 
@@ -548,6 +566,24 @@ def build_and_publish_from_facade(
         docs = targets.dependencies(facade, settings_data)
     except Exception:
         docs = {}
+    # Scrub TO's own applied `skillOverrides` entries from `settings.json`'s raw
+    # dependency text so TO's own entries never falsely trigger `referenced_in_instructions`
+    # on Day 2+, while preserving genuine references in hooks/permissions/user overrides.
+    owned_set = {str(x).strip() for x in (to_owned_keys or ()) if isinstance(x, str) and x.strip()}
+    if owned_set and sp0 is not None and isinstance(docs, dict) and isinstance(docs.get(None), str):
+        try:
+            raw_sp = Path(sp0).read_text(encoding="utf-8", errors="ignore")
+            if raw_sp and raw_sp in docs[None]:
+                sanitized = dict(settings_data)
+                if isinstance(sanitized.get("skillOverrides"), dict):
+                    sanitized["skillOverrides"] = {
+                        k: v for k, v in sanitized["skillOverrides"].items()
+                        if not (k in owned_set and v == "name-only")
+                    }
+                docs = dict(docs)
+                docs[None] = docs[None].replace(raw_sp, json.dumps(sanitized, ensure_ascii=False), 1)
+        except OSError:
+            pass
 
     allowlist: List[str] = []
     cfg_path = getattr(facade, "CONFIG_PATH", None)
@@ -566,7 +602,9 @@ def build_and_publish_from_facade(
         skills_root=Path(facade.CLAUDE_DIR) / "skills",
         runtime=runtime,
         settings_data=settings_data,
-        settings_paths=settings_paths,
+        settings_paths=external_paths,
+        to_owned_keys=to_owned_keys,
+        extra_used_skills=extra_used_skills,
         keep_complete_allowlist=allowlist,
         own_check=lambda n: targets._own(facade, n),
         safe_name_check=targets._safe_name,
@@ -575,4 +613,22 @@ def build_and_publish_from_facade(
         window_days=window_days,
     )
     inv_digest = usage_evidence.inventory_generation(facade)
-    return _slp.publish_policy(snapshot_dir, classification, inventory_digest=inv_digest)
+    return classification, inv_digest
+
+
+def build_and_publish_from_facade(
+    facade,
+    *,
+    now: Optional[datetime] = None,
+    window_days: int = _slp.DEFAULT_WINDOW_DAYS,
+    cwd: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Recompute and apply TO-owned skillOverrides to `~/.claude/settings.json`."""
+    return _slp.apply_policy(
+        facade,
+        automatic=False,
+        now=now,
+        window_days=window_days,
+        cwd=cwd,
+        force=True,
+    )

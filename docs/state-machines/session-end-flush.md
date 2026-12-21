@@ -1,0 +1,91 @@
+# Session-End Flush, Backfill & Dashboard Self-Heal (`session-end-flush`)
+
+## Overview & Storage
+- **Owner modules**: `skills/token-optimizer/scripts/session_end.py`, `skills/token-optimizer/scripts/_measure/lifecycle.py` (`_dispatch_session_end_flush`, `_run_session_end_flush_worker`, `_session_refresh_due`, `_dashboard_hook_backoff_active`), `skills/token-optimizer/scripts/_measure/session_flush_lock.py` (`acquire`, `release`), `skills/token-optimizer/scripts/_measure/dashboard_heal_claim.py` (`claim`), `skills/token-optimizer/scripts/_measure/selfheal_guard.py` (`backoff_active`, `clear_backoff`, `_write_backoff`, `check`), `skills/token-optimizer/scripts/_measure/status_bar_lock.py` (`acquire`, `adopt`, `release`).
+- **File path patterns**:
+  - Flush singleton lock: `<SNAPSHOT_DIR>/.session-end-flush.guard` (OS flock) + `<SNAPSHOT_DIR>/.session-end-flush.lock/owner` (`"<pid> <32hex>"`).
+  - Refresh throttle: `<SNAPSHOT_DIR>/.last-session-end-refresh` (2 min window, touched at attempt time).
+  - Deep backfill state: `<SNAPSHOT_DIR>/.initial-backfill-attempts` (integer 0..5), `<SNAPSHOT_DIR>/.initial-backfill-done`.
+  - Dashboard hook backoff: `<SNAPSHOT_DIR>/dashboard.hook.backoff` (version-stamped, active up to 1h while on-disk dashboard is newer).
+  - Dashboard self-heal claim & backoff: `<SNAPSHOT_DIR>/dashboard.heal.claim.guard` (OS flock), `<SNAPSHOT_DIR>/dashboard.heal.lock` (PID), `<SNAPSHOT_DIR>/dashboard.heal.backoff` (24h cap after 600s time / 1536 MB RSS trip), `<SNAPSHOT_DIR>/dashboard.selfheal.build.lock` (build flock).
+  - Status-bar refresh lock: `<SNAPSHOT_DIR>/status-bar-lock` + striped `.status-refresh-guard-<0..f>` + temp `.status-refresh-owner-<pid>-<32hex>.tmp`.
+- **Writers**: `session_flush_lock`, `_run_session_end_flush_worker`, `dashboard_heal_claim`, `selfheal_guard`, `status_bar_lock`.
+- **Readers**: `_run_session_end_flush_worker`, `_session_refresh_due`, `_dashboard_hook_backoff_active`, `selfheal_guard.backoff_active`, `status_bar_lock`.
+- **Hooks touching it**: `Stop`, `SessionEnd` (`session_end.py` fast path in `module_runner.py`, fallback in `stop_runner.py`), detached flush/self-heal/status-bar workers.
+
+## States
+### 1. Flush Singleton Lock (`session_flush_lock.py`)
+1. `IDLE`: `.session-end-flush.lock/` absent.
+2. `LOCKED`: `.session-end-flush.guard` flocked + `.session-end-flush.lock/owner` holds `"<live_pid> <32hex>"`.
+3. `STALE_DEAD_OWNER`: `.session-end-flush.lock/owner` holds valid `"<dead_pid> <32hex>"`; next `acquire()` unlinks `owner`, `rmdir`s lock dir, and re-creates cleanly.
+4. `STALE_NO_OWNER`: `.session-end-flush.lock/` exists without `owner` (crash between `mkdir` and `write_text`); reclaimable once `age > max_age_seconds` (120s).
+5. `DEADLOCKED_CORRUPT_OWNER`: `.session-end-flush.lock/owner` exists with empty/truncated/malformed content. **Permanent deadlock: see Defect D1.**
+
+### 2. Initial Deep Backfill
+`UNBACKFILLED` -> `ATTEMPTING_1..4` -> `BACKFILL_DONE` (either completed cleanly OR reached `attempts >= 5`, retiring unconditionally even under `_HookTimeout`).
+
+### 3. Dashboard Self-Heal (`dashboard_heal_claim` + `selfheal_guard`)
+`IDLE` -> `CLAIMED` (`dashboard.heal.lock` created `O_EXCL` with PID) -> `INFLIGHT` (child holds `dashboard.selfheal.build.lock`) -> (`COMPLETED` | `BACKED_OFF_24H` via `dashboard.heal.backoff`).
+
+### 4. Status-Bar Refresh Lock (`status_bar_lock.py`)
+`FREE` -> `CLAIMED_BY_PARENT` (`<token> <parent_pid>` published with `fsync` + `os.replace`) -> `ADOPTED_BY_CHILD` (`adopt()` re-publishes `<token> <child_pid>`) -> `FREE` (`release()` checks token match and unlinks).
+
+## Transitions
+
+| From | Event / Trigger | Guard | Action | To |
+|---|---|---|---|---|
+| `IDLE` | Flush worker `acquire()` | OS flock acquired + `mkdir` succeeds | Write `owner` (`<pid> <hex>`) | `LOCKED` |
+| `LOCKED` | Worker finishes (`release()`) | `owner` text matches self | Unlink `owner`, `rmdir`, unlock & close guard fd | `IDLE` |
+| `STALE_DEAD_OWNER` | Next worker `acquire()` | `owner` valid format and `owner_is_gone(pid)` | Unlink `owner`, `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
+| `STALE_NO_OWNER` | Next worker `acquire()` | `age > max_age_seconds` (120s) | `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
+| `UNBACKFILLED` | Flush runs (`not .initial-backfill-done`) | Always | Increment `.initial-backfill-attempts` BEFORE `collect_sessions`; if `>= 5` or `collect_sessions` finishes, touch `.initial-backfill-done` | `ATTEMPTING` or `BACKFILL_DONE` |
+| `IDLE` (self-heal) | Hook dashboard regen hits `_HookTimeout` | `not backoff_active` and `not inflight` | `dashboard_heal_claim.claim()` creates `dashboard.heal.lock` (`O_EXCL`), spawns detached child | `CLAIMED` |
+| `INFLIGHT` (self-heal) | Child exceeds 600s or 1536 MB RSS | `selfheal_guard.check()` returns reason | `_write_backoff("dashboard.heal.backoff")`, `os._exit(3)` | `BACKED_OFF_24H` |
+| `BACKED_OFF_24H` | 24h elapsed or `clear_backoff()` | `age >= 86400` or file unlinked | `backoff_active()` returns `False` | `IDLE` |
+
+## State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> LOCKED: "session_flush_lock.acquire()"
+    LOCKED --> IDLE: "release() [owner matches]"
+    LOCKED --> STALE_DEAD_OWNER: "worker killed after writing owner"
+    LOCKED --> STALE_NO_OWNER: "worker killed between mkdir and write_text"
+    LOCKED --> DEADLOCKED_CORRUPT_OWNER: "truncated/corrupt owner file (D1)"
+    STALE_DEAD_OWNER --> LOCKED: "acquire() [owner_is_gone -> reclaim]"
+    STALE_NO_OWNER --> LOCKED: "acquire() [age > 120s -> reclaim]"
+```
+
+## Invariants
+- **I-SEF1 (Crash-recoverable flush lock)**: A worker killed at ANY step of `session_flush_lock.acquire()` must be reclaimable once the owner dies or `max_age_seconds` elapses; no crash may permanently wedge future flushes. **VIOLATED: see Defect D1.**
+- **I-SEF2 (Bounded deep backfill)**: `.initial-backfill-attempts` increments BEFORE `collect_sessions` so even `_HookTimeout` (a `BaseException`) advances toward the 5-attempt retirement cap.
+- **I-SEF3 (Attempt-time throttle)**: `.last-session-end-refresh` is consumed at attempt time so a timed-out flush still suppresses re-runs for 2 minutes.
+- **I-SEF4 (Fail-closed self-heal claim on storage errors)**: `dashboard_heal_claim.claim()` must return `False` when the data dir is unwritable/degraded so hooks cannot enter a detached spawn storm. **VIOLATED: see Defect D7.**
+- **I-SEF5 (Atomic self-heal backoff write)**: `selfheal_guard._write_backoff` should publish atomically so readers never observe partial state. **VIOLATED: see Defect D7** (uses direct `write_text`).
+- **I-SEF6 (Token-verified status-bar handoff)**: `status_bar_lock.adopt()` and `release()` check the 32-hex token under striped flock so a slow child cannot release a newer holder's lock.
+
+## Crash Behavior at Each Write Step
+1. **Crash in `session_flush_lock.acquire` after `mkdir`, before `owner` write completes**:
+   - If `owner` was not created at all: recovers after 120s (`STALE_NO_OWNER`).
+   - If `owner` exists as empty/partial bytes (non-atomic `write_text`): **permanently deadlocked forever** (**Defect D1**), because `owner_path.exists()` skips the age check and malformed format returns `None`.
+2. **Crash in `dashboard_heal_claim.claim` on unwritable `SNAPSHOT_DIR`**: `except OSError: return True` grants the claim on every hook call, causing a spawn storm (**Defect D7**).
+3. **Crash in `status_bar_lock._publish`**: Uses `O_EXCL` temp + `fsync` + `os.replace`; orphan temps older than 24h from dead PIDs are swept by `_sweep`.
+
+## Concurrency Behavior
+- **Two concurrent Stop/SessionEnd workers**: `.session-end-flush.guard` OS flock serializes `acquire()`; contender returns `None` immediately and logs `"skipped: another refresh was already running"`.
+- **Two concurrent `status_bar_lock.acquire` calls**: Serialized by 16-stripe OS flock; live owner PID is never stolen even past stale age.
+- **Concurrent self-heal claims**: Serialized by `dashboard.heal.claim.guard` OS flock + `O_EXCL` on `dashboard.heal.lock` (except on `OSError`, which fails open via **D7**).
+
+## Lifecycle Events
+- **`/clear`**: Triggers `SessionEnd` -> `session_end.handled()` marks keepwarm ended and spawns detached flush worker.
+- **Compaction**: Does not trigger flush directly.
+- **`SessionEnd`**: Fast path in `session_end.handled()` spawns detached `session-end-flush-worker` (under 1.5s host ceiling); cloud VMs run inline within remaining hook budget.
+- **`uninstall`**: `cleanup` stops dashboard daemon and removes OS schedulers; data markers remain unless full wipe.
+
+## Recovery
+If `.session-end-flush.lock/` is wedged by a corrupt `owner` (Defect **D1**), remove `<SNAPSHOT_DIR>/.session-end-flush.lock`. To force an immediate self-heal retry, remove `dashboard.heal.backoff` and `dashboard.hook.backoff`.
+
+## Defects & Verification
+- **D1** (`session_flush_lock.acquire` permanently deadlocks on empty/corrupted `owner` file, bypassing `max_age_seconds`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).
+- **D7** (`dashboard_heal_claim.claim` returns `True` on `OSError` causing spawn storm on degraded/read-only `SNAPSHOT_DIR`, and `selfheal_guard._write_backoff` uses non-atomic `write_text`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_session_end_flush.py](../../tests/test_state_machine_session_end_flush.py).

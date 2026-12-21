@@ -1,0 +1,84 @@
+# Checkpoint Capture, Restore & Retention (`checkpoint`)
+
+## Overview & Storage
+- **Owner modules**: `skills/token-optimizer/scripts/_measure/continuity.py` (`compact_capture`, `compact_restore`, `checkpoint_trigger`, `_order_checkpoints_for_restore`, `_checkpoint_has_restorable_body`, `_write_resumable_flag`, `_clear_resumable_flag`, `_resume_block_already_injected`, `_clear_resume_dedup_markers`, `_cleanup_checkpoints`, `_rotate_checkpoint_events`), `skills/token-optimizer/scripts/_measure/quality_archive.py` (`_write_checkpoint_atomic`, `_append_checkpoint_event`), `skills/token-optimizer/scripts/_measure/checkpoint_retention.py`, `skills/token-optimizer/scripts/checkpoint_state.py`.
+- **File path patterns**:
+  - Markdown checkpoint: `<CHECKPOINT_DIR>/<sid>-<YYYYMMDD-HHMMSS>[-<trigger>].md` (0o600, atomic `mkstemp` + `os.replace`).
+  - JSON sidecar: `<CHECKPOINT_DIR>/<sid>-<YYYYMMDD-HHMMSS>[-<trigger>].json`.
+  - Resumable UI flag: `<QUALITY_CACHE_DIR>/resumable-<safe_sid>.json` (temp: `.json.tmp`).
+  - Telemetry ledger: `<SNAPSHOT_DIR>/checkpoint-events.jsonl` (rotated by `_rotate_checkpoint_events`).
+  - Resume dedup markers: `<QUALITY_CACHE_DIR>/resume-dedup-*` (cleared on `/clear` and compaction).
+  - Run-once new-session pointer marker: `<QUALITY_CACHE_DIR>/once-compact-restore-new-session-<safe_sid>.json`.
+- **Writers**: `compact_capture`, `checkpoint_trigger`, `_write_resumable_flag`, `_clear_resumable_flag`, `_clear_resume_dedup_markers`, `_cleanup_checkpoints`, `_rotate_checkpoint_events`.
+- **Readers**: `compact_restore`, `_continuity_prompt_hint`, `list_checkpoints`, `_best_checkpoint_for_session`, `cold_guard._checkpoint_saved`, dashboard band.
+- **Hooks touching it**: `PreToolUse:Agent|Task` (`pre-fanout`), `PreCompact` (`--trigger auto`), `Stop` (`--trigger stop`), `StopFailure` (`--trigger stop-failure`), `SessionStart` (`--compact`, `--new-session-only`), `UserPromptSubmit` (`prompt-continuity`, `--new-session-only`).
+
+## States
+### Checkpoint Artifact
+1. `NONE`: No checkpoint exists for session.
+2. `SKIPPED_UNSAFE`: `transcript_path` failed confinement (`_confine_transcript_path` returned `None`) OR redaction config is broken (`None` returned, nothing written, skip notice emitted).
+3. `PLACEHOLDER`: Non-Codex capture with no transcript writes minimal placeholder ("No transcript data available"); never passes `_checkpoint_has_restorable_body`. (Codex writes NO file and records reason in `hook-status.json`.)
+4. `CAPTURED_RESTORABLE`: Valid redacted markdown with `## ` sections and/or non-empty JSON sidecar; passes `_checkpoint_has_restorable_body`.
+5. `RESTORED_INJECTED`: Selected by `_order_checkpoints_for_restore`, merged with earlier context (`_merge_earlier_checkpoint_context`), emitted in `SessionStart` (`compact` or `startup`) or `UserPromptSubmit`, and dedup-marked.
+6. `PRUNED`: Removed by `_cleanup_checkpoints` under age (`days`), total count (`total_max`), or per-session cap (`per_session`).
+
+### Resumable UI Flag (`resumable-<sid>.json`)
+- `ABSENT` <-> `PRESENT_RELEVANT` (`{"checkpoint": ..., "ts": ..., "relevant": true|false}`) -> `CLEARED`.
+
+## Transitions
+
+| From | Event / Trigger | Guard | Action | To |
+|---|---|---|---|---|
+| `NONE` | `compact_capture(transcript_path, sid, trigger)` | Path fails confinement or redactor broken | Write nothing, return `None` | `SKIPPED_UNSAFE` |
+| `NONE` | `compact_capture` (non-Codex, no transcript) | `detect_runtime() != "codex"` | Write placeholder atomically | `PLACEHOLDER` |
+| `NONE` / `CAPTURED_RESTORABLE` | `compact_capture` (valid transcript) | Redaction succeeds, `_sanitize_trigger` applied | Drain session-store spool (`drain_for_read`), build redacted sections, atomic write `.md` + `.json`, append `checkpoint-events.jsonl` | `CAPTURED_RESTORABLE` |
+| `CAPTURED_RESTORABLE` | `SessionStart(source=compact)` | `_checkpoint_has_restorable_body == True` | Emit merged checkpoint into `additionalContext` (runs on EVERY compaction, no once-marker) | `RESTORED_INJECTED` |
+| `CAPTURED_RESTORABLE` | `SessionStart(source=startup)` | Relevant checkpoint for cwd/project | Emit cross-session pointer once (`once-compact-restore-new-session-<sid>.json`), update `resumable-<sid>.json` | `RESTORED_INJECTED` |
+| `RESTORED_INJECTED` | `/clear` or compaction (`_clear_resume_dedup_markers`) | `SessionStart(clear\|compact)` | Unlink resume dedup markers so post-reset prompt can re-receive relevant continuity | `CAPTURED_RESTORABLE` |
+| `CAPTURED_RESTORABLE` / `PLACEHOLDER` | `_cleanup_checkpoints()` | Exceeds age, per-session, or total cap | Unlink oldest `.md` + paired `.json` | `PRUNED` |
+
+## State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> NONE
+    NONE --> SKIPPED_UNSAFE: "unconfined path or broken redactor"
+    NONE --> PLACEHOLDER: "non-Codex without transcript"
+    NONE --> CAPTURED_RESTORABLE: "compact_capture [redacted atomic write]"
+    CAPTURED_RESTORABLE --> CAPTURED_RESTORABLE: "subsequent capture [new ts or trigger]"
+    CAPTURED_RESTORABLE --> RESTORED_INJECTED: "compact_restore [restorable body verified]"
+    RESTORED_INJECTED --> CAPTURED_RESTORABLE: "/clear or compact clears resume dedup"
+    CAPTURED_RESTORABLE --> PRUNED: "_cleanup_checkpoints [age/count cap]"
+    PLACEHOLDER --> PRUNED: "_cleanup_checkpoints"
+```
+
+## Invariants
+- **I-CP1 (Placeholders never outrank real state)**: `_order_checkpoints_for_restore` filters out any file failing `_checkpoint_has_restorable_body`, so placeholders are never restored.
+- **I-CP2 (Redaction fail-closed)**: If redaction patterns are broken/unusable, `compact_capture` writes nothing and returns `None`.
+- **I-CP3 (Confinement of hook-supplied transcript paths)**: An unconfined `transcript_path` returns `None` and never falls through to transcript inference (only internal `_trusted_transcript` bypasses).
+- **I-CP4 (Sanitized trigger naming)**: `_sanitize_trigger` constrains trigger suffix to safe characters (fallback `auto`), preventing path traversal.
+- **I-CP5 (Atomic checkpoint publish)**: `_write_checkpoint_atomic` writes via `mkstemp` + `os.replace`.
+- **I-CP6 (Unique temp file for resumable flag)**: `_write_resumable_flag` should not collide on a fixed temp filename under concurrent writers. **VIOLATED: see Defect D6** (uses fixed `p.with_suffix(".json.tmp")`).
+
+## Crash Behavior at Each Write Step
+1. **Crash during `_write_checkpoint_atomic` before `os.replace`**: Temp file unlinked or orphaned; no torn `.md` published. (Omits `os.fsync`; see **D14**.)
+2. **Crash between `.md` write and `.json` sidecar write**: Restore handles missing/corrupt sidecar gracefully by checking `## ` sections in `.md`.
+3. **Crash during `_write_resumable_flag`**: Shared fixed temp file `resumable-<sid>.json.tmp` can collide if two processes update concurrently (**D6**); flag is advisory UI only.
+
+## Concurrency Behavior
+- **Two sessions**: Disjoint `<sid>-*` filenames.
+- **Two captures for one session in same second with same trigger**: Atomic `os.replace` on `<sid>-<ts>[-trigger].md` leaves one complete file with equivalent tail state; different triggers use distinct suffixes.
+- **Concurrent `_write_resumable_flag`**: Unlocked RMW on shared `.json.tmp` path (Defect **D6**).
+
+## Lifecycle Events
+- **`/clear`**: `SessionStart(source=clear)` clears resume dedup markers (`_clear_resume_dedup_markers`) and does NOT auto-restore (deliberate fresh start).
+- **Compaction**: `PreCompact` runs async `compact-capture --trigger auto`; `SessionStart(source=compact)` restores in-place and clears resume dedup markers.
+- **`SessionEnd`**: `Stop` captures `--trigger stop`; flush worker rotates `checkpoint-events.jsonl`.
+- **`uninstall`**: `cleanup` preserves `checkpoints/` by design; full wipe removes `~/.claude/token-optimizer`.
+
+## Recovery
+Corrupt checkpoints fail `_checkpoint_has_restorable_body` and are skipped in favor of earlier valid checkpoints. `resumable-<sid>.json` is non-authoritative and safe to delete.
+
+## Defects & Verification
+- **D6** (fixed non-unique temp filename `p.with_suffix(".json.tmp")` in `_write_resumable_flag`, same class as `codemap_ledger._write_pending`): documented in [DEFECTS.md](DEFECTS.md) and pinned by `xfail(strict=True)` in [test_state_machine_checkpoint.py](../../tests/test_state_machine_checkpoint.py).
+- Note: `_write_checkpoint_atomic` omits `os.fsync` (tracked under **D14**).

@@ -27,6 +27,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 try:
     from scripts import bench_replay as _replay
     from scripts import oracle_cache_prefix as _prefix
+    from scripts import oracle_cache_ttl_causal as _causal
     from scripts import oracle_cache_ttl_policies as _policies
     from scripts import oracle_workload_billing as _billing
     from scripts import oracle_workload_format as _fmt
@@ -36,6 +37,7 @@ except ImportError:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
     import oracle_cache_prefix as _prefix
+    import oracle_cache_ttl_causal as _causal
     import oracle_cache_ttl_policies as _policies
     import oracle_workload_billing as _billing
     import oracle_workload_format as _fmt
@@ -115,7 +117,7 @@ ALLOWED_REPORT_STRINGS: frozenset[str] = frozenset({
     "unknown_gap_worst_case_pct_of_bill", "downgraded_write_1h_tokens", "upgraded_write_5m_tokens",
     "promoted_prefix_tokens", "one_h_chosen_requests", "five_m_chosen_requests",
     "removed_break_events", "removed_break_tokens", "pings", "avoided_cold_rebuilds", "ping_cost_units",
-}) | _prefix.ALLOWED_PREFIX_REPORT_STRINGS
+}) | _prefix.ALLOWED_PREFIX_REPORT_STRINGS | _causal.ALLOWED_CAUSAL_COHORT_STRINGS
 
 
 class SelectionValidationError(ValueError):
@@ -200,6 +202,11 @@ class ObservedCacheSession:
     full_compactions: int = 0
     partial_evictions: int = 0
     first_prefix_profile: Optional[_prefix.FirstRequestPrefixProfile] = None
+    is_automated_job: bool = False
+    is_resumed_session: bool = False
+    is_tool_burst_hint: bool = False
+    project_key: str = ""
+    explicit_ttl_override: Optional[str] = None
 
 
 class CacheTtlObserver:
@@ -209,6 +216,10 @@ class CacheTtlObserver:
         self.session_idx = session_idx
         self.path_is_subagent = path.parent.name == "subagents" or path.stem.startswith("agent-")
         self.session_is_subagent = self.path_is_subagent
+        self.session_is_automated = self.path_is_subagent
+        self.session_is_resumed = False
+        self.session_is_tool_burst = False
+        self.explicit_ttl_override: Optional[str] = None
         self.snapshots: dict[int, ObservedCacheRequest] = {}
         self._last_ts: Optional[float] = None
         self._cwd_hash = _hash_key("unknown_cwd")
@@ -237,8 +248,26 @@ class CacheTtlObserver:
             self._cwd_hash = _hash_key("cwd", session_cwd)
         if self._row_is_subagent(row):
             self.session_is_subagent = True
+        # Capture strictly pre-request-0 launch observables (zero lookahead!).
+        if not self.snapshots:
+            jtype = str(row.get("jobType") or row.get("source") or row.get("sessionMode") or "").strip().lower()
+            cohort_hint = str(row.get("cohort") or "").strip().lower()
+            if (row.get("isAutomated") is True or row.get("noninteractive") is True
+                    or jtype in ("cron", "automated", "batch", "ci", "scheduled", "headless", "subagent")
+                    or cohort_hint == _causal.COHORT_BOUNDED_AUTOMATED):
+                self.session_is_automated = True
+            if row.get("isResumed") is True or jtype == "resume" or cohort_hint == _causal.COHORT_RESUMED:
+                self.session_is_resumed = True
+            if cohort_hint == _causal.COHORT_TOOL_HEAVY_BURST:
+                self.session_is_tool_burst = True
+            ov = str(row.get("explicitPromptCacheTtl") or "").strip().lower()
+            if ov in ("5m", "1h"):
+                self.explicit_ttl_override = ov
         if row.get("type") == "user" and isinstance(row.get("message"), dict):
             content = row["message"].get("content")
+            if not self.snapshots and isinstance(content, str):
+                if content.lstrip().lower().startswith("this session is being continued from a previous conversation"):
+                    self.session_is_resumed = True
             if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
                 self._last_user_was_tool_result = True
             elif row.get("isCompactSummary") is not True and row.get("isMeta") is not True:
@@ -667,7 +696,14 @@ def analyze_cache_ttl_folder(
                         break
                 profile = obs.prefix_tracker.build_profile(s_idx, usage_reqs[0], last_ts, last_ttl_s=last_ttl)
                 first_profiles.append(profile)
-        observed_sessions.append(ObservedCacheSession(s_idx, rt, obs.session_is_subagent, ordered, fc, pe, profile))
+        observed_sessions.append(ObservedCacheSession(
+            s_idx, rt, obs.session_is_subagent, ordered, fc, pe, profile,
+            is_automated_job=obs.session_is_automated,
+            is_resumed_session=obs.session_is_resumed,
+            is_tool_burst_hint=obs.session_is_tool_burst,
+            project_key=obs._cwd_hash,
+            explicit_ttl_override=obs.explicit_ttl_override,
+        ))
 
     if not observed_sessions:
         raise ValueError("no_nonempty_sessions")
@@ -734,11 +770,20 @@ def analyze_cache_ttl_folder(
         first_profiles, ref_total, cw_units, assume_stabilized=True,
         hindsight_net_units=float(base_kw_sh["net_units"]),
     )
+    adaptive_hindsight_cons = _policies.eval_adaptive_hindsight(
+        observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=True,
+    )
     adaptive_seg_causal = _policies.eval_adaptive_causal_segment_calibrated(
         observed_sessions, sess_gap_map, ref_total, cw_units,
     )
+    adaptive_cohort_causal = _causal.eval_adaptive_causal_cohort_prestart(
+        observed_sessions, sess_gap_map, ref_total, cw_units,
+        hindsight_conservative_net=float(adaptive_hindsight_cons["net_units"]),
+    )
     if float(adaptive_seg_causal["net_units"]) > 0.0:
         adaptive_best = dict(adaptive_seg_causal, selected_policy="c_adaptive_causal_segment_calibrated")
+    elif float(adaptive_cohort_causal["net_units"]) > 0.0:
+        adaptive_best = dict(adaptive_cohort_causal, selected_policy="c_adaptive_causal_cohort_prestart")
     else:
         adaptive_best = _policies.cf_summary(ref_total, 0.0, 0.0, cw_units, {"selected_policy": "abstain_keep_1h"})
 
@@ -776,10 +821,11 @@ def analyze_cache_ttl_folder(
             "b_main_1h_subagent_5m": _eval_main_1h_subagent_target(observed_sessions, sess_gap_map, prefix_gap_map, prefix_prev_state, ref_total, cw_units, subagent_ttl="5m"),
             "b_main_1h_subagent_1h": _eval_main_1h_subagent_target(observed_sessions, sess_gap_map, prefix_gap_map, prefix_prev_state, ref_total, cw_units, subagent_ttl="1h"),
             "c_adaptive_hindsight_suffix": _policies.eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=False),
-            "c_adaptive_hindsight_conservative": _policies.eval_adaptive_hindsight(observed_sessions, sess_gap_map, ref_total, cw_units, conservative_promotion=True),
+            "c_adaptive_hindsight_conservative": adaptive_hindsight_cons,
             "c_adaptive_causal_turn_boundary": _policies.eval_adaptive_causal_turn_boundary(observed_sessions, sess_gap_map, ref_total, cw_units),
             "c_adaptive_causal_ev_suffix": _policies.eval_adaptive_causal_ev_suffix(observed_sessions, sess_gap_map, ref_total, cw_units),
             "c_adaptive_causal_segment_calibrated": adaptive_seg_causal,
+            "c_adaptive_causal_cohort_prestart": adaptive_cohort_causal,
             "c_adaptive_causal_best_conservative": adaptive_best,
             "d_avoidable_breaks_same_model": _eval_avoidable_breaks(break_events, ref_total, cw_units, include_model_switches=False),
             "d_avoidable_breaks_all": _eval_avoidable_breaks(break_events, ref_total, cw_units, include_model_switches=True),
@@ -869,6 +915,7 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
         ("c_adaptive_causal_turn_boundary", "(c) Adaptive causal (turn boundary)"),
         ("c_adaptive_causal_ev_suffix", "(c) Adaptive causal (EV suffix)"),
         ("c_adaptive_causal_segment_calibrated", "(c) Adaptive causal (segment calibrated)"),
+        ("c_adaptive_causal_cohort_prestart", "(c) Adaptive causal (cohort pre-start)"),
         ("c_adaptive_causal_best_conservative", "(c) Adaptive causal (best conservative)"),
         ("d_avoidable_breaks_same_model", "(d) Avoidable breaks (same model)"),
         ("d_avoidable_breaks_all", "(d) Avoidable breaks (incl model switch)"),
@@ -882,6 +929,16 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
     ):
         r = cf[key]
         lines.append(f"  {label:42} gross={r['gross_saving_units']:11.2f} cost={r['lost_hit_or_extra_cost_units']:11.2f} net={r['net_units']:11.2f} ({r['pct_of_bill']:7.4f}% of bill)")
+    coh_rep = cf.get("c_adaptive_causal_cohort_prestart", {}).get("by_cohort") or {}
+    if coh_rep:
+        lines.append("  Causal cohort pre-start breakdown (zero lookahead, 1.5x margin, auto-shutoff):")
+        for cname in _causal.COHORT_NAMES:
+            cr = coh_rep[cname]
+            lines.append(
+                f"    {cname:24} segs={cr['segments']:4} (5m={cr['segments_5m']:3}, 1h={cr['segments_1h']:3}) "
+                f"state={cr['final_state']:10} shutoff={str(cr['shutoff_triggered']):5} "
+                f"net={cr['net_units']:11.2f} ({cr['pct_of_bill']:7.4f}% of bill)"
+            )
     lines.append(f"Privacy self-check: {report['privacy_self_check']}")
     return "\n".join(lines) + "\n"
 

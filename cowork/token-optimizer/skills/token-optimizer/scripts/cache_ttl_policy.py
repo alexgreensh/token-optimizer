@@ -784,6 +784,45 @@ def record_cache_stability_saving(
         return {"recorded": False, "reason": "db_error", "changes": 0}
 
 
+def decide_prestart_cohort_ttl(
+    *,
+    cohort: str,
+    snapshot_dir: Path,
+    controls: Optional[Mapping[str, Any]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    config_path: Optional[Path] = None,
+    user_settings_path: Optional[Path] = None,
+    external_settings_paths: Sequence[Path] = (),
+    billing_mode: str = "subscription",
+    runtime: str = "claude",
+) -> dict[str, Any]:
+    """Decide 5m vs 1h BEFORE a session/segment starts behind the existing kill switch.
+
+    Explicit overrides (`FORCE_PROMPT_CACHING_5M`, env vars, settings) always win.
+    Defaults to 1h on cold start, uncertainty, or corrupt state; shuts off any cohort
+    whose mature net savings go negative.
+    """
+    import cache_ttl_cohorts as _cohorts
+
+    ctrl = (
+        dict(controls) if controls is not None
+        else resolve_ttl_controls(
+            env=env,
+            user_settings_path=user_settings_path,
+            external_settings_paths=external_settings_paths,
+            billing_mode=billing_mode,
+            runtime=runtime,
+        )
+    )
+    return _cohorts.decide_prestart_ttl(
+        cohort=cohort,
+        snapshot_dir=snapshot_dir,
+        controls=ctrl,
+        env=env,
+        config_path=config_path,
+    )
+
+
 def evaluate_cache_ttl_policy(
     sessions_turns: Sequence[Mapping[str, Any]],
     *,
@@ -791,6 +830,10 @@ def evaluate_cache_ttl_policy(
     subagent_state: Optional[Mapping[str, Any]] = None,
     keepwarm_state: Optional[Mapping[str, Any]] = None,
     static_instability_findings: Sequence[Mapping[str, Any]] = (),
+    cohort_snapshot_dir: Optional[Path] = None,
+    cohort_config_path: Optional[Path] = None,
+    cohort_env: Optional[Mapping[str, str]] = None,
+    prestart_cohort: Optional[str] = None,
 ) -> dict[str, Any]:
     """Evaluate the unified cache-TTL & cache-break policy across existing approved controls.
 
@@ -854,20 +897,50 @@ def evaluate_cache_ttl_policy(
         "auto_mutate": False,
     }
 
-    tripwires = tw_main + tw_sub + tw_kw + tw_br
-    actions = act_main + act_sub + act_kw + act_br
+    tw_coh: list[str] = []
+    act_coh: list[str] = []
+    levers: dict[str, Any] = {
+        "main_session_ttl": main_res,
+        "subagent_ttl": sub_res,
+        "keepwarm": kw_res,
+        "cache_break_prevention": break_res,
+    }
+    if cohort_snapshot_dir is not None:
+        import cache_ttl_cohorts as _cohorts
+        coh_summary = _cohorts.summarize_cohorts(cohort_snapshot_dir)
+        ks_enabled = _cohorts.is_kill_switch_enabled(env=cohort_env, config_path=cohort_config_path)
+        for shut_c in coh_summary["shutoff_cohorts"]:
+            tw_coh.append(f"cohort_ttl_shutoff:{shut_c}")
+            act_coh.append(
+                f"Cohort cache-TTL shutoff active for '{shut_c}' (mature 5m net went negative); defaulting to 1h."
+            )
+        coh_lever: dict[str, Any] = {
+            "kill_switch_enabled": ks_enabled,
+            "cohorts": coh_summary["cohorts"],
+            "shutoff_cohorts": coh_summary["shutoff_cohorts"],
+            "pending_count": coh_summary["pending_count"],
+            "generation": coh_summary["generation"],
+            "auto_mutate": False,
+        }
+        if prestart_cohort is not None:
+            coh_lever["prestart_decision"] = _cohorts.decide_prestart_ttl(
+                cohort=prestart_cohort,
+                snapshot_dir=cohort_snapshot_dir,
+                controls=ctrl,
+                env=cohort_env,
+                config_path=cohort_config_path,
+            )
+        levers["cohort_ttl"] = coh_lever
+
+    tripwires = tw_main + tw_sub + tw_kw + tw_br + tw_coh
+    actions = act_main + act_sub + act_kw + act_br + act_coh
     verdict = "tripwire_alert" if tripwires else ("actionable_advice" if actions else "keep_current")
     return {
         "schema_version": 1,
         "read_only": True,
         "mutated_files": [],
         "controls": ctrl,
-        "levers": {
-            "main_session_ttl": main_res,
-            "subagent_ttl": sub_res,
-            "keepwarm": kw_res,
-            "cache_break_prevention": break_res,
-        },
+        "levers": levers,
         "tripwires_active": tripwires,
         "recommended_actions": actions,
         "policy_verdict": verdict,

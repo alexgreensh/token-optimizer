@@ -1,7 +1,8 @@
 /* ========== PER-LEVER SAVINGS (assets/lever_savings.js) ==========
- * Renders the four per-user savings levers as separate lines with explicit
- * [measured] / [estimated] badges, or "not measured yet" when no action has
- * been observed in this user's sessions. Never fabricates zero or a guess.
+ * Renders per-user savings levers as separate lines with explicit
+ * [measured] / [observed] / [estimated] badges, or "not measured yet" when no
+ * action has been observed in this user's sessions. Keeps observed and
+ * estimated tiers strictly separate and never fabricates zero or a guess.
  * Inlined into dashboard.html by scripts/dashboard_assets.py.
  */
 function leverSavingsHtml(data) {
@@ -29,15 +30,18 @@ function leverSavingsHtml(data) {
     if (a >= 1e3) return sign + Math.round(a / 1e3) + 'K tokens';
     return sign + Math.round(a).toLocaleString('en-US') + (Math.round(a) === 1 ? ' token' : ' tokens');
   }
-  var rows = order.map(function(spec) {
-    var item = raw[spec.key] || {};
-    var label = item.label || spec.label;
-    var ok = item.status === 'ok' && item.cost_saved_usd != null && isFinite(Number(item.cost_saved_usd));
+  function normTier(t, fallback) {
+    if (t === 'measured' || t === 'observed' || t === 'estimated') return t;
+    return fallback || 'estimated';
+  }
+  function renderRow(key, label, item, defTier) {
+    var ok = item && (item.status === 'ok' || (item.status == null && Number(item.events) > 0)) &&
+      item.cost_saved_usd != null && isFinite(Number(item.cost_saved_usd));
     if (!ok) {
-      return '<li data-lever="' + esc(spec.key) + '"><span>' + esc(label) +
+      return '<li data-lever="' + esc(key) + '"><span>' + esc(label) +
         '</span><span class="st-v st-sub">not measured yet</span></li>';
     }
-    var tier = item.tier === 'measured' ? 'measured' : 'estimated';
+    var tier = normTier(item.tier, defTier);
     var usdVal = Number(item.cost_saved_usd);
     var isLoss = usdVal < 0;
     var tokText = fmtTok(item.tokens_saved);
@@ -48,17 +52,33 @@ function leverSavingsHtml(data) {
         isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
       subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ' - pings ' + fmtUsd(item.ping_cost_usd));
     }
+    if (item.cohort_ttl_events > 0 && item.cohort_ttl_usd != null && isFinite(Number(item.cohort_ttl_usd))) {
+      var cohUsd = Number(item.cohort_ttl_usd);
+      subParts.push('cohort TTL ' + fmtUsd(cohUsd) + (cohUsd < 0 ? ' net loss' : '') + ' [estimated]');
+    }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
     var lossAttr = isLoss ? ' data-loss="true"' : '';
     var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');
-    return '<li data-lever="' + esc(spec.key) + '"' + lossAttr + '><span>' + esc(label) + sub +
+    return '<li data-lever="' + esc(key) + '"' + lossAttr + ' data-tier="' + esc(tier) + '"><span>' + esc(label) + sub +
       '</span><span class="st-v">' + esc(valText) +
       ' <span class="st-sub">[' + esc(tier) + ']</span></span></li>';
-  }).join('');
+  }
+  var rows = order.map(function(spec) {
+    var item = raw[spec.key] || {};
+    return renderRow(spec.key, item.label || spec.label, item, spec.defTier);
+  });
+  var attObs = raw.attachment_waste_observed || s.attachment_waste_observed;
+  var attEst = raw.attachment_waste_estimated || s.attachment_waste_estimated;
+  if (attObs && typeof attObs === 'object') {
+    rows.push(renderRow('attachment_waste_observed', attObs.label || 'Attachment repeats deduped', attObs, 'observed'));
+  }
+  if (attEst && typeof attEst === 'object') {
+    rows.push(renderRow('attachment_waste_estimated', attEst.label || 'Attachment hygiene avoided', attEst, 'estimated'));
+  }
   return '<div class="card st-card st-levers" data-card="lever-savings">' +
     '<h2 class="st-h">Savings by lever</h2>' +
-    '<ul class="st-rows">' + rows + '</ul>' +
-    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them.</p>' +
+    '<ul class="st-rows">' + rows.join('') + '</ul>' +
+    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Observed and estimated tiers are kept separate.</p>' +
     '</div>';
 }

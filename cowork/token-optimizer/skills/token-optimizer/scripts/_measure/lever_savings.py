@@ -509,7 +509,7 @@ def record_cache_policy_session(
     is_subagent: bool = False, subagent_1h_active: Optional[bool] = None,
     ttl_policy_action: Optional[str] = None, break_baseline: Optional[Mapping[str, Any]] = None,
     default_ttl_seconds: float = _TTL_1H_S, commit: bool = True,
-    include_cache_break: bool = True,
+    include_cache_break: bool = True, cohort: Optional[str] = None,
 ) -> dict[str, Any]:
     """Price and record idempotent savings_events for Lever 3 (cache-write policy & breaks)."""
     ensure_schema(conn)
@@ -531,20 +531,28 @@ def record_cache_policy_session(
         if subagent_1h_active:
             policy_kind = "subagent_1h"
 
-    if policy_kind in ("subagent_1h", "main_1h", "main_5m"):
+    if policy_kind in ("subagent_1h", "main_1h", "main_5m", "cohort_5m"):
         ttl_res = _score_ttl_policy_turns(facade, turns, tier_data, policy_kind=policy_kind)
         if ttl_res["eligible"]:
+            cohort_slug = str(cohort or "unknown")
+            idem = (
+                f"lever:cache_ttl:cohort:{cohort_slug}:{session_uuid}"
+                if policy_kind == "cohort_5m"
+                else f"lever:cache_ttl:{policy_kind}:{session_uuid}"
+            )
+            det = {
+                "tier": "estimated", "lever": "cache_write_policy", "sub_lever": policy_kind,
+                "saved_usd": round(ttl_res["saved_usd"], 6), "premium_usd": round(ttl_res["premium_usd"], 6),
+                "read_5_60_tokens": ttl_res["read_5_60_tokens"], "write_1h_tokens": ttl_res["write_1h_tokens"],
+                "write_5m_tokens": ttl_res["write_5m_tokens"], "reference_units": round(ttl_res["net_ref_units"], 4),
+            }
+            if policy_kind == "cohort_5m" and cohort:
+                det["cohort"] = cohort_slug
             n = _insert_event_idempotent(
                 conn, timestamp=_local_naive_iso(ttl_res["last_ts"]), event_type=EVENT_CACHE_TTL,
                 tokens_saved=ttl_res["tokens_saved"], cost_saved_usd=ttl_res["net_usd"],
                 session_id=session_uuid, session_uuid=session_uuid, model=ttl_res["model"],
-                idempotency_key=f"lever:cache_ttl:{policy_kind}:{session_uuid}",
-                detail={
-                    "tier": "estimated", "lever": "cache_write_policy", "sub_lever": policy_kind,
-                    "saved_usd": round(ttl_res["saved_usd"], 6), "premium_usd": round(ttl_res["premium_usd"], 6),
-                    "read_5_60_tokens": ttl_res["read_5_60_tokens"], "write_1h_tokens": ttl_res["write_1h_tokens"],
-                    "write_5m_tokens": ttl_res["write_5m_tokens"], "reference_units": round(ttl_res["net_ref_units"], 4),
-                },
+                idempotency_key=idem, detail=det,
             )
             inserted += n
             if n > 0:
@@ -641,7 +649,7 @@ def _score_ttl_policy_turns(facade, turns: Sequence[Mapping[str, Any]],
                         saved_usd += cr * (r_w5 - r_cr) / 1e6
                         saved_u += cr * ((r_w5 - r_cr) / inp)
                         priced_events += 1
-            elif policy_kind == "main_5m":
+            elif policy_kind in ("main_5m", "cohort_5m"):
                 if cw5 > 0:
                     w5m_tok += cw5
                     saved_usd += cw5 * (r_w1 - r_w5) / 1e6
@@ -665,7 +673,7 @@ def _score_ttl_policy_turns(facade, turns: Sequence[Mapping[str, Any]],
 
     eligible = priced_events > 0 and (
         (policy_kind in ("subagent_1h", "main_1h") and w1h_tok > 0)
-        or (policy_kind == "main_5m" and w5m_tok > 0)
+        or (policy_kind in ("main_5m", "cohort_5m") and w5m_tok > 0)
     )
     return {
         "eligible": eligible, "saved_usd": saved_usd, "premium_usd": premium_usd,
@@ -815,6 +823,9 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
     agg: dict[str, dict[str, Any]] = {
         et: {"events": 0, "tokens": 0, "usd": 0.0, "tiers": set()} for et in POPPED_EVENT_TYPES
     }
+    cohort_ttl_events = 0
+    cohort_ttl_usd = 0.0
+    cohort_ttl_tokens = 0
     if conn is not None:
         try:
             if reconcile:
@@ -835,8 +846,13 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                 if detail_raw:
                     try:
                         parsed = json.loads(detail_raw)
-                        if isinstance(parsed, dict) and parsed.get("tier") in ("measured", "estimated"):
-                            bucket["tiers"].add(parsed["tier"])
+                        if isinstance(parsed, dict):
+                            if parsed.get("tier") in ("measured", "estimated"):
+                                bucket["tiers"].add(parsed["tier"])
+                            if et == EVENT_CACHE_TTL and parsed.get("sub_lever") == "cohort_5m":
+                                cohort_ttl_events += 1
+                                cohort_ttl_tokens += int(tok or 0)
+                                cohort_ttl_usd += float(usd or 0.0)
                     except ValueError:
                         pass
         except sqlite3.Error:
@@ -875,6 +891,9 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             extra={
                 "ttl_policy_events": c3a["events"],
                 "ttl_policy_usd": round(c3a["usd"], 4) if c3a["events"] > 0 else None,
+                "cohort_ttl_events": cohort_ttl_events,
+                "cohort_ttl_tokens": cohort_ttl_tokens,
+                "cohort_ttl_usd": round(cohort_ttl_usd, 4) if cohort_ttl_events > 0 else None,
                 "cache_break_events": c3b["events"],
                 "cache_break_usd": round(c3b["usd"], 4) if c3b["events"] > 0 else None,
             },

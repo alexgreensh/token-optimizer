@@ -28,6 +28,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts import bench_replay as _replay
+    from scripts import oracle_attachments_catalog as _catalog
     from scripts import oracle_savings_hunt_parts as _hunt
     from scripts import oracle_workload_billing as _billing
     from scripts import oracle_workload_parse as _parse
@@ -35,6 +36,7 @@ except ImportError:
     if str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
+    import oracle_attachments_catalog as _catalog
     import oracle_savings_hunt_parts as _hunt
     import oracle_workload_billing as _billing
     import oracle_workload_parse as _parse
@@ -114,7 +116,7 @@ ATTACHMENT_CLASS_META: dict[str, tuple[str, str, str, str]] = {
     ),
     "other_attachment": (
         "host_other", "hunt_attachments", "host_controlled_only",
-        "exact_hash_repeat_floor_only",
+        "unknown_types_zero_savings_credit",
     ),
 }
 
@@ -167,120 +169,19 @@ OTHER_SUBPART_META: dict[str, tuple[str, str]] = {
 }
 
 # Closed-set mapping from known Claude Code / Codex `attachment.type` strings to (class, canonical_type_key).
-_RAW_TYPE_TO_CLASS: dict[str, str] = {
-    # File edited snapshots (host file watcher)
-    "edited_text_file": "file_edited_snapshot",
-    "changed_files": "file_edited_snapshot",
-    "file_delta": "file_edited_snapshot",
-    "external_file_edit": "file_edited_snapshot",
-    "modified_file": "file_edited_snapshot",
-    # IDE opened file / selection
-    "opened_file_in_ide": "file_ide_context",
-    "selected_lines_in_ide": "file_ide_context",
-    "ide_selection": "file_ide_context",
-    "ide_opened_file": "file_ide_context",
-    "ide_at_mention": "file_ide_context",
-    "ide_context": "file_ide_context",
-    # @-mention / attached files
-    "file": "file_at_mention",
-    "at_mention": "file_at_mention",
-    "directory": "file_at_mention",
-    "already_read_file": "file_at_mention",
-    "pasted_text": "file_at_mention",
-    "notebook": "file_at_mention",
-    "colab_notebook": "file_at_mention",
-    # Post-compaction restored files
-    "compact_file_reference": "file_post_compact",
-    "post_compact_file": "file_post_compact",
-    "restored_file": "file_post_compact",
-    # Todo / task lists & async task notifications
-    "todo": "todo_and_task",
-    "todo_reminder": "todo_and_task",
-    "todo_list": "todo_and_task",
-    "task_reminder": "todo_and_task",
-    "task_status": "todo_and_task",
-    "task_progress": "todo_and_task",
-    "tasks": "todo_and_task",
-    "queued_command": "todo_and_task",
-    "background_task": "todo_and_task",
-    "task_notification": "todo_and_task",
-    "teammate_mailbox": "todo_and_task",
-    "team_context": "todo_and_task",
-    "ultraplan_session": "todo_and_task",
-    # Deferred tools / MCP instructions / agents
-    "deferred_tools_delta": "deferred_tools_listing",
-    "deferred_tools": "deferred_tools_listing",
-    "available_tools": "deferred_tools_listing",
-    "tool_listing": "deferred_tools_listing",
-    "agent_listing_delta": "deferred_tools_listing",
-    "mcp_instructions_delta": "deferred_tools_listing",
-    # Skills
-    "skill_listing": "skill_listing_and_invoked",
-    "invoked_skills": "skill_listing_and_invoked",
-    "dynamic_skill": "skill_listing_and_invoked",
-    "skill_discovery": "skill_listing_and_invoked",
-    "command_permissions": "skill_listing_and_invoked",
-    "slash_command": "skill_listing_and_invoked",
-    # MCP resources
-    "mcp_resource": "mcp_resource",
-    "mcp_resource_update": "mcp_resource",
-    "mcp_prompt": "mcp_resource",
-    "resource": "mcp_resource",
-    # Hook additionalContext / responses
-    "hook_additional_context": "hook_additional_context_other",
-    "hook_blocking_error": "hook_additional_context_other",
-    "hook_non_blocking_error": "hook_additional_context_other",
-    "async_hook_response": "hook_additional_context_other",
-    # Diagnostics
-    "diagnostics": "diagnostics",
-    "new_diagnostics": "diagnostics",
-    "ide_diagnostics": "diagnostics",
-    "lint_diagnostics": "diagnostics",
-    "lsp_diagnostics": "diagnostics",
-    # Plan mode
-    "plan_mode": "plan_mode",
-    "plan_mode_reentry": "plan_mode",
-    "plan_mode_exit": "plan_mode",
-    "verify_plan_reminder": "plan_mode",
-    "plan_file_reference": "plan_mode",
-    "ultraplan": "plan_mode",
-    # Memory / instruction reloads
-    "instructions": "memory_and_instructions",
-    "nested_memory": "memory_and_instructions",
-    "claude_md": "memory_and_instructions",
-    "agents_md": "memory_and_instructions",
-    "memory": "memory_and_instructions",
-    "ultramemory": "memory_and_instructions",
-    "relevant_memories": "memory_and_instructions",
-    "session_memory": "memory_and_instructions",
-    "auto_memory": "memory_and_instructions",
-    "memory_reload": "memory_and_instructions",
-    "output_style": "memory_and_instructions",
-    "critical_system_reminder": "memory_and_instructions",
-    "date_change": "memory_and_instructions",
-    "directory_instructions": "memory_and_instructions",
-    # Images / media
-    "image": "image_and_media",
-    "edited_image_file": "image_and_media",
-    "pdf": "image_and_media",
-    "document": "image_and_media",
-    "screenshot": "image_and_media",
-    # Non-context / UI-only telemetry attachments
-    "hook_system_message": "non_context_telemetry",
-    "hook_progress": "non_context_telemetry",
-    "hook_cancelled": "non_context_telemetry",
-    "hook_permission_decision": "non_context_telemetry",
-    "hook_stopped_continuation": "non_context_telemetry",
-    "hook_success": "non_context_telemetry",
-    "token_usage": "non_context_telemetry",
-    "budget_usd": "non_context_telemetry",
-    "rate_limit": "non_context_telemetry",
-    "status_line": "non_context_telemetry",
-    "structured_output": "non_context_telemetry",
-    "companion_intro": "non_context_telemetry",
-}
+_RAW_TYPE_TO_CLASS: dict[str, str] = _catalog.RAW_TYPE_TO_CLASS
+KNOWN_ATTACHMENT_TYPES: tuple[str, ...] = _catalog.KNOWN_ATTACHMENT_TYPES
+_VOLATILE_PAYLOAD_KEYS: frozenset[str] = frozenset({"timestamp", "ts", "uuid", "id", "requestId", "toolUseID"})
 
-KNOWN_ATTACHMENT_TYPES: tuple[str, ...] = tuple(sorted(_RAW_TYPE_TO_CLASS.keys())) + ("unrecognized_type",)
+
+def _canonical_raw_payload_hash(attachment: dict[str, Any]) -> str:
+    """Stable hash of raw attachment payload bytes minus volatile envelope metadata."""
+    cleaned = {k: v for k, v in attachment.items() if k not in _VOLATILE_PAYLOAD_KEYS}
+    try:
+        raw = json.dumps(cleaned, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        raw = repr(sorted(cleaned.items(), key=lambda kv: str(kv[0])))
+    return _hunt.sha16("raw_bytes:" + raw)
 
 _SERVER_OR_EXTRA_BLOCK_TYPES: frozenset[str] = frozenset({
     "server_tool_use",
@@ -370,75 +271,46 @@ def _classify_attachment_raw(
     attachment: dict[str, Any],
     text: str,
     media_cnt: int,
-) -> tuple[str, str, bool]:
-    """Return (att_class, closed_raw_type, is_hunt_attachments_bucket).
+    catalog: Optional[dict[str, tuple[str, str]]] = None,
+) -> tuple[str, str, str, bool]:
+    """Return (att_class, closed_raw_type, reducible_policy, is_hunt_attachments_bucket).
 
-    `is_hunt_attachments_bucket` is True for rows that landed in `attachments`
-    in `scripts/oracle_savings_hunt.py` (16.21% of bill), so we can reconcile
-    both all-attachments and the exact hunt-agg `attachments` slice.
+    Strict reviewed-allowlist classification:
+      - Every type in `catalog` maps directly to its reviewed `(att_class, policy)`.
+      - Unknown types are NEVER redistributed into known classes and ALWAYS receive
+        `("other_attachment", "unrecognized_type", POLICY_UNKNOWN_ZERO_CREDIT)`.
+      - `is_hunt_attachments_bucket` preserves exact parity with `oracle_savings_hunt.py`.
     """
+    active = _catalog.REVIEWED_ATTACHMENT_CATALOG if catalog is None else catalog
     low = (atype or "").strip().lower()
-    raw_key = low if low in _RAW_TYPE_TO_CLASS else "unrecognized_type"
-
     is_schema = low in _hunt._SCHEMA_ATTACHMENT_FIELDS or low == "instructions"
     is_ui_hook = low == "hook_system_message"
     is_hook_branch = low in _hunt._HOOK_ATTACHMENT_TYPES or bool(attachment.get("hookEvent"))
     is_hunt_att = not (is_schema or is_ui_hook or is_hook_branch)
 
-    # Check non-context telemetry first.
     if low == "hook_success":
-        # hook_success logs stdout/stderr; only context-bearing if explicit content/output field set.
         if not (attachment.get("content") or attachment.get("message") or attachment.get("output")):
-            return "non_context_telemetry", raw_key, False
-    if low in _RAW_TYPE_TO_CLASS:
-        cls = _RAW_TYPE_TO_CLASS[low]
+            return "non_context_telemetry", "hook_success", _catalog.POLICY_NEVER_AUTO_REDUCE, False
+
+    if low in active:
+        cls, policy = active[low]
         if cls == "hook_additional_context_other" and _hunt._is_to_injected(text):
             cls = "hook_additional_context_to"
         if cls == "non_context_telemetry":
-            return cls, raw_key, is_hunt_att
+            return cls, low, _catalog.POLICY_NEVER_AUTO_REDUCE, is_hunt_att
         if media_cnt > 0 and not text.strip():
-            return "image_and_media", raw_key, is_hunt_att
-        return cls, raw_key, is_hunt_att
+            return "image_and_media", low, policy, is_hunt_att
+        return cls, low, policy, is_hunt_att
 
-    # Heuristic fallback for unrecognized attachment.type names (never emits raw name!).
-    if media_cnt > 0 and not text.strip():
-        return "image_and_media", "unrecognized_type", is_hunt_att
-    if is_hook_branch:
-        cls = "hook_additional_context_to" if _hunt._is_to_injected(text) else "hook_additional_context_other"
-        return cls, "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("memory", "claude_md", "agents_md", "instruction")):
-        return "memory_and_instructions", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("edited", "changed_file", "file_delta", "modified_file")):
-        return "file_edited_snapshot", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("ide_", "_in_ide", "selection", "opened_file")):
-        return "file_ide_context", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("compact", "restored_file")):
-        return "file_post_compact", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("file", "mention", "directory", "notebook", "paste")):
-        return "file_at_mention", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("todo", "task", "queued", "team")):
-        return "todo_and_task", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("diagnostic", "lint", "lsp")):
-        return "diagnostics", "unrecognized_type", is_hunt_att
-    if "plan" in low:
-        return "plan_mode", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("skill", "slash_command")):
-        return "skill_listing_and_invoked", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("deferred", "tool_list", "agent_list")):
-        return "deferred_tools_listing", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("mcp", "resource")):
-        return "mcp_resource", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("image", "pdf", "screenshot", "document")):
-        return "image_and_media", "unrecognized_type", is_hunt_att
-    if any(k in low for k in ("token_usage", "budget", "progress", "status", "rate_limit", "cancelled")):
-        return "non_context_telemetry", "unrecognized_type", is_hunt_att
-    return "other_attachment", "unrecognized_type", is_hunt_att
+    # Unrecognized types: never redistributed into known classes, strictly zero savings credit.
+    return "other_attachment", "unrecognized_type", _catalog.POLICY_UNKNOWN_ZERO_CREDIT, is_hunt_att
 
 
 @dataclass
 class AttachmentEvent:
     att_class: str
     raw_type_key: str
+    reducible_policy: str
     is_hunt_attachments_bucket: bool
     arrival_req_idx: int
     epoch_full: int
@@ -447,10 +319,15 @@ class AttachmentEvent:
     content_hash: str
     is_exact_repeat_in_epoch: bool
     is_cross_epoch_repeat: bool
+    is_byte_identical_resend: bool = False
+    same_type_epoch_seq: int = 1
+    safe_unreviewed_type: Optional[str] = None
     hint_idents: frozenset[str] = field(default_factory=frozenset)
     hint_paths: frozenset[str] = field(default_factory=frozenset)
     hint_chunks: tuple[str, ...] = ()
     used_in_later_turn: bool = False
+    is_stale_reminder: bool = False
+    auto_reducible_mechanism: str = "none"
     turns_carried: int = 0
     arrival_mult: float = MULT_WRITE_1H
     carry_mults: list[float] = field(default_factory=list)
@@ -480,8 +357,16 @@ class DeepRequestSnapshot:
 class AttachmentDeepObserver:
     """Single-pass observer extending HuntSessionObserver semantics with full attachment & other signals."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        catalog: Optional[dict[str, tuple[str, str]]] = None,
+        capture_safe_unreviewed_names: bool = False,
+    ) -> None:
         self.path = path
+        self._catalog = _catalog.REVIEWED_ATTACHMENT_CATALOG if catalog is None else catalog
+        self._capture_safe_unreviewed = bool(capture_safe_unreviewed_names)
         self._hunt_obs = _hunt.HuntSessionObserver(path)
         self.is_subagent = self._hunt_obs.is_subagent
         self.attachments: list[AttachmentEvent] = []
@@ -495,6 +380,8 @@ class AttachmentDeepObserver:
 
         self._att_class_carried: dict[str, int] = {k: 0 for k in ATTACHMENT_CLASSES}
         self._epoch_att_hashes: dict[str, set[str]] = {}
+        self._epoch_raw_hashes: dict[str, set[str]] = {}
+        self._epoch_type_counts: Counter = Counter()
         self._session_att_hashes: dict[str, set[str]] = {}
         self._epoch_full: int = 0
         self._cur_req_idx: int = -1
@@ -515,6 +402,8 @@ class AttachmentDeepObserver:
                 if k not in ("deferred_tools_listing", "skill_listing_and_invoked"):
                     self._att_class_carried[k] = 0
             self._epoch_att_hashes.clear()
+            self._epoch_raw_hashes.clear()
+            self._epoch_type_counts.clear()
             self._orphan_server_carried = 0
 
     def on_tool_start(
@@ -551,9 +440,15 @@ class AttachmentDeepObserver:
         if prevented_b64 > 0:
             self.base64_inflation_prevented_tokens += prevented_b64
 
-        att_cls, raw_key, is_hunt_att = _classify_attachment_raw(atype, a, txt, media_cnt)
+        att_cls, raw_key, policy, is_hunt_att = _classify_attachment_raw(
+            atype, a, txt, media_cnt, catalog=self._catalog,
+        )
+        safe_unrev: Optional[str] = None
         if raw_key == "unrecognized_type" and atype.strip():
-            self.unrecognized_type_hashes.add(_hunt.sha16("raw_att_type:" + atype.strip().lower()))
+            low_atype = atype.strip().lower()
+            self.unrecognized_type_hashes.add(_hunt.sha16("raw_att_type:" + low_atype))
+            if self._capture_safe_unreviewed and _catalog.is_safe_schema_type_name(low_atype):
+                safe_unrev = low_atype
 
         if att_cls == "non_context_telemetry":
             self.telemetry_excluded_events += 1
@@ -562,6 +457,7 @@ class AttachmentDeepObserver:
             self.attachments.append(AttachmentEvent(
                 att_class=att_cls,
                 raw_type_key=raw_key,
+                reducible_policy=policy,
                 is_hunt_attachments_bucket=is_hunt_att,
                 arrival_req_idx=self._cur_req_idx + 1,
                 epoch_full=self._epoch_full,
@@ -570,6 +466,7 @@ class AttachmentDeepObserver:
                 content_hash=_hunt.sha16(att_cls + ":" + raw_key),
                 is_exact_repeat_in_epoch=False,
                 is_cross_epoch_repeat=False,
+                safe_unreviewed_type=safe_unrev,
             ))
             return
 
@@ -579,12 +476,18 @@ class AttachmentDeepObserver:
 
         norm_key = txt.strip() if txt.strip() else f"media:{att_cls}:{media_cnt}:{media_tok}"
         chash = _hunt.sha16(norm_key)
+        raw_hash = _canonical_raw_payload_hash(a)
         ep_set = self._epoch_att_hashes.setdefault(att_cls, set())
+        raw_set = self._epoch_raw_hashes.setdefault(raw_key, set())
         sess_set = self._session_att_hashes.setdefault(att_cls, set())
-        is_ep_repeat = chash in ep_set
+        is_byte_resend = raw_hash in raw_set
+        is_ep_repeat = (chash in ep_set) or is_byte_resend
         is_cross_repeat = (not is_ep_repeat) and (chash in sess_set)
         ep_set.add(chash)
+        raw_set.add(raw_hash)
         sess_set.add(chash)
+        self._epoch_type_counts[raw_key] += 1
+        type_seq = int(self._epoch_type_counts[raw_key])
 
         # Schema attachments dedup in HuntSessionObserver; non-schema accumulate.
         if att_cls in ("deferred_tools_listing", "skill_listing_and_invoked") and is_ep_repeat:
@@ -597,6 +500,7 @@ class AttachmentDeepObserver:
         self.attachments.append(AttachmentEvent(
             att_class=att_cls,
             raw_type_key=raw_key,
+            reducible_policy=policy,
             is_hunt_attachments_bucket=is_hunt_att,
             arrival_req_idx=self._cur_req_idx + 1,
             epoch_full=self._epoch_full,
@@ -605,6 +509,9 @@ class AttachmentDeepObserver:
             content_hash=chash,
             is_exact_repeat_in_epoch=is_ep_repeat,
             is_cross_epoch_repeat=is_cross_repeat,
+            is_byte_identical_resend=is_byte_resend,
+            same_type_epoch_seq=type_seq,
+            safe_unreviewed_type=safe_unrev,
             hint_idents=idents,
             hint_paths=paths,
             hint_chunks=chunks,
@@ -776,6 +683,35 @@ def evaluate_attachment_usage(
             ):
                 att.used_in_later_turn = True
                 break
+
+        # Classify strictly disjoint automatic-reducibility mechanism (zero quality loss).
+        pol = att.reducible_policy
+        if pol in (_catalog.POLICY_UNKNOWN_ZERO_CREDIT, _catalog.POLICY_NEVER_AUTO_REDUCE):
+            att.is_stale_reminder = False
+            att.auto_reducible_mechanism = "none"
+        elif att.is_byte_identical_resend and pol in (
+            _catalog.POLICY_BYTE_IDENTICAL_RESEND,
+            _catalog.POLICY_EXACT_HASH_REPEAT,
+            _catalog.POLICY_STALE_REMINDER,
+        ):
+            att.is_stale_reminder = (pol == _catalog.POLICY_STALE_REMINDER)
+            att.auto_reducible_mechanism = "byte_identical_resend"
+        elif att.is_exact_repeat_in_epoch and pol in (
+            _catalog.POLICY_EXACT_HASH_REPEAT,
+            _catalog.POLICY_STALE_REMINDER,
+        ):
+            att.is_stale_reminder = (pol == _catalog.POLICY_STALE_REMINDER)
+            att.auto_reducible_mechanism = "exact_hash_repeat"
+        elif (
+            pol == _catalog.POLICY_STALE_REMINDER
+            and att.same_type_epoch_seq >= 2
+            and not att.used_in_later_turn
+        ):
+            att.is_stale_reminder = True
+            att.auto_reducible_mechanism = "stale_reminder"
+        else:
+            att.is_stale_reminder = False
+            att.auto_reducible_mechanism = "none"
 
 
 def decompose_other_for_session(

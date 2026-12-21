@@ -1608,11 +1608,6 @@ def main():
             _measure_facade.sid = _measure_facade.hook_input.get("session_id")
             _measure_facade.cwd = _measure_facade.hook_input.get("cwd")
             _measure_facade.transcript_path = _measure_facade.hook_input.get("transcript_path")
-            if not _measure_facade.cwd and _measure_facade.transcript_path:
-                try:
-                    _measure_facade.cwd = str(_measure_facade.Path(_measure_facade.transcript_path).parent)
-                except TypeError:
-                    _measure_facade.cwd = None
             _measure_facade.hint = ""
             try:
                 _measure_facade.hint = _measure_facade._continuity_prompt_hint(prompt_text=_measure_facade.prompt_text, session_id=_measure_facade.sid, cwd=_measure_facade.cwd)

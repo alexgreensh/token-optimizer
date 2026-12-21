@@ -110,7 +110,8 @@ def _init_trends_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def test_layer1_restore_emits_working_file_ranges_and_layer2_steers_with_zero_loss(tmp_path: Path) -> None:
+def test_layer1_restore_emits_working_file_ranges_and_layer2_steers_with_zero_loss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     sid = "sess-prr-e2e-001"
     py_file = _make_large_py(tmp_path / "billing_engine.py", 420)
@@ -176,7 +177,8 @@ def test_layer1_restore_emits_working_file_ranges_and_layer2_steers_with_zero_lo
     assert 0 < entry["cumulative_ranged_tokens"] < entry["tokens_est"]
 
 
-def test_quality_guarantees_insist_change_widen_and_small_files(tmp_path: Path) -> None:
+def test_quality_guarantees_insist_change_widen_and_small_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     sid = "sess-prr-quality-002"
 
@@ -280,7 +282,8 @@ def test_state_machine_vacuously_true_transitions_crash_and_redaction(tmp_path: 
     assert "def compute_block_1" not in raw_disk  # zero file content on disk!
 
 
-def test_concurrency_monotonic_generation(tmp_path: Path) -> None:
+def test_concurrency_monotonic_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     sid = "sess-prr-conc-004"
     files = [_make_large_py(tmp_path / f"mod_{i}.py", 420) for i in range(6)]
@@ -309,7 +312,8 @@ def test_concurrency_monotonic_generation(tmp_path: Path) -> None:
     assert final["generation"] == 1 + 6
 
 
-def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(tmp_path: Path) -> None:
+def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     proj_dir = tmp_path / "projects"
     sid = "sess-prr-save-005"
@@ -436,6 +440,7 @@ def test_read_cache_hook_end_to_end_compaction_steer_and_insist(tmp_path: Path) 
     py_file = _make_large_py(tmp_path / "service_core.py", 420)
     env = dict(os.environ)
     env["TOKEN_OPTIMIZER_SNAPSHOT_DIR"] = str(snap)
+    env[prr.ENV_STEER_MODE_KEY] = "on"
     env["TOKEN_OPTIMIZER_FIRST_READ_SHADOW"] = "0"
     env["TOKEN_OPTIMIZER_FIRST_READ_ACTIVE"] = "0"
     env["HOME"] = str(tmp_path)

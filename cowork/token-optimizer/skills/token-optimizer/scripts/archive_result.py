@@ -58,11 +58,11 @@ from session_store import SessionStore, _sanitize_session_id as sanitize_sid
 
 CHARS_PER_TOKEN = 4.0  # legacy proxy; retained only for the conservative MCP-cap proximity threshold
 try:
-    # Calibrated chars/token (~3.3 for code) — shared ratio basis for savings
-    # estimates so tool_archive numbers match the rest of the pipeline.
-    from token_estimate import CODE_CHARS_PER_TOKEN
+    from token_estimate import CODE_CHARS_PER_TOKEN, estimate_host_billed_tokens as _est_billed, has_base64_media as _has_b64
 except Exception:  # pragma: no cover - fail-open if shared estimator missing
     CODE_CHARS_PER_TOKEN = 3.3
+    _est_billed = lambda text: int(len(text) / CODE_CHARS_PER_TOKEN)
+    _has_b64 = lambda _v: False
 _ARCHIVE_THRESHOLD = 4096       # chars: only archive results >= this size
 _ARCHIVE_PREVIEW_SIZE = 1500    # chars: preview included in replacement output
 _ARCHIVE_MAX_SIZE = 5_242_880   # 5MB: truncate responses beyond this
@@ -729,7 +729,7 @@ def archive_original(content: str, session_id: str | None, key: str,
             "language": language,
             "chars": len(safe_response),
             "original_chars": len(content),
-            "tokens_est": int(len(safe_response) / CODE_CHARS_PER_TOKEN),
+            "tokens_est": _est_billed(safe_response) if _has_b64(safe_response) else int(len(safe_response) / CODE_CHARS_PER_TOKEN),
             "truncated": False,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "archived_from": "compress_with_preservation",
@@ -769,8 +769,8 @@ def _log_agent_result_opportunity(tool_response: str, session_id: str | None) ->
     head = tool_response[:_AGENT_RESULT_HEAD_CHARS]
     tail = (tool_response[-_AGENT_RESULT_TAIL_CHARS:]
             if len(tool_response) > _AGENT_RESULT_TAIL_CHARS else "")
-    orig_tokens = int(len(tool_response) / CODE_CHARS_PER_TOKEN)
-    would_be_tokens = int(len(head + tail) / CODE_CHARS_PER_TOKEN)
+    orig_tokens = _est_billed(tool_response) if _has_b64(tool_response) else int(len(tool_response) / CODE_CHARS_PER_TOKEN)
+    would_be_tokens = _est_billed(head + tail) if _has_b64(head + tail) else int(len(head + tail) / CODE_CHARS_PER_TOKEN)
     if orig_tokens <= 0 or would_be_tokens >= orig_tokens:
         return
     try:
@@ -1096,7 +1096,7 @@ def archive_result(quiet: bool = False) -> None:
         tool_response = _tool_response_to_text(raw_response)
 
     original_char_count = len(tool_response)
-    _maybe_log_mcp_cap_savings(tool_name, original_char_count, session_id)
+    _maybe_log_mcp_cap_savings(tool_name, int(_est_billed(tool_response) * CHARS_PER_TOKEN) if _has_b64(tool_response) else original_char_count, session_id)
 
     if original_char_count < _ARCHIVE_THRESHOLD:
         return
@@ -1117,7 +1117,7 @@ def archive_result(quiet: bool = False) -> None:
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
 
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
-    token_est = int(char_count / CODE_CHARS_PER_TOKEN)
+    token_est = _est_billed(tool_response[:_ARCHIVE_MAX_SIZE] if truncated else tool_response) if _has_b64(tool_response) else int(char_count / CODE_CHARS_PER_TOKEN)
 
     meta = {
         "tool_name": tool_name,

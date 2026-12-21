@@ -37,10 +37,15 @@ from path_privacy import read_hint, safe_path, shown_place
 from plugin_env import is_v5_flag_enabled
 
 try:
-    from token_estimate import estimate_tokens
+    from token_estimate import estimate_host_billed_tokens, estimate_tokens, size_content
 except ImportError:  # pragma: no cover
     def estimate_tokens(text: str) -> int:
         return max(1, len(text.encode("utf-8", errors="replace")) // 4) if text else 0
+
+    def estimate_host_billed_tokens(value: Any, **_kw: Any) -> int:
+        return estimate_tokens(value if isinstance(value, str) else "")
+
+    size_content = None
 
 # Conservative thresholds
 MIN_BYTES = 40 * 1024           # 40 KiB floor for lockfiles/logs/csv/jsonl/minified/generated
@@ -768,7 +773,13 @@ def build_big_noncode_preview(
         return None
 
     body, next_offset = builder(content, file_path, lines)
-    orig_tokens = estimate_tokens(content)
+    if size_content is not None:
+        orig_sized = size_content(content, ext=Path(file_path).suffix)
+        if orig_sized.media_blocks > 0 and orig_sized.text_tokens < (MIN_BYTES // 4):
+            return None
+        orig_tokens = orig_sized.total_tokens
+    else:
+        orig_tokens = estimate_host_billed_tokens(content, ext=Path(file_path).suffix)
     if orig_tokens <= 0:
         return None
 
@@ -801,17 +812,16 @@ def build_big_noncode_preview(
     if len(preview_text) > max_chars:
         # Never silently truncate away log/SARIF error lines; fail open instead.
         return None
-    from emit_safety_gate import gate_or_none as _emit_gate
-    if _emit_gate(content, preview_text, feature=FEATURE_NAME, tool_name="Read", require_expand=bool(archive_key)) is None:
-        return None
-
     reason = (
         f"{name} is a large non-code {file_kind} ({size_kb:.1f} KB, ~{orig_tokens:,} tokens); "
         f"served structured preview. Call Read with offset/limit, use expand, or re-Read for full file."
     )
-    preview_tokens = estimate_tokens(reason) + estimate_tokens(preview_text)
+    preview_tokens = estimate_host_billed_tokens(reason) + estimate_host_billed_tokens(preview_text)
     ratio = 1.0 - (preview_tokens / orig_tokens)
     if ratio < MIN_SAVINGS_RATIO:
+        return None
+    from emit_safety_gate import gate_or_none as _emit_gate
+    if _emit_gate(content, preview_text, feature=FEATURE_NAME, tool_name="Read", require_expand=bool(archive_key)) is None:
         return None
 
     return {

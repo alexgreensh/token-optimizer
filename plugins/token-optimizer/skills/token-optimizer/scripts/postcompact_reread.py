@@ -5,14 +5,15 @@ After compaction clears the model's context and read_cache's file_reads table,
 models frequently re-read large unchanged files whole (costing arrival + every
 carried turn for the rest of the epoch). This module closes that gap with zero
 quality loss via two layers:
-  Layer 1 (Restore-time, 0 extra turns): injects a compact, deterministic
-    `## Working File Ranges` block into `compact_restore` pointing the model at
-    the exact pre-compact edited/read line ranges (`Read(offset, limit)`).
-  Layer 2 (PreToolUse Read, soft steer): if the model still issues a whole-file
-    Read on a large, unchanged pre-compact file, steers it ONCE to the exact
-    working range (or code outline with line numbers, or host-restored copy),
-    and NEVER blocks a read the model insists on (a second whole-file Read
-    always proceeds untouched).
+  Layer 1 (Restore-time, default ON, 0 extra turns): injects a compact,
+    deterministic `## Working File Ranges` block into `compact_restore` pointing
+    the model at exact pre-compact edited/read ranges (`Read(offset, limit)`).
+  Layer 2 (PreToolUse Read steer, default OFF, opt-in via
+    `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on` or `config.json`
+    `postcompact_reread_steer_mode: "on"`): corrected best case is 0.05-0.08%
+    of bill and a PreToolUse deny/steer can cost an extra turn, so steering is
+    strictly opt-in while zero-extra-turn restore hints stay on. When opted in,
+    steers ONCE and never blocks an insistent second whole-file Read.
 
 Explicit State Machine (SNAPSHOT_DIR/postcompact-reread/<sha256(sid)>.json):
   Session states:
@@ -64,6 +65,8 @@ SUMMARY_KEY = "postcompact_reread_savings"
 ORIGIN = "postcompact_reread"
 CONFIG_MODE_KEY = "postcompact_reread_guide_mode"
 ENV_MODE_KEY = "TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE"
+CONFIG_STEER_MODE_KEY = "postcompact_reread_steer_mode"
+ENV_STEER_MODE_KEY = "TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER"
 STATE_DIR_NAME = "postcompact-reread"
 NOT_MEASURED = "not measured yet"
 
@@ -157,8 +160,12 @@ def path_key_for(file_path: str) -> str:
 def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
-    non_ascii = sum(1 for ch in text if ord(ch) > 127)
-    return max(1, int(math.ceil((len(text) - non_ascii) / 3.3 + non_ascii)))
+    try:
+        from token_estimate import estimate_host_billed_tokens
+        return int(estimate_host_billed_tokens(text))
+    except Exception:
+        non_ascii = sum(1 for ch in text if ord(ch) > 127)
+        return max(1, int(math.ceil((len(text) - non_ascii) / 3.3 + non_ascii)))
 
 
 def _estimate_tokens_from_bytes(size_bytes: int) -> int:
@@ -303,39 +310,42 @@ def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> bool:
                 pass
 
 
-def resolved_mode(
-    config_flag: Any = None,
-    *,
-    snapshot_dir: Optional[Path] = None,
-    env: Optional[Mapping[str, str]] = None,
-) -> str:
-    """Default 'on'; opt out via env TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE=off or config.json."""
+def _parse_on_off(raw: Any) -> Optional[str]:
+    if isinstance(raw, bool): return "on" if raw else "off"
+    if isinstance(raw, str) and raw.strip():
+        low = raw.strip().lower()
+        if low in ("0", "false", "off", "no", "disabled"): return "off"
+        if low in ("1", "true", "on", "yes", "enabled"): return "on"
+    return None
+
+
+def _read_config_key(snapshot_dir: Optional[Path], key: str) -> Any:
+    cfg_path = (Path(snapshot_dir) / "config.json") if snapshot_dir is not None else None
+    if cfg_path and cfg_path.is_file() and not cfg_path.is_symlink():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict) and key in cfg: return cfg.get(key)
+        except (OSError, ValueError): pass
+    return None
+
+
+def resolved_mode(config_flag: Any = None, *, snapshot_dir: Optional[Path] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    """Layer 1 restore-time hints: default 'on' (0 extra turns); opt out via env/config."""
     source = os.environ if env is None else env
-    raw_env = source.get(ENV_MODE_KEY)
-    if raw_env is not None and str(raw_env).strip():
-        low = str(raw_env).strip().lower()
-        if low in ("0", "false", "off", "no", "disabled"):
-            return "off"
-        if low in ("1", "true", "on", "yes", "enabled"):
-            return "on"
-    if isinstance(config_flag, bool):
-        return "on" if config_flag else "off"
-    if isinstance(config_flag, str) and config_flag.strip():
-        low = config_flag.strip().lower()
-        if low in ("0", "false", "off", "no", "disabled"):
-            return "off"
-        if low in ("1", "true", "on", "yes", "enabled"):
-            return "on"
-    if snapshot_dir is not None:
-        cfg_path = Path(snapshot_dir) / "config.json"
-        if cfg_path.is_file() and not cfg_path.is_symlink():
-            try:
-                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if isinstance(cfg, dict) and CONFIG_MODE_KEY in cfg:
-                    return resolved_mode(cfg.get(CONFIG_MODE_KEY), snapshot_dir=None, env={})
-            except (OSError, ValueError):
-                pass
+    for cand in (source.get(ENV_MODE_KEY), config_flag, _read_config_key(snapshot_dir, CONFIG_MODE_KEY)):
+        parsed = _parse_on_off(cand)
+        if parsed is not None: return parsed
     return "on"
+
+
+def resolved_steer_mode(config_flag: Any = None, *, snapshot_dir: Optional[Path] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    """Layer 2 PreToolUse steer: default 'off' (opt-in; 0.05-0.08% ceiling vs extra-turn risk)."""
+    if resolved_mode(snapshot_dir=snapshot_dir, env=env) != "on": return "off"
+    source = os.environ if env is None else env
+    for cand in (source.get(ENV_STEER_MODE_KEY), config_flag, _read_config_key(snapshot_dir, CONFIG_STEER_MODE_KEY)):
+        parsed = _parse_on_off(cand)
+        if parsed is not None: return parsed
+    return "off"
 
 
 # ---------------------------------------------------------------------------
@@ -947,7 +957,7 @@ def check_pretool_read(
             if fstate == FILE_RANGED_FOLLOWED:
                 _transition_allow(FILE_WIDENED_FULL)
                 return None
-            if fstate != FILE_ELIGIBLE or mode in ("warn", "shadow"):
+            if fstate != FILE_ELIGIBLE or mode in ("warn", "shadow") or resolved_steer_mode(snapshot_dir=snapshot_dir) != "on":
                 return None
 
             payload = _build_steer_payload(file_path, entry, max_context_chars=max_context_chars)

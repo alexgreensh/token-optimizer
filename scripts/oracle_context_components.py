@@ -180,11 +180,12 @@ class ComponentObserver:
                     self._deferred_delta[k] = 0
             self._deferred_req_id = None
 
-    def _add_schema_piece(self, text: str) -> None:
-        norm = text.strip()
-        if not norm:
+    def _add_schema_piece(self, value: Any) -> None:
+        sized = _replay.size_content(value)
+        if sized.total_tokens <= 0:
             return
-        tok = _replay.estimate(text)
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
+        tok = sized.total_tokens
         h = _content_hash(norm)
         if h in self.schema_hashes:
             self.duplicate_schema_pieces += 1
@@ -194,11 +195,12 @@ class ComponentObserver:
         self.unique_schema_pieces += 1
         self.carried["developer_system_tool_schemas"] += tok
 
-    def _add_reminder_piece(self, text: str) -> None:
-        norm = text.strip()
-        if not norm:
+    def _add_reminder_piece(self, value: Any) -> None:
+        sized = _replay.size_content(value)
+        if sized.total_tokens <= 0:
             return
-        tok = _replay.estimate(text)
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
+        tok = sized.total_tokens
         h = _content_hash(norm)
         self.reminder_occurrences_total += 1
         self._pending_rem_occ += 1
@@ -305,12 +307,12 @@ class ComponentObserver:
         if rtype == "compacted":
             self._prev_codex_compacted = True
             if payload:
-                summary_txt = _replay.render(
+                s_sum = _replay.size_content(
                     payload.get("summary") or payload.get("replacement_history")
                     or payload.get("message") or payload.get("content") or ""
                 )
-                if summary_txt.strip():
-                    tok = _replay.estimate(summary_txt)
+                if s_sum.total_tokens > 0:
+                    tok = s_sum.total_tokens
                     env = _estimate_envelope_tokens("compacted")
                     self._pending_summary_tok = tok
                     self._pending_summary_env = env
@@ -320,9 +322,9 @@ class ComponentObserver:
         self._prev_codex_compacted = False
 
         if row.get("isCompactSummary") is True and rtype != "system" and isinstance(row.get("message"), dict):
-            summary_txt = _replay.render(row["message"].get("content", ""))
-            if summary_txt.strip():
-                tok = _replay.estimate(summary_txt)
+            s_sum = _replay.size_content(row["message"].get("content", ""))
+            if s_sum.total_tokens > 0:
+                tok = s_sum.total_tokens
                 env = _estimate_envelope_tokens("compact_summary")
                 self._pending_summary_tok = tok
                 self._pending_summary_env = env
@@ -336,7 +338,7 @@ class ComponentObserver:
             if isinstance(ucontent, str) and ucontent:
                 clean_u, rem_u = _parse.split_embedded_reminders(ucontent)
                 if clean_u:
-                    self.carried["user"] += _replay.estimate(clean_u)
+                    self.carried["user"] += _replay.estimate_billed(clean_u)
                     self.carried["serialized_envelopes"] += _estimate_envelope_tokens("user")
                 if rem_u:
                     for match in _parse._SYS_REMINDER_ANY_RE.findall(ucontent):
@@ -349,11 +351,14 @@ class ComponentObserver:
                         raw_t = str(blk.get("text") or "")
                         clean_u, rem_u = _parse.split_embedded_reminders(raw_t)
                         if clean_u:
-                            self.carried["user"] += _replay.estimate(clean_u)
+                            self.carried["user"] += _replay.estimate_billed(clean_u)
                             self.carried["serialized_envelopes"] += _estimate_envelope_tokens("user")
                         if rem_u:
                             for match in _parse._SYS_REMINDER_ANY_RE.findall(raw_t):
                                 self._add_reminder_piece(match)
+                    elif _replay.is_media_block(blk):
+                        self.carried["user"] += _replay.estimate_billed(blk)
+                        self.carried["serialized_envelopes"] += _estimate_envelope_tokens("user")
 
         # 4. Claude assistant messages (text, thinking, redacted_thinking, tool_use).
         # Deferred until after this request's snapshot so request k's own output
@@ -367,12 +372,12 @@ class ComponentObserver:
                         continue
                     bkind = blk.get("type")
                     if bkind == "text" and isinstance(blk.get("text"), str):
-                        self._deferred_delta["assistant_text"] += _replay.estimate(blk["text"])
+                        self._deferred_delta["assistant_text"] += _replay.estimate_billed(blk["text"])
                         self._deferred_delta["serialized_envelopes"] += _estimate_envelope_tokens("assistant_text")
                     elif bkind == "thinking":
                         t_txt = blk.get("thinking") if isinstance(blk.get("thinking"), str) else blk.get("text")
                         if isinstance(t_txt, str) and t_txt:
-                            self._deferred_delta["observable_thinking"] += _replay.estimate(t_txt)
+                            self._deferred_delta["observable_thinking"] += _replay.estimate_billed(t_txt)
                             self._deferred_delta["serialized_envelopes"] += _estimate_envelope_tokens("thinking")
                     elif bkind == "redacted_thinking":
                         self._record_opaque(blk.get("data") or "")
@@ -380,7 +385,7 @@ class ComponentObserver:
                     elif bkind == "tool_use":
                         name = str(blk.get("name") or "")
                         tid = str(blk.get("id") or "")
-                        self._deferred_delta["tool_calls"] += _replay.estimate(_replay.render(blk.get("input", {})))
+                        self._deferred_delta["tool_calls"] += _replay.estimate_billed(blk.get("input", {}))
                         self._deferred_delta["serialized_envelopes"] += _estimate_envelope_tokens("tool_use", len(name) + len(tid))
 
         # 5. Codex response_item rows (developer messages, reasoning, encrypted_content, messages, calls).
@@ -391,44 +396,45 @@ class ComponentObserver:
                 summary_items = payload.get("summary")
                 if isinstance(summary_items, list):
                     for sblk in summary_items:
-                        txt = _replay.render(sblk)
-                        if txt.strip():
-                            self.carried["observable_thinking"] += _replay.estimate(txt)
+                        s_r = _replay.size_content(sblk)
+                        if s_r.total_tokens > 0:
+                            self.carried["observable_thinking"] += s_r.total_tokens
                             self.carried["serialized_envelopes"] += _estimate_envelope_tokens("reasoning_summary")
                 elif isinstance(summary_items, str) and summary_items.strip():
-                    self.carried["observable_thinking"] += _replay.estimate(summary_items)
+                    self.carried["observable_thinking"] += _replay.estimate_billed(summary_items)
                     self.carried["serialized_envelopes"] += _estimate_envelope_tokens("reasoning_summary")
                 content_items = payload.get("content")
                 if content_items:
-                    txt = _replay.render(content_items)
-                    if txt.strip():
-                        self.carried["observable_thinking"] += _replay.estimate(txt)
+                    s_c = _replay.size_content(content_items)
+                    if s_c.total_tokens > 0:
+                        self.carried["observable_thinking"] += s_c.total_tokens
                 enc = payload.get("encrypted_content")
                 if enc:
                     self._record_opaque(enc)
                     self.carried["serialized_envelopes"] += _estimate_envelope_tokens("reasoning_encrypted")
             elif ptype == "message":
                 role = payload.get("role")
-                txt = _replay.render(payload.get("content", ""))
+                raw_c = payload.get("content", "")
+                msized = _replay.size_content(raw_c)
                 if role in ("developer", "system"):
-                    self._add_schema_piece(txt)
+                    self._add_schema_piece(raw_c)
                     self.carried["serialized_envelopes"] += _estimate_envelope_tokens("developer")
                 elif role == "assistant":
-                    self.carried["assistant_text"] += _replay.estimate(txt)
+                    self.carried["assistant_text"] += msized.total_tokens
                     self.carried["serialized_envelopes"] += _estimate_envelope_tokens("assistant")
                 elif role == "user":
-                    stripped = txt.strip()
+                    stripped = msized.clean_text.strip()
                     if stripped.startswith(_parse._INJECTED_CODEX_PREFIXES):
-                        self._add_reminder_piece(stripped)
+                        self._add_reminder_piece(raw_c)
                         self.carried["serialized_envelopes"] += _estimate_envelope_tokens("codex_inj")
-                    elif stripped:
-                        self.carried["user"] += _replay.estimate(txt)
+                    elif msized.total_tokens > 0:
+                        self.carried["user"] += msized.total_tokens
                         self.carried["serialized_envelopes"] += _estimate_envelope_tokens("user")
             elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
                 name = str(payload.get("name") or ptype)
                 cid = str(payload.get("call_id") or payload.get("id") or "")
-                self.carried["tool_calls"] += _replay.estimate(
-                    _replay.render(payload.get("arguments") or payload.get("input") or payload.get("action") or "")
+                self.carried["tool_calls"] += _replay.estimate_billed(
+                    payload.get("arguments") or payload.get("input") or payload.get("action") or ""
                 )
                 self.carried["serialized_envelopes"] += _estimate_envelope_tokens("codex_call", len(name) + len(cid))
 
@@ -442,7 +448,14 @@ class ComponentObserver:
         batch_id: int,
         row: dict[str, Any],
     ) -> None:
-        clean_res, rem_res = _parse.strip_system_reminder(raw)
+        args = getattr(call, "args", None) if isinstance(getattr(call, "args", None), dict) else None
+        res_ext = ""
+        if args:
+            fp_arg = args.get("file_path") or args.get("path")
+            if isinstance(fp_arg, str) and fp_arg:
+                res_ext = Path(fp_arg).suffix.lower()
+        sized = _replay.size_content(getattr(call, "result", raw), ext=res_ext, args=args)
+        clean_res, rem_res = _parse.strip_system_reminder(sized.clean_text)
         wrapper_tok = 0
         m_wrap = _CODEX_WRAPPER_RE.match(clean_res)
         if m_wrap:
@@ -450,7 +463,8 @@ class ComponentObserver:
             body_res = clean_res[m_wrap.end():]
         else:
             body_res = clean_res
-        self.carried["tool_results"] += _replay.estimate(body_res)
+        body_tok = (_replay.estimate(body_res) if body_res.strip() else 0) + sized.media_tokens
+        self.carried["tool_results"] += body_tok
         self.carried["serialized_envelopes"] += _estimate_envelope_tokens("tool_result", len(key)) + wrapper_tok
         if rem_res:
             for match in _parse._SYS_REMINDER_ANY_RE.findall(rem_res):

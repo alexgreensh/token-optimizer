@@ -21,14 +21,11 @@ Pure Python 3.9 stdlib only; strictly in-memory and aggregates-only.
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 import hashlib
-import json
 import math
 from pathlib import Path
 import re
-import struct
 import sys
 from typing import Any, Mapping, Optional, Sequence
 
@@ -36,20 +33,13 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts import bench_replay as _replay
-    from scripts import oracle_savings_hunt_parts as _hunt
-    from scripts import oracle_workload_parse as _parse
 except ImportError:
     if str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
-    import oracle_savings_hunt_parts as _hunt
-    import oracle_workload_parse as _parse
 
-DEFAULT_IMAGE_TOKENS = int(_hunt.DEFAULT_IMAGE_TOKENS)       # 1600
-DEFAULT_DOCUMENT_TOKENS = int(_hunt.DEFAULT_DOCUMENT_TOKENS)  # 1500
-MAX_PDF_PAGES_ESTIMATE = 100
-_IMAGE_LONG_EDGE_CAP = 1568
-_BASE64_BLOB_MIN_CHARS = 1024
+DEFAULT_IMAGE_TOKENS = int(_replay.DEFAULT_IMAGE_TOKENS)       # 1600
+DEFAULT_DOCUMENT_TOKENS = int(_replay.DEFAULT_DOCUMENT_TOKENS)  # 1500
 
 CODEMAP_SUFFIXES = frozenset({
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
@@ -91,15 +81,6 @@ RESULT_KINDS: tuple[str, ...] = (
     "bash_cat_read",
 )
 
-_DATA_URI_RE = re.compile(
-    r"data:(image/[a-zA-Z0-9.+-]+|application/pdf);base64,([A-Za-z0-9+/=\r\n]{256,})"
-)
-_JSON_MEDIA_B64_RE = re.compile(
-    r'"(image/(?:png|jpeg|jpg|webp|gif|bmp)|application/pdf)"\s*:\s*"([A-Za-z0-9+/=\r\n]{512,})"'
-)
-_RAW_B64_RE = re.compile(r"^[A-Za-z0-9+/=\r\n]+$")
-_PDF_PAGE_RE = re.compile(rb"/Type\s*/Page(?![A-Za-z0-9_])")
-_PAGES_ARG_RANGE_RE = re.compile(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$")
 _READ_GUTTER_RE = re.compile(r"^\s*(\d+)(?:\u2192|\t)(.*)$")
 _DEF_PATTERNS = (
     re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]{3,})"),
@@ -149,178 +130,8 @@ def classify_file_type(ext: str, *, result_kind: str = "") -> str:
     return "other"
 
 
-def _decode_b64_prefix(b64_str: str, max_b64_chars: int = 87380) -> bytes:
-    """Decode up to ~64 KB from a base64 string without raising."""
-    if not isinstance(b64_str, str) or not b64_str:
-        return b""
-    cleaned = "".join(b64_str[:max_b64_chars].split())
-    pad_len = (len(cleaned) // 4) * 4
-    if pad_len < 16:
-        return b""
-    try:
-        return base64.b64decode(cleaned[:pad_len], validate=False)
-    except Exception:
-        return b""
-
-
-def _decode_image_dimensions(raw: bytes) -> Optional[tuple[int, int]]:
-    """Parse (width, height) from PNG, GIF, JPEG, or WebP header bytes."""
-    n = len(raw)
-    if n < 10:
-        return None
-    # PNG
-    if raw[:8] == b"\x89PNG\r\n\x1a\n" and n >= 24 and raw[12:16] == b"IHDR":
-        w, h = struct.unpack(">II", raw[16:24])
-        if 0 < w < 100_000 and 0 < h < 100_000:
-            return int(w), int(h)
-        return None
-    # GIF
-    if raw[:6] in (b"GIF87a", b"GIF89a") and n >= 10:
-        w, h = struct.unpack("<HH", raw[6:10])
-        if 0 < w < 100_000 and 0 < h < 100_000:
-            return int(w), int(h)
-        return None
-    # WebP
-    if raw[:4] == b"RIFF" and n >= 30 and raw[8:12] == b"WEBP":
-        chunk = raw[12:16]
-        if chunk == b"VP8X" and n >= 30:
-            w = 1 + int.from_bytes(raw[24:27], "little")
-            h = 1 + int.from_bytes(raw[27:30], "little")
-            if 0 < w < 100_000 and 0 < h < 100_000:
-                return w, h
-        elif chunk == b"VP8 " and n >= 30 and raw[23:26] == b"\x9d\x01\x2a":
-            w, h = struct.unpack("<HH", raw[26:30])
-            w, h = w & 0x3FFF, h & 0x3FFF
-            if 0 < w < 100_000 and 0 < h < 100_000:
-                return int(w), int(h)
-        elif chunk == b"VP8L" and n >= 25 and raw[20] == 0x2F:
-            bits = int.from_bytes(raw[21:25], "little")
-            w = (bits & 0x3FFF) + 1
-            h = ((bits >> 14) & 0x3FFF) + 1
-            if 0 < w < 100_000 and 0 < h < 100_000:
-                return int(w), int(h)
-        return None
-    # JPEG
-    if raw[:2] == b"\xff\xd8":
-        pos = 2
-        sof_markers = {
-            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
-            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
-        }
-        while pos + 4 <= n:
-            if raw[pos] != 0xFF:
-                pos += 1
-                continue
-            while pos < n and raw[pos] == 0xFF:
-                pos += 1
-            if pos >= n:
-                break
-            marker = raw[pos]
-            pos += 1
-            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
-                continue
-            if pos + 2 > n:
-                break
-            seg_len = struct.unpack(">H", raw[pos:pos + 2])[0]
-            if seg_len < 2 or pos + seg_len > n:
-                break
-            if marker in sof_markers and seg_len >= 7:
-                h, w = struct.unpack(">HH", raw[pos + 3:pos + 7])
-                if 0 < w < 100_000 and 0 < h < 100_000:
-                    return int(w), int(h)
-                return None
-            pos += seg_len
-    return None
-
-
-def _image_tokens_from_dims(w: float, h: float) -> int:
-    if w <= 0 or h <= 0:
-        return DEFAULT_IMAGE_TOKENS
-    long_edge = max(w, h)
-    if long_edge > _IMAGE_LONG_EDGE_CAP:
-        scale = float(_IMAGE_LONG_EDGE_CAP) / float(long_edge)
-        w = w * scale
-        h = h * scale
-    return min(DEFAULT_IMAGE_TOKENS, max(85, int(math.ceil((w * h) / 750.0))))
-
-
-def _price_image_block(blk: Mapping[str, Any], b64_data: str = "") -> int:
-    src = blk.get("source") if isinstance(blk.get("source"), Mapping) else {}
-    w = blk.get("width") if isinstance(blk.get("width"), (int, float)) else src.get("width")
-    h = blk.get("height") if isinstance(blk.get("height"), (int, float)) else src.get("height")
-    if isinstance(w, (int, float)) and isinstance(h, (int, float)) and w > 0 and h > 0:
-        return _image_tokens_from_dims(float(w), float(h))
-    if b64_data:
-        dims = _decode_image_dimensions(_decode_b64_prefix(b64_data))
-        if dims is not None:
-            return _image_tokens_from_dims(float(dims[0]), float(dims[1]))
-    return DEFAULT_IMAGE_TOKENS
-
-
-def _estimate_pdf_pages(
-    blk: Mapping[str, Any],
-    b64_data: str = "",
-    args: Optional[Mapping[str, Any]] = None,
-) -> int:
-    src = blk.get("source") if isinstance(blk.get("source"), Mapping) else {}
-    for container in (blk, src):
-        for k in ("page_count", "pages", "num_pages"):
-            val = container.get(k)
-            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-                return min(MAX_PDF_PAGES_ESTIMATE, val)
-    if isinstance(args, Mapping):
-        raw_pages = args.get("pages")
-        if isinstance(raw_pages, str):
-            m = _PAGES_ARG_RANGE_RE.match(raw_pages)
-            if m:
-                a = int(m.group(1))
-                b = int(m.group(2)) if m.group(2) else a
-                if b >= a > 0:
-                    return min(MAX_PDF_PAGES_ESTIMATE, b - a + 1)
-    if b64_data:
-        raw = _decode_b64_prefix(b64_data, max_b64_chars=700_000)
-        if raw.startswith(b"%PDF-"):
-            found = len(_PDF_PAGE_RE.findall(raw))
-            if found > 0:
-                return min(MAX_PDF_PAGES_ESTIMATE, found)
-    return 1
-
-
-def _extract_b64_from_block(blk: Mapping[str, Any]) -> str:
-    src = blk.get("source") if isinstance(blk.get("source"), Mapping) else {}
-    for val in (src.get("data"), blk.get("data"), blk.get("base64")):
-        if isinstance(val, str) and val:
-            return val
-    img_url = blk.get("image_url")
-    url_s = img_url.get("url") if isinstance(img_url, Mapping) else (img_url if isinstance(img_url, str) else "")
-    if isinstance(url_s, str) and ";base64," in url_s[:80]:
-        return url_s.split(";base64,", 1)[1]
-    return ""
-
-
-def _is_image_block(blk: Mapping[str, Any]) -> bool:
-    btype = str(blk.get("type") or "").strip().lower()
-    if btype in ("image", "image_url", "input_image"):
-        return True
-    src = blk.get("source") if isinstance(blk.get("source"), Mapping) else {}
-    mt = str(src.get("media_type") or blk.get("media_type") or "").strip().lower()
-    return mt.startswith("image/") and bool(_extract_b64_from_block(blk))
-
-
-def _is_pdf_document_block(blk: Mapping[str, Any]) -> bool:
-    btype = str(blk.get("type") or "").strip().lower()
-    if btype == "document":
-        return True
-    src = blk.get("source") if isinstance(blk.get("source"), Mapping) else {}
-    mt = str(src.get("media_type") or blk.get("media_type") or "").strip().lower()
-    return mt == "application/pdf" and bool(_extract_b64_from_block(blk))
-
-
-def _looks_like_standalone_base64(text: str) -> bool:
-    if len(text) < _BASE64_BLOB_MIN_CHARS:
-        return False
-    sample = text[:2048].strip()
-    return bool(sample) and " " not in sample and bool(_RAW_B64_RE.fullmatch(sample))
+_decode_image_dimensions = _replay.decode_image_dimensions
+_estimate_pdf_pages = _replay.estimate_pdf_pages
 
 
 def size_read_result(
@@ -330,154 +141,43 @@ def size_read_result(
     args: Optional[Mapping[str, Any]] = None,
     is_bash_cat: bool = False,
 ) -> SizedReadResult:
-    """Size a Read or Bash-cat tool result as the host bills it (never base64 text length)."""
-    text_parts: list[str] = []
-    media_hashes: list[str] = []
-    media_tokens = 0
-    image_blocks = 0
-    pdf_blocks = 0
-    prevented_b64 = 0
-    saw_list_blocks = False
-    saw_tool_result_wrapper = False
-    saw_base64_in_text = False
-
-    def _record_media_b64(mime: str, payload: str, blk: Mapping[str, Any]) -> None:
-        nonlocal media_tokens, image_blocks, pdf_blocks, prevented_b64
-        if payload and len(payload) >= 256:
-            prevented_b64 += _replay.estimate(payload)
-            media_hashes.append(_sha256_short(f"{mime}:{payload}"))
-        else:
-            media_hashes.append(_sha256_short(f"{mime}:{json.dumps(blk, sort_keys=True, default=str)[:256]}"))
-        if mime == "application/pdf":
-            pages = _estimate_pdf_pages(blk, payload, args)
-            media_tokens += pages * DEFAULT_DOCUMENT_TOKENS
-            pdf_blocks += 1
-        else:
-            media_tokens += _price_image_block(blk, payload)
-            image_blocks += 1
-
-    def _process_string(raw_s: str) -> None:
-        nonlocal saw_base64_in_text
-        if not raw_s:
-            return
-        clean_s, _ = _parse.strip_system_reminder(raw_s)
-        if not clean_s:
-            return
-        stripped = clean_s.strip()
-
-        # Case 1: standalone raw base64 payload (never price as text chars)
-        if _looks_like_standalone_base64(stripped):
-            saw_base64_in_text = True
-            head = _decode_b64_prefix(stripped, max_b64_chars=4096)
-            mime = "application/pdf" if (head.startswith(b"%PDF-") or ext.lower() == ".pdf") else "image/unknown"
-            _record_media_b64(mime, stripped, {})
-            return
-
-        # Case 2: embedded data:image/...;base64,... or data:application/pdf;base64,...
-        def _repl_data_uri(m: re.Match) -> str:
-            nonlocal saw_base64_in_text
-            saw_base64_in_text = True
-            _record_media_b64(m.group(1).lower(), m.group(2), {})
-            return "[media]"
-
-        work = _DATA_URI_RE.sub(_repl_data_uri, clean_s)
-
-        # Case 3: JSON/notebook embedded media base64 strings ("image/png": "iVBOR...")
-        def _repl_json_media(m: re.Match) -> str:
-            nonlocal saw_base64_in_text
-            saw_base64_in_text = True
-            _record_media_b64(m.group(1).lower(), m.group(2), {})
-            return f'"{m.group(1)}":"[media]"'
-
-        work = _JSON_MEDIA_B64_RE.sub(_repl_json_media, work)
-        if work.strip():
-            text_parts.append(work)
-
-    def _walk(val: Any) -> None:
-        nonlocal saw_list_blocks, saw_tool_result_wrapper
-        if val is None or isinstance(val, bool):
-            return
-        if isinstance(val, str):
-            _process_string(val)
-            return
-        if isinstance(val, list):
-            if any(isinstance(x, dict) for x in val):
-                saw_list_blocks = True
-            for item in val:
-                _walk(item)
-            return
-        if isinstance(val, dict):
-            btype = str(val.get("type") or "").strip().lower()
-            if btype == "tool_result" and "content" in val:
-                saw_tool_result_wrapper = True
-                _walk(val.get("content"))
-                return
-            if _is_pdf_document_block(val):
-                _record_media_b64("application/pdf", _extract_b64_from_block(val), val)
-                return
-            if _is_image_block(val):
-                src = val.get("source") if isinstance(val.get("source"), Mapping) else {}
-                mt = str(src.get("media_type") or val.get("media_type") or "image/unknown").lower()
-                _record_media_b64(mt, _extract_b64_from_block(val), val)
-                return
-            if btype == "text" and isinstance(val.get("text"), str):
-                _process_string(val["text"])
-                return
-            if isinstance(val.get("file"), Mapping) and isinstance(val["file"].get("content"), str):
-                saw_tool_result_wrapper = True
-                _process_string(val["file"]["content"])
-                return
-            if "stdout" in val or "stderr" in val:
-                for k in ("stdout", "stderr"):
-                    if isinstance(val.get(k), str) and val[k]:
-                        _process_string(val[k])
-                return
-            for key in ("text", "content", "output", "result"):
-                if key in val:
-                    _walk(val[key])
-                    return
-            # Structured non-media JSON dict fallback
-            _process_string(json.dumps(val, ensure_ascii=False, sort_keys=True))
-            return
-        _process_string(str(val))
-
-    _walk(result)
-
-    clean_text = "\n".join(text_parts)
-    text_tokens = _replay.estimate(clean_text) if clean_text.strip() else 0
-    total_tokens = text_tokens + media_tokens
-    media_hash = _sha256_short("|".join(media_hashes)) if media_hashes else ""
-
-    # Determine closed-set result_kind
-    has_media = (image_blocks + pdf_blocks) > 0
-    has_meaningful_text = text_tokens >= 10
+    """Size a Read or Bash-cat tool result via the ONE shared host-billed sizer."""
+    sized = _replay.size_content(
+        result,
+        ext=ext,
+        args=args,
+        strip_system_reminder=True,
+        compute_hashes=True,
+    )
+    has_media = (sized.image_blocks + sized.pdf_blocks) > 0
+    has_meaningful_text = sized.text_tokens >= 10
     if is_bash_cat:
         result_kind = "bash_cat_read"
-    elif saw_base64_in_text:
+    elif sized.saw_base64_in_text:
         result_kind = "base64_in_text"
     elif has_media and has_meaningful_text:
         result_kind = "mixed_text_and_media"
-    elif pdf_blocks > 0:
+    elif sized.pdf_blocks > 0:
         result_kind = "pdf_document_block"
-    elif image_blocks > 0:
+    elif sized.image_blocks > 0:
         result_kind = "image_block"
-    elif saw_tool_result_wrapper:
+    elif sized.saw_tool_result_wrapper:
         result_kind = "tool_result_wrapper"
-    elif saw_list_blocks:
+    elif sized.saw_list_blocks:
         result_kind = "list_text_blocks"
     else:
         result_kind = "text"
 
     file_type = classify_file_type(ext, result_kind=result_kind)
     return SizedReadResult(
-        clean_text=clean_text,
-        text_tokens=text_tokens,
-        media_tokens=media_tokens,
-        total_tokens=total_tokens,
-        image_blocks=image_blocks,
-        pdf_blocks=pdf_blocks,
-        prevented_base64_tokens=prevented_b64,
-        media_hash=media_hash,
+        clean_text=sized.clean_text,
+        text_tokens=sized.text_tokens,
+        media_tokens=sized.media_tokens,
+        total_tokens=sized.total_tokens,
+        image_blocks=sized.image_blocks,
+        pdf_blocks=sized.pdf_blocks,
+        prevented_base64_tokens=sized.prevented_base64_tokens,
+        media_hash=sized.media_hash,
         result_kind=result_kind,
         file_type=file_type,
     )

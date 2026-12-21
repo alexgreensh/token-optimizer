@@ -328,7 +328,7 @@ def run(conn, m, since_date, max_files=None, deadline_seconds=None, report=None)
              "mixed_sessions": 0, "rows_written": 0, "sized_markers": 0, "unsized_markers": 0,
              "no_transcript": 0, "pending": 0}
     try:
-        from token_estimate import estimate_tokens, estimate_tokens_from_bytes
+        from token_estimate import estimate_host_billed_tokens as estimate_tokens, estimate_tokens_from_bytes
         ensure_schema(conn)
         tier = m.PRICING_TIERS.get(m._load_pricing_tier(), m.PRICING_TIERS["anthropic"])
 

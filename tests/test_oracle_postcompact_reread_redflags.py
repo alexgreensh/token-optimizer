@@ -473,8 +473,9 @@ def test_redflag4_concentration_ex_top1_session_reported(tmp_path: Path) -> None
     fmt.privacy_self_check(rendered, report, paths, allowed_strings=opr.ALLOWED_REPORT_STRINGS, check_short=True)
 
 
-def test_live_hook_never_steers_media_or_blind_noncode(tmp_path: Path) -> None:
+def test_live_hook_never_steers_media_or_blind_noncode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Live postcompact_reread hook must never price PNG/PDF by size_bytes/3.3 or steer media/range-less noncode."""
+    monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     sid = "sess-prr-media-guard"
 

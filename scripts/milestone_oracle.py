@@ -280,7 +280,7 @@ class MilestoneObserver:
             ptype = payload.get("type")
             if ptype == "message":
                 role = payload.get("role")
-                txt = _replay.render(payload.get("content", "")).strip()
+                txt = _replay.size_content(payload.get("content", "")).clean_text.strip()
                 if role == "user" and txt and not txt.startswith(_parse._INJECTED_CODEX_PREFIXES):
                     self.user_turns += 1
                     self.last_assistant_question = False

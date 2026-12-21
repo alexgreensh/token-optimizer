@@ -294,75 +294,13 @@ _SERVER_OR_EXTRA_BLOCK_TYPES: frozenset[str] = frozenset({
 })
 
 
-def _looks_like_base64_blob(text: str) -> bool:
-    if not isinstance(text, str):
-        return False
-    if text.startswith("data:image/") and ";base64," in text[:64]:
-        return True
-    if len(text) < _BASE64_BLOB_MIN_CHARS:
-        return False
-    sample = text[:2048].strip()
-    return bool(sample) and " " not in sample and bool(_BASE64_RE.fullmatch(sample))
-
-
 def _extract_attachment_text_and_media(obj: Any) -> tuple[str, int, int, int]:
-    """Recursively render attachment payload while pricing media/base64 as vision tokens.
+    """Size attachment payload via the ONE shared host-billed sizer.
 
     Returns (text_only, media_tokens, media_blocks, prevented_base64_tokens).
     """
-    text_parts: list[str] = []
-    media_tok = 0
-    media_cnt = 0
-    prevented_b64_tok = 0
-
-    def _walk(val: Any, key_hint: str = "") -> None:
-        nonlocal media_tok, media_cnt, prevented_b64_tok
-        if val is None or isinstance(val, bool):
-            return
-        if isinstance(val, str):
-            if key_hint in ("base64", "data") and _looks_like_base64_blob(val):
-                prevented_b64_tok += _replay.estimate(val)
-                media_tok += _hunt.DEFAULT_IMAGE_TOKENS
-                media_cnt += 1
-                return
-            if _looks_like_base64_blob(val):
-                prevented_b64_tok += _replay.estimate(val)
-                media_tok += _hunt.DEFAULT_IMAGE_TOKENS
-                media_cnt += 1
-                return
-            if val.strip():
-                text_parts.append(val)
-            return
-        if isinstance(val, (int, float)):
-            return
-        if isinstance(val, list):
-            for item in val:
-                _walk(item, key_hint)
-            return
-        if isinstance(val, dict):
-            if _hunt._is_media_block(val):
-                src = val.get("source") if isinstance(val.get("source"), dict) else {}
-                raw_data = src.get("data") or val.get("data") or val.get("base64")
-                if isinstance(raw_data, str) and len(raw_data) >= 256:
-                    prevented_b64_tok += _replay.estimate(raw_data)
-                media_tok += _hunt._estimate_image_block_tokens(val)
-                media_cnt += 1
-                return
-            if val.get("type") == "image" and isinstance(val.get("file"), dict):
-                fobj = val["file"]
-                b64 = fobj.get("base64") or fobj.get("data")
-                if isinstance(b64, str) and len(b64) >= 256:
-                    prevented_b64_tok += _replay.estimate(b64)
-                media_tok += _hunt._estimate_image_block_tokens(fobj)
-                media_cnt += 1
-                return
-            for k, v in val.items():
-                if k in ("type", "isInitial", "hookEvent", "hookName", "command", "toolUseID"):
-                    continue
-                _walk(v, str(k).lower())
-
-    _walk(obj)
-    return "\n".join(text_parts), media_tok, media_cnt, prevented_b64_tok
+    sized = _replay.size_content(obj, walk_attachment=True)
+    return sized.clean_text, sized.media_tokens, sized.media_blocks, sized.prevented_base64_tokens
 
 
 def _classify_attachment_raw(
@@ -632,7 +570,7 @@ class AttachmentDeepObserver:
                         self._next_req_opaque = True
                         self._next_req_opaque_bytes += len(str(raw_d).encode("utf-8", errors="replace"))
                     elif bkind in _SERVER_OR_EXTRA_BLOCK_TYPES:
-                        self._orphan_server_carried += _replay.estimate(_replay.render(blk))
+                        self._orphan_server_carried += _replay.estimate_billed(blk)
         elif rtype == "user" and isinstance(row.get("message"), dict):
             ucontent = row["message"].get("content")
             if isinstance(ucontent, list):
@@ -643,9 +581,9 @@ class AttachmentDeepObserver:
                     if bkind == "tool_result":
                         tid = blk.get("tool_use_id")
                         if not isinstance(tid, str) or tid not in self._known_tool_use_ids:
-                            self._orphan_server_carried += _replay.estimate(_replay.render(blk.get("content", "")))
+                            self._orphan_server_carried += _replay.estimate_billed(blk.get("content", ""))
                     elif bkind in _SERVER_OR_EXTRA_BLOCK_TYPES:
-                        self._orphan_server_carried += _replay.estimate(_replay.render(blk))
+                        self._orphan_server_carried += _replay.estimate_billed(blk)
         elif rtype == "response_item" and isinstance(row.get("payload"), dict):
             payload = row["payload"]
             if payload.get("type") == "reasoning" and payload.get("encrypted_content"):

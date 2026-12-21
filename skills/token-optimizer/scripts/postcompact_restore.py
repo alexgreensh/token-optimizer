@@ -132,8 +132,12 @@ def _sha256_hex(text: str) -> str:
 def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
-    non_ascii = sum(1 for ch in text if ord(ch) > 127)
-    return max(1, int(math.ceil((len(text) - non_ascii) / 3.3 + non_ascii)))
+    try:
+        from token_estimate import estimate_host_billed_tokens
+        return int(estimate_host_billed_tokens(text))
+    except Exception:
+        non_ascii = sum(1 for ch in text if ord(ch) > 127)
+        return max(1, int(math.ceil((len(text) - non_ascii) / 3.3 + non_ascii)))
 
 
 def _norm_text(text: str) -> str:

@@ -544,7 +544,7 @@ def compress_pipe(
         if not compressed or compressed == cleaned:
             return None
 
-        from token_estimate import estimate_tokens as _est
+        from token_estimate import estimate_host_billed_tokens as _est
         orig_tok = _est(cleaned)
         comp_tok = _est(compressed)
         if orig_tok <= 0 or (1.0 - comp_tok / orig_tok) < MIN_REDUCTION_RATIO:
@@ -828,7 +828,7 @@ def try_bash_reread_unchanged(
             # Record this verified complete `cat` in file_reads using a
             # revision-guarded upsert so a concurrent Read landing a pending
             # recovery row cannot be overwritten.
-            from token_estimate import estimate_tokens
+            from token_estimate import estimate_host_billed_tokens as estimate_tokens
             new_entry = {
                 "mtime_ns": st.st_mtime_ns,
                 "size_bytes": st.st_size,

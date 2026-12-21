@@ -31,7 +31,7 @@ from pathlib import Path
 from plugin_env import resolve_snapshot_dir
 
 try:
-    from token_estimate import estimate_tokens as _estimate_tokens
+    from token_estimate import estimate_host_billed_tokens as _estimate_tokens
 except Exception:  # pragma: no cover - fail-open if shared estimator missing
     def _estimate_tokens(text: str) -> int:
         if not text:

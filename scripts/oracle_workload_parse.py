@@ -649,15 +649,16 @@ def analyze_search_output(call: Any, raw: str, session_cwd: str) -> Optional[Sea
     )
 
 
-def _record_content_piece(seen_hashes: set[str], text: str) -> int:
-    norm = text.strip()
-    if not norm:
+def _record_content_piece(seen_hashes: set[str], value: Any) -> int:
+    sized = _replay.size_content(value)
+    if sized.total_tokens <= 0:
         return 0
+    norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
     digest = hashlib.sha256(norm.encode("utf-8", errors="replace")).hexdigest()
     if digest in seen_hashes:
         return 0
     seen_hashes.add(digest)
-    return _replay.estimate(text)
+    return sized.total_tokens
 
 
 def extract_prefix_and_injections(row: dict, seen_hashes: set[str]) -> tuple[int, int]:
@@ -674,17 +675,17 @@ def extract_prefix_and_injections(row: dict, seen_hashes: set[str]) -> tuple[int
             "agent_listing_delta": "addedLines",
         }
         if atype in field_map:
-            prefix_tok += _record_content_piece(seen_hashes, _replay.render(a.get(field_map[atype], "")))
+            prefix_tok += _record_content_piece(seen_hashes, a.get(field_map[atype], ""))
             if atype == "deferred_tools_delta":
                 for item in a.get("surfacedDefinitions") or []:
                     if isinstance(item, dict) and item.get("definition"):
-                        prefix_tok += _record_content_piece(seen_hashes, _replay.render(item["definition"]))
+                        prefix_tok += _record_content_piece(seen_hashes, item["definition"])
         elif atype == "instructions":
             for item in a.get("files") or []:
                 if isinstance(item, dict) and item.get("content"):
-                    prefix_tok += _record_content_piece(seen_hashes, _replay.render(item["content"]))
+                    prefix_tok += _record_content_piece(seen_hashes, item["content"])
         elif atype == "hook_additional_context" and a.get("content"):
-            tok = _record_content_piece(seen_hashes, _replay.render(a["content"]))
+            tok = _record_content_piece(seen_hashes, a["content"])
             if a.get("hookEvent") == "SessionStart":
                 prefix_tok += tok
             else:
@@ -692,23 +693,24 @@ def extract_prefix_and_injections(row: dict, seen_hashes: set[str]) -> tuple[int
     elif rtype == "system" and row.get("subtype") == "init":
         for fld in ("system", "system_prompt", "tools"):
             if row.get(fld):
-                prefix_tok += _record_content_piece(seen_hashes, _replay.render(row[fld]))
+                prefix_tok += _record_content_piece(seen_hashes, row[fld])
     elif rtype in ("session_meta", "turn_context") and isinstance(row.get("payload"), dict):
         payload = row["payload"]
         for fld in ("base_instructions", "developer_instructions", "tools"):
             if payload.get(fld):
-                prefix_tok += _record_content_piece(seen_hashes, _replay.render(payload[fld]))
+                prefix_tok += _record_content_piece(seen_hashes, payload[fld])
     elif rtype == "response_item" and isinstance(row.get("payload"), dict):
         payload = row["payload"]
         if payload.get("type") == "message" and payload.get("role") == "user":
-            txt = _replay.render(payload.get("content", "")).strip()
+            sized_u = _replay.size_content(payload.get("content", ""))
+            txt = sized_u.clean_text.strip()
             if txt.startswith(_INJECTED_CODEX_PREFIXES):
-                inj_tok += _record_content_piece(seen_hashes, txt)
+                inj_tok += _record_content_piece(seen_hashes, payload.get("content", ""))
 
     if rtype in ("assistant", "user", "session_meta") and isinstance(row.get("tools"), list) and row["tools"]:
-        prefix_tok += _record_content_piece(seen_hashes, _replay.render(row["tools"]))
+        prefix_tok += _record_content_piece(seen_hashes, row["tools"])
     if isinstance(row.get("system"), (str, list)) and row["system"]:
-        prefix_tok += _record_content_piece(seen_hashes, _replay.render(row["system"]))
+        prefix_tok += _record_content_piece(seen_hashes, row["system"])
     return prefix_tok, inj_tok
 
 

@@ -18,8 +18,16 @@ from pathlib import Path
 SCRIPTS = Path("skills/token-optimizer/scripts")
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 # Use a single yardstick even when a candidate changes its estimator.
-estimate = runpy.run_path(str(_REPO_ROOT / SCRIPTS / "token_estimate.py"))[
-    "estimate_tokens"]
+_TOKEN_EST_MOD = runpy.run_path(str(_REPO_ROOT / SCRIPTS / "token_estimate.py"))
+estimate = _TOKEN_EST_MOD["estimate_tokens"]
+size_content = _TOKEN_EST_MOD["size_content"]
+estimate_billed = _TOKEN_EST_MOD["estimate_host_billed_tokens"]
+estimate_image_block_tokens = _TOKEN_EST_MOD["estimate_image_block_tokens"]
+estimate_pdf_pages = _TOKEN_EST_MOD["estimate_pdf_pages"]
+decode_image_dimensions = _TOKEN_EST_MOD["decode_image_dimensions"]
+is_media_block = _TOKEN_EST_MOD["is_media_block"]
+DEFAULT_IMAGE_TOKENS = _TOKEN_EST_MOD["DEFAULT_IMAGE_TOKENS"]
+DEFAULT_DOCUMENT_TOKENS = _TOKEN_EST_MOD["DEFAULT_DOCUMENT_TOKENS"]
 _COMPACT_MOD = runpy.run_path(str(_REPO_ROOT / SCRIPTS / "compact_markers.py"))
 _compact_boundary_id = _COMPACT_MOD["compact_boundary_id"]
 _should_invalidate_for_id = _COMPACT_MOD["should_invalidate_for_id"]
@@ -496,8 +504,8 @@ def run_tree(hooks, events, run_id):
                                           body, post.get("additionalContext")) if part)
         delivered[call.number] = messages
         counts["calls"] += 1
-        counts["raw_tokens"] += estimate(raw)
-        counts["model_tokens"] += sum(estimate(part) for part in messages)
+        counts["raw_tokens"] += estimate_billed(call.result, args=call.args)
+        counts["model_tokens"] += sum(estimate_billed(part) for part in messages)
         # A first-read substitute is delivered via a deny with a new archive.
         first_read = call.name == "Read" and previous is None and bool(keys)
         substituted = first_read if denied else body != raw

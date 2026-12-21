@@ -358,7 +358,7 @@ class PostCompactObserver:
         dup_host_tok: int = 0,
         lean_saved: int = 0,
     ) -> None:
-        tok = _replay.estimate(text) if tokens is None else int(tokens)
+        tok = _replay.estimate_billed(text) if tokens is None else int(tokens)
         if tok <= 0:
             return
         chash = _hunt.sha16(f"{component}:{text.strip()}")
@@ -386,7 +386,7 @@ class PostCompactObserver:
         host_norm = _norm_line(host_sum)
         total_dup = 0
         for title, sec_body in _parse_checkpoint_sections(text):
-            sec_tok = _replay.estimate(sec_body)
+            sec_tok = _replay.estimate_billed(sec_body)
             if sec_tok <= 0:
                 continue
             cls, dup_tok = _classify_section(title, sec_body, host_norm)
@@ -446,7 +446,7 @@ class PostCompactObserver:
             h = _hunt.sha16("path:" + norm_p)
             if h in self._precompact_read_path_hashes:
                 host_files = self._epoch_host_files.get(self._epoch_full, set())
-                item_tok = sized.total_tokens if sized is not None else _replay.estimate(raw)
+                item_tok = sized.total_tokens if sized is not None else _replay.estimate_billed(getattr(call, "result", raw))
                 item_txt = sized.clean_text if sized is not None else raw
                 dup_tok = item_tok if norm_p in host_files else 0
                 self._add_item(
@@ -470,8 +470,9 @@ class PostCompactObserver:
             return
 
         if rtype == "user" and isinstance(row.get("message"), dict):
-            txt = _extract_text(row["message"].get("content"))
-            if not txt.strip():
+            s_u = _replay.size_content(row["message"].get("content"))
+            txt = s_u.clean_text
+            if s_u.total_tokens <= 0:
                 return
             if bool(row.get("isCompactSummary")) or (
                 self._epoch_turn_count == 0
@@ -480,11 +481,11 @@ class PostCompactObserver:
                 self._epoch_host_summary[self._epoch_full] = (
                     (self._epoch_host_summary.get(self._epoch_full, "") + "\n" + txt).strip()
                 )
-                self._add_item("host_compact_summary", txt)
+                self._add_item("host_compact_summary", txt, tokens=s_u.total_tokens)
             elif _TO_RESTORE_RE.search(txt):
                 self._inspect_to_restore_block(txt)
             elif _TO_HINT_RE.search(txt):
-                self._add_item("to_sessionstart_hints", txt, lean_saved=_replay.estimate(txt))
+                self._add_item("to_sessionstart_hints", txt, tokens=s_u.total_tokens, lean_saved=s_u.total_tokens)
             return
 
         if rtype == "attachment" and isinstance(row.get("attachment"), dict):

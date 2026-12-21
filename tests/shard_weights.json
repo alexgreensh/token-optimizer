@@ -374,6 +374,8 @@
 "tests/test_hook_timeout_bounds.py": 0.01,
 "tests/test_hook_wire_contract.py": 76.16,
 "tests/test_hooks_root_no_window.py": 0.62,
+"tests/test_host_billed_live_savings.py": 1.0,
+"tests/test_host_billed_sizer_meters.py": 1.0,
 "tests/test_host_safety_guard.py": 0.1,
 "tests/test_hot_path_process_budget.py": 4.86,
 "tests/test_hotpath_runtime_cache.py": 0.07,

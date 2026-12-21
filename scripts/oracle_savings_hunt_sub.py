@@ -235,7 +235,7 @@ def _split_prompt_blocks(text: str) -> list[tuple[int, str, str, int]]:
         norm = " ".join(part.split())
         if len(norm) < MIN_SHARED_BLOCK_CHARS:
             continue
-        tok = _replay.estimate(norm)
+        tok = _replay.estimate_billed(norm)
         if tok < MIN_SHARED_BLOCK_TOKENS:
             continue
         blocks.append((idx, _parts.sha16(norm), norm, tok))
@@ -422,7 +422,7 @@ def analyze_subagent_economics(
             continue
         lead_len = _common_leading_prefix_len(prompts)
         if lead_len > 0:
-            already_shared_prefix_tok += _replay.estimate(prompts[0][:lead_len])
+            already_shared_prefix_tok += _replay.estimate_billed(prompts[0][:lead_len])
 
         # Find blocks appearing AFTER lead_len that are identical across >= 2 sibling spawns.
         block_spawns: dict[str, list[tuple[int, ParsedHuntSession, int]]] = {}

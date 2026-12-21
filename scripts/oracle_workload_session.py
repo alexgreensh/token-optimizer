@@ -108,8 +108,8 @@ def span_saved_tokens(base_text: str, spans: list[tuple[int, int]], cap: int) ->
     merged = _billing.merge_spans(spans, len(base_text))
     if not merged:
         return 0
-    base_tok = _replay.estimate(base_text)
-    rem_tok = _replay.estimate(_billing.remove_spans(base_text, merged))
+    base_tok = _replay.estimate_billed(base_text)
+    rem_tok = _replay.estimate_billed(_billing.remove_spans(base_text, merged))
     return min(cap, max(0, base_tok - rem_tok))
 
 
@@ -439,20 +439,24 @@ def parse_session(
                             _on_boundary("full_compaction")
                             pending_claude_compact = rtype == "system" and row.get("subtype") == "compact_boundary"
                         if is_summary_only and isinstance(row.get("message"), dict):
-                            obs_ctx["injections"] += _replay.estimate(_replay.render(row["message"].get("content", "")))
+                            obs_ctx["injections"] += _replay.estimate_billed(row["message"].get("content", ""))
 
             if rtype == "user" and isinstance(row.get("message"), dict) and row.get("isCompactSummary") is not True:
                 ucontent = row["message"].get("content")
                 if isinstance(ucontent, str) and ucontent:
                     clean_u, rem_u = _parse.split_embedded_reminders(ucontent)
-                    obs_ctx["user"] += _replay.estimate(clean_u)
-                    obs_ctx["injections"] += _replay.estimate(rem_u)
+                    obs_ctx["user"] += _replay.estimate_billed(clean_u)
+                    obs_ctx["injections"] += _replay.estimate_billed(rem_u)
                 elif isinstance(ucontent, list):
                     for blk in ucontent:
-                        if isinstance(blk, dict) and blk.get("type") == "text":
+                        if not isinstance(blk, dict):
+                            continue
+                        if blk.get("type") == "text":
                             clean_u, rem_u = _parse.split_embedded_reminders(str(blk.get("text") or ""))
-                            obs_ctx["user"] += _replay.estimate(clean_u)
-                            obs_ctx["injections"] += _replay.estimate(rem_u)
+                            obs_ctx["user"] += _replay.estimate_billed(clean_u)
+                            obs_ctx["injections"] += _replay.estimate_billed(rem_u)
+                        elif _replay.is_media_block(blk):
+                            obs_ctx["user"] += _replay.estimate_billed(blk)
 
             if rtype == "assistant":
                 session.runtime = session.runtime or "claude"
@@ -511,9 +515,9 @@ def parse_session(
                             continue
                         bkind = blk.get("type")
                         if bkind == "text" and isinstance(blk.get("text"), str):
-                            obs_ctx["assistant_text"] += _replay.estimate(blk["text"])
+                            obs_ctx["assistant_text"] += _replay.estimate_billed(blk["text"])
                         elif bkind == "tool_use":
-                            obs_ctx["tool_calls"] += _replay.estimate(_replay.render(blk.get("input", {})))
+                            obs_ctx["tool_calls"] += _replay.estimate_billed(blk.get("input", {}))
 
             elif rtype == "event_msg" and payload_obj and payload_obj.get("type") == "token_count":
                 session.runtime = session.runtime or "codex"
@@ -563,17 +567,18 @@ def parse_session(
                     if not codex_in_batch:
                         codex_fallback_turns += 1
                         codex_in_batch = True
-                    obs_ctx["tool_calls"] += _replay.estimate(_replay.render(payload_obj.get("arguments") or payload_obj.get("input") or ""))
+                    obs_ctx["tool_calls"] += _replay.estimate_billed(payload_obj.get("arguments") or payload_obj.get("input") or "")
                 elif ptype in ("function_call_output", "custom_tool_call_output"):
                     codex_in_batch = False
                 elif ptype == "message":
-                    role, txt = payload_obj.get("role"), _replay.render(payload_obj.get("content", ""))
+                    role = payload_obj.get("role")
+                    msized = _replay.size_content(payload_obj.get("content", ""))
                     if role == "assistant":
                         codex_fallback_turns += 1
                         codex_in_batch = False
-                        obs_ctx["assistant_text"] += _replay.estimate(txt)
-                    elif role == "user" and not txt.strip().startswith(_parse._INJECTED_CODEX_PREFIXES):
-                        obs_ctx["user"] += _replay.estimate(txt)
+                        obs_ctx["assistant_text"] += msized.total_tokens
+                    elif role == "user" and not msized.clean_text.strip().startswith(_parse._INJECTED_CODEX_PREFIXES):
+                        obs_ctx["user"] += msized.total_tokens
 
             row_req_id = row.get("requestId") if isinstance(row.get("requestId"), str) else None
             for host, block in _replay.blocks(row):
@@ -615,12 +620,24 @@ def parse_session(
                     pending_claude_compact = False
                     _flush_batches_before(b_id)
 
-                    raw = _replay.render(call.result)
-                    call_tokens, call_chars = _replay.estimate(raw), len(raw)
+                    res_ext = ""
+                    if isinstance(call.args, dict):
+                        fp_arg = call.args.get("file_path") or call.args.get("path")
+                        if isinstance(fp_arg, str) and fp_arg:
+                            res_ext = Path(fp_arg).suffix.lower()
+                    sized_res = _replay.size_content(
+                        call.result,
+                        ext=res_ext,
+                        args=call.args if isinstance(call.args, dict) else None,
+                    )
+                    raw = sized_res.clean_text
+                    call_tokens, call_chars = sized_res.total_tokens, len(raw)
                     clean_res, rem_res = _parse.strip_system_reminder(raw)
-                    obs_ctx["tool_results"] += _replay.estimate(clean_res)
+                    obs_ctx["tool_results"] += (
+                        (_replay.estimate(clean_res) if clean_res.strip() else 0) + sized_res.media_tokens
+                    )
                     if rem_res:
-                        obs_ctx["injections"] += _replay.estimate(rem_res.strip())
+                        obs_ctx["injections"] += _replay.estimate_billed(rem_res.strip())
 
                     read_ex = _reads.extract_file_reads(call, raw, session_cwd)
                     edits = [] if read_ex.nonzero_exit else _parse.extract_edits(call, session_cwd)
@@ -909,7 +926,7 @@ def compute_lever_2(
                     if matched_nos and fallback_count == 0:
                         unref_spans = [sp for (ln_no, _, _), sp in zip(ri.lines, ri.line_spans) if ln_no not in matched_nos]
                         unref_raw = [raw_ln for ln_no, _, raw_ln in ri.lines if ln_no not in matched_nos]
-                        unref_tok = min(c.tokens, _replay.estimate("\n".join(unref_raw))) if unref_raw else 0
+                        unref_tok = min(c.tokens, _replay.estimate_billed("\n".join(unref_raw))) if unref_raw else 0
                         spans_by_call.setdefault(i, []).extend(unref_spans)
                     else:
                         unref_tok = round(c.tokens * (1.0 - min(1.0, ref / total_lines)))

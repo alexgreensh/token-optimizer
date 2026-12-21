@@ -86,6 +86,10 @@
 - Modes: `TOKEN_OPTIMIZER_READ_CACHE_MODE=warn` (default) or `=block`
 - Decisions log: `~/.claude/token-optimizer/read-cache/decisions/`
 
+### Post-Compact Re-Read Guide
+- Restore-time range hints (`## Working File Ranges`): default ON (`TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE=off` or `config.json` `"postcompact_reread_guide_mode": "off"` to opt out). Costs zero extra turns.
+- PreToolUse whole-file Read steer: default OFF, opt-in via `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on` or `config.json` `"postcompact_reread_steer_mode": "on"`. Default is OFF because the corrected post-compaction re-read ceiling is 0.05-0.08% of bill after host-billed media sizing, and a PreToolUse steer/deny can cost an extra model turn when the model needs the full file.
+
 ### Efficiency Grading
 Grades: S (90-100), A (80-89), B (70-79), C (55-69), D (40-54), F (0-39).
 Shown in status line (`Quality A 82`), dashboard, coach, and CLI.

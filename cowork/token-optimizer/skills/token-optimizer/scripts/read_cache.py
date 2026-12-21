@@ -106,13 +106,12 @@ def summarize_code_source(*args, **kwargs):
 
 
 try:
-    from token_estimate import estimate_tokens_from_bytes, estimate_tokens
+    from token_estimate import estimate_tokens_from_bytes, estimate_tokens, estimate_host_billed_tokens, estimate_file_tokens
 except ImportError:  # pragma: no cover - fallback keeps the hook resilient
-    def estimate_tokens_from_bytes(n_bytes):
-        return max(1, int(n_bytes) // 4) if n_bytes and n_bytes > 0 else 0
-
-    def estimate_tokens(text):
-        return max(1, len(text) // 4) if text else 0
+    def estimate_tokens_from_bytes(n_bytes): return max(1, int(n_bytes) // 4) if n_bytes and n_bytes > 0 else 0
+    def estimate_tokens(text): return max(1, len(text) // 4) if text else 0
+    estimate_host_billed_tokens = lambda value, **_kw: estimate_tokens(value if isinstance(value, str) else "")
+    estimate_file_tokens = lambda _fp, size_bytes=0, **_kw: estimate_tokens_from_bytes(size_bytes or 0)
 
 
 def _read_text_with_stat(file_path: str) -> tuple[str, os.stat_result]:
@@ -1377,7 +1376,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         ignore_tokens_est = 0
         if not offset and not limit and mode not in {"warn", "shadow"}:
             try:
-                ignore_tokens_est = estimate_tokens_from_bytes(os.stat(file_path).st_size)
+                ignore_tokens_est = estimate_file_tokens(file_path, size_bytes=os.stat(file_path).st_size)
             except OSError:
                 pass
         ignore_net = max(0, ignore_tokens_est - estimate_tokens(reason))
@@ -1503,7 +1502,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             stat = os.stat(file_path)
         except OSError:
             return
-        tokens_est = estimate_tokens_from_bytes(stat.st_size)
+        tokens_est = estimate_file_tokens(file_path, size_bytes=stat.st_size)
         entry = {
             "mtime_ns": stat.st_mtime_ns, "size_bytes": stat.st_size,
             "ranges_seen": [], "tokens_est": 0, "read_count": 1, "revision": None,
@@ -1580,7 +1579,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                     session_id=session_id, mode=mode, language=language, quiet=quiet,
                     save_hook_context_enabled=save_hook_context_enabled,
                     current_stat=current_stat, new_hash=digest, safe_new_content=current,
-                    delta_text=delta, delta_stats=stats, old_tokens=estimate_tokens(current),
+                    delta_text=delta, delta_stats=stats, old_tokens=estimate_host_billed_tokens(current, ext=ext),
                     emit_fn=_emit_pretool_response, log_decision_fn=_log_decision,
                     log_savings_fn=_log_savings_event, reset_fn=_reset_replacement_state,
                     estimate=estimate_tokens, within_cap=_additional_context_within_cap,
@@ -1614,7 +1613,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         )
         return
 
-    tokens_est = estimate_tokens(current)
+    tokens_est = estimate_host_billed_tokens(current, ext=ext)
     summary: Optional[StructureMapResult] = None
     reason_code = "unsupported_language"
     if is_structure_supported_file(file_path):
@@ -1931,7 +1930,7 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
 
         existing["mtime_ns"] = stat.st_mtime_ns
         existing["size_bytes"] = stat.st_size
-        existing["tokens_est"] = estimate_tokens_from_bytes(stat.st_size)
+        existing["tokens_est"] = estimate_file_tokens(file_path, size_bytes=stat.st_size)
         was_full = [0, 0] in existing.get("ranges_seen", [])
         existing.update(ranges_seen=[], pending_read="", last_access=time.time(), content_hash=None)
         _reset_replacement_state(existing)

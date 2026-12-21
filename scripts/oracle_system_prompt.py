@@ -540,7 +540,7 @@ class SystemPromptTracker:
         comb_tok_delta = 0
 
         for seg in segments:
-            seg_tok = _replay.estimate(seg.text)
+            seg_tok = _replay.estimate_billed(seg.text)
             raw_part_tok[seg.part] += seg_tok
             seg_dup_tok = 0
             seg_bp_tok = 0
@@ -550,7 +550,7 @@ class SystemPromptTracker:
                 norm = _normalize_paragraph(para)
                 if not norm:
                     continue
-                ptok = _replay.estimate(norm)
+                ptok = _replay.estimate_billed(norm)
                 is_bp = _is_boilerplate_paragraph(norm, seg.is_wrapper_boilerplate)
                 is_dup = False
                 if (

@@ -580,7 +580,7 @@ def _disjoint_mechanism_tokens(
         return {m: 0 for m in REMOVABLE_MECHANISMS}, 0
 
     owned_spans: list[tuple[int, int]] = []
-    prev_tok = _replay.estimate(raw)
+    prev_tok = _replay.estimate_billed(raw)
     owned_by_mech: dict[str, int] = {m: 0 for m in REMOVABLE_MECHANISMS}
     total_owned = 0
 
@@ -595,7 +595,7 @@ def _disjoint_mechanism_tokens(
             ):
                 after_grp, ok = _billing._encode_remaining_search(raw, owned_spans, search_info)
                 if ok:
-                    after_tok = min(prev_tok, _replay.estimate(after_grp))
+                    after_tok = min(prev_tok, _replay.estimate_billed(after_grp))
                     delta = min(max(0, call_tokens - total_owned), max(0, prev_tok - after_tok))
                     owned_by_mech[mech] = delta
                     total_owned += delta
@@ -607,7 +607,7 @@ def _disjoint_mechanism_tokens(
         merged = _billing.merge_spans(owned_spans + cand, length)
         if merged == owned_spans:
             continue
-        after_tok = _replay.estimate(_billing.remove_spans(raw, merged))
+        after_tok = _replay.estimate_billed(_billing.remove_spans(raw, merged))
         delta = min(max(0, call_tokens - total_owned), max(0, prev_tok - after_tok))
         owned_by_mech[mech] = delta
         total_owned += delta

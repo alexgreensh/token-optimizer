@@ -170,7 +170,13 @@ def _sha256_hex(text: str) -> str:
 
 
 def _estimate_tokens(text: str) -> int:
-    return max(1, int(round(len(text) / 3.3))) if text else 0
+    if not text:
+        return 0
+    try:
+        from token_estimate import estimate_host_billed_tokens
+        return int(estimate_host_billed_tokens(text))
+    except Exception:
+        return max(1, int(round(len(text) / 3.3)))
 
 
 def _safe_int(val: Any) -> int:
@@ -544,11 +550,19 @@ def _scan_transcript_attachment_stats(
                     cls = _classify_attachment(a)
                     if cls is None or cls not in CONTROLLABLE_CLASSES:
                         continue
-                    txt = _render_attachment_text(a).strip()
-                    if not txt:
+                    try:
+                        from token_estimate import size_content as _size_content
+                        sized = _size_content(a, walk_attachment=True, compute_hashes=True)
+                        tok = sized.total_tokens
+                        norm_k = sized.clean_text.strip()
+                        if sized.media_hash:
+                            norm_k = f"{norm_k}|media:{sized.media_hash}"
+                    except Exception:
+                        norm_k = _render_attachment_text(a).strip()
+                        tok = _estimate_tokens(norm_k) if norm_k else 0
+                    if tok <= 0 or not norm_k:
                         continue
-                    tok = _estimate_tokens(txt)
-                    h = _sha256_hex(txt)[:24]
+                    h = _sha256_hex(norm_k)[:24]
                     seen = epoch_hashes.setdefault(cls, set())
                     b = stats.setdefault(cls, {"events": 0, "repeat_events": 0, "total_tokens": 0, "repeat_tokens": 0})
                     b["events"] += 1

@@ -217,8 +217,8 @@ def repeat_or(pointer, hook_input: dict, tool_name: str, fingerprint, response: 
     text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current)
     if not text:
         return pointer
-    from token_estimate import estimate_tokens
-    return text, pointer[1] + estimate_tokens(pointer[0]) - estimate_tokens(text)
+    from token_estimate import estimate_host_billed_tokens
+    return text, pointer[1] + estimate_host_billed_tokens(pointer[0]) - estimate_host_billed_tokens(text)
 
 
 def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):

@@ -147,7 +147,7 @@ def _is_tool_def(obj: Any) -> bool:
 
 def _parse_skill_listing(content: str) -> tuple[int, dict[str, int]]:
     """Split a skill_listing attachment into (framing_tokens, {skill_name: tokens})."""
-    total_tok = _replay.estimate(content)
+    total_tok = _replay.estimate_billed(content)
     skills: dict[str, int] = {}
     cur_name: Optional[str] = None
     cur_lines: list[str] = []
@@ -155,7 +155,7 @@ def _parse_skill_listing(content: str) -> tuple[int, dict[str, int]]:
     def _flush() -> None:
         nonlocal cur_name
         if cur_name is not None and cur_lines:
-            skills[cur_name] = skills.get(cur_name, 0) + _replay.estimate("\n".join(cur_lines))
+            skills[cur_name] = skills.get(cur_name, 0) + _replay.estimate_billed("\n".join(cur_lines))
         cur_name = None
         cur_lines.clear()
 
@@ -225,27 +225,28 @@ class PrefixObserver:
         self._pending_tool_search: set[str] = set()
         self.req_states: dict[int, PrefixRequestState] = {}
 
-    def _add_fixed(self, cls: str, text: str) -> None:
-        norm = text.strip()
-        if not norm:
+    def _add_fixed(self, cls: str, value: Any) -> None:
+        sized = _replay.size_content(value)
+        if sized.total_tokens <= 0:
             return
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
         h = _content_hash(f"{cls}:{norm}")
         if h not in self.seen_hashes:
             self.seen_hashes.add(h)
-            tok = _replay.estimate(text)
+            tok = sized.total_tokens
             self.fixed_class_tokens[cls] += tok
             if cls == "system_prompt":
-                self.sys_tracker.observe(text, tok, session_cwd=self._last_cwd)
+                self.sys_tracker.observe(sized.clean_text, tok, session_cwd=self._last_cwd)
 
     def _add_system_prompt(self, raw_value: Any, session_cwd: str = "") -> None:
-        text = _replay.render(raw_value)
-        norm = text.strip()
-        if not norm:
+        sized = _replay.size_content(raw_value)
+        if sized.total_tokens <= 0:
             return
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
         h = _content_hash(f"system_prompt:{norm}")
         if h not in self.seen_hashes:
             self.seen_hashes.add(h)
-            tok = _replay.estimate(text)
+            tok = sized.total_tokens
             self.fixed_class_tokens["system_prompt"] += tok
             self.sys_tracker.observe(raw_value, tok, session_cwd=session_cwd or self._last_cwd)
 
@@ -253,7 +254,7 @@ class PrefixObserver:
         name = str(tool.get("name") or "").strip()
         if not name:
             return
-        tok = _replay.estimate(_tool_text(tool))
+        tok = _replay.estimate_billed(_tool_text(tool))
         srv = _mcp_server(name)
         is_deferred = bool(tool.get("defer_loading"))
         if srv is not None:
@@ -402,12 +403,12 @@ class PrefixObserver:
             if isinstance(names, list) and isinstance(blocks, list) and len(names) == len(blocks):
                 for nm, blk in zip(names, blocks):
                     if isinstance(nm, str) and isinstance(blk, str) and blk.strip():
-                        self.mcp_instructions[_normalize_server(nm)] = _replay.estimate(blk)
+                        self.mcp_instructions[_normalize_server(nm)] = _replay.estimate_billed(blk)
             elif isinstance(blocks, list):
                 for idx, blk in enumerate(blocks):
-                    txt = _replay.render(blk)
-                    if txt.strip():
-                        self.mcp_instructions[f"__anon_{idx}"] = _replay.estimate(txt)
+                    s_blk = _replay.size_content(blk)
+                    if s_blk.total_tokens > 0:
+                        self.mcp_instructions[f"__anon_{idx}"] = s_blk.total_tokens
         elif atype == "agent_listing_delta":
             for rem in attachment.get("removedNames") or ():
                 if isinstance(rem, str):
@@ -420,9 +421,9 @@ class PrefixObserver:
         elif atype == "instructions":
             for item in attachment.get("files") or ():
                 if isinstance(item, dict) and item.get("content"):
-                    self._add_fixed("developer_instructions", _replay.render(item["content"]))
+                    self._add_fixed("developer_instructions", item["content"])
         elif atype == "hook_additional_context" and attachment.get("content") and attachment.get("hookEvent") == "SessionStart":
-            self._add_fixed("session_start_hooks", _replay.render(attachment["content"]))
+            self._add_fixed("session_start_hooks", attachment["content"])
 
     def on_row(self, row: dict[str, Any], raw_line: str, line_no: int, session_cwd: str) -> None:
         if session_cwd:

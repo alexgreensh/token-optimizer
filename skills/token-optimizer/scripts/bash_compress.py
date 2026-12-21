@@ -40,137 +40,127 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CC_PERSISTED_OUTPUT_THRESHOLD_CHARS = 30_000  # raw tool result size that triggers CC's stub
 CC_PERSISTED_OUTPUT_STUB_CHARS = 2_206        # size of the stub CC shows for such results
 
-# ---------------------------------------------------------------------------
-# Token/credential preservation patterns (scanned PRE-compression)
-# ---------------------------------------------------------------------------
-try:
-    from credential_patterns import PATTERNS_ONLY as _TOKEN_PATTERNS
-except ImportError:
-    # Standalone execution or import failure: inline minimal set
-    _TOKEN_PATTERNS = [
-        re.compile(r"AKIA[0-9A-Z]{16}"),
-        re.compile(r"sk-[a-zA-Z0-9]{20,}"),
-        re.compile(r"sk-ant-[a-zA-Z0-9\-]{20,}"),
-        re.compile(r"ghp_[a-zA-Z0-9]{36}"),
-        re.compile(r"gho_[a-zA-Z0-9]{36}"),
-        re.compile(r"ghs_[a-zA-Z0-9]{36}"),
-        re.compile(r"ghr_[a-zA-Z0-9]{36}"),
-        re.compile(r"github_pat_[a-zA-Z0-9_]{80,}"),
-        re.compile(r"npm_[a-zA-Z0-9]{36}"),
-        re.compile(r"xoxb-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"xoxp-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"xoxa-[0-9]+-[a-zA-Z0-9]+"),
-        re.compile(r"sk_live_[a-zA-Z0-9]{24,}"),
-        re.compile(r"rk_live_[a-zA-Z0-9]{24,}"),
-        re.compile(r"hf_[a-zA-Z0-9]{34}"),
-        re.compile(r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat)-[a-zA-Z0-9_.\-]{20,}"),
-        re.compile(r"Bearer\s+[a-zA-Z0-9\-._~+/]+=*", re.I),
-        re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
-        re.compile(r"ya29\.[0-9A-Za-z_\-]{20,}"),
-        re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-        re.compile(r"(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis)://[^:\s/]+:[^@\s]+@", re.I),
-        re.compile(r"https?://[^:\s/@]+:[^@\s]+@", re.I),
-    ]
+_REGEX_CACHE = {}
 
-# ANSI escape code patterns.
-#
-# _ANSI_CSI_RE drops colour/style/cursor escape sequences.
-#
-# _ANSI_OSC8_RE matches a full OSC 8 hyperlink -- opener, label text, closer --
-# and is used with a ``\1`` backreference so the visible label text survives
-# (captured as group 1). The previous combined regex swallowed the label along
-# with the opener/closer, which meant any credential embedded in the visible
-# hyperlink text vanished before the preservation scan ran.
-_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
-_ANSI_OSC8_RE = re.compile(r"\x1b\]8;[^\x07]*\x07([^\x1b]*)\x1b\]8;;\x07")
+_ERROR_STDERR_SPECS = (
+    (r"\berror\s*:", re.I, ("error",)),
+    (r"\bfatal\s*:", re.I, ("fatal",)),
+    (r"\bpanic\s*:", re.I, ("panic",)),
+    (r"\bFAILED\b", 0, ("failed",)),
+    (r"\bTraceback\b", 0, ("traceback",)),
+    (r"\bfehler\s*:", re.I, ("fehler",)),
+    (r"\berreur\s*:", re.I, ("erreur",)),
+    (r"\berrore\s*:", re.I, ("errore",)),
+    (r"\bошибка\s*:", re.I, ("ошибка",)),
+    (r"错误\s*[:：]", 0, ("错误",)),
+    (r"錯誤\s*[:：]", 0, ("錯誤",)),
+    (r"エラー\s*[:：]", 0, ("エラー",)),
+    (r"오류\s*[:：]", 0, ("오류",)),
+)
 
-# Stderr patterns that indicate failure even with exit code 0 (linters often
-# emit errors on stderr but exit 0 because they only reported warnings).
-# Localised error markers are included so non-English toolchains still trip
-# the tee. The patterns are case-insensitive for Latin scripts and literal
-# for CJK scripts (case folding is a no-op there).
-_ERROR_STDERR_PATTERNS = [
-    re.compile(r"\berror\s*:", re.I),
-    re.compile(r"\bfatal\s*:", re.I),
-    re.compile(r"\bpanic\s*:", re.I),
-    re.compile(r"\bFAILED\b"),
-    re.compile(r"\bTraceback\b"),
-    # Localised variants:
-    re.compile(r"\bfehler\s*:", re.I),       # German
-    re.compile(r"\berreur\s*:", re.I),       # French
-    re.compile(r"\berrore\s*:", re.I),       # Italian
-    re.compile(r"\bошибка\s*:", re.I),       # Russian
-    re.compile(r"错误\s*[:：]"),              # Chinese (simplified)
-    re.compile(r"錯誤\s*[:：]"),              # Chinese (traditional)
-    re.compile(r"エラー\s*[:：]"),            # Japanese
-    re.compile(r"오류\s*[:：]"),              # Korean
-]
+_FOREIGN_ERROR_SPECS = (
+    (r"\bfout\s*[:：]", re.I, ("fout",)),
+    (r"\bfel\s*[:：]", re.I, ("fel",)),
+    (r"\bvirhe\s*[:：]", re.I, ("virhe",)),
+    (r"\bhiba\s*[:：]", re.I, ("hiba",)),
+    (r"\bhata\s*[:：]", re.I, ("hata",)),
+    (r"\berro\s*[:：]", re.I, ("erro",)),
+    (r"\bblad\s*[:：]", re.I, ("blad",)),
+    (r"l\u1ed7i\s*[:：]", re.I, ("l\u1ed7i",)),
+    (r"\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14", 0, ("\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14",)),
+    (r"\u05e9\u05d2\u05d9\u05d0\u05d4", 0, ("\u05e9\u05d2\u05d9\u05d0\u05d4",)),
+    (r"\u062e\u0637\u0623", 0, ("\u062e\u0637\u0623",)),
+    (r"\u062e\u0637\u0627", 0, ("\u062e\u0637\u0627",)),
+    (r"^\s*[X✗✖]\s+", 0, ("x", "✗", "✖")),
+)
+
+
+def _get_re(name):
+    obj = _REGEX_CACHE.get(name)
+    if obj is not None:
+        return obj
+    if name == "_ANSI_CSI_RE": obj = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+    elif name == "_ANSI_OSC8_RE": obj = re.compile(r"\x1b\]8;[^\x07]*\x07([^\x1b]*)\x1b\]8;;\x07")
+    elif name == "_DISTINCTIVE_TOKEN_RE": obj = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\-]{5,}")
+    elif name == "_BARE_NUMERIC_RE": obj = re.compile(r"^[0-9][0-9:.\-T/]*$")
+    elif name == "_GIT_LOG_COMMIT_RE": obj = re.compile(r"^commit ([0-9a-f]{40}|[0-9a-f]{64})(?: \((.*)\))?$")
+    elif name == "_GIT_LOG_HEADER_RE": obj = re.compile(r"^(Author|Date|Merge|Commit|CommitDate|AuthorDate):\s*(.*)$")
+    elif name == "_GIT_LOG_TRAILER_RE":
+        obj = re.compile(
+            r"^(Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by|Reported-by|"
+            r"Suggested-by|Helped-by|Cc|Change-Id|Fixes|Closes|Refs?)\s*:", re.IGNORECASE)
+    elif name == "_GIT_LOG_ALL_HASHES_RE": obj = re.compile(r"(?m)^commit ([0-9a-f]{40}|[0-9a-f]{64})\b")
+    elif name == "_GIT_LOG_OUT_HASH_RE": obj = re.compile(r"(?m)^([0-9a-f]{10}) ")
+    elif name == "_AMBIGUOUS_SEPARATORS_RE": obj = re.compile("[\x00\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+    elif name == "_LINT_CODE_PATTERNS":
+        obj = [
+            re.compile(r"\b([A-Z]{1,4}\d{2,5})\b"),
+            re.compile(r"\s([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s*$"),
+            re.compile(r"\b([A-Z][A-Za-z]+/[A-Z][A-Za-z]+)\b"),
+            re.compile(r"\(([a-z][a-z0-9]+)\)\s*$"),
+        ]
+    elif name == "_STACK_TRACE_FRAME_RE": obj = re.compile(r'^\s+(?:at\s+)?(.+?)\s+')
+    elif name == "_STACK_TRACE_FILE_RE": obj = re.compile(r'\((.+?):(\d+)(?::(\d+))?\)')
+    elif name == "_STACK_TRACE_MARKERS":
+        obj = re.compile(
+            r'(?:Traceback \(most recent call last\)|^\s+at\s+[\w.$]+\(|Caused by:|'
+            r'Exception in thread|^\s+at\s+[\w.]+\([^)]+:\d+\))', re.MULTILINE)
+    elif name == "_SEARCH_FILE_LINE_RE": obj = re.compile(r'^(.+?):(\d+)[:](.*)$')
+    elif name == "_GENERIC_IMPORTANT":
+        obj = re.compile(
+            r"\b(error|errors|warn|warning|fail|failed|failure|exception|traceback|"
+            r"fatal|panic|denied|refused|timeout|timed out)\b", re.IGNORECASE)
+    elif name == "_ERROR_STDERR_PATTERNS":
+        obj = [re.compile(p, fl) for p, fl, _ in _ERROR_STDERR_SPECS]
+    elif name == "_FOREIGN_ERROR_PATTERNS":
+        obj = [re.compile(p, fl) for p, fl, _ in _FOREIGN_ERROR_SPECS]
+    elif name == "_TOKEN_PATTERNS":
+        try:
+            from credential_patterns import PATTERNS_ONLY
+            obj = PATTERNS_ONLY
+        except ImportError:
+            obj = [re.compile(r"AKIA[0-9A-Z]{16}"), re.compile(r"sk-[a-zA-Z0-9]{20,}"), re.compile(r"ghp_[a-zA-Z0-9]{36}")]
+    else:
+        raise KeyError(name)
+    _REGEX_CACHE[name] = obj
+    return obj
+
+
+def _matching_specs(specs, key_prefix, text_low):
+    out = []
+    for i, (pat_s, fl, anchors) in enumerate(specs):
+        if any(a in text_low for a in anchors):
+            k = f"{key_prefix}:{i}"
+            p = _REGEX_CACHE.get(k)
+            if p is None:
+                p = re.compile(pat_s, fl)
+                _REGEX_CACHE[k] = p
+            out.append(p)
+    return out
 
 
 def _strip_ansi(text):
-    """Remove ANSI escape codes. Preserve visible text from OSC 8 hyperlinks.
-
-    Two-step replace: first collapse OSC 8 hyperlinks to their visible label
-    (via the captured group 1), then drop CSI escape sequences. This keeps
-    any credential that happens to appear inside the visible label text
-    available to the pre-compression preservation scan, instead of dropping
-    it with the surrounding hyperlink structure.
-    """
-    text = _ANSI_OSC8_RE.sub(r"\1", text)
-    return _ANSI_CSI_RE.sub("", text)
+    """Remove ANSI escape codes. Preserve visible text from OSC 8 hyperlinks."""
+    if "\x1b" not in text:
+        return text
+    text = _get_re("_ANSI_OSC8_RE").sub(r"\1", text)
+    return _get_re("_ANSI_CSI_RE").sub("", text)
 
 
 def _looks_like_failure(returncode, stderr):
-    """Return True when the command should not have its output compressed.
-
-    Triggers on non-zero exit, OR on exit code 0 with an error pattern on
-    stderr (common for linters that print "error:" on stderr while exiting 0).
-    Fail-open: on any surprise, treat as non-failure so the normal compression
-    path still runs.
-    """
+    """Return True when the command should not have its output compressed."""
     try:
         if returncode not in (0, None):
             return True
         if not stderr:
             return False
-        for pat in _ERROR_STDERR_PATTERNS:
+        for pat in _matching_specs(_ERROR_STDERR_SPECS, "err", stderr.lower()):
             if pat.search(stderr):
                 return True
     except Exception:
         return False
     return False
 
-
-# Error markers in scripts/languages the English-keyword handlers would
-# otherwise drop. Any line matching one of these is re-injected through the
-# same preservation path credentials use, so a foreign-language error
-# surfaces even when the compression handler speaks only English.
-#
-# Latin-script entries require a trailing colon so short Latin tokens that
-# also appear in English tech vocabulary do not false-positive. FOUT
-# (Flash Of Unstyled Text) in web-perf output, FEL in Free Electron Laser
-# toolchains, and Hata propagation model references are common enough
-# that a bare word boundary would preserve unrelated lines and inflate
-# the compressed output.
-#
-# CJK-script entries stay as literal character sequences since those
-# characters do not collide with English tech tokens.
-_FOREIGN_ERROR_PATTERNS = [
-    re.compile(r"\bfout\s*[:：]", re.I),        # Dutch
-    re.compile(r"\bfel\s*[:：]", re.I),         # Swedish
-    re.compile(r"\bvirhe\s*[:：]", re.I),       # Finnish
-    re.compile(r"\bhiba\s*[:：]", re.I),        # Hungarian
-    re.compile(r"\bhata\s*[:：]", re.I),        # Turkish
-    re.compile(r"\berro\s*[:：]", re.I),        # Portuguese / Spanish
-    re.compile(r"\bblad\s*[:：]", re.I),        # Polish
-    re.compile(r"l\u1ed7i\s*[:：]", re.I),      # Vietnamese
-    re.compile(r"\u0e02\u0e49\u0e2d\u0e1c\u0e34\u0e14\u0e1e\u0e25\u0e32\u0e14"),  # Thai
-    re.compile(r"\u05e9\u05d2\u05d9\u05d0\u05d4"),                                # Hebrew
-    re.compile(r"\u062e\u0637\u0623"),                                            # Arabic
-    re.compile(r"\u062e\u0637\u0627"),                                            # Persian
-    re.compile(r"^\s*[X✗✖]\s+"),                                                  # CI failed job rows (e.g. gh run view)
-]
 
 def _call_extra(name, *args):
     try:
@@ -186,10 +176,20 @@ def _find_preserved_lines(text, *, is_search=False):
         from visibility_rule import is_search_match_line as _is_hit
     except Exception:
         _is_hit = None
+    low = text.lower()
+    try:
+        from credential_patterns import matching_patterns as _cred_matching
+        tok_cands = _cred_matching(text)
+    except ImportError:
+        tok_cands = _get_re("_TOKEN_PATTERNS")
+    err_cands = _matching_specs(_ERROR_STDERR_SPECS, "err", low)
+    for_cands = _matching_specs(_FOREIGN_ERROR_SPECS, "for", low)
+    if not (tok_cands or err_cands or for_cands):
+        return set()
     _unsafe = ("^", "$", "\\A", "\\Z", "(?<!", "(?!")
     def _active(pats):
         return [p for p in pats if not isinstance(p, re.Pattern) or any(m in p.pattern for m in _unsafe) or p.search(text)]
-    tok_p, err_p, for_p = _active(_TOKEN_PATTERNS), _active(_ERROR_STDERR_PATTERNS), _active(_FOREIGN_ERROR_PATTERNS)
+    tok_p, err_p, for_p = _active(tok_cands), _active(err_cands), _active(for_cands)
     if not (tok_p or err_p or for_p):
         return set()
     preserved = set()
@@ -200,14 +200,6 @@ def _find_preserved_lines(text, *, is_search=False):
             if any(p.search(line) for p in err_p) or any(p.search(line) for p in for_p):
                 preserved.add(i)
     return preserved
-
-
-# Identifier-shaped token: >=6 chars, contains a letter, not a bare
-# number/timestamp. Captures UUIDs, URLs, hashes, emails, dotted names, IDs --
-# the kinds of things a user greps a log FOR -- while ignoring counters,
-# timestamps, and short plain words.
-_DISTINCTIVE_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\-]{5,}")
-_BARE_NUMERIC_RE = re.compile(r"^[0-9][0-9:.\-T/]*$")
 
 
 def _find_distinctive_lines(text, rare_max=2, cap_frac=0.30, min_lines=8):
@@ -236,11 +228,13 @@ def _find_distinctive_lines(text, rare_max=2, cap_frac=0.30, min_lines=8):
         from collections import Counter
         toksets = []
         df = Counter()
+        tok_re = _get_re("_DISTINCTIVE_TOKEN_RE")
+        num_re = _get_re("_BARE_NUMERIC_RE")
         for ln in lines:
             toks = set()
-            for m in _DISTINCTIVE_TOKEN_RE.finditer(ln):
+            for m in tok_re.finditer(ln):
                 t = m.group(0)
-                if _BARE_NUMERIC_RE.match(t):
+                if num_re.match(t):
                     continue  # counter / timestamp, not a needle
                 if not any(c.isalpha() for c in t):
                     continue
@@ -346,16 +340,6 @@ def _compress_git_log_basic(output):
     return output
 
 
-_GIT_LOG_COMMIT_RE = re.compile(r"^commit ([0-9a-f]{40}|[0-9a-f]{64})(?: \((.*)\))?$")
-_GIT_LOG_HEADER_RE = re.compile(r"^(Author|Date|Merge|Commit|CommitDate|AuthorDate):\s*(.*)$")
-_GIT_LOG_TRAILER_RE = re.compile(
-    r"^(Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by|Reported-by|"
-    r"Suggested-by|Helped-by|Cc|Change-Id|Fixes|Closes|Refs?)\s*:", re.IGNORECASE)
-_GIT_LOG_ALL_HASHES_RE = re.compile(r"(?m)^commit ([0-9a-f]{40}|[0-9a-f]{64})\b")
-_GIT_LOG_OUT_HASH_RE = re.compile(r"(?m)^([0-9a-f]{10}) ")
-# Separators str.splitlines() honours beyond "\n" (and NUL): a message holding
-# one would be cut mid-line, so such output is delivered untouched.
-_AMBIGUOUS_SEPARATORS_RE = re.compile("[\x00\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _GIT_LOG_MIN_COMMITS = 5
 _GIT_LOG_MAX_COMMITS = 50000
 _GIT_LOG_SHORT = 10
@@ -388,9 +372,9 @@ def _compress_git_log(output):
     unchanged, as is any result whose hash recount disagrees with the input.
     A last commit cut off by ``| head`` is listed as truncated, never guessed.
     """
-    if _AMBIGUOUS_SEPARATORS_RE.search(output):
+    if _get_re("_AMBIGUOUS_SEPARATORS_RE").search(output):
         return output
-    input_hashes = _GIT_LOG_ALL_HASHES_RE.findall(output)
+    input_hashes = _get_re("_GIT_LOG_ALL_HASHES_RE").findall(output)
     if not _GIT_LOG_MIN_COMMITS <= len(input_hashes) <= _GIT_LOG_MAX_COMMITS:
         return output
     commits = []
@@ -399,7 +383,7 @@ def _compress_git_log(output):
     if stream and stream[-1] == "":
         stream.pop()  # the newline that ends the stream is not a blank line
     for line in stream:
-        m = _GIT_LOG_COMMIT_RE.match(line)
+        m = _get_re("_GIT_LOG_COMMIT_RE").match(line)
         if m:
             cur = {"hash": m.group(1), "deco": m.group(2), "hdr": {}, "msg": [], "in_msg": False}
             commits.append(cur)
@@ -409,7 +393,7 @@ def _compress_git_log(output):
                 return output  # preamble: not default format
             continue
         if not cur["in_msg"]:
-            hm = _GIT_LOG_HEADER_RE.match(line)
+            hm = _get_re("_GIT_LOG_HEADER_RE").match(line)
             if hm:
                 cur["hdr"][hm.group(1)] = hm.group(2)
                 continue
@@ -453,7 +437,7 @@ def _compress_git_log(output):
             subject_lines.append(msg.pop(0).strip())  # git's subject is the first paragraph
         subject = " ".join(subject_lines) or "(no message)"
         rest = [m for m in msg if m.strip()]
-        trailers = [m for m in rest if _GIT_LOG_TRAILER_RE.match(m.strip())]
+        trailers = [m for m in rest if _get_re("_GIT_LOG_TRAILER_RE").match(m.strip())]
         body = len(rest) - len(trailers)
         flags = []
         if "Merge" in hdr:
@@ -474,7 +458,7 @@ def _compress_git_log(output):
         out.append(line)
     body_text = "\n".join(out)
     # Recount from the text that will actually be delivered.
-    if _GIT_LOG_OUT_HASH_RE.findall(body_text) != [h[:_GIT_LOG_SHORT] for h in input_hashes]:
+    if _get_re("_GIT_LOG_OUT_HASH_RE").findall(body_text) != [h[:_GIT_LOG_SHORT] for h in input_hashes]:
         return output
     raw_lines = output.splitlines()
     omitted_cnt = sum(1 for ln in raw_lines if ln.strip() and ln.strip() not in body_text)
@@ -613,7 +597,7 @@ def _compress_find(output, command_str=None):
     when the command is a name/path search. The total path count is always
     stated. Anything that is not plainly a path list is returned unchanged.
     """
-    if _AMBIGUOUS_SEPARATORS_RE.search(output):
+    if _get_re("_AMBIGUOUS_SEPARATORS_RE").search(output):
         return output
     paths = [ln for ln in output.split("\n") if ln]
     if not _FIND_MIN_PATHS <= len(paths) <= _FIND_MAX_PATHS:
@@ -869,22 +853,6 @@ def _compress_ls(output):
     return "\n".join(result)
 
 
-# Lint rule-code patterns. Ordered by specificity so the first match wins.
-# The CAPS+digits pattern catches ruff/flake8/pylint/shellcheck/pydocstyle.
-# The trailing kebab pattern catches eslint rule names. The CamelCase/slash
-# pattern catches rubocop cops. The parenthesised trailing word catches
-# golangci-lint linter tags like `(typecheck)` or `(govet)`.
-_LINT_CODE_PATTERNS = [
-    re.compile(r"\b([A-Z]{1,4}\d{2,5})\b"),            # F401, E501, SC2086, W0611
-    re.compile(r"\s([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s*$"),  # eslint trailing kebab
-    re.compile(r"\b([A-Z][A-Za-z]+/[A-Z][A-Za-z]+)\b"),     # rubocop Style/Foo
-    re.compile(r"\(([a-z][a-z0-9]+)\)\s*$"),                # golangci (typecheck)
-]
-
-# Prefixes that look like lint rule codes but are not. A line like
-# "vulnerable to CVE2024" or "HTTP404 on /api" would otherwise get grouped
-# as if CVE2024 / HTTP404 were linter rules. The handler discards matches
-# whose first two letters are any of these prefixes.
 _LINT_CODE_BLOCKLIST_PREFIXES = (
     "CVE", "RFC", "ISO", "HTTP", "ISBN", "USD", "EUR", "GBP",
     "JPY", "SHA", "MD5", "PGP", "TCP", "UDP", "DNS",
@@ -1222,7 +1190,7 @@ def _compress_lint(output):
         if not stripped:
             continue
         matched_code = None
-        for pat in _LINT_CODE_PATTERNS:
+        for pat in _get_re("_LINT_CODE_PATTERNS"):
             # Walk every match of this pattern on the line so a blocked
             # candidate (e.g. CVE2024) does not shadow a real lint code
             # (e.g. E501) that appears later in the same line.
@@ -1736,18 +1704,8 @@ def _compress_csv(output):
         return output
 
 
-_STACK_TRACE_FRAME_RE = re.compile(r'^\s+(?:at\s+)?(.+?)\s+')
-_STACK_TRACE_FILE_RE = re.compile(r'\((.+?):(\d+)(?::(\d+))?\)')
 _STACK_TRACE_MIN_LINES = 15
 _STACK_TRACE_MAX_FRAMES = 20
-_STACK_TRACE_MARKERS = re.compile(
-    r'(?:Traceback \(most recent call last\)|'
-    r'^\s+at\s+[\w.$]+\(|'
-    r'Caused by:|'
-    r'Exception in thread|'
-    r'^\s+at\s+[\w.]+\([^)]+:\d+\))',
-    re.MULTILINE
-)
 
 
 def _looks_like_stack_trace(text: str) -> bool:
@@ -1755,7 +1713,7 @@ def _looks_like_stack_trace(text: str) -> bool:
     lines = text.splitlines()
     if len(lines) < _STACK_TRACE_MIN_LINES:
         return False
-    return bool(_STACK_TRACE_MARKERS.search(text))
+    return bool(_get_re("_STACK_TRACE_MARKERS").search(text))
 
 
 def _compress_stack_trace(output):
@@ -1775,12 +1733,13 @@ def _compress_stack_trace(output):
             continue
         # Lines after the traceback section that look like the final exception
         # (e.g. "ValueError: ...", "java.lang.NPE")
-        if in_traceback and not stripped.startswith("File ") and not stripped.startswith("at ") and not _STACK_TRACE_FRAME_RE.match(line):
+        st_frame_re = _get_re("_STACK_TRACE_FRAME_RE")
+        if in_traceback and not stripped.startswith("File ") and not stripped.startswith("at ") and not st_frame_re.match(line):
             # This is the exception message line (after all frames)
             if stripped and not stripped.startswith("..."):
                 exception_lines.append(line)
             continue
-        if in_traceback and (stripped.startswith("File ") or stripped.startswith("at ") or _STACK_TRACE_FRAME_RE.match(line)):
+        if in_traceback and (stripped.startswith("File ") or stripped.startswith("at ") or st_frame_re.match(line)):
             frames.append(line)
         elif not in_traceback:
             exception_lines.append(line)
@@ -1865,7 +1824,7 @@ def _compress_cloud_cli(output):
     head = collapsed[:_CLOUD_CLI_HEAD]
     tail = collapsed[len(collapsed) - _CLOUD_CLI_TAIL:]
     middle = collapsed[_CLOUD_CLI_HEAD:len(collapsed) - _CLOUD_CLI_TAIL]
-    important = [ln for ln in middle if _GENERIC_IMPORTANT.search(ln)][:_CLOUD_CLI_HEAD * 5]
+    important = [ln for ln in middle if _get_re("_GENERIC_IMPORTANT").search(ln)][:_CLOUD_CLI_HEAD * 5]
     omitted = len(middle) - len(important)
     out = list(head)
     if important:
@@ -1875,9 +1834,6 @@ def _compress_cloud_cli(output):
         out.append(f"... {omitted} lines omitted ...")
     out.extend(tail)
     return "\n".join(out)
-
-
-_SEARCH_FILE_LINE_RE = re.compile(r'^(.+?):(\d+)[:](.*)$')
 
 
 def _compress_search_results(output, command_str=""):
@@ -1905,8 +1861,9 @@ def _compress_search_results(output, command_str=""):
     # Group lines by file (non-greedy up to :digits: to handle colons in filenames)
     files: dict[str, list[str]] = {}
     no_file: list[str] = []
+    search_re = _get_re("_SEARCH_FILE_LINE_RE")
     for ln in lines:
-        m = _SEARCH_FILE_LINE_RE.match(ln)
+        m = search_re.match(ln)
         if m:
             fname = m.group(1)
             files.setdefault(fname, []).append(ln)
@@ -1985,11 +1942,6 @@ _COMPRESS_FEATURE_MAP = {
 _GENERIC_MIN_CHARS = 2000   # only compress reasonably large unmatched output
 _GENERIC_HEAD = 20          # lines kept from the top
 _GENERIC_TAIL = 20          # lines kept from the bottom
-_GENERIC_IMPORTANT = re.compile(
-    r"\b(error|errors|warn|warning|fail|failed|failure|exception|traceback|"
-    r"fatal|panic|denied|refused|timeout|timed out)\b",
-    re.IGNORECASE,
-)
 
 
 def _compress_generic(text):
@@ -2005,7 +1957,8 @@ def _compress_generic(text):
     head = lines[:_GENERIC_HEAD]
     tail = lines[len(lines) - _GENERIC_TAIL:]
     middle = lines[_GENERIC_HEAD:len(lines) - _GENERIC_TAIL]
-    important = [ln for ln in middle if _GENERIC_IMPORTANT.search(ln)]
+    gen_re = _get_re("_GENERIC_IMPORTANT")
+    important = [ln for ln in middle if gen_re.search(ln)]
     omitted = len(middle) - len(important)
     out = list(head)
     if omitted > 0:
@@ -2119,7 +2072,9 @@ def compress(command_str, raw_output, returncode=0, stderr=""):
     if not _summarizer_pattern:
         preserved_lines = preserved_lines | _find_distinctive_lines(cleaned)
     from preserved_reinject import find_priority_lines, reinject
-    priority_lines = find_priority_lines(cleaned, _ERROR_STDERR_PATTERNS + _FOREIGN_ERROR_PATTERNS, is_search=_is_search)
+    low_cleaned = cleaned.lower()
+    active_err_pats = _matching_specs(_ERROR_STDERR_SPECS, "err", low_cleaned) + _matching_specs(_FOREIGN_ERROR_SPECS, "for", low_cleaned)
+    priority_lines = find_priority_lines(cleaned, active_err_pats, is_search=_is_search) if active_err_pats else set()
     preserved_lines = preserved_lines | priority_lines
     if pattern is None:
         # Output-based detection: stack traces can appear from any command.
@@ -2207,7 +2162,16 @@ def __getattr__(name: str):
         import subprocess as _sp
         globals()["subprocess"] = _sp
         return _sp
-    raise AttributeError(name)
+    if name in (
+        "_TOKEN_PATTERNS", "_ERROR_STDERR_PATTERNS", "_FOREIGN_ERROR_PATTERNS",
+        "_ANSI_CSI_RE", "_ANSI_OSC8_RE", "_DISTINCTIVE_TOKEN_RE", "_BARE_NUMERIC_RE",
+        "_GIT_LOG_COMMIT_RE", "_GIT_LOG_HEADER_RE", "_GIT_LOG_TRAILER_RE",
+        "_GIT_LOG_ALL_HASHES_RE", "_GIT_LOG_OUT_HASH_RE", "_AMBIGUOUS_SEPARATORS_RE",
+        "_LINT_CODE_PATTERNS", "_STACK_TRACE_FRAME_RE", "_STACK_TRACE_FILE_RE",
+        "_STACK_TRACE_MARKERS", "_SEARCH_FILE_LINE_RE", "_GENERIC_IMPORTANT",
+    ):
+        return _get_re(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _run_original(command_args):

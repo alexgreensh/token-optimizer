@@ -117,3 +117,34 @@ def test_step1_short_bash_posttool_exits_without_heavy_imports(tmp_path):
     data = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
     assert data["rc"] == 0
     assert data["forbidden"] == [], f"heavy modules imported on short clean Bash: {data['forbidden']}"
+
+
+def test_step2_lazy_regex_zero_compiles_on_import_and_clean_text():
+    """Importing credential_patterns and bash_compress must compile ZERO regexes; clean redact compiles ZERO."""
+    code = (
+        "import json, re, sys, traceback\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "orig = re.compile\n"
+        "compiled = []\n"
+        "def spy(p, flags=0):\n"
+        "    fn = traceback.extract_stack()[-2].filename\n"
+        "    if fn.endswith(('credential_patterns.py', 'credential_url_patterns.py', 'bash_compress.py')):\n"
+        "        compiled.append(str(p)[:40])\n"
+        "    return orig(p, flags)\n"
+        "re.compile = spy\n"
+        "import credential_patterns, bash_compress\n"
+        "n_import = len(compiled)\n"
+        "out = credential_patterns.redact_credentials('hello clean output line 1\\nline 2\\n')\n"
+        "n_clean = len(compiled)\n"
+        "red = credential_patterns.redact_credentials('found AKIAIOSFODNN7EXAMPLE here')\n"
+        "n_one = len(compiled)\n"
+        "print(json.dumps({'n_import': n_import, 'n_clean': n_clean, 'n_one': n_one, 'out_ok': out == 'hello clean output line 1\\nline 2\\n', 'red_ok': '[CREDENTIAL REDACTED: AWS access key]' in red}))\n"
+    )
+    proc = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+    info = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert info["n_import"] == 0, f"regexes compiled at import: {info}"
+    assert info["n_clean"] == 0, f"regexes compiled on clean redact: {info}"
+    assert info["n_one"] <= 3, f"expected <=3 regexes compiled for AWS key, got {info['n_one']}"
+    assert info["out_ok"] and info["red_ok"]
+

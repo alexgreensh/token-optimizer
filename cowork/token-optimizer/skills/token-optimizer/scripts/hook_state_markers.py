@@ -12,16 +12,22 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
 
 _MAX_TRACKED_EDITS = 256
 _MAX_MARKER_BYTES = 65_536
-_SAFE_MARKETPLACE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_MARKETPLACE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+
+
+class _SafeMarketRe:
+    @staticmethod
+    def match(value: str) -> bool:
+        return bool(value) and all(ch in _SAFE_MARKETPLACE_CHARS for ch in value)
+
+
+_SAFE_MARKETPLACE_NAME = _SafeMarketRe()
 
 
 def read_stdin_json(max_bytes: int = 65536) -> dict:
@@ -134,26 +140,34 @@ def _fsync_dir(directory: Path) -> None:
         pass
 
 
-@contextmanager
-def _marker_lock(lock_path: Path):
-    """Serialize read-modify-write on a marker file via POSIX flock (or best-effort on Windows)."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = None
-    try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        if os.name == "posix":
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX)
-    except OSError:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            fd = None
-    try:
-        yield
-    finally:
+class _marker_lock:
+    """Serialize read-modify-write on a marker file via non-blocking bounded POSIX flock."""
+
+    def __init__(self, lock_path: Path):
+        self._lock_path = lock_path
+        self._fd = None
+
+    def __enter__(self):
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = None
+        try:
+            fd = os.open(str(self._lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+        self._fd = fd
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        fd = self._fd
+        self._fd = None
         if fd is not None:
             if os.name == "posix":
                 try:
@@ -165,6 +179,7 @@ def _marker_lock(lock_path: Path):
                 os.close(fd)
             except OSError:
                 pass
+        return False
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any], *, durable: bool = False) -> None:

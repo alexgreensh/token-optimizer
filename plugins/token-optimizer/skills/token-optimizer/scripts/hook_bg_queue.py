@@ -153,6 +153,7 @@ def publish_job(
     event_id: Optional[str] = None,
     durable: bool = False,
     spawn_worker: bool = True,
+    allow_inline_drain: bool = False,
 ) -> Optional[str]:
     """Publish one versioned job atomically and optionally poke the worker.
 
@@ -196,17 +197,24 @@ def publish_job(
             pass
         raise
 
-    # Explicit cloud/sandbox safety or saturation fallback: drain boundedly inline
-    # UNDER the worker lease so saturation drains never bypass lease serialization.
-    saturated = _pending_count_at_least(qdir, HIGH_WATER)
-    if _is_ephemeral_vm() or saturated:
+    # Separate publication from draining: never drain inline when spawn_worker=False
+    # unless caller explicitly opts in with allow_inline_drain=True (or ephemeral VM
+    # requires synchronous durability before VM teardown).
+    if _is_ephemeral_vm() and (spawn_worker or allow_inline_drain):
         budget = HOOK_FALLBACK_BUDGET_S if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") else 2.0
         if _claim_worker_lease(snapshot_dir):
             try:
                 drain_queue(snapshot_dir, budget_seconds=budget)
             finally:
                 _release_worker_lease(snapshot_dir)
-        if saturated and spawn_worker and not _is_ephemeral_vm():
+    elif allow_inline_drain and _pending_count_at_least(qdir, HIGH_WATER):
+        budget = HOOK_FALLBACK_BUDGET_S if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") else 2.0
+        if _claim_worker_lease(snapshot_dir):
+            try:
+                drain_queue(snapshot_dir, budget_seconds=budget)
+            finally:
+                _release_worker_lease(snapshot_dir)
+        if spawn_worker:
             ensure_worker(snapshot_dir)
     elif spawn_worker:
         ensure_worker(snapshot_dir)
@@ -459,7 +467,58 @@ def _apply_job(snapshot_dir: Path, record: dict[str, Any], **hooks: Any) -> bool
             hook_io.read_stdin_hook_input = prev
             archive_result.read_stdin_hook_input = prev_ar
         return True
-    return True
+    if kind == "ensure_health_maintenance":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        try:
+            import _measure
+            _measure.HOOK_IMPORT = True
+        except ImportError:
+            pass
+        import measure
+        try:
+            measure._ensure_health_daemon_revive_first()
+        except Exception:
+            pass
+        measure.run_ensure_health()
+        return True
+    if kind == "routing_inject":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from _measure import routing_default
+        routing_default.session_start(defer=False)
+        return True
+    if kind == "codemap_cleanup":
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import codemap_hint
+        codemap_hint.cleanup_old_indexes_daily()
+        return True
+    if kind == "session_end_flush":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        payload = record.get("payload") or {}
+        args = list(payload.get("args") or ())
+        try:
+            import _measure
+            _measure.HOOK_IMPORT = True
+        except ImportError:
+            pass
+        import measure
+        measure._run_session_end_flush_worker(args, budget_seconds=15.0)
+        return True
+    # Unknown job kind: fail loudly (never silently succeed).
+    raise ValueError(f"unknown background job kind: {kind!r}")
 
 
 def _sweep_abandoned_writing(directory: Path, now: float) -> int:
@@ -484,6 +543,23 @@ def _sweep_abandoned_writing(directory: Path, now: float) -> int:
     except OSError:
         pass
     return removed
+
+
+def _mark_job_failed(path: Path, reason: str) -> None:
+    """Move a permanently malformed or unknown .pending record to .failed terminal state."""
+    failed = path.with_suffix(".failed")
+    try:
+        os.replace(path, failed)
+    except OSError:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    try:
+        err_note = path.with_suffix(".failed.err")
+        err_note.write_text(str(reason)[:512], encoding="utf-8")
+    except OSError:
+        pass
 
 
 def drain_queue(
@@ -516,21 +592,29 @@ def drain_queue(
         try:
             rec = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(rec, dict) or rec.get("id") != path.stem:
+                _mark_job_failed(path, "malformed record or id mismatch")
                 continue
             records.append((float(rec.get("ts") or 0.0), int(rec.get("seq") or 0), path, rec))
-        except (OSError, ValueError, TypeError):
+        except (ValueError, TypeError) as exc:
+            _mark_job_failed(path, f"malformed JSON: {exc}")
+            continue
+        except OSError:
             continue
     records.sort(key=lambda item: (item[0], item[1]))
 
     for idx, (_ts, _seq, path, rec) in enumerate(records):
         if idx > 0 and time.monotonic() >= deadline:
             break
-        ok = _apply_job(
-            snapshot_dir,
-            rec,
-            on_before_commit=on_before_commit,
-            on_after_commit=on_after_commit,
-        )
+        try:
+            ok = _apply_job(
+                snapshot_dir,
+                rec,
+                on_before_commit=on_before_commit,
+                on_after_commit=on_after_commit,
+            )
+        except ValueError as exc:
+            _mark_job_failed(path, str(exc))
+            continue
         if not ok:
             break
         try:

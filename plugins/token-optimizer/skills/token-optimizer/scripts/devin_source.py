@@ -54,6 +54,10 @@ REPO_MODULES = frozenset((
     'coverage_funnel', 'hint_paths', 'holdout', 'post_run_classify', 'large_transcripts', 'preserved_reinject', 'session_store_guard',
     # Added by 5.13.70+ (settings backup + builtin tools + pipe/file compress + visibility rule + emit safety gate + benchmark fixtures dir).
     'settings_backup', 'builtin_tool_compress', 'pipe_file_compress', 'visibility_rule', 'emit_safety_gate', 'fixtures', 'large_output_policy', 'hook_fastpath', 'path_privacy',
+    # Added by speed architecture (durable bg queue, fast state markers, canonical extracted hook modules).
+    'hook_bg_queue', 'hook_checkpoint_fast', 'hook_config_cache', 'hook_context', 'hook_continuity',
+    'hook_dynamic_compact', 'hook_fast_reset', 'hook_lifecycle', 'hook_lifecycle_fast',
+    'hook_posttool_fast', 'hook_quality', 'hook_quality_fast', 'hook_quality_score', 'hook_read_fast', 'hook_state_markers',
 ))
 
 class SourceOnly(importlib.abc.MetaPathFinder, importlib.abc.Loader):

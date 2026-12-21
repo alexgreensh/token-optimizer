@@ -502,20 +502,38 @@ def _apply_job(snapshot_dir: Path, record: dict[str, Any], **hooks: Any) -> bool
         codemap_hint.cleanup_old_indexes_daily()
         return True
     if kind == "session_end_flush":
-        if not _consent_allows(record.get("runtime", "claude")):
+        rt = str(record.get("runtime") or (record.get("payload") or {}).get("runtime") or "claude")
+        if not _consent_allows(rt):
             return True
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         payload = record.get("payload") or {}
         args = list(payload.get("args") or ())
+        if not args:
+            trig = str(payload.get("trigger") or "end")
+            args = ["--trigger", trig, "--defer"]
+            sid = str(payload.get("session_id") or record.get("session_id") or "").strip()
+            tpath = str(payload.get("transcript_path") or "").strip()
+            if sid:
+                args.extend(["--session-id", sid])
+            if tpath:
+                args.extend(["--transcript-path", tpath])
         try:
             import _measure
             _measure.HOOK_IMPORT = True
         except ImportError:
             pass
-        import measure
-        measure._run_session_end_flush_worker(args, budget_seconds=15.0)
+        prev_rt = os.environ.get("TOKEN_OPTIMIZER_RUNTIME")
+        os.environ["TOKEN_OPTIMIZER_RUNTIME"] = rt
+        try:
+            import measure
+            measure._run_session_end_flush_worker(args, budget_seconds=15.0)
+        finally:
+            if prev_rt is None:
+                os.environ.pop("TOKEN_OPTIMIZER_RUNTIME", None)
+            else:
+                os.environ["TOKEN_OPTIMIZER_RUNTIME"] = prev_rt
         return True
     # Unknown job kind: fail loudly (never silently succeed).
     raise ValueError(f"unknown background job kind: {kind!r}")

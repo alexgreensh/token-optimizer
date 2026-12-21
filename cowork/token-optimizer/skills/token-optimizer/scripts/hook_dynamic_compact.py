@@ -8,14 +8,20 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
-from typing import Any, Optional
 
 from hook_io import COMPACT_FALLBACK as _STATIC_COMPACT_FALLBACK, read_stdin_hook_input
 
 _DYNAMIC_COMPACT_CAP = 2500
-_CHECKPOINT_NAME_RE = re.compile(r"^(?P<sid>.+)-\d{8}-\d{6}(?:-(?P<trigger>[^.]+))?\.md$")
+_CHECKPOINT_NAME_RE = None
+
+
+def _cp_name_re():
+    global _CHECKPOINT_NAME_RE
+    if _CHECKPOINT_NAME_RE is None:
+        import re
+        _CHECKPOINT_NAME_RE = re.compile(r"^(?P<sid>.+)-\d{8}-\d{6}(?:-(?P<trigger>[^.]+))?\.md$")
+    return _CHECKPOINT_NAME_RE
 
 _MODE_PRESERVE_HINTS = {
     "code": "Focus: preserve edited files, their test files, and build output. Drop exploration reads.",
@@ -47,8 +53,9 @@ def _latest_checkpoint_sidecar(session_id: str) -> dict[str, Any]:
         return {}
     try:
         candidates: list[tuple[float, Path]] = []
+        cp_re = _cp_name_re()
         for md in cp_dir.glob(f"{session_id}-*.md"):
-            m = _CHECKPOINT_NAME_RE.match(md.name)
+            m = cp_re.match(md.name)
             if not m or m.group("sid") != session_id:
                 continue
             try:
@@ -151,12 +158,15 @@ def _build_anchor_state(store: Any, intel_events: list[dict[str, Any]]) -> dict[
 
 
 class _DirectReadStore:
-    """Zero-import read-only SessionStore view for PreCompact when no spool files are pending."""
+    """Bounded, generation-consistent read-only view for PreCompact (no full spool drain)."""
 
     def __init__(self, db_path: Path, snap: Path, safe_sid: str) -> None:
         import sqlite3
         import hook_state_markers
         self._db_path = db_path
+        self._snap = snap
+        self._safe_sid = safe_sid
+        self._spooled_edit_fps = None
         self._conn = sqlite3.connect(hook_state_markers.sqlite_file_uri(db_path, "ro"), uri=True, timeout=0.05)
         self._conn.row_factory = sqlite3.Row
         self._meta: dict[str, Optional[str]] = {}
@@ -184,10 +194,41 @@ class _DirectReadStore:
         except sqlite3.Error:
             pass
 
+    def _load_spooled_edits(self) -> set[str]:
+        if self._spooled_edit_fps is not None:
+            return self._spooled_edit_fps
+        fps: set[str] = set()
+        spool_dir = self._snap / "session-store" / f"{self._safe_sid}.spool"
+        try:
+            if spool_dir.is_dir():
+                scanned = 0
+                with os.scandir(spool_dir) as it:
+                    for entry in it:
+                        if not entry.name.endswith(".pending"):
+                            continue
+                        scanned += 1
+                        if scanned > 32:
+                            break
+                        try:
+                            with open(entry.path, "rb") as fh:
+                                rec = json.loads(fh.read(4096).decode("utf-8", errors="replace"))
+                            if isinstance(rec, dict) and rec.get("kind") == "file_edit":
+                                fp = rec.get("fingerprint")
+                                if isinstance(fp, str) and fp:
+                                    fps.add(fp)
+                        except (OSError, ValueError):
+                            continue
+        except OSError:
+            pass
+        self._spooled_edit_fps = fps
+        return fps
+
     def was_file_edited(self, file_path: str) -> bool:
         import hashlib
         fp = hashlib.sha256(file_path.encode("utf-8")).hexdigest()
-        return self._meta.get("checkpoint_edit:" + fp) == "1"
+        if self._meta.get("checkpoint_edit:" + fp) == "1":
+            return True
+        return fp in self._load_spooled_edits()
 
     def get_recent_file_reads(self, limit: int = 10, min_read_count: int = 2) -> list[dict[str, Any]]:
         if self._reset_pending:
@@ -229,35 +270,19 @@ class _DirectReadStore:
 
 
 def _open_compact_store(session_id: str) -> Any:
-    """Open fast direct SQLite RO view when spool is empty; fall back to SessionStore."""
+    """Open bounded generation-consistent SQLite RO view without draining the spool."""
     try:
         import hook_state_markers
         snap = hook_state_markers.fast_snapshot_dir()
         safe_sid = hook_state_markers._safe_sid(session_id) or "unknown"
-        ss_dir = snap / "session-store"
-        db_path = ss_dir / f"{safe_sid}.db"
-        spool_dir = ss_dir / f"{safe_sid}.spool"
-        has_pending = False
-        if spool_dir.is_dir():
-            try:
-                with os.scandir(spool_dir) as it:
-                    for entry in it:
-                        if entry.name.endswith(".pending"):
-                            has_pending = True
-                            break
-            except OSError:
-                has_pending = True
-        if not has_pending:
-            if not db_path.is_file():
-                return None  # brand-new empty session: static fallback directly
-            return _DirectReadStore(db_path, snap, safe_sid)
+        db_path = snap / "session-store" / f"{safe_sid}.db"
+        if not db_path.is_file():
+            return None  # brand-new empty session: static fallback directly
+        return _DirectReadStore(db_path, snap, safe_sid)
     except Exception:
         pass
     from session_store import SessionStore
-    store = SessionStore(session_id)
-    from _measure import session_store_spool
-    session_store_spool.drain_for_read(store)
-    return store
+    return SessionStore(session_id)
 
 
 def dynamic_compact_instructions(session_id: Optional[str] = None) -> None:
@@ -329,10 +354,16 @@ def dynamic_compact_instructions(session_id: Optional[str] = None) -> None:
             protected_norm = set()
 
         def _mentions_file(fp: str, text: str) -> bool:
+            if not text:
+                return False
             norm = str(fp).replace("\\", "/").lower()
             base = norm.rsplit("/", 1)[-1]
-            return bool((norm and norm in text) or (len(base) >= 4 and re.search(
-                r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", text)))
+            if norm and norm in text:
+                return True
+            if len(base) >= 4 and base in text:
+                import re
+                return bool(re.search(r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", text))
+            return False
 
         def _file_is_protected(fp: str, entry: Optional[dict[str, Any]] = None) -> bool:
             fp_s = str(fp)

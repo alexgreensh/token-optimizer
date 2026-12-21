@@ -560,13 +560,26 @@ def _publish_flush_receipt(snap: str, runtime: str, trigger: str, sid: str, tpat
         import hook_bg_queue
         bucket = int(time.time() // 60) if trigger == "stop" else int(time.time())
         eid = f"flush-{trigger}-{hook_state_markers._safe_sid(sid) or 'anon'}-{bucket}"
+        args = ["--trigger", trigger, "--defer"]
+        if sid:
+            args.extend(["--session-id", sid])
+        if tpath:
+            args.extend(["--transcript-path", tpath])
         return bool(
             hook_bg_queue.publish_job(
                 Path(snap),
                 "session_end_flush",
-                {"trigger": trigger, "session_id": sid, "transcript_path": tpath, "runtime": runtime},
+                {
+                    "args": args,
+                    "trigger": trigger,
+                    "session_id": sid,
+                    "transcript_path": tpath,
+                    "runtime": runtime,
+                },
+                runtime=runtime,
                 session_id=sid,
                 event_id=eid,
+                durable=True,
                 spawn_worker=False,
             )
         )

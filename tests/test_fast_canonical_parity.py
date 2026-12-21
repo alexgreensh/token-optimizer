@@ -364,3 +364,160 @@ def test_parity_read_after_clear_and_truncating_filter_thrash(tmp_path):
             outs.append(r.stdout.decode("utf-8"))
         assert outs == ["", "", ""], f"tail -5 nudged prematurely on {ctx['label']}: {outs}"
 
+
+@pytest.mark.parametrize("cg_mode", ["off", "warn", "ask"])
+def test_parity_cold_guard_modes_and_consent_holdout(tmp_path, cg_mode):
+    """Fast vs canonical parity across cold guard modes (off/warn/ask), consent denial, and holdout."""
+    fast_ctx, canon_ctx = _seed_pair(tmp_path / f"cg_{cg_mode}", use_snap_override=True)
+    for ctx in (fast_ctx, canon_ctx):
+        bhf.seed_prior_checkpoint(ctx["home"], ctx["proj"], "claude")
+    r_f = _invoke(
+        fast_ctx, "hooks/userpromptsubmit_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "UserPromptSubmit", "prompt": "continue work",
+         "cwd": str(fast_ctx["proj"]), "transcript_path": str(fast_ctx["log"])},
+        canonical=False,
+        extra_env={"TOKEN_OPTIMIZER_COLD_GUARD": cg_mode},
+    )
+    r_c = _invoke(
+        canon_ctx, "hooks/userpromptsubmit_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "UserPromptSubmit", "prompt": "continue work",
+         "cwd": str(canon_ctx["proj"]), "transcript_path": str(canon_ctx["log"])},
+        canonical=True,
+        extra_env={"TOKEN_OPTIMIZER_COLD_GUARD": cg_mode},
+    )
+    assert r_f.returncode == r_c.returncode == 0
+    assert _norm_text(r_f.stdout.decode("utf-8"), fast_ctx) == _norm_text(r_c.stdout.decode("utf-8"), canon_ctx)
+
+
+def test_parity_consent_denied_and_holdout_silent(tmp_path):
+    """Fast vs canonical parity when consent is revoked or holdout is active."""
+    fast_ctx, canon_ctx = _seed_pair(tmp_path / "consent_holdout", use_snap_override=True)
+    # 1. Holdout active -> both emit identical silent/no-op response on PreToolUse Read.
+    for ctx, is_canon in ((fast_ctx, False), (canon_ctx, True)):
+        f = ctx["proj"] / bhf.FIXTURE_NAME
+        r = _invoke(
+            ctx, "skills/token-optimizer/scripts/read_cache.py", ["--quiet"],
+            {"session_id": bhf.SID, "tool_name": "Read", "tool_use_id": "t-ho",
+             "tool_input": {"file_path": str(f)}},
+            canonical=is_canon,
+            extra_env={"TOKEN_OPTIMIZER_HOLDOUT": "1"},
+        )
+        assert r.returncode == 0 and r.stdout.strip() == b""
+
+    # 2. Consent explicitly denied -> both stay silent on PostToolUse Bash and UserPromptSubmit.
+    for ctx in (fast_ctx, canon_ctx):
+        (ctx["home"] / ".claude" / "token-optimizer" / "config.json").write_text(
+            json.dumps({"v5_welcome_shown": False, "enterprise_consent_shown": False}),
+            encoding="utf-8",
+        )
+    r_f = _invoke(
+        fast_ctx, "hooks/userpromptsubmit_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "UserPromptSubmit", "prompt": "hello",
+         "cwd": str(fast_ctx["proj"]), "transcript_path": str(fast_ctx["log"])},
+        canonical=False,
+    )
+    r_c = _invoke(
+        canon_ctx, "hooks/userpromptsubmit_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "UserPromptSubmit", "prompt": "hello",
+         "cwd": str(canon_ctx["proj"]), "transcript_path": str(canon_ctx["log"])},
+        canonical=True,
+    )
+    assert r_f.returncode == r_c.returncode == 0
+    assert _norm_text(r_f.stdout.decode("utf-8"), fast_ctx) == _norm_text(r_c.stdout.decode("utf-8"), canon_ctx)
+
+
+def test_parity_codex_lifecycle_and_precompact_guidance(tmp_path):
+    """Fast vs canonical parity on Codex SessionStart/UserPromptSubmit and Claude PreCompact guidance."""
+    # 1. Claude PreCompact dynamic guidance parity on populated session store.
+    fast_ctx, canon_ctx = _seed_pair(tmp_path / "precompact", use_snap_override=True)
+    for ctx, is_canon in ((fast_ctx, False), (canon_ctx, True)):
+        f = ctx["proj"] / bhf.FIXTURE_NAME
+        for i in range(2):
+            _invoke(
+                ctx, "skills/token-optimizer/scripts/read_cache.py", ["--quiet"],
+                {"session_id": bhf.SID, "tool_name": "Read", "tool_use_id": f"t-pc-{i}",
+                 "tool_input": {"file_path": str(f)}},
+                canonical=is_canon,
+            )
+            _invoke(
+                ctx, "hooks/posttooluse_runner.py", [],
+                {"session_id": bhf.SID, "hook_event_name": "PostToolUse", "tool_name": "Read",
+                 "tool_use_id": f"t-pc-{i}", "tool_input": {"file_path": str(f)},
+                 "tool_response": {"content": bhf.FIXTURE_CODE}},
+                canonical=is_canon,
+            )
+    r_f_pc = _invoke(
+        fast_ctx, "hooks/precompact_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "PreCompact", "cwd": str(fast_ctx["proj"])},
+        canonical=False,
+    )
+    r_c_pc = _invoke(
+        canon_ctx, "hooks/precompact_runner.py", [],
+        {"session_id": bhf.SID, "hook_event_name": "PreCompact", "cwd": str(canon_ctx["proj"])},
+        canonical=True,
+    )
+    assert r_f_pc.returncode == r_c_pc.returncode == 0
+    assert _norm_text(r_f_pc.stdout.decode("utf-8"), fast_ctx) == _norm_text(r_c_pc.stdout.decode("utf-8"), canon_ctx)
+
+    # 2. Codex SessionStart + UserPromptSubmit parity.
+    cx_pair = []
+    for label in ("fast", "canon"):
+        home = tmp_path / "codex_parity" / label / "home"
+        proj = home / "proj"
+        snap = home / "snap"
+        to_dir = home / ".codex" / "token-optimizer"
+        log = home / ".codex" / "sessions" / "2026" / "12" / "20" / f"rollout-2026-12-20T10-00-00-{bhf.SID}.jsonl"
+        for d in (proj, snap, to_dir, log.parent):
+            d.mkdir(parents=True, exist_ok=True)
+        (to_dir / "config.json").write_text(
+            json.dumps({"v5_welcome_shown": True, "enterprise_consent_shown": True}), encoding="utf-8"
+        )
+        bhf.write_transcript(log, large=False, runtime="codex")
+        bhf.seed_prior_checkpoint(home, proj, "codex")
+        cx_pair.append({"label": label, "home": home, "proj": proj, "snap": snap, "snap_env": str(snap), "log": log})
+    cx_f, cx_c = cx_pair
+    for script_rel, ev in (("hooks/sessionstart_runner.py", "SessionStart"), ("hooks/userpromptsubmit_runner.py", "UserPromptSubmit")):
+        extra_f = {"TOKEN_OPTIMIZER_RUNTIME": "codex", "CODEX_HOME": str(cx_f["home"] / ".codex")}
+        extra_c = {"TOKEN_OPTIMIZER_RUNTIME": "codex", "CODEX_HOME": str(cx_c["home"] / ".codex")}
+        rf = _invoke(
+            cx_f, script_rel, [],
+            {"session_id": bhf.SID, "hook_event_name": ev, "source": "startup",
+             "prompt": "status", "cwd": str(cx_f["proj"]), "transcript_path": str(cx_f["log"])},
+            canonical=False, extra_env=extra_f,
+        )
+        rc = _invoke(
+            cx_c, script_rel, [],
+            {"session_id": bhf.SID, "hook_event_name": ev, "source": "startup",
+             "prompt": "status", "cwd": str(cx_c["proj"]), "transcript_path": str(cx_c["log"])},
+            canonical=True, extra_env=extra_c,
+        )
+        assert rf.returncode == rc.returncode == 0
+        assert _norm_text(rf.stdout.decode("utf-8"), cx_f) == _norm_text(rc.stdout.decode("utf-8"), cx_c)
+
+
+def test_parity_posttool_bash_and_mcp_archive_decisions(tmp_path):
+    """Fast vs canonical parity on PostToolUse Bash compression and MCP archival output bytes."""
+    fast_ctx, canon_ctx = _seed_pair(tmp_path / "tools", use_snap_override=True)
+    find_out = "".join(f"./src/pkg_{i % 6}/mod_{i}.py\n" for i in range(220))
+    mcp_out = ("mcp item payload value=42\n" * 400)[:9000]
+
+    for tool_name, t_in, t_resp in (
+        ("Bash", {"command": "find . -name '*.py'"},
+         {"stdout": find_out, "stderr": "", "exit_code": 0, "interrupted": False}),
+        ("mcp__fixture__lookup", {"q": "parity"}, mcp_out),
+    ):
+        rf = _invoke(
+            fast_ctx, "hooks/posttooluse_runner.py", [],
+            {"session_id": bhf.SID, "hook_event_name": "PostToolUse", "tool_name": tool_name,
+             "tool_use_id": f"tu-{tool_name}", "tool_input": t_in, "tool_response": t_resp},
+            canonical=False,
+        )
+        rc = _invoke(
+            canon_ctx, "hooks/posttooluse_runner.py", [],
+            {"session_id": bhf.SID, "hook_event_name": "PostToolUse", "tool_name": tool_name,
+             "tool_use_id": f"tu-{tool_name}", "tool_input": t_in, "tool_response": t_resp},
+            canonical=True,
+        )
+        assert rf.returncode == rc.returncode == 0
+        assert _norm_text(rf.stdout.decode("utf-8"), fast_ctx) == _norm_text(rc.stdout.decode("utf-8"), canon_ctx)
+

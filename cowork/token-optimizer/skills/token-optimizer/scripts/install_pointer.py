@@ -10,7 +10,6 @@ if the pointer is missing or stale (e.g., its target version was deleted).
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 POINTER_FILENAME = ".token-optimizer-current"
@@ -31,18 +30,24 @@ def refresh_version_pointer(version_root: Path) -> str:
             return f"already current: {target}"
     except OSError:
         pass
-    tmp = None
+    tmp = target.parent / f".{POINTER_FILENAME}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=str(target.parent),
-            prefix=f"{POINTER_FILENAME}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp = Path(handle.name)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, target)
+        if os.name != "nt":
+            try:
+                dfd = os.open(str(target.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
     except OSError as exc:
         raise ValueError(f"cannot refresh version pointer {target}: {exc}") from exc
     finally:

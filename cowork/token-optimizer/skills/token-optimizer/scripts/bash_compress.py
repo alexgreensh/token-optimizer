@@ -186,24 +186,19 @@ def _find_preserved_lines(text, *, is_search=False):
         from visibility_rule import is_search_match_line as _is_hit
     except Exception:
         _is_hit = None
+    _unsafe = ("^", "$", "\\A", "\\Z", "(?<!", "(?!")
+    def _active(pats):
+        return [p for p in pats if not isinstance(p, re.Pattern) or any(m in p.pattern for m in _unsafe) or p.search(text)]
+    tok_p, err_p, for_p = _active(_TOKEN_PATTERNS), _active(_ERROR_STDERR_PATTERNS), _active(_FOREIGN_ERROR_PATTERNS)
+    if not (tok_p or err_p or for_p):
+        return set()
     preserved = set()
     for i, line in enumerate(text.splitlines()):
-        for pat in _TOKEN_PATTERNS:
-            if pat.search(line):
+        if any(p.search(line) for p in tok_p):
+            preserved.add(i)
+        elif not (is_search and _is_hit is not None and _is_hit(line)):
+            if any(p.search(line) for p in err_p) or any(p.search(line) for p in for_p):
                 preserved.add(i)
-                break
-        else:
-            if is_search and _is_hit is not None and _is_hit(line):
-                continue
-            for pat in _ERROR_STDERR_PATTERNS:
-                if pat.search(line):
-                    preserved.add(i)
-                    break
-            else:
-                for pat in _FOREIGN_ERROR_PATTERNS:
-                    if pat.search(line):
-                        preserved.add(i)
-                        break
     return preserved
 
 

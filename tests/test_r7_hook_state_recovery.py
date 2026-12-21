@@ -297,3 +297,116 @@ def test_step3_failed_archive_and_locked_ledger_fail_safe(tmp_path):
     finally:
         lock_conn.execute("ROLLBACK")
         lock_conn.close()
+
+
+def test_step5_stop_and_session_end_publish_durable_flush_receipt_and_drain(tmp_path, monkeypatch):
+    """Step 5: Stop/SessionEnd publish durable session_end_flush receipts with full args and drain cleanly."""
+    import io
+    import types
+    import hook_checkpoint_fast
+
+    home = tmp_path / "home"
+    proj = home / "proj"
+    snap = home / "snap"
+    to_dir = home / ".claude" / "token-optimizer"
+    log = home / ".claude" / "projects" / "fixture" / "sess-flush.jsonl"
+    for d in (proj, snap, to_dir, log.parent):
+        d.mkdir(parents=True, exist_ok=True)
+    (to_dir / "config.json").write_text(
+        json.dumps({"v5_welcome_shown": True, "enterprise_consent_shown": True}), encoding="utf-8"
+    )
+    log.write_text(
+        json.dumps({"type": "user", "sessionId": "sess-flush",
+                    "message": {"role": "user", "content": "verify durable flush"}}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap))
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
+
+    # SessionEnd publishes durable receipt instead of foreground spawning.
+    spawned = []
+    monkeypatch.setattr(hook_checkpoint_fast, "_spawn_detached_flush", lambda *a, **k: spawned.append(a) or True)
+    payload_end = {
+        "hook_event_name": "SessionEnd",
+        "session_id": "sess-flush",
+        "transcript_path": str(log),
+        "cwd": str(proj),
+    }
+    monkeypatch.setattr(hook_state_markers, "read_stdin_json", lambda _n=1_000_000: dict(payload_end))
+    rc = hook_checkpoint_fast.handle_stop_or_session_end(str(SCRIPTS), str(REPO / "hooks"), runtime="claude")
+    assert rc == 0
+    assert spawned == [], "SessionEnd spawned a foreground flush process instead of publishing a durable receipt"
+
+    qdir = hook_bg_queue._queue_dir(snap)
+    pending = list(qdir.glob("flush-end-*.pending"))
+    assert len(pending) == 1
+    rec = json.loads(pending[0].read_text(encoding="utf-8"))
+    assert rec["kind"] == "session_end_flush"
+    assert rec["runtime"] == "claude"
+    assert "--trigger" in rec["payload"]["args"] and "end" in rec["payload"]["args"]
+    assert "--session-id" in rec["payload"]["args"] and "sess-flush" in rec["payload"]["args"]
+
+    # Drain queue with stubbed measure._run_session_end_flush_worker and confirm exact args delivered.
+    seen_calls = []
+    fake_measure = types.ModuleType("measure")
+    fake_measure._run_session_end_flush_worker = lambda args, budget_seconds=15.0: seen_calls.append(
+        (list(args), budget_seconds, os.environ.get("TOKEN_OPTIMIZER_RUNTIME"))
+    )
+    monkeypatch.setitem(sys.modules, "measure", fake_measure)
+    drained = hook_bg_queue.drain_queue(snap)
+    assert drained == 1
+    assert len(seen_calls) == 1
+    assert "--trigger" in seen_calls[0][0] and "end" in seen_calls[0][0]
+    assert seen_calls[0][2] == "claude"
+    assert not list(qdir.glob("*.pending"))
+
+    # Stop initializes .last-stop-flush on first run (throttled), then publishes once >60s old.
+    payload_stop = {
+        "hook_event_name": "Stop",
+        "session_id": "sess-flush",
+        "transcript_path": str(log),
+        "cwd": str(proj),
+    }
+    monkeypatch.setattr(hook_state_markers, "read_stdin_json", lambda _n=1_000_000: dict(payload_stop))
+    assert hook_checkpoint_fast.handle_stop_or_session_end(str(SCRIPTS), str(REPO / "hooks"), runtime="claude") == 0
+    stamp = snap / "session-store" / ".last-stop-flush"
+    assert stamp.is_file()
+    assert not list(qdir.glob("flush-stop-*.pending"))
+
+    # Backdate stamp by 120s -> next Stop publishes durable flush receipt.
+    old_ts = os.stat(stamp).st_mtime - 120.0
+    os.utime(stamp, (old_ts, old_ts))
+    monkeypatch.setattr(hook_state_markers, "read_stdin_json", lambda _n=1_000_000: dict(payload_stop))
+    assert hook_checkpoint_fast.handle_stop_or_session_end(str(SCRIPTS), str(REPO / "hooks"), runtime="claude") == 0
+    assert len(list(qdir.glob("flush-stop-*.pending"))) == 1
+    assert spawned == []
+
+
+def test_step5_install_pointer_atomic_and_stale_fallback(tmp_path):
+    """Step 5: install_pointer writes atomically and fails closed on stale or symlinked targets."""
+    import install_pointer
+
+    base = tmp_path / "marketplace"
+    v1 = base / "5.14.0"
+    (v1 / "hooks").mkdir(parents=True)
+    (v1 / "hooks" / "python-launcher.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (v1 / "hooks" / "run.py").write_text("pass\n", encoding="utf-8")
+
+    msg = install_pointer.refresh_version_pointer(v1)
+    assert "updated:" in msg
+    assert install_pointer.read_version_pointer(base) == v1.resolve()
+    assert "already current:" in install_pointer.refresh_version_pointer(v1)
+
+    # Stale pointer (deleted target version) must return None so caller falls back.
+    (v1 / "hooks" / "run.py").unlink()
+    assert install_pointer.read_version_pointer(base) is None
+
+    # Symlink pointer must be rejected.
+    ptr = base / install_pointer.POINTER_FILENAME
+    ptr.unlink()
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text(f"{v1.resolve()}/\n", encoding="utf-8")
+    ptr.symlink_to(decoy)
+    assert install_pointer.read_version_pointer(base) is None

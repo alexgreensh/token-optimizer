@@ -78,6 +78,7 @@ _ENGINE_SCRIPTS = (
     "large_output_policy.py",
     "archive_result.py",
     "hook_context.py",
+    "hook_state_markers.py",
     "builtin_tool_compress.py",
     "archive_verify.py",
     "context_intel.py",

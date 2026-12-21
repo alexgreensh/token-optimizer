@@ -554,6 +554,39 @@ def _spawn_detached_flush(scripts_dir: str, runtime: str, trigger: str, sid: str
         return False
 
 
+def _publish_flush_receipt(snap: str, runtime: str, trigger: str, sid: str, tpath: str) -> bool:
+    """Publish a durable session_end_flush receipt to hook_bg_queue without foreground spawn."""
+    try:
+        import hook_bg_queue
+        bucket = int(time.time() // 60) if trigger == "stop" else int(time.time())
+        eid = f"flush-{trigger}-{hook_state_markers._safe_sid(sid) or 'anon'}-{bucket}"
+        args = ["--trigger", trigger, "--defer"]
+        if sid:
+            args.extend(["--session-id", sid])
+        if tpath:
+            args.extend(["--transcript-path", tpath])
+        return bool(
+            hook_bg_queue.publish_job(
+                Path(snap),
+                "session_end_flush",
+                {
+                    "args": args,
+                    "trigger": trigger,
+                    "session_id": sid,
+                    "transcript_path": tpath,
+                    "runtime": runtime,
+                },
+                runtime=runtime,
+                session_id=sid,
+                event_id=eid,
+                durable=True,
+                spawn_worker=False,
+            )
+        )
+    except Exception:
+        return False
+
+
 def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = "claude") -> int:
     """Lean Stop + SessionEnd entry point dispatched from fast_dispatch.py."""
     payload = hook_state_markers.read_stdin_json(1_000_000)
@@ -575,7 +608,8 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
             session_end._payload = payload
             import stop_runner
             return int(stop_runner.main() or 0)
-        _spawn_detached_flush(scripts_dir, runtime, "end", sid, tpath)
+        if not _publish_flush_receipt(snap, runtime, "end", sid, tpath):
+            _spawn_detached_flush(scripts_dir, runtime, "end", sid, tpath)
         return 0
 
     # Stop event: capture redacted checkpoint atomically so immediate next-session
@@ -594,8 +628,7 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
             emit_redaction_warning=False,
             ordering_generation=ord_gen,
         )
-    # Coalesce background flush/keepwarm work: only spawn flush worker if keepwarm
-    # is configured or flush throttle has expired (prevents fork storms on busy turns).
+    # Coalesce background flush/keepwarm work via durable receipt (no foreground fork storm).
     kw_cfg = os.path.join(snap, "keepwarm", "config.json")
     flush_stamp = os.path.join(snap, "session-store", ".last-stop-flush")
     need_flush = os.path.isfile(kw_cfg)
@@ -603,13 +636,12 @@ def handle_stop_or_session_end(scripts_dir: str, hooks_dir: str, runtime: str = 
         try:
             need_flush = (time.time() - os.stat(flush_stamp).st_mtime) >= 60.0
         except OSError:
-            # Initialize the absent flush timestamp so subsequent Stops >= 60s later
-            # actually trigger a flush instead of staying permanently uninitialized.
             _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
             need_flush = False
     if need_flush:
         _atomic_write_bytes(flush_stamp, f"{time.time():.3f}\n".encode("ascii"))
-        _spawn_detached_flush(scripts_dir, runtime, "stop", sid, tpath)
+        if not _publish_flush_receipt(snap, runtime, "stop", sid, tpath):
+            _spawn_detached_flush(scripts_dir, runtime, "stop", sid, tpath)
     return 0
 
 

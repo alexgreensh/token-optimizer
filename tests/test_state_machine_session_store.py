@@ -143,7 +143,7 @@ def test_concurrency_two_drainers_apply_each_ticket_once(tmp_path):
     def drainer():
         st = SessionStore(sid, snapshot_dir=snap, busy_timeout_ms=500)
         try:
-            barrier.wait()
+            barrier.wait(timeout=5)
             session_store_spool.drain_for_read(st, seconds=1.0)
         finally:
             st.close()

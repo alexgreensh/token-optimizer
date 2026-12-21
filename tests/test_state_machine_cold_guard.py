@@ -115,7 +115,7 @@ def test_concurrency_publish_races_emit_at_most_once(tmp_path, monkeypatch):
     mu = threading.Lock()
 
     def publisher(i):
-        barrier.wait()
+        barrier.wait(timeout=5)
         ok = cold_guard._publish(measure, mpath, {
             "gap_key": "2026-01-01T00:00:00Z", "told_at": 1_700_010_000.0,
             "kind": "warn", "context": 350_000, "model": "claude-sonnet-4-6",

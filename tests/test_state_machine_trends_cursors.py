@@ -78,7 +78,7 @@ def test_reachability_holdout_fallback_states_and_concurrency(tmp_path):
     mu = threading.Lock()
 
     def claimer(arm):
-        barrier.wait()
+        barrier.wait(timeout=5)
         res = holdout_fallback.claim(snap, sid, arm, 0.5)
         with mu:
             arms.append(res[0])

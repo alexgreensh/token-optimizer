@@ -14,12 +14,13 @@
 ## States
 ### Per-File Entry (`file_reads` row)
 1. `UNREAD`: No row in `file_reads` for `file_path`.
-2. `READ_IN_CONTEXT`: Row exists with `(mtime_ns, size_bytes, content_hash, ranges_seen, last_tool_use_id, revision, consecutive_denials=0)`.
-3. `CHANGED_STALE`: File on disk has different `mtime_ns`/`size_bytes`/`content_hash` than stored row.
-4. `DENIED_STREAK`: Redundant unchanged read denied in `soft_block`/`block` mode; `consecutive_denials` incremented (`1 .. MAX_CONSECUTIVE_DENIALS - 1`).
-5. `ESCAPED`: `consecutive_denials` reached `MAX_CONSECUTIVE_DENIALS` (3); resets `consecutive_denials=0` and replacement state, allows full read.
-6. `INVALIDATED`: Post-edit `handle_invalidate` either deleted the row (or refreshed it under `_invalidate_epoch`).
-7. `RESET_CLEARED`: Context reset (`/clear`, compaction, `CwdChanged`) deleted all `file_reads` rows and bumped `reset_epoch`.
+2. `PENDING_READ`: `PreToolUse:Read` staged a `pending_read` ticket (`[tool_use_id, offset, limit, stat_tuple]`) and allowed the host Read; waiting for `PostToolUse:Read` (`read_delivery.confirm_read`) to prove delivery.
+3. `READ_IN_CONTEXT`: Confirmed row with `(mtime_ns, size_bytes, content_hash, ranges_seen, last_tool_use_id, revision, pending_read="", recovery="", consecutive_denials=0)`.
+4. `CHANGED_STALE`: File on disk has different `mtime_ns`/`size_bytes`/`content_hash` than stored row.
+5. `RECOVERY_PENDING`: Redundant unchanged read denied in `soft_block`/`block` mode (`redundant_block`, `structure_map`, or `codemap_outline`); `recovery` stores `[feature, net, cost]` and `consecutive_denials` increments. The very next Read sees `post_delta_full_read_required == True`, transitions to `PENDING_READ` as `full_retry`, and `confirm_read` reconciles the debit once and clears `recovery` + `consecutive_denials`.
+6. `ESCAPED`: Defense-in-depth fallback (`_check_escape_hatch`) when a non-recovery row reaches `consecutive_denials >= MAX_CONSECUTIVE_DENIALS` (3); resets `consecutive_denials=0` and allows full read.
+7. `INVALIDATED`: Post-edit `handle_invalidate` cleared `ranges_seen`/unchanged-file `recovery` (or refreshed `cached_content` under `_invalidate_epoch`), while preserving a `delta_read` recovery across edits.
+8. `RESET_CLEARED`: Context reset (`/clear`, compaction, `CwdChanged`) deleted all `file_reads` rows and bumped `reset_epoch`.
 
 ### Mode Configuration (`READ_CACHE_MODES`)
 - `shadow` -> `warn` -> `soft_block` (default) -> `block` (resolved from `TOKEN_OPTIMIZER_READ_CACHE` / `config.json`).
@@ -31,12 +32,14 @@
 
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
-| `UNREAD` | `PreToolUse:Read` | File readable, not contextignored | Allow read, guarded `upsert_file_entry(..., expected_reset_epoch)` | `READ_IN_CONTEXT` |
-| `READ_IN_CONTEXT` | Double-fired `PreToolUse:Read` | Same `tool_use_id == last_tool_use_id` | Allow idempotently (never deny the user's own first read) | `READ_IN_CONTEXT` |
-| `READ_IN_CONTEXT` | `PreToolUse:Read` unchanged | `mode == soft_block`, eligible structure map, `consecutive_denials < 2` | Increment `consecutive_denials`, guarded upsert, deny + inject structure map | `DENIED_STREAK` |
-| `DENIED_STREAK` | `PreToolUse:Read` unchanged | `consecutive_denials + 1 >= MAX_CONSECUTIVE_DENIALS` (3) | Reset `consecutive_denials=0`, guarded upsert, allow read | `ESCAPED` |
-| `READ_IN_CONTEXT` | `PreToolUse:Read` changed file | `mtime_ns`/`content_hash` differs | Serve delta (if enabled & eligible) or allow full read, guarded upsert | `READ_IN_CONTEXT` |
-| `READ_IN_CONTEXT` | `PostToolUse:Edit/Write/...` | `handle_invalidate` | Delete or refresh entry under snapshotted `_invalidate_epoch` | `INVALIDATED` / `READ_IN_CONTEXT` |
+| `UNREAD` | `PreToolUse:Read` | File readable, not contextignored | Allow read, stage `pending_read` via guarded `upsert_file_entry(..., expected_reset_epoch)` | `PENDING_READ` |
+| `PENDING_READ` | `PostToolUse:Read` | `read_delivery.confirm_read`, matching `tool_use_id` & delivered bytes | Commit `ranges_seen`/`content_hash`, clear `pending_read`, reconcile any `recovery` debit, cache redacted content | `READ_IN_CONTEXT` |
+| `READ_IN_CONTEXT` | Double-fired `PreToolUse:Read` | Same `tool_use_id == last_tool_use_id` | Allow idempotently (never deny the user's own read) | `READ_IN_CONTEXT` |
+| `READ_IN_CONTEXT` | `PreToolUse:Read` unchanged | `mode in {soft_block, block}`, `recovery == ""`, `consecutive_denials < 2` | Increment `consecutive_denials`, set `recovery=[feature, net, cost]`, guarded upsert, deny (+ optional structure/codemap) | `RECOVERY_PENDING` |
+| `RECOVERY_PENDING` | `PreToolUse:Read` unchanged | `post_delta_full_read_required(entry) == True` | Allow immediate `full_retry`, stage `pending_read` | `PENDING_READ` |
+| `READ_IN_CONTEXT` | `PreToolUse:Read` unchanged | Non-recovery row with `consecutive_denials + 1 >= MAX_CONSECUTIVE_DENIALS` (3) | Reset `consecutive_denials=0`, guarded upsert, allow read | `ESCAPED` |
+| `READ_IN_CONTEXT` | `PreToolUse:Read` changed file | `mtime_ns`/`content_hash` differs | Serve delta (sets `recovery`/`delta_debit_tokens`) or allow full read (`PENDING_READ`) | `RECOVERY_PENDING` / `PENDING_READ` |
+| `READ_IN_CONTEXT` | `PostToolUse:Edit/Write/...` | `handle_invalidate` | Clear `ranges_seen`/unchanged `recovery`, refresh snapshot under `_invalidate_epoch` | `INVALIDATED` |
 | Any | `PreCompact` / `CwdChanged` / `SessionStart(compact\|clear)` / `_scan_for_compaction` positive | Reset executes | `reset_context_state()` deletes `file_reads` + `cached_content`, bumps `reset_epoch` | `RESET_CLEARED` |
 
 ## State Diagram
@@ -44,17 +47,18 @@
 ```mermaid
 stateDiagram-v2
     [*] --> UNREAD
-    UNREAD --> READ_IN_CONTEXT: "PreToolUse:Read [allow + guarded upsert]"
-    READ_IN_CONTEXT --> READ_IN_CONTEXT: "same tool_use_id [idempotent allow] or edit refresh"
-    READ_IN_CONTEXT --> DENIED_STREAK: "unchanged reread [soft_block/block, denials < 3]"
-    DENIED_STREAK --> DENIED_STREAK: "unchanged reread [denials < 3]"
-    DENIED_STREAK --> ESCAPED: "denials == 3 [escape hatch allow]"
-    ESCAPED --> READ_IN_CONTEXT: "next read"
+    UNREAD --> PENDING_READ: "PreToolUse:Read [stage pending_read]"
+    PENDING_READ --> READ_IN_CONTEXT: "PostToolUse:Read [confirm_read]"
+    READ_IN_CONTEXT --> READ_IN_CONTEXT: "same tool_use_id [idempotent allow]"
+    READ_IN_CONTEXT --> RECOVERY_PENDING: "unchanged reread [deny + set recovery]"
+    RECOVERY_PENDING --> PENDING_READ: "next Read [full_retry allow]"
+    READ_IN_CONTEXT --> ESCAPED: "non-recovery denials == 3 [escape hatch]"
+    ESCAPED --> PENDING_READ: "next read"
     READ_IN_CONTEXT --> INVALIDATED: "PostToolUse:Edit/Write [invalidate]"
-    INVALIDATED --> READ_IN_CONTEXT: "PreToolUse:Read"
+    INVALIDATED --> PENDING_READ: "PreToolUse:Read"
     READ_IN_CONTEXT --> RESET_CLEARED: "/clear or compaction or CwdChanged"
-    DENIED_STREAK --> RESET_CLEARED: "/clear or compaction"
-    RESET_CLEARED --> READ_IN_CONTEXT: "first read after reset"
+    RECOVERY_PENDING --> RESET_CLEARED: "/clear or compaction"
+    RESET_CLEARED --> PENDING_READ: "first read after reset"
 ```
 
 ## Invariants

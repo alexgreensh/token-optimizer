@@ -20,7 +20,13 @@ import cursor_read_cache  # noqa: E402
 
 
 def _make_py_file(path: Path) -> Path:
-    lines = [f"def helper_{i}(v: int) -> int:\n    return v * {i}\n" for i in range(40)]
+    lines = [
+        f"def helper_{i}(value: int, scale: int = 2) -> int:\n"
+        f'    """Compute scaled helper value for item {i}."""\n'
+        f"    total = value * {i} + scale\n"
+        f"    return total\n"
+        for i in range(120)
+    ]
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
@@ -46,7 +52,7 @@ def test_reachability_tally_and_restore_claim_states(tmp_path, monkeypatch):
     mu = threading.Lock()
 
     def claimer():
-        barrier.wait()
+        barrier.wait(timeout=5)
         cp = cursor_hook_bridge._claim_restore(fields)
         with mu:
             claimed.append(cp)
@@ -103,7 +109,7 @@ def test_reachability_cursor_read_cache_and_rollup_fail_closed(tmp_path, monkeyp
     # 4. Stop rollup throttle fails CLOSED when atomic write fails (I-BC2)
     state = home / "token-optimizer" / ".stop-rollup-last.json"
     assert cursor_bridge_rollup._stop_rollup_due_locked(state, 1000.0, lambda p, o: False) is False
-    assert cursor_bridge_rollup._stop_rollup_due_locked(state, 1000.0, lambda p, o: (p.write_text(json.dumps(o)) or True)) is True
+    assert cursor_bridge_rollup._stop_rollup_due_locked(state, 1000.0, lambda p, o: bool(p.write_text(json.dumps(o)))) is True
     assert cursor_bridge_rollup._stop_rollup_due_locked(state, 1050.0, lambda p, o: True) is False
 
 

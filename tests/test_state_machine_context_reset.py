@@ -103,7 +103,7 @@ def test_concurrency_archive_reset_marker_monotonic(tmp_path):
     barrier = threading.Barrier(2)
 
     def pub(ts):
-        barrier.wait()
+        barrier.wait(timeout=5)
         context_reset_marker.publish(marker, ts, wait=True)
 
     t1 = threading.Thread(target=pub, args=(2000.0,))

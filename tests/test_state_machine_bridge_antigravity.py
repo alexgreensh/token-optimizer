@@ -106,7 +106,7 @@ def test_defect_d2_pre_invocation_duplicate_nudge_race_and_swallowed_replace_err
 
     def synchronized_check(h, c, t):
         res = real_check(h, c, t)
-        barrier.wait()
+        barrier.wait(timeout=5)
         return res
 
     monkeypatch.setattr(agy, "_nudge_already_sent", synchronized_check)
@@ -145,14 +145,19 @@ def test_defect_d3_concurrent_stop_duplicate_rollup_spawn(tmp_path, monkeypatch)
 
     def sync_held(h):
         res = real_held(h)
-        barrier.wait()
+        barrier.wait(timeout=5)
         return res
 
     monkeypatch.setattr(agy, "_rollup_lease_held", sync_held)
     spawns = []
     mu = threading.Lock()
     import spawn_utils
-    monkeypatch.setattr(spawn_utils, "spawn_detached", lambda argv, **kw: mu.acquire() or (spawns.append(argv), mu.release()))
+
+    def _record_spawn(argv, **kw):
+        with mu:
+            spawns.append(argv)
+
+    monkeypatch.setattr(spawn_utils, "spawn_detached", _record_spawn)
 
     t1 = threading.Thread(target=agy.handle_stop, args=({},))
     t2 = threading.Thread(target=agy.handle_stop, args=({},))

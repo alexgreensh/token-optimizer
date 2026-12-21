@@ -23,7 +23,9 @@ def test_grok_bridge_tally_and_fail_closed_rollup(tmp_path, monkeypatch):
     """Drive Grok inflight tally ABSENT -> ACTIVE -> FINAL and fail-closed stop rollup throttle (I-BO2)."""
     home = tmp_path / ".grok"
     monkeypatch.setattr(grok_hook_bridge, "grok_home", lambda: home)
-    fields = {"conversation_id": "grok_s1", "cwd": str(tmp_path), "tool_name": "Bash"}
+    monkeypatch.setattr(grok_hook_bridge, "_TO_DIR_HOME", None)
+    monkeypatch.setattr(grok_hook_bridge, "_TO_DIR_CACHED", None)
+    fields = {"session_id": "grok_s1", "cwd": str(tmp_path), "tool_name": "Bash"}
 
     tally, nudged = grok_hook_bridge._update_tally(fields, count_tool=True, bump_nudge=True)
     assert tally is not None and tally["tool_calls"] == 1 and nudged is False
@@ -34,7 +36,7 @@ def test_grok_bridge_tally_and_fail_closed_rollup(tmp_path, monkeypatch):
     state = home / "token-optimizer" / ".stop-rollup-last.json"
     monkeypatch.setattr(grok_hook_bridge, "_atomic_write_json", lambda p, o: False)
     assert grok_hook_bridge._stop_rollup_due_locked(state, 1000.0) is False
-    monkeypatch.setattr(grok_hook_bridge, "_atomic_write_json", lambda p, o: (p.write_text(json.dumps(o)) or True))
+    monkeypatch.setattr(grok_hook_bridge, "_atomic_write_json", lambda p, o: bool(p.write_text(json.dumps(o))))
     assert grok_hook_bridge._stop_rollup_due_locked(state, 1000.0) is True
     # Idempotent inside throttle window
     assert grok_hook_bridge._stop_rollup_due_locked(state, 1050.0) is False
@@ -44,7 +46,7 @@ def test_copilot_capabilities_and_hermes_locator_invalidation(tmp_path, monkeypa
     """Drive Copilot capabilities seeding and Hermes locator UNRESOLVED -> RESOLVED_CACHED -> invalidated (I-BO3)."""
     cop_home = tmp_path / ".copilot"
     monkeypatch.setattr(copilot_hook_bridge, "copilot_home", lambda: cop_home)
-    caps = copilot_hook_bridge.reseed_capabilities("1.2.3", raw="copilot 1.2.3")
+    caps = copilot_hook_bridge.reseed_capabilities((1, 2, 3), raw="copilot 1.2.3")
     assert isinstance(caps, dict)
     assert (cop_home / "token-optimizer" / "capabilities.json").is_file()
 
@@ -83,12 +85,31 @@ def test_devin_install_settled_consent_and_metrics(tmp_path, monkeypatch):
     # 1. UNINSTALLED -> consent_ok False
     assert devin_state.consent_ok() is False
 
-    # 2. INSTALL_PENDING_RECOVERY -> install_settled() fails closed with InstallBusy (I-BO1)
+    # 2. INSTALL_IN_PROGRESS -> install_settled() fails closed with InstallBusy while install.lock is held exclusively (I-BO1)
+    import fcntl
+    lock_path = root / "install.lock"
+    lock_path.touch()
+    monkeypatch.setattr(devin_state, "INSTALL_WAIT_SECONDS", 0.05)
+    with lock_path.open("r+b") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with pytest.raises(devin_state.InstallBusy):
+                with devin_state.install_settled():
+                    pass
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    # 2b. INSTALL_PENDING_RECOVERY -> non-owner-only pending fails closed, and 0600 invalid pending fails closed under _recover_pending
+    import devin_install
+    root.chmod(0o700)
     pending = root / "pending-install.json"
     pending.write_text(json.dumps({"state": "pending"}), encoding="utf-8")
-    with pytest.raises(devin_state.InstallBusy):
-        with devin_state.install_settled():
-            pass
+    pending.chmod(0o644)
+    with pytest.raises(OSError, match="owner-only"):
+        devin_install._recover_pending()
+    pending.chmod(0o600)
+    with pytest.raises(OSError, match="invalid pending install record"):
+        devin_install._recover_pending()
     pending.unlink()
 
     # 3. INSTALLED_NO_CONSENT -> enable_consent() -> INSTALLED_CONSENTED -> record() persists in metrics.db

@@ -8,8 +8,8 @@
   - Per-cache lease lock: `<QUALITY_CACHE_DIR>/quality-cache-<sid>.json.qlease`.
   - Stale-lease sweep marker: `<QUALITY_CACHE_DIR>/.qlease-sweep-last` (24h).
   - Run-once-per-session markers: `<QUALITY_CACHE_DIR>/once-<safe_tag>-<safe_sid>.json` (tags: `ensure-health`, `quality-cache-force`, `compact-restore-new-session`).
-  - Live fill & advice sidecars: `<QUALITY_CACHE_DIR>/live-fill.json`, `<SNAPSHOT_DIR>/compact_advice_cache.json`.
-- **Writers**: `quality_archive.quality_cache`, `continuity._ran_once_this_session`, `_mark_ran_this_session`, `userpromptsubmit_runner` (unlinks `once-ensure-health-*` on failure).
+  - Live fill, rate-limit, prompt-cache & advice sidecars: `<QUALITY_CACHE_DIR>/live-fill.json`, `<QUALITY_CACHE_DIR>/rate-limits.json`, `<QUALITY_CACHE_DIR>/prompt-cache-<sid>.json` (all atomically temp-written + renamed by `statusline.js`), `<SNAPSHOT_DIR>/compact_advice_cache.json`.
+- **Writers**: `quality_archive.quality_cache`, `continuity._ran_once_this_session`, `_mark_ran_this_session`, `userpromptsubmit_runner` (unlinks `once-ensure-health-*` on failure), `statusline.js`.
 - **Readers**: `quality_cache_gate._tick_due`, `posttooluse_runner`, `sessionstart_runner`, `userpromptsubmit_runner`, `stop_runner`, `statusline.js`, `context_pressure`.
 - **Hooks touching it**: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostCompact`, `Stop`.
 

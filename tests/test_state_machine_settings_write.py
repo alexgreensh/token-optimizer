@@ -120,7 +120,7 @@ def test_provenance_concurrent_writers_lose_no_records(tmp_path):
     c2 = ("PreToolUse", "Bash", "command", "cmd-two")
 
     def run_rec(ctx):
-        barrier.wait()
+        barrier.wait(timeout=5)
         hook_provenance._contexts_status(ledger, settings, [ctx], "race")
 
     t1 = threading.Thread(target=run_rec, args=(c1,))
@@ -135,3 +135,35 @@ def test_provenance_concurrent_writers_lose_no_records(tmp_path):
     prov = hook_provenance.Provenance(ledger, settings, (), (), darwin=False)
     assert prov.proof(c1[3], c1[:3]) == "ledger"
     assert prov.proof(c2[3], c2[:3]) == "ledger"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="DEFECT D14: _write_settings_atomic_locked (and other JSON atomic writers) omit os.fsync on temp file and parent directory before/after os.replace",
+)
+def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
+    """Crash consistency invariant: atomic replace must fsync temp file before rename (and parent dir after)."""
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    settings = claude_dir / "settings.json"
+    settings.write_text(json.dumps({"userKey": "keep", "hooks": {}}), encoding="utf-8")
+    monkeypatch.setattr(measure, "CLAUDE_DIR", claude_dir)
+    monkeypatch.setattr(measure, "SETTINGS_PATH", settings)
+    monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path / "snap")
+
+    fsync_calls = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd):
+        fsync_calls.append(fd)
+        return real_fsync(fd)
+
+    with measure._settings_lock(user_initiated=True) as held:
+        assert held is True
+        monkeypatch.setattr(os, "fsync", spy_fsync)
+        ok = measure._write_settings_atomic_locked({"userKey": "keep", "hooks": {}, "durability": 1})
+        monkeypatch.setattr(os, "fsync", real_fsync)
+    assert ok is True
+    assert len(fsync_calls) >= 2, (
+        f"Expected fsync on temp file + parent dir around os.replace, got {len(fsync_calls)} calls"
+    )

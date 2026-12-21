@@ -69,7 +69,7 @@ def test_once_per_session_marker_states_and_concurrency(tmp_path, monkeypatch):
     mu = threading.Lock()
 
     def claimer():
-        barrier.wait()
+        barrier.wait(timeout=5)
         already = measure._ran_once_this_session("ensure-health", sid)
         with mu:
             results.append(already)

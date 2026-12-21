@@ -70,7 +70,7 @@ def test_concurrency_subagent_events_no_lost_updates(tmp_path, monkeypatch):
     barrier = threading.Barrier(4)
 
     def spawner():
-        barrier.wait()
+        barrier.wait(timeout=5)
         for _ in range(5):
             codex_hook_bridge._record_subagent_event(sid, "start")
 
@@ -92,7 +92,7 @@ def test_codex_config_toml_managed_edit_and_guards(tmp_path):
     # Valid managed edit preserves CRLF and unrelated keys (I-BX4, I-BX6)
     action = codex_io.edit_install_config(
         home,
-        lambda txt: (txt + 'experimental_compact_prompt_file = "/tmp/p.md"\n', "installed"),
+        lambda txt: ('experimental_compact_prompt_file = "/tmp/p.md"\n' + txt, "installed"),
         {"experimental_compact_prompt_file": "/tmp/p.md"},
     )
     assert action == "installed"

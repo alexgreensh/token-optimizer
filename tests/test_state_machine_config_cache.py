@@ -82,7 +82,7 @@ def test_concurrency_config_flag_writes_preserve_both_keys(tmp_path, monkeypatch
     barrier = threading.Barrier(2)
 
     def writer(k, v):
-        barrier.wait()
+        barrier.wait(timeout=5)
         measure._write_config_flag(k, v)
 
     t1 = threading.Thread(target=writer, args=("k1", 1))

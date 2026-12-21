@@ -87,7 +87,7 @@ def test_concurrency_flush_lock_single_winner(tmp_path):
     mu = threading.Lock()
 
     def worker():
-        barrier.wait()
+        barrier.wait(timeout=5)
         h = session_flush_lock.acquire(facade, max_age_seconds=120)
         with mu:
             handles.append(h)

@@ -110,7 +110,7 @@ def test_crash_and_concurrency_two_writers_same_session(tmp_path, monkeypatch):
     results = []
 
     def writer(idx):
-        barrier.wait()
+        barrier.wait(timeout=5)
         res = archive_result.archive_original(f"payload-{idx}", sid, f"key_{idx}", "Read", quiet=True)
         results.append(res)
 

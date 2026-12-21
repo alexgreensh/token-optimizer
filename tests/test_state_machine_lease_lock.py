@@ -163,7 +163,7 @@ def test_concurrency_mutual_exclusion_and_single_reclaimer(tmp_path):
     lock_mu = threading.Lock()
 
     def worker():
-        barrier.wait()
+        barrier.wait(timeout=5)
         lk = LeaseLock(lease_path, acquire_timeout=0.0, lease_seconds=10.0)
         if lk.acquire():
             with lock_mu:

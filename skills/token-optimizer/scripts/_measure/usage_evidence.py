@@ -159,7 +159,8 @@ def extract_slash_commands(record: Dict[str, Any], known_subdir_commands: Option
         return []
     if record.get("isMeta") or record.get("isCompactSummary"):
         return []
-    blocks = _leading_user_text_blocks(record.get("message", {}))
+    msg = record.get("message")
+    blocks = _leading_user_text_blocks(msg if isinstance(msg, dict) else record)
     if not blocks:
         return []
 
@@ -297,14 +298,17 @@ def inventory_generation(facade: Any) -> str:
         comp = facade._cached_measure_components()
     except Exception:
         return "err"
-    skills = comp.get("skills") if isinstance(comp, dict) else {}
-    ps = comp.get("plugin_skills") if isinstance(comp, dict) else {}
-    cmds = comp.get("commands") if isinstance(comp, dict) else {}
-    pcmds = comp.get("plugin_commands") if isinstance(comp, dict) else {}
+    comp = comp if isinstance(comp, dict) else {}
+    skills = comp.get("skills") if isinstance(comp.get("skills"), dict) else {}
+    ps = comp.get("plugin_skills") if isinstance(comp.get("plugin_skills"), dict) else {}
+    cmds = comp.get("commands") if isinstance(comp.get("commands"), dict) else {}
+    pcmds = comp.get("plugin_commands") if isinstance(comp.get("plugin_commands"), dict) else {}
+    alias_map = skills.get("alias_to_dirs") or skills.get("name_to_dir")
+    alias_map = alias_map if isinstance(alias_map, dict) else {}
     payload = {
         "s": sorted(set(skills.get("names") or ())),
         "a": {k: sorted(v) if isinstance(v, (list, set, tuple)) else [v]
-              for k, v in sorted((skills.get("alias_to_dirs") or skills.get("name_to_dir") or {}).items())},
+              for k, v in sorted(alias_map.items())},
         "p": sorted(set(ps.get("names") or ())),
         "c": sorted(set(cmds.get("names") or ())),
         "pc": sorted(set(pcmds.get("names") or ())),
@@ -467,7 +471,7 @@ def extract_indirect_skills(
     # 1. Assistant tool_use: file reads/edits/searches & shell execution
     if rec_type == "assistant":
         msg = record.get("message")
-        content = msg.get("content") if isinstance(msg, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else record.get("content")
         if isinstance(content, list):
             for block in content:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
@@ -493,7 +497,7 @@ def extract_indirect_skills(
     # 2. User records: isMeta frontmatter load & tool_result-only evidence
     elif rec_type == "user":
         msg = record.get("message")
-        content = msg.get("content") if isinstance(msg, dict) else msg
+        content = msg.get("content") if isinstance(msg, dict) else (msg if msg is not None else record.get("content"))
         is_meta = bool(record.get("isMeta"))
         texts_meta: List[str] = []
         texts_result: List[str] = []
@@ -567,7 +571,7 @@ def extract_mcp_usage_from_record(record: Dict[str, Any]) -> Tuple[Set[str], boo
             if srv:
                 servers.add(srv)
         msg = record.get("message")
-        content = msg.get("content") if isinstance(msg, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else record.get("content")
         if isinstance(content, list):
             for block in content:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
@@ -589,7 +593,7 @@ def extract_mcp_usage_from_record(record: Dict[str, Any]) -> Tuple[Set[str], boo
 
     if rec_type == "assistant":
         msg = record.get("message")
-        content = msg.get("content") if isinstance(msg, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else record.get("content")
         if isinstance(content, list):
             for block in content:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
@@ -712,7 +716,7 @@ def extract_plugin_evidence_from_transcript(
                                 _credit_plugin_name(m.group(1))
                 elif rec_type == "assistant":
                     msg = rec.get("message")
-                    content = msg.get("content") if isinstance(msg, dict) else None
+                    content = msg.get("content") if isinstance(msg, dict) else rec.get("content")
                     if isinstance(content, list):
                         for block in content:
                             if not isinstance(block, dict) or block.get("type") != "tool_use":

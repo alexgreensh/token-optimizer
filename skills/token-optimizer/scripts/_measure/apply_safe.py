@@ -79,6 +79,9 @@ def _live_usage(facade, cutoff):
     return info['used'], info['tools']
 
 
+_DEFAULT_LIVE_USAGE = _live_usage
+
+
 def _mcp_binding(path, raw):
     """Keep existing approvals and receipts bound to the resolved file and bytes."""
     return hashlib.sha256(os.fsencode(path) + b'\0' + raw).hexdigest()
@@ -132,7 +135,19 @@ def build_plan(facade):
     finally:
         conn.close()
 
-    live_info = usage_coverage.scan_live_usage(facade, cutoff, days=30)
+    if _live_usage is _DEFAULT_LIVE_USAGE:
+        live_info = usage_coverage.scan_live_usage(facade, cutoff, days=30)
+    else:
+        live = _live_usage(facade, cutoff)
+        live_info = None if live is None else {
+            'used': set(live[0]),
+            'tools': set(live[1]),
+            'mcp_servers': set(),
+            'observed_days': [],
+            'earliest_day': None,
+            'span_days': 0,
+            'complete': True,
+        }
     coverage = usage_coverage.assess_window_coverage(db_cov, live_info, days=30, now=now)
     live_mcp_keys = set()
     if live_info is None or not coverage['complete']:

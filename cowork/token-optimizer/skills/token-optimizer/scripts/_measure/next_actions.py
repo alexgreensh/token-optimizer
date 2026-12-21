@@ -159,7 +159,10 @@ _USAGE_SENSITIVE_KINDS = frozenset(('unused_skill', 'duplicate_skill', 'unused_m
 
 
 def _has_usage_sensitive_items(items):
-    return any(isinstance(i, dict) and i.get('kind') in _USAGE_SENSITIVE_KINDS for i in (items or ()))
+    return any(
+        isinstance(i, dict) and isinstance(i.get('kind'), str) and i['kind'] in _USAGE_SENSITIVE_KINDS
+        for i in (items or ())
+    )
 
 
 def _evidence_stamp(facade):

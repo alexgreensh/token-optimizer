@@ -730,5 +730,7 @@
 "tests/test_windows_start_time_local.py": 0.03,
 "tests/test_windows_start_time_py39.py": 0.03,
 "tests/test_windowsapps_twin_cannot_vouch.py": 0.0,
-"tests/test_zz_worktree_immutable.py": 0.36
+"tests/test_zz_worktree_immutable.py": 0.36,
+"tests/test_archive_retention_p0.py": 6.45,
+"tests/test_archive_retention_p0_fixes.py": 3.5
 }

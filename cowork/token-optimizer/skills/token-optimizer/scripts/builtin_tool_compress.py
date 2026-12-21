@@ -567,6 +567,68 @@ def build_builtin_updated_output(
     return None
 
 
+def can_emit_builtin_replacement(
+    *,
+    tool_name: str,
+    raw_response: Any,
+    safe_response: str,
+    hook_input: dict[str, Any],
+    tool_use_id: str,
+    session_id: str,
+    original_char_count: int,
+    char_count: int,
+    truncated: bool,
+    trends_db: Path,
+    is_exempt_fn=None,
+    redact_fn=None,
+) -> bool:
+    """True when this built-in result will emit an expand pointer and must reserve capacity."""
+    try:
+        if tool_name not in BUILTIN_COMPRESS_TOOLS:
+            return False
+        if _updated_tool_output_disabled():
+            return False
+        if not _is_version_supported(hook_input):
+            return False
+        if is_exempt_fn and is_exempt_fn(tool_name):
+            return False
+        if _check_and_update_session_rejection(trends_db, session_id):
+            return False
+        from refetch_fingerprint import measure_py_path
+        from visibility_rule import valid_session
+        if (
+            not valid_session(session_id)
+            or not os.path.isfile(measure_py_path())
+            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", tool_use_id)
+        ):
+            return False
+        expand_instruction = _builtin_expand_instruction(tool_use_id) + " --session " + session_id
+        built = build_builtin_updated_output(
+            tool_name=tool_name,
+            raw_response=raw_response,
+            safe_response=safe_response,
+            tool_input=hook_input.get("tool_input"),
+            tool_use_id=tool_use_id,
+            expand_instruction=expand_instruction,
+            original_char_count=original_char_count,
+            char_count=char_count,
+            truncated=truncated,
+            redact_fn=redact_fn,
+        )
+        if built is None:
+            return False
+        updated_output, _, _ = built
+        from token_estimate import estimate_tokens
+        if updated_output.get("content") != raw_response.get("content"):
+            before, after = raw_response["content"], updated_output["content"]
+        else:
+            before = "\n".join(raw_response["filenames"])
+            after = "\n".join(updated_output["filenames"])
+        return estimate_tokens(before) - estimate_tokens(after) > 0
+    except Exception:
+        return False
+
+
 def maybe_emit_builtin_replacement(
     *,
     tool_name: str,
@@ -636,6 +698,17 @@ def maybe_emit_builtin_replacement(
         tokens_saved = estimate_tokens(before) - estimate_tokens(after)
         if tokens_saved <= 0:
             return False
+        if entry.get("protected") is not True:
+            from archive_retention import protect_existing_entry
+            if not protect_existing_entry(
+                path,
+                session_id=session_id,
+                key=tool_use_id,
+                tool_name=tool_name,
+                expected_response=safe_response,
+                snapshot_dir=Path(trends_db).parent,
+            ):
+                return False
         detail = f"replaced {tool_name} ({orig_field_chars:,} chars -> {rep_field_chars:,} chars)"
         event_type = BUILTIN_EVENT_TYPES.get(tool_name, "tool_archive")
         if log_savings_event_fn is not None:

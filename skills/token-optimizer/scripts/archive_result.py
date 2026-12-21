@@ -39,6 +39,7 @@ except ImportError:
     _redact_creds_shared = None
     RedactionConfigError = None
     pop_redaction_warning = None
+import archive_retention as _retention
 from bash_compress import _TOKEN_PATTERNS
 from hook_io import read_stdin_hook_input
 from hook_runtime import LeaseLock
@@ -66,31 +67,13 @@ _ARCHIVE_THRESHOLD = 4096       # chars: only archive results >= this size
 _ARCHIVE_PREVIEW_SIZE = 1500    # chars: preview included in replacement output
 _ARCHIVE_MAX_SIZE = 5_242_880   # 5MB: truncate responses beyond this
 _STDIN_MAX_BYTES = _ARCHIVE_MAX_SIZE + 262_144  # 5MB response plus JSON overhead
-_ARCHIVE_RETENTION_HOURS_DEFAULT = 24
-_ARCHIVE_RETENTION_MAX_FILES_DEFAULT = 1000
-_ARCHIVE_RETENTION_MAX_BYTES_DEFAULT = 104_857_600  # 100 MiB
-_ARCHIVE_ACTIVE_GRACE_SECONDS_DEFAULT = 86_400
-_ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT = 60
-
-# Best-effort sweep staleness threshold for orphan lease artifacts in
-# ``archive_root/.locks/``. ``HookDeadline._watch`` calls ``os._exit(0)``, which
-# bypasses ``LeaseLock.release()`` (the only unlinker of the candidate hard
-# link), so ``.{sid}.lease.candidate-{nonce}`` files leak. Archive lock sites
-# use ``LeaseLock(..., acquire_timeout=0)`` with NO deadline, so the max lease a
-# candidate can represent is the default ``lease_seconds + reclaim_grace``
-# (10.0 + 0.25 = 10.25s). The sweep reaps candidates older than this; a younger
-# candidate is a live acquisition in flight and is never touched.
-LOCK_SWEEP_STALE_SECONDS = 10.25
-# A reclaim claim is swept on a far longer fuse than a lease candidate, and the
-# asymmetry is deliberate. Reaping a live CANDIDATE is harmless: the acquirer
-# simply fails to acquire and fails open. Reaping a live RECLAIM claim is not --
-# the claim name is deterministic per generation precisely so that concurrent
-# same-generation reclaimers collide and exactly one wins. Free that name while
-# a reclaimer is still mid-sequence and a second reclaimer can take it, so two
-# processes can end up believing they hold the lock. A reclaimer paused past ten
-# seconds is plausible (suspended process, slow NFS, debugger); paused past five
-# minutes is not, and the orphaned-claim deadlock this cures is bounded and rare.
-RECLAIM_SWEEP_STALE_SECONDS = 300.0
+_ARCHIVE_RETENTION_HOURS_DEFAULT = _retention.RETENTION_HOURS_DEFAULT
+_ARCHIVE_RETENTION_MAX_FILES_DEFAULT = _retention.RETENTION_MAX_FILES_DEFAULT
+_ARCHIVE_RETENTION_MAX_BYTES_DEFAULT = _retention.RETENTION_MAX_BYTES_DEFAULT
+_ARCHIVE_ACTIVE_GRACE_SECONDS_DEFAULT = _retention.ACTIVE_GRACE_SECONDS_DEFAULT
+_ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT = _retention.CLEANUP_INTERVAL_SECONDS_DEFAULT
+LOCK_SWEEP_STALE_SECONDS = _retention.LOCK_SWEEP_STALE_SECONDS
+RECLAIM_SWEEP_STALE_SECONDS = _retention.RECLAIM_SWEEP_STALE_SECONDS
 
 # WS4: Agent/Task result progressive disclosure — shipped MEASURE-ONLY.
 #
@@ -241,35 +224,10 @@ def _redact_credentials(text: str, *, command: bool = False) -> str:
     return text
 
 
-def _int_env(name: str, default: int) -> int:
-    """Read a non-negative integer without adding a heavy config import."""
-    try:
-        value = int(os.environ.get(name, str(default)))
-        return value if value >= 0 else default
-    except (TypeError, ValueError):
-        return default
-
-
-def _archive_tree_usage(session_dir: Path) -> tuple[int, int]:
-    """Return (regular-file count, bytes) without following symlinks."""
-    files = 0
-    total_bytes = 0
-    for root, dirnames, filenames in os.walk(session_dir, followlinks=False):
-        root_path = Path(root)
-        dirnames[:] = [
-            name for name in dirnames
-            if not (root_path / name).is_symlink()
-        ]
-        for name in filenames:
-            path = root_path / name
-            try:
-                if path.is_symlink() or not path.is_file():
-                    continue
-                files += 1
-                total_bytes += os.lstat(path).st_size
-            except OSError:
-                continue
-    return files, total_bytes
+_int_env = _retention.int_env
+_archive_tree_usage = _retention.archive_tree_usage
+_mark_session_active = _retention.mark_session_active
+_session_is_active = _retention.session_is_active
 
 
 def _archive_roots() -> list[Path]:
@@ -293,79 +251,11 @@ def _session_lock_path(archive_root: Path, session_id: str) -> Path:
 
 
 def _sweep_stale_lock_candidates(archive_root: Path) -> None:
-    """Best-effort: unlink orphan ``.{sid}.lease.candidate-{nonce}`` and
-    ``.{sid}.lease.reclaim-{digest}`` artifacts left in
-    ``archive_root/.locks/`` when ``os._exit`` bypasses ``LeaseLock.release``
-    or the ``finally`` that unlinks a reclaim claim.
-
-    ``cleanup_old_archives`` skips dot-dirs as *session* candidates (the
-    ``.locks`` directory is never pruned as a session); this is a separate,
-    bounded scan of its contents. Only artifacts whose ``st_mtime`` is older
-    than ``LOCK_SWEEP_STALE_SECONDS`` (the max lease duration for archive locks)
-    are reaped, so a live acquisition or in-flight reclaimer is never broken.
-
-    The reclaim claim name is **deterministic per generation**
-    (``sha256("owner:{nonce}")[:32]``); a reclaimer killed between ``os.link``
-    and the ``finally`` unlink orphans a claim that, because the name is
-    deterministic, permanently deadlocks every future same-generation
-    reclaimer (``FileExistsError`` -> fail open forever). Reaping the stale
-    claim here bounds that deadlock from *permanent* to *until the next
-    cleanup pass* WITHOUT touching the deterministic claim name in
-    ``hook_runtime._reclaim_path`` (the determinism is load-bearing
-    serialization: it is what makes concurrent same-generation reclaimers
-    exactly-one-winner). ``OSError`` is swallowed per entry so a locked or
-    vanishing file never aborts the hook.
-    """
-    locks_dir = archive_root / ".locks"
-    try:
-        entries = list(locks_dir.iterdir())
-    except (OSError, ValueError):
-        return
-    now = time.time()
-    candidate_cutoff = now - LOCK_SWEEP_STALE_SECONDS
-    reclaim_cutoff = now - RECLAIM_SWEEP_STALE_SECONDS
-    for entry in entries:
-        if ".lease.candidate-" in entry.name:
-            cutoff = candidate_cutoff
-        elif ".lease.reclaim-" in entry.name:
-            cutoff = reclaim_cutoff
-        else:
-            continue
-        try:
-            if entry.is_dir():
-                continue
-            if entry.stat().st_mtime < cutoff:
-                entry.unlink()
-        except OSError:
-            pass
-
-
-def _mark_session_active(session_dir: Path) -> None:
-    """Refresh the bounded activity heartbeat used by aggregate cleanup."""
-    marker = session_dir / ".active"
-    try:
-        if marker.is_symlink():
-            return
-        marker.touch(mode=0o600, exist_ok=True)
-        os.chmod(marker, 0o600)
-    except OSError:
-        pass
-
-
-def _session_is_active(session_dir: Path) -> bool:
-    grace = _int_env(
-        "TOKEN_OPTIMIZER_ARCHIVE_ACTIVE_GRACE_SECONDS",
-        _ARCHIVE_ACTIVE_GRACE_SECONDS_DEFAULT,
+    _retention.sweep_stale_lock_candidates(
+        archive_root,
+        lock_stale_s=LOCK_SWEEP_STALE_SECONDS,
+        reclaim_stale_s=RECLAIM_SWEEP_STALE_SECONDS,
     )
-    try:
-        marker = session_dir / ".active"
-        return (
-            not marker.is_symlink()
-            and marker.is_file()
-            and time.time() - os.lstat(marker).st_mtime <= grace
-        )
-    except OSError:
-        return True
 
 
 def _prune_session_entries(
@@ -375,79 +265,13 @@ def _prune_session_entries(
     files_needed: int = 0,
     bytes_needed: int = 0,
 ) -> None:
-    """Prune oldest result entries without removing an active session dir."""
-    entries: list[tuple[float, Path, int]] = []
-    try:
-        candidates = list(session_dir.glob("*.json"))
-    except OSError:
-        return
-    for path in candidates:
-        try:
-            # The active session may still need every published MCP pointer.
-            if pinned_key(path.stem) or path.is_symlink() or not path.is_file():
-                continue
-            stat = os.lstat(path)
-            entries.append((stat.st_mtime, path, stat.st_size))
-        except OSError:
-            continue
-    entries.sort(key=lambda item: item[0])
-    removed_files = 0
-    removed_bytes = 0
-    evicted = []
-    for mtime, path, size in entries:
-        expired = cutoff is not None and mtime < cutoff
-        needed = (
-            removed_files < max(0, files_needed)
-            or removed_bytes < max(0, bytes_needed)
-        )
-        if not expired and not needed:
-            continue
-        try:
-            path.unlink()
-            evicted.append((path.stem,))
-            removed_files += 1
-            removed_bytes += size
-        except OSError:
-            continue
-    if not evicted:
-        return
-    _drop_index(session_dir, evicted)
-
-    # Keep the manifest bounded with the result set. The caller holds the
-    # session lease, so replacement cannot race another archive writer.
-    manifest = session_dir / "manifest.jsonl"
-    try:
-        if manifest.is_symlink() or not manifest.is_file():
-            return
-        retained = {path.stem for path in session_dir.glob("*.json")}
-        lines: list[str] = []
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            try:
-                record = json.loads(line)
-                if record.get("tool_use_id") in retained:
-                    lines.append(line)
-            except (TypeError, json.JSONDecodeError):
-                continue
-        if not lines:
-            manifest.unlink()
-            return
-        import tempfile
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=".manifest.", suffix=".tmp", dir=str(session_dir), text=True
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write("\n".join(lines) + "\n")
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, manifest)
-        except Exception:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-    except (OSError, ValueError):
-        pass
+    _retention.prune_session_entries(
+        session_dir,
+        cutoff=cutoff,
+        files_needed=files_needed,
+        bytes_needed=bytes_needed,
+        drop_index_fn=_drop_index,
+    )
 
 
 def _drop_index(session_dir, evicted=None):
@@ -470,190 +294,40 @@ def _drop_index(session_dir, evicted=None):
 def cleanup_old_archives(
     max_age_hours: int | None = None,
     skip_session_id: str | None = None,
-    *, usage=None,
+    *,
+    usage=None,
+    held_session_dir: Path | None = None,
+    headroom_files: int = 0,
+    headroom_bytes: int = 0,
 ) -> int:
-    """Delete expired archives and enforce aggregate file/byte caps.
-
-    Best-effort: individual OSError is swallowed so a locked or missing
-    directory never aborts the hook. The hot path reads its knobs locally to
-    avoid importing measure.py. Returns the count of removed session dirs.
-    """
-    import shutil
-    if max_age_hours is None:
-        max_age_hours = _int_env(
-            "TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS",
-            _ARCHIVE_RETENTION_HOURS_DEFAULT,
-        )
-    max_files = _int_env(
-        "TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES",
-        _ARCHIVE_RETENTION_MAX_FILES_DEFAULT,
+    """Delete expired archives and enforce aggregate file/byte caps."""
+    return _retention.cleanup_old_archives(
+        max_age_hours=max_age_hours, skip_session_id=skip_session_id, usage=usage,
+        archive_roots_fn=_archive_roots, lock_path_fn=_session_lock_path,
+        sanitize_sid_fn=_sanitize_session_id, usage_fn=_archive_tree_usage,
+        drop_index_fn=_drop_index, lock_cls=LeaseLock, held_session_dir=held_session_dir,
+        lock_stale_s=LOCK_SWEEP_STALE_SECONDS, reclaim_stale_s=RECLAIM_SWEEP_STALE_SECONDS,
+        headroom_files=headroom_files, headroom_bytes=headroom_bytes,
     )
-    max_bytes = _int_env(
-        "TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES",
-        _ARCHIVE_RETENTION_MAX_BYTES_DEFAULT,
-    )
-    cutoff = time.time() - (max_age_hours * 3600)
-    removed = 0
-    skip_sid = _sanitize_session_id(skip_session_id) if skip_session_id else None
-    sessions: list[tuple[float, Path, Path, int, int, bool]] = []
-    for archive_root in _archive_roots():
-        if not archive_root.exists() or archive_root.is_symlink():
-            continue
-        # Sweep orphan ``.lease.candidate-*`` artifacts from ``.locks/`` (a
-        # dot-dir the session scan below intentionally skips). Best-effort;
-        # OSError-swallowed internally.
-        _sweep_stale_lock_candidates(archive_root)
-        try:
-            candidates = list(archive_root.iterdir())
-        except OSError:
-            continue
-        for session_dir in candidates:
-            if session_dir.name.startswith("."):
-                continue
-            if session_dir.is_symlink() or not session_dir.is_dir():
-                continue
-            protected = (
-                (skip_sid is not None and session_dir.name == skip_sid)
-                or _session_is_active(session_dir)
-            )
-            try:
-                mtime = os.lstat(session_dir).st_mtime
-                if protected:
-                    lock = LeaseLock(
-                        _session_lock_path(archive_root, session_dir.name),
-                        acquire_timeout=0, durable=False,
-                    )
-                    if lock.acquire():
-                        try:
-                            _prune_session_entries(session_dir, cutoff=cutoff)
-                        finally:
-                            lock.release()
-                elif mtime < cutoff:
-                    lock = LeaseLock(
-                        _session_lock_path(archive_root, session_dir.name),
-                        acquire_timeout=0, durable=False,
-                    )
-                    if lock.acquire():
-                        try:
-                            if not _session_is_active(session_dir):
-                                shutil.rmtree(session_dir, ignore_errors=True)
-                                if not session_dir.exists():
-                                    _drop_index(session_dir)
-                                    removed += 1
-                                    continue
-                        finally:
-                            lock.release()
-                file_count, byte_count = _archive_tree_usage(session_dir)
-                sessions.append((
-                    mtime,
-                    archive_root,
-                    session_dir,
-                    file_count,
-                    byte_count,
-                    protected,
-                ))
-            except OSError:
-                pass
-    total_files = sum(item[3] for item in sessions)
-    total_bytes = sum(item[4] for item in sessions)
-    for _mtime, archive_root, session_dir, file_count, byte_count, protected in sorted(
-        sessions, key=lambda item: item[0]
-    ):
-        over_files = max_files > 0 and total_files > max_files
-        over_bytes = max_bytes > 0 and total_bytes > max_bytes
-        if not (over_files or over_bytes):
-            break
-        if protected:
-            lock = LeaseLock(
-                _session_lock_path(archive_root, session_dir.name),
-                acquire_timeout=0, durable=False,
-            )
-            if not lock.acquire():
-                continue
-            try:
-                before_files, before_bytes = _archive_tree_usage(session_dir)
-                _prune_session_entries(
-                    session_dir,
-                    files_needed=max(0, total_files - max_files)
-                    if max_files > 0 else 0,
-                    bytes_needed=max(0, total_bytes - max_bytes)
-                    if max_bytes > 0 else 0,
-                )
-                after_files, after_bytes = _archive_tree_usage(session_dir)
-                total_files -= max(0, before_files - after_files)
-                total_bytes -= max(0, before_bytes - after_bytes)
-            finally:
-                lock.release()
-            continue
-        lock = LeaseLock(
-            _session_lock_path(archive_root, session_dir.name),
-            acquire_timeout=0, durable=False,
-        )
-        if not lock.acquire():
-            continue
-        try:
-            if _session_is_active(session_dir):
-                continue
-            shutil.rmtree(session_dir, ignore_errors=True)
-            if not session_dir.exists():
-                _drop_index(session_dir)
-                removed += 1
-                total_files -= file_count
-                total_bytes -= byte_count
-        except OSError:
-            pass
-        finally:
-            lock.release()
-    if usage is not None:
-        usage[:] = [total_files, total_bytes]
-    return removed
 
 
-def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
+def _cleanup_archives_if_due(
+    session_id: str,
+    reserve=None,
+    *,
+    existing_files: int = 0,
+    existing_bytes: int = 0,
+    held_session_dir: Path | None = None,
+    need_fn=None,
+    publish_fn=None,
+) -> bool:
     """Rebase reservations during the existing scan. Never rescan for each pointer."""
-    interval = _int_env(
-        "TOKEN_OPTIMIZER_ARCHIVE_CLEANUP_INTERVAL_SECONDS",
-        _ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT,
+    return _retention.cleanup_archives_if_due(
+        session_id, reserve=reserve, existing_files=existing_files, existing_bytes=existing_bytes,
+        snapshot_dir=SNAPSHOT_DIR, cleanup_fn=cleanup_old_archives,
+        atomic_write_fn=_atomic_write_json, lock_cls=LeaseLock,
+        held_session_dir=held_session_dir, need_fn=need_fn, publish_fn=publish_fn,
     )
-    marker = SNAPSHOT_DIR / ".archive-cleanup.last"
-    lock = LeaseLock(
-        SNAPSHOT_DIR / ".archive-cleanup.lease",
-        acquire_timeout=0, durable=False,
-    )
-    if not lock.acquire():
-        return False
-    try:
-        usage = []
-        try:
-            if not marker.is_symlink() and marker.is_file() and marker.stat().st_size < 256:
-                stamp, files, size = json.loads(marker.read_bytes())
-                if (0 <= time.time() - stamp < interval and type(files) is int and files >= 0
-                        and type(size) is int and size >= 0):
-                    usage = [files, size]
-        except (OSError, ValueError, TypeError):
-            pass
-        if not usage:
-            stamp = time.time()
-            cleanup_old_archives(skip_session_id=session_id, usage=usage)
-            if not usage:
-                return False
-        elif not reserve:
-            return True
-        accepted = True
-        if reserve:
-            files, size = (a + b for a, b in zip(usage, reserve))
-            cap = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES", _ARCHIVE_RETENTION_MAX_FILES_DEFAULT)
-            limit = _int_env("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", _ARCHIVE_RETENTION_MAX_BYTES_DEFAULT)
-            accepted = (not cap or files <= cap) and (not limit or size <= limit)
-            if accepted:
-                usage = [files, size]
-        # A failed write only over-reserves until the next scheduled sweep.
-        _atomic_write_json(marker, [stamp, *usage])
-        return accepted
-    except (OSError, ValueError, TypeError):
-        return False
-    finally:
-        lock.release()
 
 
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
@@ -1034,55 +708,54 @@ def build_archive_pointer(preview: str, original_chars: int, key: str) -> str:
 def archive_original(content: str, session_id: str | None, key: str,
                      tool_name: str, quiet: bool = True,
                      file_path: str | None = None,
-                     language: str | None = None) -> str | None:
+                     language: str | None = None,
+                     verify_fn=None) -> str | None:
     """Persist a full original (credential-redacted) under `key`; return the key.
 
-    Reusable by non-MCP / PreToolUse compressors so nothing is ever lost. Mirrors
-    the MCP archive path (same dir layout + manifest) so expand_archived retrieves
-    it unchanged. Fail-open: returns None on any failure (caller serves raw).
-
-    `file_path`/`language`: when the caller knows which file is being
-    degraded (the first-read skeleton path does), record it so a degraded read is
-    self-identifiable from the archive without transcript archaeology. Additive
-    and always present (null when unknown) so the record schema stays uniform.
+    Reserves capacity and protects the key for its active-session lifetime.
+    Fail-open: returns None on contention, collision, or capacity pressure so
+    the caller serves raw.
     """
     try:
-        if not key or not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or pinned_key(key):
+        if not key or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}", key) or pinned_key(key):
             return None
-        archive_dir = _archive_dir_for_session(session_id or "unknown")
-        if not _ensure_private_archive_dir(archive_dir):
+        if session_id is not None and session_id != "" and not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
             return None
-        session_lock = LeaseLock(
-            _session_lock_path(archive_dir.parent, session_id or "unknown"),
-            acquire_timeout=0, cohort_throttle=False, durable=False,
+        sid = session_id or "unknown"
+        archive_dir = _archive_dir_for_session(sid)
+        safe_response = _redact_credentials(content)
+        safe_path = _redact_credentials(file_path) if file_path else None
+        meta = {
+            "tool_name": tool_name,
+            "tool_use_id": key,
+            ARGS_HASH_KEY: None,  # non-MCP progressive-disclosure path; guard skips these.
+            "file_path": safe_path,
+            "language": language,
+            "chars": len(safe_response),
+            "original_chars": len(content),
+            "tokens_est": int(len(safe_response) / CODE_CHARS_PER_TOKEN),
+            "truncated": False,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "archived_from": "compress_with_preservation",
+        }
+        ok = _retention.write_protected_entry(
+            archive_dir=archive_dir,
+            session_id=sid,
+            key=key,
+            meta=meta,
+            safe_response=safe_response,
+            is_mcp=False,
+            snapshot_dir=SNAPSHOT_DIR,
+            ensure_dir_fn=_ensure_private_archive_dir,
+            lock_path_fn=_session_lock_path,
+            reserve_fn=_cleanup_archives_if_due,
+            atomic_write_fn=_atomic_write_json,
+            append_manifest_fn=_append_manifest_line,
+            lock_cls=LeaseLock,
+            require_snapshot_parent=False,
+            verify_fn=verify_fn,
         )
-        if not session_lock.acquire():
-            return None
-        try:
-            safe_response = _redact_credentials(content)
-            # Redact the path too — a path can embed a token/secret (e.g. a URL-ish
-            # segment). Stored uniformly: null when the caller didn't supply one.
-            safe_path = _redact_credentials(file_path) if file_path else None
-            meta = {
-                "tool_name": tool_name,
-                "tool_use_id": key,
-                ARGS_HASH_KEY: None,  # non-MCP progressive-disclosure path; guard skips these.
-                "file_path": safe_path,
-                "language": language,
-                "chars": len(safe_response),
-                "original_chars": len(content),
-                "tokens_est": int(len(safe_response) / CODE_CHARS_PER_TOKEN),
-                "truncated": False,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "archived_from": "compress_with_preservation",
-            }
-            _mark_session_active(archive_dir)
-            entry_path = archive_dir / f"{key}.json"
-            _atomic_write_json(entry_path, {**meta, "response": safe_response})
-            _append_manifest_line(archive_dir / "manifest.jsonl", meta)
-            return key
-        finally:
-            session_lock.release()
+        return key if ok else None
     except Exception:
         if not quiet:
             print(f"[Tool Archive] archive_original failed for {tool_name}; serving raw.", file=sys.stderr)
@@ -1510,54 +1183,61 @@ def archive_result(quiet: bool = False) -> None:
         except Exception:
             meta["tool_use_id_raw"] = "<untrusted>"
 
-    archive_dir = _archive_dir_for_session(session_id)
-    if archive_dir.parent.is_symlink():  # The lease creates .locks under this root.
-        return
-    session_lock = LeaseLock(_session_lock_path(archive_dir.parent, session_id),
-                             acquire_timeout=0, cohort_throttle=False, durable=False)
-    if not session_lock.acquire():
-        if not quiet:
-            print(f"[Tool Archive] Archive busy for {tool_name}; leaving output unchanged.", file=sys.stderr)
-        return
-    try:
-        # Only the lease owner may prepare a session directory for the bound ledger and quota.
-        if archive_dir.parent.parent != SNAPSHOT_DIR or not _ensure_private_archive_dir(archive_dir):
-            if not quiet:
-                print(f"[Tool Archive] Unsafe archive directory for {tool_name}; leaving output unchanged.", file=sys.stderr)
-            return
-        entry_path = archive_dir / f"{tool_use_id}.json"
-        manifest_path = archive_dir / "manifest.jsonl"
-        serialized = json.dumps({**meta, "response": safe_response})
-        if pointer:
-            # The session lease keeps other writers from changing these sizes.
-            files = sum(not p.exists() for p in (entry_path, manifest_path, archive_dir / ".active"))
-            reserve = (files, len(serialized) + len(json.dumps(meta)) + len(os.linesep))
-            if not unique_location(archive_dir, tool_use_id) or not _cleanup_archives_if_due(session_id, reserve):
-                return
-        _mark_session_active(archive_dir)
-        if pointer and not _session_is_active(archive_dir):
-            return
-        _atomic_write_json(entry_path, serialized)
-        if pointer and (not entry_path.is_file() or entry_path.is_symlink()
-                        or entry_path.stat().st_size != len(serialized)
-                        or entry_path.read_bytes() != serialized.encode("ascii")):
-            return
-        _append_manifest_line(manifest_path, meta)
-    except OSError:
-        if not quiet:
-            print(f"[Tool Archive] Failed to archive {tool_name} result; leaving output unchanged.", file=sys.stderr)
-        return
-    finally:
-        session_lock.release()
+    builtin_pointer = False
+    if not mcp and tool_name in ("Grep", "Glob") and not truncated and safe_response == tool_response:
+        try:
+            from builtin_tool_compress import can_emit_builtin_replacement
+            builtin_pointer = can_emit_builtin_replacement(
+                tool_name=tool_name, raw_response=raw_response, safe_response=safe_response,
+                hook_input=hook_input, tool_use_id=tool_use_id, session_id=session_id,
+                original_char_count=original_char_count, char_count=char_count,
+                truncated=truncated, trends_db=TRENDS_DB,
+                is_exempt_fn=_is_archive_exempt, redact_fn=_redact_credentials,
+            )
+        except Exception:
+            builtin_pointer = False
 
-    # The recursive cross-identity retention pass is throttled and separately
-    # leased, so ordinary synchronous PostToolUse calls do only O(1) metadata
-    # work instead of restatting the full archive tree.
-    try:
-        if not pointer:
-            _cleanup_archives_if_due(session_id)
-    except Exception:
-        pass
+    archive_dir = _archive_dir_for_session(session_id)
+    if pointer or builtin_pointer:
+        verify_fn = None
+        if builtin_pointer and not pointer:
+            def _verify_builtin(entry_path: Path) -> bool:
+                from builtin_tool_compress import _builtin_expand_instruction
+                from visibility_rule import delivery_entry
+                exp = _builtin_expand_instruction(tool_use_id) + " --session " + session_id
+                ent = delivery_entry(entry_path, exp)
+                return bool(
+                    ent and not ent.get("truncated")
+                    and ent.get("response") == safe_response
+                    and ent.get("tool_name") == tool_name
+                )
+            verify_fn = _verify_builtin
+        ok = _retention.write_protected_entry(
+            archive_dir=archive_dir, session_id=session_id, key=tool_use_id, meta=meta,
+            safe_response=safe_response, is_mcp=bool(pointer), snapshot_dir=SNAPSHOT_DIR,
+            ensure_dir_fn=_ensure_private_archive_dir, lock_path_fn=_session_lock_path,
+            reserve_fn=_cleanup_archives_if_due, atomic_write_fn=_atomic_write_json,
+            append_manifest_fn=_append_manifest_line, lock_cls=LeaseLock,
+            require_snapshot_parent=True, verify_fn=verify_fn,
+        )
+        if not ok:
+            if not quiet:
+                print(f"[Tool Archive] Failed to reserve/archive {tool_name}; leaving output unchanged.", file=sys.stderr)
+            return
+    else:
+        ok = _retention.write_unprotected_entry(
+            archive_dir=archive_dir, session_id=session_id, key=tool_use_id, meta=meta,
+            safe_response=safe_response, snapshot_dir=SNAPSHOT_DIR,
+            ensure_dir_fn=_ensure_private_archive_dir, lock_path_fn=_session_lock_path,
+            reserve_fn=_cleanup_archives_if_due, atomic_write_fn=_atomic_write_json,
+            append_manifest_fn=_append_manifest_line, lock_cls=LeaseLock,
+            require_snapshot_parent=True,
+            on_skip_cleanup=lambda: _cleanup_archives_if_due(session_id),
+        )
+        if not ok:
+            if not quiet:
+                print(f"[Tool Archive] Skipped silent archive for {tool_name}; leaving output unchanged.", file=sys.stderr)
+            return
 
     if not archive_entry_exists(session_id, tool_use_id):
         return
@@ -1630,7 +1310,7 @@ def archive_result(quiet: bool = False) -> None:
         verification = (tool_use_id, raw_tool_use_id, tool_name, original_char_count, len(replacement), transcript)
         _log_savings_event("tool_archive", tokens_saved, session_id, detail, verification if transcript else None)
         tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
-    elif tool_name in ("Grep", "Glob"):
+    elif builtin_pointer:
         try:
             from builtin_tool_compress import maybe_emit_builtin_replacement
             maybe_emit_builtin_replacement(

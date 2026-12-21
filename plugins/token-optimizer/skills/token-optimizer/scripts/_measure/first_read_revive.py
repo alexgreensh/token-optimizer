@@ -36,10 +36,6 @@ def serve(file_path, stat, language, band, session_id, content, result, orig_tok
             return False
         orig_tokens = min(orig_tokens, int(estimate(content)))
         key = derive_archive_key(session_id, file_path, stat.st_mtime_ns)
-        if archive_original(content, session_id, key, "Read", quiet=True, file_path=file_path, language=language) is None:
-            return False
-        if not archive_entry_exists(session_id, key):
-            return False
         body = build_archive_pointer(result.replacement_text, len(content), key)
         reason = "large-file first read served as a code outline; use expand or a ranged Read for the full file."
         context = "[Token Optimizer] First-read code outline.\n" + body
@@ -47,6 +43,10 @@ def serve(file_path, stat, language, band, session_id, content, result, orig_tok
             return False
         replacement_tokens = int(estimate(reason) + estimate(context))
         if replacement_tokens <= 0 or replacement_tokens >= orig_tokens:
+            return False
+        if archive_original(content, session_id, key, "Read", quiet=True, file_path=file_path, language=language) is None:
+            return False
+        if not archive_entry_exists(session_id, key):
             return False
         emit("deny", reason, context)
     except Exception:

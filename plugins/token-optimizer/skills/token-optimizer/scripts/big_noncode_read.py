@@ -889,7 +889,8 @@ def try_big_noncode_read(
             else Path(file_path).read_text(encoding="utf-8", errors="replace")
         )
 
-        # Archive full original BEFORE emitting preview; fail open if archive fails
+        # Build & validate preview BEFORE archiving so rejected previews never
+        # consume protected archive capacity.
         from archive_result import (
             archive_entry_exists,
             archive_original,
@@ -897,22 +898,6 @@ def try_big_noncode_read(
         )
 
         key = derive_archive_key(session_id, file_path, stat.st_mtime_ns)
-        if (
-            archive_original(
-                content,
-                session_id,
-                key,
-                "Read",
-                quiet=quiet,
-                file_path=file_path,
-                language=kind,
-            )
-            is None
-        ):
-            return False
-        if not archive_entry_exists(session_id, key):
-            return False
-
         cap = STRICT_PREVIEW_CHARS if save_hook_context_enabled else MAX_PREVIEW_CHARS
         result = build_big_noncode_preview(
             file_path, content, kind=kind, archive_key=key, max_chars=cap
@@ -929,7 +914,26 @@ def try_big_noncode_read(
         entry["recovery"] = json.dumps([FEATURE_NAME, net_saved, result["preview_tokens"]])
         entry["last_replacement_type"] = REPLACEMENT_TYPE
         entry["tokens_est"] = result["preview_tokens"]
-        if store is not None and not store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch):
+        verify_upsert = (
+            (lambda _p: bool(store.upsert_file_entry(file_path, entry, expected_reset_epoch=reset_epoch)))
+            if store is not None
+            else None
+        )
+        if (
+            archive_original(
+                content,
+                session_id,
+                key,
+                "Read",
+                quiet=quiet,
+                file_path=file_path,
+                language=kind,
+                verify_fn=verify_upsert,
+            )
+            is None
+        ):
+            return False
+        if not archive_entry_exists(session_id, key):
             return False
         emit_fn("deny", result["reason"], result["context"])
         if log_decision_fn is not None:

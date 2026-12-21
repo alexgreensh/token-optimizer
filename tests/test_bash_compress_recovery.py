@@ -219,7 +219,14 @@ def test_expand_search_legacy_tail_needs_complete_index(snapshots, capsys, monke
     assert archive_result.archive_original(text, sid, key, "Bash") == key
     measure.expand_search("searchmarker", session_id=sid)
     assert "  legacy" in capsys.readouterr().out.splitlines()
-    assert archive_result.archive_original(first + " othermarker", sid, key, "Bash") == key
+    # Protected recovery keys are immutable against same-ID overwrites; simulate
+    # a legacy archive body mismatch directly on disk to test stale-index rejection.
+    assert archive_result.archive_original(first + " othermarker", sid, key, "Bash") is None
+    entry_path = snapshots / "tool-archive" / sid / f"{key}.json"
+    entry_path.write_text(json.dumps({
+        "tool_name": "Bash", "tool_use_id": key, "chars": len(first) + len(" othermarker"),
+        "truncated": False, "response": first + " othermarker",
+    }), encoding="utf-8")
     measure.expand_search("searchmarker", session_id=sid)
     assert "No results found" in capsys.readouterr().out
 

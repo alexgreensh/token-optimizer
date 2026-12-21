@@ -663,10 +663,21 @@ def _entry_proves_full_unchanged_in_context(
     *,
     tool_use_id: str,
     now: float,
+    expected_content_hash: str = "",
 ) -> bool:
-    """Strict proof that ``entry`` represents a full, unchanged, un-edited read
-    that is still in context."""
+    """Strict proof that ``entry`` represents a verified full, unchanged,
+    un-edited read that is still in context."""
     if not entry or not isinstance(entry, dict):
+        return False
+    # Require a verified delivery with a matching content hash (never metadata-only).
+    if not expected_content_hash or not isinstance(expected_content_hash, str):
+        return False
+    entry_hash = entry.get("content_hash")
+    if not isinstance(entry_hash, str) or not entry_hash or entry_hash != expected_content_hash:
+        return False
+    # Unconfirmed pending reads, legacy pre-confirmation rows, and active
+    # recovery/delta substitutions do not prove full delivery.
+    if entry.get("pending_read") or entry.get("recovery") or entry.get("delta_debit_tokens"):
         return False
     # Exact file identity check (mtime_ns + size_bytes).
     if int(entry.get("mtime_ns", 0) or 0) != st.st_mtime_ns:
@@ -674,7 +685,7 @@ def _entry_proves_full_unchanged_in_context(
     if int(entry.get("size_bytes", 0) or 0) != st.st_size:
         return False
     # Duplicate hook fire for the same tool_use_id is NOT a second read.
-    if tool_use_id and entry.get("last_tool_use_id") == tool_use_id:
+    if not str(tool_use_id or "").strip() or entry.get("last_tool_use_id") == tool_use_id:
         return False
     # Must have a recorded full-file read `[0, 0]`. An Edit/Write clears
     # `ranges_seen` to `[]`, and a ranged Read records `[offset, limit]`.
@@ -691,7 +702,7 @@ def _entry_proves_full_unchanged_in_context(
         return False
     # Recency check: only reference a read within the last hour.
     last_access = float(entry.get("last_access") or 0.0)
-    if last_access <= 0 or (now - last_access) > MAX_REREAD_AGE_SECONDS:
+    if last_access <= 0 or (now - last_access) < 0 or (now - last_access) > MAX_REREAD_AGE_SECONDS:
         return False
     return True
 
@@ -716,7 +727,7 @@ def try_bash_reread_unchanged(
     Never skeletonizes source code. Fail-open on any doubt or error.
     """
     try:
-        if not session_id or not store_id:
+        if not session_id or not store_id or not str(tool_use_id or "").strip():
             return None
         if exit_code not in (None, 0) or (stderr and stderr.strip()):
             return None
@@ -740,13 +751,29 @@ def try_bash_reread_unchanged(
         except OSError:
             return None
 
-        # Stat target file on disk (must be a regular file).
+        from delta_diff import content_hash
+        from read_delivery import (
+            MAX_SNAPSHOT,
+            _delivered,
+            snapshot as _read_snapshot,
+            version as _file_version,
+        )
+
+        # Verify stable regular-file identity and complete delivery against
+        # the actual file bytes before certifying or recording evidence.
+        real_path = str(Path(file_path).resolve())
         try:
-            st = os.stat(file_path)
-            if not stat_module.S_ISREG(st.st_mode) or st.st_size < MIN_CAT_BYTES:
+            st = os.stat(real_path)
+            if not stat_module.S_ISREG(st.st_mode) or st.st_size < MIN_CAT_BYTES or st.st_size > MAX_SNAPSHOT:
                 return None
-        except OSError:
+            text = _read_snapshot(real_path, st, MAX_SNAPSHOT)
+        except (OSError, UnicodeDecodeError):
             return None
+        if text is None or not _delivered(text, stdout, 0, 0):
+            return None
+
+        file_ver = _file_version(st)
+        digest = content_hash(text)
 
         from session_store import SessionStore, mark_context_reset
         from read_cache import _scan_for_compaction
@@ -762,37 +789,66 @@ def try_bash_reread_unchanged(
                     mark_context_reset(session_id)
                 return None
 
-            # Look up by normalized path (and realpath if symlinked).
-            real_path = os.path.realpath(file_path)
-            entry = store.get_file_entry(file_path)
-            if entry is None and real_path != file_path:
-                entry = store.get_file_entry(real_path)
+            try:
+                epoch = store.get_reset_epoch()
+            except Exception:
+                epoch = "unavailable"
+            real_entry = store.get_file_entry(real_path)
+            alias_entry = (
+                store.get_file_entry(file_path)
+                if real_path != file_path
+                else None
+            )
+            entry = real_entry if real_entry is not None else alias_entry
+
+            if _file_version(os.stat(real_path)) != file_ver:
+                return None
 
             now = time.time()
             if _entry_proves_full_unchanged_in_context(
-                entry, st, tool_use_id=tool_use_id, now=now
+                entry,
+                st,
+                tool_use_id=tool_use_id,
+                now=now,
+                expected_content_hash=digest,
             ):
-                return _unchanged_note(file_path, len(stdout.splitlines()), st.st_size)
+                return _unchanged_note(file_path, len(text.splitlines()), st.st_size)
 
-            # Record this unranged full `cat` in file_reads so a subsequent
-            # unchanged `cat` in the same session (with no edits or compaction)
-            # can be proven in context.
-            from token_estimate import estimate_tokens_from_bytes
+            # Never clobber an outstanding Read pending ticket, recovery
+            # receipt, or delta debit; leave Read obligations untouched.
+            for existing in (real_entry, alias_entry):
+                if existing and (
+                    existing.get("pending_read")
+                    or existing.get("recovery")
+                    or existing.get("recovery_id")
+                    or existing.get("delta_debit_tokens")
+                ):
+                    return None
+
+            # Record this verified complete `cat` in file_reads using a
+            # revision-guarded upsert so a concurrent Read landing a pending
+            # recovery row cannot be overwritten.
+            from token_estimate import estimate_tokens
             new_entry = {
                 "mtime_ns": st.st_mtime_ns,
                 "size_bytes": st.st_size,
                 "ranges_seen": [[0, 0]],
-                "tokens_est": estimate_tokens_from_bytes(st.st_size),
-                "read_count": int((entry or {}).get("read_count", 0) or 0) + 1,
+                "content_hash": digest,
+                "pending_read": "",
+                "recovery": "",
+                "delta_debit_tokens": 0,
+                "tokens_est": estimate_tokens(text),
+                "read_count": int((real_entry or {}).get("read_count", 0) or 0) + 1,
                 "last_access": now,
                 "last_replacement_fingerprint": "",
                 "last_replacement_type": "",
                 "repeat_replacement_count": 0,
                 "last_structure_reason": "",
                 "last_structure_confidence": 0.0,
-                "last_tool_use_id": tool_use_id or "",
+                "last_tool_use_id": tool_use_id,
+                "revision": real_entry.get("revision") if real_entry is not None else None,
             }
-            store.upsert_file_entry(file_path, new_entry)
+            store.upsert_file_entry(real_path, new_entry, expected_reset_epoch=epoch)
             return None
         finally:
             store.close()
@@ -800,11 +856,11 @@ def try_bash_reread_unchanged(
         return None
 
 
-def archive_and_wrap(command: str, raw_stdout: str, compressed: str, session_id: str = "") -> str | None:
-    """Archive raw stdout and attach an expand pointer (fail-closed to None if
-    archiving fails for outputs > 500 bytes). Uses a deterministic archive key
-    derived from session_id, command, and raw_stdout so identical inputs yield
-    identical outputs (prompt-cache stability)."""
+def archive_and_wrap(
+    command: str, raw_stdout: str, compressed: str, session_id: str = "",
+    *, preflight_fn=None, verify_fn=None,
+) -> str | None:
+    """Preflight, then archive raw stdout and attach an expand pointer."""
     try:
         from bash_compress import _enforce_baseline_invariant
         from archive_result import (
@@ -816,17 +872,27 @@ def archive_and_wrap(command: str, raw_stdout: str, compressed: str, session_id:
         key = hashlib.sha256(
             f"{sid}|{command}|{raw_stdout}".encode("utf-8", errors="replace")
         ).hexdigest()[:16]
-        if archive_original(raw_stdout, sid, key, "Bash") is None:
+        wrapped = build_archive_pointer(compressed, len(raw_stdout), key)
+        try:
+            wrapped = _enforce_baseline_invariant(wrapped, raw_stdout, key)
+        except Exception:
+            pass
+        if preflight_fn is not None:
+            wrapped = preflight_fn(wrapped)
+            if not wrapped:
+                return None
+        vfn = (lambda _p: bool(verify_fn(wrapped, key))) if verify_fn is not None else None
+        try:
+            saved_key = archive_original(raw_stdout, sid, key, "Bash", verify_fn=vfn)
+        except TypeError:
+            saved_key = archive_original(raw_stdout, sid, key, "Bash")
+            if saved_key is None or (verify_fn is not None and not verify_fn(wrapped, key)):
+                return None
+        if saved_key is None:
             return None
         if not archive_entry_exists(sid, key):
             return None
-        compressed = build_archive_pointer(compressed, len(raw_stdout), key)
-        archive_key = key
-        try:
-            compressed = _enforce_baseline_invariant(compressed, raw_stdout, archive_key)
-        except Exception:
-            pass
-        return compressed
+        return wrapped
     except Exception:
         return None
 
@@ -838,13 +904,10 @@ def hook_try_cat_reread(
     store_id: str,
     exit_code: int | None,
     stderr: str,
+    *,
+    nudge: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Hook adapter for Step 3 (bash_reread_unchanged).
-
-    Returns ``(is_bare_cat, replacement_stdout)``. When ``is_bare_cat`` is True
-    and ``replacement_stdout`` is None, the caller must return raw stdout
-    verbatim (never let generic fallback skeletonize or chop a file read).
-    """
+    """Hook adapter for Step 3 (bash_reread_unchanged)."""
     cwd = str(payload.get("cwd", "") or "")
     if parse_unranged_cat(command, cwd=cwd) is None:
         return False, None
@@ -862,7 +925,23 @@ def hook_try_cat_reread(
     )
     if note is None:
         return True, None
-    wrapped = archive_and_wrap(command, stdout, note, session_id=sid)
+
+    def _preflight(rendered: str) -> str | None:
+        from emit_safety_gate import gate_or_none as _emit_gate_none
+        from visibility_rule import delivery_preflight_ok
+        gated = _emit_gate_none(
+            stdout, rendered, feature=FEATURE_BASH_REREAD,
+            tool_name="Bash", command=command, exit_code=exit_code, require_expand=True,
+        )
+        return gated if (gated and delivery_preflight_ok(stdout, gated, nudge)) else None
+
+    def _verify(rendered: str, key: str) -> bool:
+        from visibility_rule import verified_delivery
+        return verified_delivery(stdout, rendered, nudge, key=key, session_id=sid)
+
+    wrapped = archive_and_wrap(
+        command, stdout, note, session_id=sid, preflight_fn=_preflight, verify_fn=_verify,
+    )
     return True, wrapped
 
 
@@ -871,29 +950,34 @@ def hook_try_pipe_compress(
     stdout: str,
     exit_code: int | None,
     stderr: str,
+    *,
+    nudge: str | None = None,
 ) -> tuple[str, str, str] | None:
-    """Hook adapter for Step 2 (pipe_compress).
-
-    Returns ``(wrapped_output, cleaned_original, pattern)`` on success, else None.
-    """
+    """Hook adapter for Step 2 (pipe_compress)."""
     cls = classify_safe_pipeline(command)
     if cls is None:
         return None
     comp = compress_pipe(command, stdout, returncode=exit_code, stderr=stderr)
     if comp is None:
         return None
-    wrapped = archive_and_wrap(command, stdout, comp)
-    if wrapped is None:
-        return None
-    try:
+    sid = os.environ.get("CLAUDE_SESSION_ID", "")
+
+    def _preflight(rendered: str) -> str | None:
         from emit_safety_gate import gate_or_none as _emit_gate_none
-        wrapped = _emit_gate_none(
-            stdout, wrapped, feature=FEATURE_PIPE_COMPRESS,
-            tool_name="Bash", command=command, exit_code=exit_code,
-            require_expand=True,
+        from visibility_rule import delivery_preflight_ok
+        gated = _emit_gate_none(
+            stdout, rendered, feature=FEATURE_PIPE_COMPRESS,
+            tool_name="Bash", command=command, exit_code=exit_code, require_expand=True,
         )
-    except Exception:
-        wrapped = None
+        return gated if (gated and delivery_preflight_ok(stdout, gated, nudge)) else None
+
+    def _verify(rendered: str, key: str) -> bool:
+        from visibility_rule import verified_delivery
+        return verified_delivery(stdout, rendered, nudge, key=key, session_id=sid)
+
+    wrapped = archive_and_wrap(
+        command, stdout, comp, session_id=sid, preflight_fn=_preflight, verify_fn=_verify,
+    )
     if wrapped is None:
         return None
     from bash_compress import _strip_ansi

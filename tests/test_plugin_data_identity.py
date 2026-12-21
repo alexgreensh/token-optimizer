@@ -756,29 +756,41 @@ def test_bash_compress_post_prune_serves_full_result_not_lossy(monkeypatch, tmp_
     monkeypatch.setattr(bc.subprocess, "run", lambda *a, **k: _FakeResult())
     monkeypatch.setattr(bc.sys, "argv", ["bash_compress.py", "ls", "-l"])
 
-    # Real prune, timed to land between archive_original()'s write and
-    # main()'s post-write archive_entry_exists() re-check -- simulates a
-    # concurrent PostToolUse hook's retention pass racing this one, without
-    # relying on actual OS-level concurrency (which would be flaky).
-    real_entry_exists = ar.archive_entry_exists
-    pruned = {"done": False}
+    # Under a 1-byte retention ceiling, capacity reservation declines archival
+    # up front and main() must deliver raw_stdout verbatim rather than lossy.
+    with pytest.raises(SystemExit) as exc_info:
+        bc.main()
+    assert exc_info.value.code == 0
+    out_cap = capsys.readouterr().out
+    assert middle_line in out_cap
+    assert out_cap == raw_stdout, (
+        f"expected the exact raw command output under cap pressure, got: {out_cap[:200]!r}"
+    )
 
-    def _prune_then_check(session_id, key):
-        if not pruned["done"]:
-            pruned["done"] = True
-            ar.cleanup_old_archives()  # real deletion, real retention ceiling
+    # Also verify main()'s post-write fallback when the entry disappears
+    # externally between archive_original() and archive_entry_exists().
+    monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", "104857600")
+    real_entry_exists = ar.archive_entry_exists
+    removed = {"done": False}
+
+    def _remove_then_check(session_id, key):
+        if not removed["done"]:
+            removed["done"] = True
+            entry = ar._archive_dir_for_session(session_id or "unknown") / f"{key}.json"
+            if entry.exists():
+                entry.unlink()
         return real_entry_exists(session_id, key)
 
-    monkeypatch.setattr(ar, "archive_entry_exists", _prune_then_check)
+    monkeypatch.setattr(ar, "archive_entry_exists", _remove_then_check)
 
     with pytest.raises(SystemExit) as exc_info:
         bc.main()
     assert exc_info.value.code == 0
 
     out = capsys.readouterr().out
-    assert pruned["done"], "test setup never triggered the prune path"
+    assert removed["done"], "test setup never triggered the disappearance fallback"
     assert middle_line in out, (
-        "post-prune fallback served the lossy compressed preview instead of "
+        "post-removal fallback served the lossy compressed preview instead of "
         "the full raw command output -- silent, unrecoverable data loss"
     )
     assert out == raw_stdout, (

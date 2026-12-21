@@ -79,6 +79,7 @@
 "tests/test_cache_retention_hours.py": 0.03,
 "tests/test_cache2_levers.py": 4.0,
 "tests/test_cache_ttl_causal_cohorts.py": 4.0,
+"tests/test_cache_ttl_integration_review.py": 3.0,
 "tests/test_cache_ttl_launch_delivery.py": 4.0,
 "tests/test_cache_ttl_policy.py": 3.0,
 "tests/test_candidate_cache_version.py": 0.03,

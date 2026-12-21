@@ -666,11 +666,7 @@ def _score_ttl_policy_turns(facade, turns: Sequence[Mapping[str, Any]],
                         saved_u += cr * ((r_w5 - r_cr) / inp)
                         priced_events += 1
             elif policy_kind in ("main_5m", "cohort_5m"):
-                if cw5 > 0:
-                    w5m_tok += cw5
-                    saved_usd += cw5 * (r_w1 - r_w5) / 1e6
-                    saved_u += cw5 * ((r_w1 - r_w5) / inp)
-                    priced_events += 1
+                rebuilt = 0
                 if prev is not None and not bool(turn.get("after_compaction") or turn.get("is_compaction")):
                     gap_s = _turn_gap_s(prev, turn)
                     prev_cached = _nonneg_int(prev.get("cache_read")) + _turn_cache_class(prev)[0]
@@ -680,6 +676,11 @@ def _score_ttl_policy_turns(facade, turns: Sequence[Mapping[str, Any]],
                         premium_usd += rebuilt * (r_w5 - r_cr) / 1e6
                         premium_u += rebuilt * ((r_w5 - r_cr) / inp)
                         priced_events += 1
+                if cw5 > 0:  # A rebuilt prefix replaced a read, not a 1-hour write.
+                    w5m_tok += cw5 - rebuilt
+                    saved_usd += (cw5 - rebuilt) * (r_w1 - r_w5) / 1e6
+                    saved_u += (cw5 - rebuilt) * ((r_w1 - r_w5) / inp)
+                    priced_events += 1
 
         if cw1 > cw5:
             prev_was_1h = True

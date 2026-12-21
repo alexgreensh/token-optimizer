@@ -405,6 +405,14 @@ def decide_prestart_ttl(
             "explicit_override_active": True,
         }
 
+    if main_ttl == "5m":  # API billing: nothing to change, so nothing to claim.
+        return {
+            "cohort": eff_cohort, "recommended_ttl": "5m",
+            "state": STATE_OVERRIDDEN, "reason": "host_default_already_5m",
+            "kill_switch_enabled": is_kill_switch_enabled(env=env, config_path=config_path),
+            "explicit_override_active": False,
+        }
+
     enabled = is_kill_switch_enabled(env=env, config_path=config_path)
     if not enabled:
         return {

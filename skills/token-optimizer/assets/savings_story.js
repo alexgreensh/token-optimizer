@@ -375,6 +375,7 @@ function savingsStoryHtml(data, extras) {
       '</div>');
   }
   if (cards.length) out += '<div class="st-grid">' + cards.join('') + '</div>';
+  out += (typeof leverSavingsHtml === 'function' ? leverSavingsHtml(data) : '');
   out += savingsCostTrendHtml(s.cost_per_message_trend);
 
   return out ? '<section class="st" aria-label="What Token Optimizer saved">' + out + '</section>' : '';

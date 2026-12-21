@@ -17,7 +17,7 @@ HELPER_NAMES += ('keepwarm_safety', 'keepwarm_economics', 'keepwarm_linux', 'mod
 HELPER_NAMES += ('baseline_provenance', 'own_price_card', 'config_cache', 'setup_observation_cache', 'status_bar_refresh', 'routing_default', 'pilot_report', 'capacity_gain')
 HELPER_NAMES += ('config_cache', 'setup_observation_cache', 'status_bar_refresh')
 HELPER_NAMES += ('routing_default', 'subscription_audits')
-HELPER_NAMES += ('like_for_like', 'model_families')
+HELPER_NAMES += ('like_for_like', 'model_families', 'lever_savings')
 HELPERS = {name + '.py' for name in HELPER_NAMES}
 
 def check(root=split.REPO):

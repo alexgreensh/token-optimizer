@@ -536,6 +536,11 @@ def collect(facade=None):
     except Exception:
         pass
     try:
+        from . import lever_savings
+        report["levers"] = lever_savings.pilot_levers(data)
+    except Exception:
+        report["levers"] = []
+    try:
         report["paired"] = holdout_report.trials()
     except (sqlite3.Error, OSError, ValueError):
         report["paired_unavailable"] = True
@@ -598,16 +603,19 @@ def render(report):
         elif report.get("capacity_units_insufficient"):
             lines.append("Before/after: can't tell yet, only one way of counting work has complete coverage")
 
+    saved_parts = []
     for key, window, suffix in (("saved_since_install_usd", "since install", " (all-in, API-price equivalent)"),
                                 ("saved_7d_usd", "in the last 7 days", "")):
         amount = report.get(key)
         if amount is not None and amount < 0:
-            lines.append("Extra cost %s: %s%s" % (window, _money(-amount), suffix))
+            saved_parts.append("Extra cost %s: %s%s" % (window, _money(-amount), suffix))
         elif no_workload_savings:
             if amount is not None:
-                lines.append("Action credits %s total %s%s" % (window, _money(amount), suffix))
+                saved_parts.append("Action credits %s total %s%s" % (window, _money(amount), suffix))
         else:
-            lines.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
+            saved_parts.append("Saved %s: %s%s" % (window, _money(amount) or "not available yet", suffix))
+    if saved_parts:
+        lines.append(" | ".join(saved_parts))
 
     split_keys = ("measured_usd", "estimated_usd", "routing_usd")
     routing_basis = report.get("routing_basis")
@@ -615,45 +623,61 @@ def render(report):
     routing_basis = _BASIS_WORDS.get(routing_basis, routing_basis and routing_basis.replace("_", " "))
     routing_label = " (estimated%s)" % (", " + routing_basis if routing_basis else "")
 
+    split_lines = []
     split7 = report.get("split_7d") or {}
     parts7 = [_money(split7.get(k)) for k in split_keys]
     if any(p is not None for p in parts7):
         args7 = tuple(p if p is not None else "$0.00" for p in parts7) + (routing_label,)
-        lines.append("Last 7 days split - measured %s / estimated %s / routing %s%s" % args7)
+        split_lines.append("Last 7 days split - measured %s / estimated %s / routing %s%s" % args7)
 
     split = report.get("split") or {}
     parts = [_money(split.get(k)) for k in split_keys]
     if any(p is not None for p in parts):
         args = tuple(p if p is not None else "$0.00" for p in parts) + (routing_label,)
-        lines.append("Since install split - measured %s / estimated %s / routing %s%s" % args)
+        s_line = "Since install split - measured %s / estimated %s / routing %s%s" % args
         if report.get("routing_note"):
-            lines[-1] += ". Less routing than the last 7 days: %s" % report["routing_note"]
+            s_line += ". Less routing than the last 7 days: %s" % report["routing_note"]
+        split_lines.append(s_line)
     else:
-        lines.append("Since install split: not available yet")
+        split_lines.append("Since install split: not available yet")
 
     routing = report.get("routing") or {}
     if routing.get("failure"):
-        lines.append("Routing guidance: failed (%s)" % routing["failure"])
+        routing_line = "Routing guidance: failed (%s)" % routing["failure"]
     elif routing.get("on"):
         since = routing.get("since")
-        lines.append("Routing guidance: on%s" % (" since " + since if since else ""))
+        routing_line = "Routing guidance: on%s" % (" since " + since if since else "")
     else:
-        lines.append("Routing guidance: off")
+        routing_line = "Routing guidance: off"
 
     trims = report.get("setup_trims_applied")
     if trims:
-        lines.append("Setup trims: %d applied" % trims)
+        trims_text = "Setup trims: %d applied" % trims
     elif trims == 0:
-        lines.append("Setup trims: none yet (run /token-optimizer)")
+        trims_text = "Setup trims: none yet (run /token-optimizer)"
     else:
-        lines.append("Setup trims: not counted yet")
+        trims_text = "Setup trims: not counted yet"
 
     nudges = report.get("nudges") or {}
     followed, total = nudges.get("followed"), nudges.get("total")
     if followed is None or total is None:
-        lines.append("Nudges: follow-up not resolved yet")
+        nudges_text = "Nudges: follow-up not resolved yet"
     else:
-        lines.append("Nudges: followed %d of %d this week" % (followed, total))
+        nudges_text = "Nudges: followed %d of %d this week" % (followed, total)
+
+    from . import lever_savings
+    raw_levers = report.get("levers")
+    levers_list = raw_levers if (isinstance(raw_levers, list) and len(raw_levers) == 4) else lever_savings.pilot_levers(None)
+    lever_lines = [lever_savings.format_pilot_line(lev) for lev in levers_list]
+
+    # Keep the entire report <= 12 lines without ever truncating any of the 4 levers.
+    if len(lines) + len(split_lines) + 2 + len(lever_lines) > 12 and len(split_lines) > 1:
+        lines.append(" | ".join(split_lines))
+    else:
+        lines.extend(split_lines)
+    lines.append(routing_line)
+    lines.append(trims_text + " | " + nudges_text)
+    lines.extend(lever_lines)
     return lines[:12]
 
 

@@ -440,9 +440,16 @@ def _apply_locked(facade, selected_ids, token):
                     project = structural_ledger.encode_project(str(facade.Path.cwd()))
                     before_tok = int(item.get('eager_tokens') or item['tokens_per_request'])
                     after_tok = int(item.get('deferred_tokens') or 0) if kind == 'defer_mcp' else 0
-                    trim = structural_ledger.make_trim('mcp_tools', name, 'project:' + project,
+                    scope_str = 'global' if kind == 'defer_mcp' else ('project:' + project)
+                    trim = structural_ledger.make_trim('mcp_tools', name, scope_str,
                         before_tok, after_tok, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
                     row['trim_id'] = trim['id']
+                elif kind == 'enable_tool_search':
+                    saved_tok = int(item.get('tokens_per_request') or 0)
+                    if saved_tok > 0:
+                        trim = structural_ledger.make_trim('mcp_tools', 'enable_tool_search', 'global',
+                            saved_tok, 0, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
+                        row['trim_id'] = trim['id']
                 _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row)})
             if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
                 if row.get('target_scope'):
@@ -493,6 +500,8 @@ def _apply_locked(facade, selected_ids, token):
                     if not targets._same(targets._json(saved), original):
                         raise ValueError('Settings changed after verification')
                     expected_settings = targets.digest(saved)
+                    if row.get('trim_id') and not structural_ledger.record_trim(facade.SNAPSHOT_DIR, trim):
+                        raise RuntimeError('trim not recorded')
                 elif row.get('applied'):
                     row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
             elif kind in ('dedupe_instructions', 'trim_skill_listing'):
@@ -524,6 +533,23 @@ def _apply_locked(facade, selected_ids, token):
                 )
                 if result.get('dir_times_ns') is not None:
                     row['dir_times_ns'] = result['dir_times_ns']
+                if row['ok']:
+                    saved_tok = int(item.get('tokens_per_request') or 0)
+                    if saved_tok > 0:
+                        if kind == 'trim_skill_listing':
+                            t_comp, t_item, t_scope = 'skills', name, 'global'
+                        else:
+                            t_path = str((item.get('target_scope') or {}).get('path') or '')
+                            t_comp, t_item = 'claude_md_dedupe', ident
+                            t_scope = ('global' if t_path.startswith(str(facade.CLAUDE_DIR))
+                                       else 'tree:' + structural_ledger.encode_project(str(facade.Path(t_path).parent)))
+                        ftrim = structural_ledger.make_trim(
+                            t_comp, t_item, t_scope, saved_tok, 0,
+                            structural_ledger.now_iso(), 'apply_safe',
+                            evidence=str(row.get('backup_file') or ''),
+                        )
+                        if structural_ledger.record_trim(facade.SNAPSHOT_DIR, ftrim):
+                            row['trim_id'] = ftrim['id']
             elif kind == 'autocompact_window':
                 def record_window(setting):
                     intent = {'id': ident, 'kind': kind, 'ok': False,

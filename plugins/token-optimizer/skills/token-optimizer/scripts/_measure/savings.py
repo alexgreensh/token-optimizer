@@ -1297,7 +1297,8 @@ def _net_realized_savings(rows, reprice_deltas):
     #     a counterfactual (file not read within the follow-up window).
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
-                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed"):
+                 "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",
+                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -1350,7 +1351,7 @@ def _get_savings_summary(days=None, since=None):
     the rolling cutoff is computed from *days* as before.
     """
     _measure_facade = _compat.facade()
-    from . import keepwarm_economics, mod_fresh_booking, mod_compaction_booking, nudge_followthrough, autocompact_advice, limit_units
+    from . import keepwarm_economics, mod_fresh_booking, mod_compaction_booking, nudge_followthrough, autocompact_advice, limit_units, lever_savings
     autocompact_advice.refresh_if_allowed(_measure_facade)
     try:
         conn = _measure_facade._init_trends_db()
@@ -1358,6 +1359,8 @@ def _get_savings_summary(days=None, since=None):
             import sqlite3; nudge_followthrough.resolve(_measure_facade, conn) if isinstance(conn, sqlite3.Connection) else None; cutoff = since
             if not since: cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).isoformat()
             limit_units.reconcile_pending(_measure_facade, conn)
+            _kw_pool = keepwarm_economics.headline_pool(_measure_facade, cutoff)
+            _lever_summary = lever_savings.summarize(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff, keepwarm_pool=_kw_pool)
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
             trips = limit_units.trip_rows(conn, table, cutoff) if event_expr != "event_type" else []
@@ -1373,7 +1376,9 @@ def _get_savings_summary(days=None, since=None):
             # _session_model_reprice.
             unpriced_reprice = {}
             reprice_deltas, repriced_tokens, unmeasured_tokens = _measure_facade._session_model_reprice(
-                conn, cutoff, unpriced_out=unpriced_reprice); reprice_deltas.pop("nudge_followed", None); reprice_deltas.pop("autocompact_window_estimated", None)
+                conn, cutoff, unpriced_out=unpriced_reprice)
+            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES:
+                reprice_deltas.pop(_no_reprice, None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
                                                 lambda model, day: _measure_facade._counted_exact_card(model, tier_data, None, day))
@@ -1405,7 +1410,10 @@ def _get_savings_summary(days=None, since=None):
             "period_days": days,
             # A1: one-time first-trim (compare). Reported separately, NEVER summed
             # into the realized total (structural_savings is the ongoing model).
-            "one_time_setup": one_time, "keepwarm_estimated": keepwarm_economics.headline_pool(_measure_facade, cutoff), "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
+            "one_time_setup": one_time, "keepwarm_estimated": _kw_pool, "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
+            "cache_ttl_policy_estimated": popped["cache_ttl_policy_estimated"],
+            "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"],
+            "lever_savings": _lever_summary,
             # U-G: observed-trigger / estimated-magnitude avoided-search from
             # proactive hints. Estimated tier, never in the realized total.
             "hint_followed_estimated": hint_followed_est, "nudge_followed": popped["nudge_followed"],
@@ -1458,6 +1466,9 @@ def _get_savings_summary(days=None, since=None):
             "verbosity_output_estimated": None,
             "repriced_to_session_mix": False,
             "reprice_detail": None,
+            "cache_ttl_policy_estimated": None,
+            "cache_break_avoided_estimated": None,
+            "lever_savings": lever_savings.summarize(_measure_facade, None, "", keepwarm_pool=None, reconcile=False),
         }
 
 
@@ -6001,7 +6012,7 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated"):
+    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated"):
         if summary.get(key) is not None:
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
@@ -6062,7 +6073,7 @@ def _get_merged_savings(days=None, since=None):
     _measure_facade = _compat.facade()
     if not _measure_facade._report_work.active():
         return _measure_facade._report_work.invoke("savings", "_get_merged_savings", days, since)
-    from . import cold_guard
+    from . import cold_guard, lever_savings
     since = since or savings_story.install_anchor()
     savings = _measure_facade._get_savings_summary(days=days, since=since)
     compression = _measure_facade._get_compression_summary(days=days, since=since)
@@ -6210,6 +6221,9 @@ def _get_merged_savings(days=None, since=None):
         "progressive_disclosure": _measure_facade._progressive_disclosure_summary(days=days),
         # A1: one-time first-trim, surfaced separately, never in the realized total.
         "one_time_setup": savings.get("one_time_setup"), "keepwarm_estimated": savings.get("keepwarm_estimated"), "autocompact_window_estimated": savings.get("autocompact_window_estimated"), "mod_fresh_estimated": savings.get("mod_fresh_estimated"), "mod_compaction_actions": savings.get("mod_compaction_actions"),
+        "cache_ttl_policy_estimated": savings.get("cache_ttl_policy_estimated"),
+        "cache_break_avoided_estimated": savings.get("cache_break_avoided_estimated"),
+        "lever_savings": lever_savings.enrich_from_merged(savings.get("lever_savings") or {}, {"structural_detail": structural}),
         cold_guard.ESTIMATE_KEY: cold_guard.estimate(_measure_facade, days=days, since=since, handover=handover_rerun, mod_fresh=savings.get("mod_fresh_estimated")),
         # U-G: deterministically-triggered avoided-search from proactive hints
         # (observed hint->read), estimated magnitude. Estimated tier, never realized.
@@ -6492,6 +6506,9 @@ def savings_report(days=None, as_json=None):
     keepwarm = summary.get("keepwarm_estimated")
     if keepwarm and keepwarm.get("events"):
         print(f"  Keep-warm net, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(keepwarm['cost_saved_usd'])} estimated at API rates.")
+    from . import lever_savings as _ls_cli
+    for _lev in _ls_cli.pilot_levers(summary):
+        print(f"  {_ls_cli.format_pilot_line(_lev)}")
 
     # Headline transformation. With the session-weight pool live it is the
     # work-normalized (per-API-call, constant-price) figure; otherwise the legacy

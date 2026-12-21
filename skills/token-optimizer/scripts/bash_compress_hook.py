@@ -719,7 +719,8 @@ def _delivered(stdout, nudge):
 
 
 def _log_event(command: str, original: str, compressed: str,
-               feature: str = "bash_compress_pipeline") -> None:
+               feature: str = "bash_compress_pipeline",
+               idempotency_key: str | None = None) -> None:
     """Log a compression event to trends.db. Fail-open, never raises.
 
     ``feature`` distinguishes the plain pipeline path ("bash_compress_pipeline")
@@ -745,6 +746,7 @@ def _log_event(command: str, original: str, compressed: str,
             quality_preserved=True,
             verified=True,
             tier="measured",
+            idempotency_key=idempotency_key,
         )
     except Exception:
         pass
@@ -849,7 +851,9 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
                 continue
             if res is not None:
                 delivered, clean_orig = res
-                _log_event(command, clean_orig, _delivered(delivered, nudge), feature=feat)
+                tid = str(payload.get("tool_use_id") or "") if isinstance(payload, dict) else ""
+                idem = f"carry:{sid}:{tid}:{feat}" if tid else None
+                _log_event(command, clean_orig, _delivered(delivered, nudge), feature=feat, idempotency_key=idem)
                 cov_fn("compressed", feat, feat, stdout, _removed_tokens(clean_orig, delivered))
                 _emit_updated_tool_output(delivered, _tr, nudge=nudge)
                 return True

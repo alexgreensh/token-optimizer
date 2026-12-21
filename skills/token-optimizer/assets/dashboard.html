@@ -2533,7 +2533,7 @@ function tokenSplitText(h, fmt) {
   parts.push(h.reread_available ? '~' + fmt(h.reread_tokens || 0) + ' re-reads avoided' : 're-reads unavailable');
   return parts.join(' &middot; ');
 }
-/*@include savings_story.js*//*@include weekly_limit_card.js*//*@include first_call_context.js*/
+/*@include savings_story.js*//*@include weekly_limit_card.js*//*@include first_call_context.js*//*@include lever_savings.js*/
 // Feature health card (Health tab): assets/feature_health.js.
 /*@include feature_health.js*/
 // Command-output coverage card (Health tab): assets/coverage_funnel.js.
@@ -4616,6 +4616,9 @@ var DB = (function() {
       { key: 'handover_rerun', label: 'continuity handover',            amt: mo(hr.cost_saved_usd),  n: Number(hr.restored_sessions) || 0,    unit: 'restored', conf: hr.confidence },
       { key: 'avoided_search', label: 'avoided search (hints)',         amt: avoidedSearchMo,        n: avoidedSearchN,                       unit: avoidedSearchUnit, one: hfHasData ? 'hint used' : 'served', conf: hfHasData ? 'trigger observed, size estimated' : rs.confidence },
       { key: 'checkpoint_restore_estimated', label: 'checkpoint restores (working-set re-reads)', amt: mo(cr.cost_saved_usd), n: Number(cr.events) || 0, unit: 'restores', one: 'restore' }, { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', amt: mo((s.autocompact_window_estimated || {}).cost_saved_usd), n: Number((s.autocompact_window_estimated || {}).events) || 0, unit: 'compactions', one: 'compaction', conf: Number((s.autocompact_window_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
+      { key: 'keepwarm_estimated', label: 'Keep-warm across breaks', amt: mo((s.keepwarm_estimated || {}).cost_saved_usd), n: Number((s.keepwarm_estimated || {}).events) || 0, unit: 'events', one: 'event', conf: Number((s.keepwarm_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
+      { key: 'cache_ttl_policy_estimated', label: 'Cache-write TTL policy', amt: mo((s.cache_ttl_policy_estimated || {}).cost_saved_usd), n: Number((s.cache_ttl_policy_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_ttl_policy_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
+      { key: 'cache_break_avoided_estimated', label: 'Avoidable cache breaks prevented', amt: mo((s.cache_break_avoided_estimated || {}).cost_saved_usd), n: Number((s.cache_break_avoided_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_break_avoided_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
       { key: 'cold_guard_estimated', label: 'Cold-session guard', amt: mo((s.cold_guard_estimated || {}).cost_saved_usd), n: Number((s.cold_guard_estimated || {}).events) || 0, unit: 'fresh starts', one: 'fresh start', conf: (s.cold_guard_estimated || {}).events ? 'net of handover writes' : undefined },
       { key: 'verbosity_steer', label: 'concise output nudges', amt: mo(vs.cost_saved_usd), n: Number(vs.events) || 0, unit: 'nudges', one: 'nudge' },
       { key: 'verbosity_output_estimated', label: 'shorter replies and their re-reads (net of un-nudged replies)', amt: mo(vo.cost_saved_usd), n: Number(vo.events) || 0, unit: 'calibrated nudges', one: 'calibrated nudge',
@@ -4762,7 +4765,7 @@ var DB = (function() {
       '<div class="last-updated">Updated ' + esc(updTxt) + ' &middot; refreshes after every session</div>';
 
     var overallFallback = !story && typeof savingsOverallFallback === 'function' ? savingsOverallFallback(data) : '';
-    html += story || (overallFallback + runwayCardHtml() + (typeof keepwarmNetHtml === 'function' ? keepwarmNetHtml(data) : ''));
+    html += story || (overallFallback + runwayCardHtml() + (typeof keepwarmNetHtml === 'function' ? keepwarmNetHtml(data) : '') + (typeof leverSavingsHtml === 'function' ? leverSavingsHtml(data) : ''));
     var storyHead = html; html = '';
 
     // ---- Tokens Saved card: the full card (hero + spent-vs-saved + model-

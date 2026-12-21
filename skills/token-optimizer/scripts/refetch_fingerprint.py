@@ -364,18 +364,45 @@ def measure_py_path() -> str:
     return str(sibling)
 
 
+_VALID_RUNTIMES_FAST = frozenset({
+    "claude", "codex", "cursor", "copilot", "grok", "hermes",
+    "antigravity", "opencode", "devin",
+})
+
+
+def _which_fast(name: str) -> str | None:
+    """POSIX PATH executable probe without importing shutil (which eagerly loads zstd/lzma/bz2/zlib)."""
+    if os.name == "nt":
+        import shutil
+        return shutil.which(name)
+    if os.sep in name:
+        return name if (os.path.isfile(name) and os.access(name, os.X_OK)) else None
+    path_env = os.environ.get("PATH")
+    if path_env is None:
+        path_env = os.defpath
+    for d in path_env.split(os.pathsep):
+        if not d:
+            continue
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def recovery_command(key, sid, runtime, window):
     """Return only runnable, copy-safe, session-pinned archive commands."""
-    import shutil
-    from runtime_env import _VALID_RUNTIMES
+    if runtime not in _VALID_RUNTIMES_FAST:
+        from runtime_env import _VALID_RUNTIMES
+        if runtime not in _VALID_RUNTIMES:
+            return None
     path = Path(measure_py_path())
-    if (not shutil.which(hint_python()) or not path.is_absolute()
+    if (not _which_fast(hint_python()) or not path.is_absolute()
             or path.name != "measure.py" or path.is_symlink() or any(c in str(path) for c in "\r\n")
             or not path.is_file() or not os.access(path, os.R_OK)
             or not path.with_name("archive_window.py").is_file()
             or not (path.parent / "_measure" / "cli.py").is_file()
             or not (path.parent / "_measure" / "quality_archive.py").is_file()
-            or runtime not in _VALID_RUNTIMES or not _RUNTIME_NAME.fullmatch(runtime)
+            or not _RUNTIME_NAME.fullmatch(runtime)
             or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}", key)
             or not sid or archive_session(sid, runtime) != sid):
         return None

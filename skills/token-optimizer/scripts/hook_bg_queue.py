@@ -607,6 +607,24 @@ def _apply_job(snapshot_dir: Path, record: dict[str, Any], **hooks: Any) -> bool
         import context_intel
         context_intel.handle_post_tool_use(hook_input=payload)
         return True
+    if kind == "coverage_funnel":
+        if not _consent_allows(record.get("runtime", "claude")):
+            return True
+        payload = record.get("payload") or {}
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from coverage_funnel import record as _cf_record
+        _cf_record(
+            str(payload.get("gate") or ""),
+            str(payload.get("reason") or ""),
+            str(payload.get("pattern") or ""),
+            int(payload.get("tokens") or 0),
+            int(payload.get("removed") or 0),
+            str(payload.get("session_id") or record.get("session_id") or ""),
+            snapshot_dir=Path(snapshot_dir),
+        )
+        return True
     # Unknown job kind: fail loudly (never silently succeed).
     raise ValueError(f"unknown background job kind: {kind!r}")
 

@@ -560,20 +560,16 @@ def _get_combined_error_re():
     if _COMBINED_ERROR_RE is not None:
         return _COMBINED_ERROR_RE
     try:
-        from bash_compress import _ERROR_STDERR_PATTERNS
-        # Join all patterns into a single alternation. N-2: each pattern's
-        # case sensitivity is preserved by wrapping only the originally
-        # case-insensitive patterns in a scoped inline (?i:...) group. A
-        # global re.I would silently upgrade the case-sensitive patterns
-        # (\bFAILED\b,
-        # \bTraceback\b) and made benign output containing lowercase
-        # "failed"/"traceback" trip the error-density gate.
+        from bash_compress import _ERROR_STDERR_SPECS
+        # Build directly from raw pattern specs so we compile 1 combined regex
+        # instead of 13 individual regexes + 1 combined regex. N-2: preserve each
+        # pattern's case sensitivity by wrapping only re.I patterns in (?i:...).
         parts = []
-        for pat in _ERROR_STDERR_PATTERNS:
-            if pat.flags & re.I:
-                parts.append(f"(?i:{pat.pattern})")
+        for pat_s, flags, _anchors in _ERROR_STDERR_SPECS:
+            if flags & re.I:
+                parts.append(f"(?i:{pat_s})")
             else:
-                parts.append(f"(?:{pat.pattern})")
+                parts.append(f"(?:{pat_s})")
         _COMBINED_ERROR_RE = re.compile("|".join(parts))
     except Exception:
         _COMBINED_ERROR_RE = False  # sentinel: build failed
@@ -589,6 +585,10 @@ def _stdout_has_error_patterns(stdout: str, *, is_search: bool = False) -> bool:
     if not stdout or len(stdout) < 500:
         return False
     try:
+        from bash_compress import _ERROR_STDERR_SPECS
+        stdout_low = stdout.lower()
+        if not any(a in stdout_low for _p, _f, anchors in _ERROR_STDERR_SPECS for a in anchors):
+            return False
         try:
             from visibility_rule import is_search_match_line as _is_hit
         except Exception:
@@ -693,8 +693,24 @@ def _removed_tokens(original: str, compressed: str) -> int:
 
 def _record_coverage(gate: str, reason: str, pattern: str, text: str,
                      removed: int) -> None:
-    """Write one coverage-funnel counter row (see coverage_funnel). Never raises."""
+    """Write one coverage-funnel counter row (offloaded on hot hook path). Never raises."""
     try:
+        if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") and os.environ.get("TOKEN_OPTIMIZER_COVERAGE_FUNNEL", "").strip() != "1":
+            import hook_bg_queue
+            from hook_state_markers import fast_snapshot_dir
+            sid = os.environ.get("CLAUDE_SESSION_ID", "")
+            toks = max(0, (len(text) + 3) // 4) if text else 0
+            hook_bg_queue.publish_job(
+                fast_snapshot_dir(),
+                "coverage_funnel",
+                {"gate": gate, "reason": reason, "pattern": pattern or "", "tokens": toks,
+                 "removed": int(removed or 0), "session_id": sid},
+                runtime=os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "claude"),
+                session_id=sid,
+                durable=False,
+                spawn_worker=False,
+            )
+            return
         from coverage_funnel import record, tokens_of
         record(gate, reason, pattern or "", tokens_of(text), removed,
                os.environ.get("CLAUDE_SESSION_ID", ""))

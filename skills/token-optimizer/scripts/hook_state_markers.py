@@ -98,16 +98,24 @@ def detect_language_fast(file_path: str) -> str:
     return LANGUAGE_LABELS.get(ext.lower(), "unknown")
 
 
-def sqlite_file_uri(path: Path, mode: str = "ro") -> str:
-    """Build a percent-encoded ``file:`` URI for SQLite without importing urllib.request/ssl."""
-    from urllib.parse import quote
+_URI_SAFE_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~:/"
+)
 
+
+def sqlite_file_uri(path: Path, mode: str = "ro") -> str:
+    """Build a percent-encoded ``file:`` URI for SQLite without importing urllib.parse/ipaddress."""
     resolved = os.path.realpath(str(path))
     if os.name == "nt":
         resolved = resolved.replace("\\", "/")
         if not resolved.startswith("/"):
             resolved = "/" + resolved
-    return "file://" + quote(resolved, safe="/:") + f"?mode={mode}"
+    raw = resolved.encode("utf-8", "surrogatepass")
+    if all(b in _URI_SAFE_BYTES for b in raw):
+        encoded = resolved
+    else:
+        encoded = "".join(chr(b) if b in _URI_SAFE_BYTES else f"%{b:02X}" for b in raw)
+    return "file://" + encoded + f"?mode={mode}"
 
 
 def _safe_sid(session_id: str) -> str:

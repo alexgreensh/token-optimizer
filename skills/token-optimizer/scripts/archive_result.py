@@ -702,12 +702,14 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
 
 
 def _run_origin() -> str:
-    """runtime_env.run_origin(), or 'local' if it cannot be imported."""
-    try:
-        from runtime_env import run_origin
-        return run_origin()
-    except Exception:
+    env = os.environ
+    if not (env.get("CLAUDE_CODE_REMOTE", "").strip() or env.get("CLAUDE_CODE_REMOTE_SESSION_ID", "").strip()
+            or env.get("CLAUDE_CODE_CONTAINER_ID", "").strip() or env.get("CLAUDE_CODE_IS_COWORK", "").strip()
+            or env.get("TOKEN_OPTIMIZER_REMOTE_HOST", "").strip() or env.get("TOKEN_OPTIMIZER_CLOUD_KIT_VERSION", "").strip()
+            or str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).strip().lower() == "cowork"):
         return "local"
+    try: from runtime_env import run_origin; return run_origin()
+    except Exception: return "local"
 
 
 def _estimate_savings_cost_per_mtok() -> float:

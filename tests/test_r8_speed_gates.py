@@ -296,5 +296,49 @@ def test_step5_bg_queue_index_tool_output_and_posttool_intel_idempotent(monkeypa
         store.close()
 
 
+def test_step6_lazy_emit_gate_pure_uri_and_single_open_codemap(tmp_path):
+    """Step 6 invariants: zero regex compiles on emit_safety_gate import, zero urllib/ipaddress on sqlite_file_uri,
+    zero shutil on POSIX recovery_command, and parity of whole-text critical pre-check."""
+    db_probe = str((tmp_path / "my db#1?.sqlite3").resolve())
+    code = (
+        "import json, os, re, sys, traceback\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "orig = re.compile\n"
+        "esg_compiles = []\n"
+        "def spy(p, flags=0):\n"
+        "    if traceback.extract_stack()[-2].filename.endswith('emit_safety_gate.py'):\n"
+        "        esg_compiles.append(str(p)[:30])\n"
+        "    return orig(p, flags)\n"
+        "re.compile = spy\n"
+        "import hook_state_markers, emit_safety_gate, refetch_fingerprint\n"
+        f"uri = hook_state_markers.sqlite_file_uri({db_probe!r}, mode='ro')\n"
+        "has_urllib = 'urllib.parse' in sys.modules or 'ipaddress' in sys.modules\n"
+        "cmd = refetch_fingerprint.recovery_command('abc1234567890def', 'sess-r8-step6-valid', 'claude', '--start 0 --chars 100')\n"
+        "has_shutil = 'shutil' in sys.modules\n"
+        "print(json.dumps({'esg_compiles': len(esg_compiles), 'uri': uri, 'has_urllib': has_urllib, 'cmd_ok': bool(cmd), 'has_shutil': has_shutil}))\n"
+    )
+    proc = subprocess.run([sys.executable, "-S", "-I", "-X", "utf8", "-c", code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+    info = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert info["esg_compiles"] == 0, f"emit_safety_gate compiled regexes at import: {info}"
+    assert info["has_urllib"] is False, f"sqlite_file_uri imported urllib/ipaddress: {info}"
+    assert info["uri"].startswith("file:///") and info["uri"].endswith("/my%20db%231%3F.sqlite3?mode=ro")
+    assert info["cmd_ok"] is True
+    if os.name != "nt":
+        assert info["has_shutil"] is False, f"POSIX recovery_command imported shutil: {info}"
+
+    # Verify whole-text critical pre-check parity on clean, error, and non-ASCII lines.
+    import visibility_rule as vr
+    clean_raw = "\n".join(f"./src/pkg/file_{i}.py" for i in range(100)) + "\n"
+    assert vr.find_missing_critical_lines(clean_raw, "./src/pkg/file_0.py\n") == []
+    err_raw = clean_raw + "ValueError: broken invariant on line 101\n"
+    missing = vr.find_missing_critical_lines(err_raw, "./src/pkg/file_0.py\n")
+    assert len(missing) == 1 and "ValueError: broken invariant" in missing[0][1]
+    cr_raw = "ok line\r\nFATAL: crash on crlf\r\n"
+    missing_cr = vr.find_missing_critical_lines(cr_raw, "ok line\n")
+    assert len(missing_cr) == 1 and "FATAL: crash" in missing_cr[0][1]
+
+
+
 
 

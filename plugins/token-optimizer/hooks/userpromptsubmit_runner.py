@@ -278,7 +278,7 @@ _RUNNER_DEADLINE = None  # type: measure.HookDeadline | None
 _RUNNER_TOTAL_BUDGET = 15.0
 # Time kept back from an in-scan bound for scoring, the cache write and the
 # envelope after the scan stops.
-_SCAN_RESERVE_S = 1.5
+_SCAN_RESERVE_S = 2.0
 # A REFRESH scan (a score already exists) refuses more than this many unread
 # bytes up front (env override; 0 disables): the session keeps its last score
 # instead of blocking a prompt on a doomed read. A BOOTSTRAP scan (no cache yet)

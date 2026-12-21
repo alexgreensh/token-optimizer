@@ -140,14 +140,20 @@ def _match_encoded_project_dir(m, candidate_cwd, encoded_dir):
     """Return candidate_cwd (or its ancestor) matching Claude's encoded project dir, or ''."""
     if not encoded_dir or not project_directory(m, candidate_cwd):
         return ""
+    norm_encoded = re.sub(r"[^A-Za-z0-9-]", "-", str(encoded_dir))
+
+    def _matches(path_str):
+        enc = m._encode_project_dir_name(path_str)
+        return enc == encoded_dir or enc == norm_encoded
+
     raw = str(candidate_cwd)
-    if m._encode_project_dir_name(raw) == encoded_dir:
+    if _matches(raw):
         return raw
     candidates = []
     try:
         resolved = str(Path(raw).resolve())
         if resolved != raw and project_directory(m, resolved):
-            if m._encode_project_dir_name(resolved) == encoded_dir:
+            if _matches(resolved):
                 return resolved
             candidates.append(Path(resolved))
     except (OSError, RuntimeError, ValueError):
@@ -157,7 +163,7 @@ def _match_encoded_project_dir(m, candidate_cwd, encoded_dir):
         for parent in list(base.parents)[:6]:
             if not project_directory(m, parent):
                 break
-            if m._encode_project_dir_name(str(parent)) == encoded_dir:
+            if _matches(str(parent)):
                 return str(parent)
     return ""
 
@@ -179,6 +185,7 @@ def _transcript_launch_project(m, confined_path):
             encoded_dir = None
 
     launch_cwd = None
+    first_head_cwd = None
     try:
         read_bytes = 0
         with confined_path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -205,6 +212,8 @@ def _transcript_launch_project(m, confined_path):
                 else:
                     cand = rec.get("cwd")
                     if project_directory(m, cand):
+                        if first_head_cwd is None:
+                            first_head_cwd = str(cand)
                         if not encoded_dir:
                             launch_cwd = str(cand)
                             break
@@ -214,14 +223,18 @@ def _transcript_launch_project(m, confined_path):
                             break
     except OSError:
         pass
+    if launch_cwd is None and first_head_cwd is not None:
+        launch_cwd = first_head_cwd
     return launch_cwd, encoded_dir
 
 
-def hook_directory(m, cwd, session_id=None, *, transcript_path=None):
+def hook_directory(m, cwd, session_id=None, *, transcript_path=None, pin=True):
     """Resolve the session's OWN launch project directory (fail closed).
 
     Never lets a later agent tool-shell ``cd`` in ``payload["cwd"]`` override
     the session's launch directory (from the transcript head or write-once pin).
+    When ``pin=False``, reads any existing pin or transcript launch directory
+    without committing a new write-once pin file.
     """
     payload = vars(m).get("hook_input")
     if isinstance(payload, dict) and (not cwd or payload.get("transcript_path")):
@@ -247,15 +260,15 @@ def hook_directory(m, cwd, session_id=None, *, transcript_path=None):
         if confined is not None:
             launch_cwd, encoded_dir = _transcript_launch_project(m, confined)
             if launch_cwd:
-                return _pin_session_project(m, safe_sid, launch_cwd, "transcript")
+                return _pin_session_project(m, safe_sid, launch_cwd, "transcript") if pin else launch_cwd
             if encoded_dir:
                 matched = _match_encoded_project_dir(m, cwd, encoded_dir)
                 if matched:
-                    return _pin_session_project(m, safe_sid, matched, "payload")
+                    return _pin_session_project(m, safe_sid, matched, "payload") if pin else matched
                 # Payload cwd contradicts the transcript's own project dir: fail closed.
                 return ""
 
-    if safe_sid and project_directory(m, cwd):
+    if pin and safe_sid and project_directory(m, cwd):
         source = "hermes" if m.detect_runtime() == "hermes" else "payload"
         return _pin_session_project(m, safe_sid, cwd, source)
     return cwd

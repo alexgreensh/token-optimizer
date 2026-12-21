@@ -748,7 +748,7 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
     if _trusted_transcript is None:
         import context_delivery
         cwd = context_delivery.hook_directory(
-            _measure_facade, cwd, session_id, transcript_path=transcript_path
+            _measure_facade, cwd, session_id, transcript_path=transcript_path, pin=False
         )
 
     _measure_facade.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
@@ -817,6 +817,12 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
             checkpoint_path=checkpoint_path, fill_pct=fill_pct,
             quality_score=quality_score, placeholder=True)
         return str(checkpoint_path)
+
+    if _trusted_transcript is None:
+        import context_delivery
+        cwd = context_delivery.hook_directory(
+            _measure_facade, cwd, session_id, transcript_path=str(filepath), pin=True
+        )
 
     try:
         from credential_patterns import RedactionConfigError as _ExtractCfgErr
@@ -1758,7 +1764,7 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
     import context_delivery
     if new_session_only and _measure_facade.detect_runtime() == "hermes":
         return  # The Hermes model channel has no separate UI envelope.
-    cwd = context_delivery.hook_directory(_measure_facade, cwd, session_id)
+    cwd = context_delivery.hook_directory(_measure_facade, cwd, session_id, pin=False)
     if is_compact:
         session_id = context_delivery.restore_source(_measure_facade, session_id)
     if not _measure_facade.CHECKPOINT_DIR.exists():

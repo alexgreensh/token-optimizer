@@ -235,6 +235,8 @@ class Hooks:
         self.runtime = runtime
         self.snap = home / "state"
         self.snap.mkdir(mode=0o700)
+        (home / "codex").mkdir(mode=0o700, exist_ok=True)
+        (home / "claude").mkdir(mode=0o700, exist_ok=True)
         self.env = dict(HOME=str(home), USERPROFILE=str(home), TMPDIR=str(home),
                         CODEX_HOME=str(home / "codex"), CLAUDE_CONFIG_DIR=str(home / "claude"),
                         CLAUDE_PLUGIN_ROOT=str(self.tree), CLAUDE_PROJECT_DIR=str(home),
@@ -274,7 +276,7 @@ class Hooks:
             raise ValueError("missing entry point")
         return subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c",
                                BOOTSTRAP, str(program), *args], env=self.env, cwd=self.home,
-                              input=data, capture_output=True, timeout=30)
+                              input=data, capture_output=True, timeout=60)
 
     def inputs(self, call, start):
         args = call.args.copy()

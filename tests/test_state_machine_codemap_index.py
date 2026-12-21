@@ -74,9 +74,11 @@ def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     assert len(spawns) == 1  # already complete -> no respawn
 
     # 4. HINT_UNSENT -> HINT_SENT_DEDUPED -> idempotent replay emits ""
+    # Byte-stable hint contract (savings/cache2): uses `<path>` instead of a
+    # per-project filename so SessionStart/SubagentStart prefixes stay identical.
     hook_in = {"cwd": str(proj), "session_id": "sess_cm_001"}
     h1 = codemap_hint.session_text(hook_in)
-    assert "Code map:" in h1 and "app.py" in h1
+    assert "Code map:" in h1 and "codemap.py" in h1 and "outline <path>" in h1
     # Replay same session_id -> empty (atomic O_CREAT|O_EXCL dedup marker)
     h2 = codemap_hint.session_text(hook_in)
     assert h2 == ""

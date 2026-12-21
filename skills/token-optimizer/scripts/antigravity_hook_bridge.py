@@ -28,6 +28,10 @@ import sys
 import time
 from pathlib import Path, PurePath
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
 try:
     from utf8_io import enforce_utf8_io  # noqa: PLC0415
 except Exception:  # pragma: no cover

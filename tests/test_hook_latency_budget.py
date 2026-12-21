@@ -183,8 +183,7 @@ def test_hook_latency_budget_and_linear_scaling(tmp_path):
     def p50(xs):
         return statistics.median(xs)
 
-    def p95(xs):
-        return sorted(xs)[max(0, int(len(xs) * 0.95) - 1)]
+    p95 = bhf.nearest_rank_p95
 
     # Pass-through payloads: p50 <= 120 ms * SLACK, p95 <= 250 ms * SLACK
     for name in ("edit", "bash_34b"):
@@ -208,9 +207,10 @@ def test_hook_latency_budget_and_linear_scaling(tmp_path):
 def test_strict_nearest_rank_p95_catches_tail_spikes_legacy_formula_missed():
     """Independent strict nearest-rank p95: ceil(0.95 * n) - 1.
 
-    Known-bad control: the legacy int(len(xs) * 0.95) - 1 formula under-reports
-    a tail spike at n=6 (returns index 4 instead of 5) and n=10 (index 8
-    instead of 9). The strict gate must catch every tail spike.
+    Known-bad control: the old floor-based int(len(xs) * 0.95) - 1 helper in
+    this test file under-reported tail spikes at n=6 (index 4 instead of 5) and
+    n=10 (index 8 instead of 9). Baseline bench_hooks.py already used nearest-rank,
+    and both bench_hooks.py and this suite now share bhf.nearest_rank_p95.
     """
     legacy_p95 = lambda xs: sorted(xs)[max(0, int(len(xs) * 0.95) - 1)]
 

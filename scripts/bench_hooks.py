@@ -26,6 +26,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from bench_hooks_fixtures import (  # noqa: E402
     DECISION_TEXT,
+    EXPECTED_BENCHMARK_CASES,
     FIXTURE_CODE,
     FIXTURE_NAME,
     SID,
@@ -120,7 +121,7 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
         (config / "config.json").write_text(json.dumps(consent), encoding="utf-8")
         (proj / FIXTURE_NAME).write_text(FIXTURE_CODE, encoding="utf-8")
         seed_prior_checkpoint(home, proj, runtime)
-    prepare_case_state(home, proj, snap, runtime, event, store_template)
+    before_state = prepare_case_state(home, proj, snap, runtime, event, store_template, name=name)
 
     env = dict(PATH=os.environ["PATH"], HOME=str(home),
                TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(snap), TMPDIR=str(home))
@@ -132,7 +133,8 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
     if profile:
         env["PYTHONPROFILEIMPORTTIME"] = "1"
 
-    payload = build_payload(home, proj, local, runtime, event, name)
+    payload = build_payload(home, proj, local, runtime, event, name,
+                            tool_use_id=before_state.get("tool_use_id"))
     data = json.dumps(payload).encode()
     elapsed = background = 0
     outputs = []
@@ -153,7 +155,8 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
                    (b"Traceback", b"SyntaxError", b"no usable Python")):
                 raise RuntimeError(str(home))
     if verify_effects:
-        verify_case_effects(home, snap, runtime, event, name, outputs, is_cold=is_cold)
+        verify_case_effects(home, snap, runtime, event, name, outputs,
+                            is_cold=is_cold, before_state=before_state)
     return elapsed / 1e6, background / 1e6
 
 
@@ -171,7 +174,6 @@ def main():
     print("Scratch", scratch, flush=True)
     entries = [(runtime, *case) for runtime, manifest in registrations(root, scratch)
                for case in cases(manifest)]
-    expected_cases = [(rt, ev, name) for rt, ev, name, _ in entries]
     store_template = build_populated_store_template(root, scratch / "populated-session.db")
     print("Runtime Event Tool Size State p50_ms p95_ms max_ms async_p50_ms async_p95_ms async_max_ms")
     rows = []
@@ -212,7 +214,7 @@ def main():
                 })
                 print(case[0], case[1], case[2] or "-", size, state,
                       *("%.3f" % value for value in numbers), flush=True)
-    ok, failures = validate_benchmark_rows(rows, expected_cases, budget_ms=opts.check_budget)
+    ok, failures = validate_benchmark_rows(rows, EXPECTED_BENCHMARK_CASES, budget_ms=opts.check_budget)
     if not ok:
         for msg in failures:
             print("FAIL:", msg, file=sys.stderr, flush=True)

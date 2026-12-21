@@ -111,20 +111,12 @@ def _bytecode_cache_dir() -> Path:
 
 
 def _bytecode_prefix_for(plugin_root: Path) -> str | None:
-    """Where Python bytecode for the plugin should go, or None for "beside the
-    scripts" (the default, unchanged on a normal desktop install).
-
-    Bytecode is moved out of the plugin tree when the tree sits inside a git
-    work tree (a plugin vendored into a repo, a dev checkout) or when running
-    in a hosted VM. Otherwise every hook drops ``__pycache__`` dirs into the
-    user's repo: untracked files that Claude Code cloud's own Stop hook then
-    nags the model to commit. A cache PREFIX keeps the warm-start speedup
-    (module_runner's whole point); disabling bytecode would lose it. An
-    existing PYTHONPYCACHEPREFIX is the user's choice and is left alone.
-    """
+    """Bytecode cache prefix: honor PYTHONPYCACHEPREFIX (even under -I), or
+    redirect out of git work trees and hosted VMs into per-user cache."""
     try:
-        if os.environ.get(_PYCACHE_PREFIX_ENV, "").strip():
-            return None
+        explicit = os.environ.get(_PYCACHE_PREFIX_ENV, "").strip()
+        if explicit:
+            return explicit if getattr(sys.flags, "isolated", 0) else None
         if not (_remote_vm_env() or _inside_git_work_tree(plugin_root)):
             return None
         return str(_bytecode_cache_dir())
@@ -661,7 +653,6 @@ def _dispatch_here(cmd, env):
             os._exit(0)
 
     try:
-        import runpy
         signal.signal(signal.SIGTERM, cancel)
         signal.signal(signal.SIGINT, cancel)
         for key in ("TOKEN_OPTIMIZER_HOOK_PARENT_START", "TOKEN_OPTIMIZER_HOOK_PARENT_PID"):
@@ -669,8 +660,12 @@ def _dispatch_here(cmd, env):
                 os.environ.pop(key, None)
         os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
         sys.argv = cmd[1:]
-        sys.path.insert(0, os.path.dirname(cmd[1]))
-        runpy.run_module("module_runner", run_name="__main__", alter_sys=True)
+        hooks_dir = os.path.dirname(cmd[1])
+        sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        import module_runner
+        module_runner.main()
     except SystemExit:
         pass  # the supervisor always exited zero, even for a failed handler
     except BaseException as exc:

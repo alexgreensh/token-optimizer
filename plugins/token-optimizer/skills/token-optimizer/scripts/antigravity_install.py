@@ -155,12 +155,12 @@ def _hooks_config(bridge_path: Path) -> dict:
     def cmd(event: str, timeout: int) -> dict:
         return {
             "type": "command",
-            # -E -s: ignore PYTHONPATH + user site so an inherited env cannot
-            # hijack payload imports (R16). The runtime is pinned (env prefix on
-            # POSIX, set by the bridge itself on Windows) so the bridge never
-            # process-scans on the hot path.
+            # -S -I -X utf8: isolated mode (implies -E -s -P) + skip site.py +
+            # UTF-8 mode so an inherited env cannot hijack imports and startup
+            # avoids site-packages overhead (R16).
             "command": adapter_hook_command.build(
-                py, str(bridge_path), event, runtime="antigravity", python_flags=("-E", "-s")),
+                py, str(bridge_path), event, runtime="antigravity",
+                python_flags=("-S", "-I", "-X", "utf8")),
             "timeout": timeout,
         }
 

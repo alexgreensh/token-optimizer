@@ -154,6 +154,39 @@ def _runtime_sources(measure_src):
     return sources
 
 
+# Core subset of _MEASURE_PACKAGE_SOURCES that HOOK_IMPORT=True actually imports
+# eagerly. Compiling this small subset FIRST lets cold hook decisions proceed
+# immediately while optional report/audit/dashboard/CLI modules compile outside
+# the host deadline.
+_HOOK_EAGER_PACKAGE_SOURCES = (
+    '__init__.py', '_compat.py', 'runtime.py', 'pricing.py', 'lifecycle.py',
+    'trends.py', 'cache_policy.py', 'daemon.py', 'quality_archive.py',
+    'continuity.py', 'report_work.py', 'install_baseline.py',
+    'routing_credit.py', 'counted_cap.py',
+)
+
+
+def _hook_eager_sources(measure_src):
+    """The minimal source set a HOOK_IMPORT=True facade load compiles synchronously."""
+    all_sources = _runtime_sources(measure_src)
+    if len(all_sources) <= 1:
+        return all_sources
+    package = os.path.join(os.path.dirname(measure_src), '_measure')
+    eager_set = frozenset(_HOOK_EAGER_PACKAGE_SOURCES)
+    eager = (all_sources[0],) + tuple(
+        os.path.join(package, name) for name in _MEASURE_PACKAGE_SOURCES if name in eager_set
+    )
+    return eager
+
+
+def _ordered_compile_sources(measure_src):
+    """Order eager hook sources first, then optional report/CLI/dashboard modules."""
+    all_sources = _runtime_sources(measure_src)
+    eager = _hook_eager_sources(measure_src)
+    eager_set = set(eager)
+    return eager + tuple(s for s in all_sources if s not in eager_set)
+
+
 def _source_set_key(measure_src):
     import hashlib
     records = []
@@ -317,7 +350,7 @@ def _start_background_compile(lock, failed, measure_src, plugin_scripts):
     argv = [sys.executable, "-c", _COMPILER_SOURCE, _COLD_COMPILE_TAG, lock, failed,
             getattr(sys, "pycache_prefix", None) or "", str(sys.flags.optimize),
             measure_src, hooks_dir, plugin_scripts,
-            json.dumps(_runtime_sources(measure_src)), _source_set_key(measure_src)]
+            json.dumps(_ordered_compile_sources(measure_src)), _source_set_key(measure_src)]
     proc = None
     try:
         from spawn_utils import spawn_detached
@@ -355,9 +388,10 @@ def _measure_bytecode_ready(plugin_scripts: str, wait_s: float) -> bool:
 
     def ready():
         nonlocal pending
-        sources = _runtime_sources(measure_src)
+        sources = _hook_eager_sources(measure_src)
         # Avoid re-reading the entire compiled prefix at each poll. Only
-        # return ready after validating the complete current source set.
+        # return ready after validating the complete eager hook source set;
+        # optional report/CLI/dashboard modules keep compiling outside the wait.
         if pending in sources and not _bytecode_fresh(pending, _bytecode_path(pending)):
             return False
         for source in sources:
@@ -397,7 +431,7 @@ def _measure_bytecode_ready(plugin_scripts: str, wait_s: float) -> bool:
                     return True
         if time.monotonic() >= end:
             return False
-        time.sleep(0.05)
+        time.sleep(0.005)
 
 
 def _cold_compile_wait(module_name: str, script_args=()):
@@ -486,6 +520,15 @@ def main() -> int:
                     return 0
             except Exception:
                 pass
+            # Lean PreCompact guidance: handle populated stores directly without
+            # importing measure.py or waiting on the measurement compiler.
+            if (module_name == "measure" and script_args[:1] == ["dynamic-compact-instructions"]
+                    and os.environ.get("TOKEN_OPTIMIZER_LEGACY_DYNAMIC_COMPACT", "") != "1"):
+                try:
+                    import hook_dynamic_compact
+                    return hook_dynamic_compact.main(script_args[1:])
+                except Exception:
+                    pass
     if _wait is not None:
         try:
             if not _measure_bytecode_ready(_plugin_scripts, _wait):

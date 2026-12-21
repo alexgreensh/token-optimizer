@@ -317,3 +317,217 @@ def test_registrations_cover_all_expected_cases_uniquely(tmp_path):
     # Every (runtime, event, tool) triple is unique.
     keys = [(rt, ev, name) for rt, ev, name, _ in entries]
     assert len(keys) == len(set(keys))
+
+
+# ---------------------------------------------------------------------------
+# Astra regression controls (each MUST fail on 7714dd75 and pass after fix)
+# ---------------------------------------------------------------------------
+
+def test_regression_p0_success_payloads_error_free_and_read_confirms_fixture_code(tmp_path):
+    """P0 regression: success payloads carry no error keys; Read response matches FIXTURE_CODE."""
+    from _measure import mcp_archive_tripwire as tripwire
+    import delta_diff
+    import session_store
+
+    home, proj, snap = _consented_home(tmp_path / "p0", consent=True)
+    local = home / ".claude" / "projects" / "fixture" / f"{bhf.SID}.jsonl"
+    local.parent.mkdir(parents=True)
+    bhf.write_transcript(local, large=False, runtime="claude")
+
+    error_keys = {"error", "isError", "is_error", "tool_error", "tool_response_error"}
+    for rt, ev, tool in (
+        ("claude", "PostToolUse", "mcp__fixture__lookup"),
+        ("claude", "PostToolUse", "Read"),
+        ("claude", "PostToolUse", "Bash"),
+        ("claude", "PreToolUse", "Read"),
+        ("claude", "Stop", ""),
+        ("cursor", "postToolUse", "Read"),
+    ):
+        payload = bhf.build_payload(home, proj, local, rt, ev, tool)
+        assert not (error_keys & set(payload)), f"Success payload {(rt, ev, tool)} carried error keys: {payload}"
+
+    for rt, ev, tool in (
+        ("claude", "PostToolUseFailure", "Bash"),
+        ("claude", "StopFailure", ""),
+        ("cursor", "postToolUseFailure", ""),
+    ):
+        payload = bhf.build_payload(home, proj, local, rt, ev, tool)
+        assert payload.get("error"), f"Failure payload {(rt, ev, tool)} missing error field"
+
+    mcp_payload = bhf.build_payload(home, proj, local, "claude", "PostToolUse", "mcp__fixture__lookup")
+    assert len(bhf.MCP_BODY) >= tripwire.MCP_MIN_CHARS
+    assert tripwire.single_text(mcp_payload) == bhf.MCP_BODY
+    # Known-bad control: injecting an error field makes single_text reject the payload.
+    assert tripwire.single_text({**mcp_payload, "error": "boom"}) is None
+
+    # Read PostToolUse payload MUST return FIXTURE_CODE and confirm delivery end-to-end.
+    read_pre = bhf.build_payload(home, proj, local, "claude", "PreToolUse", "Read")
+    read_post = bhf.build_payload(home, proj, local, "claude", "PostToolUse", "Read")
+    assert read_post["tool_response"].get("content") == bhf.FIXTURE_CODE, (
+        f"Read tool_response does not match FIXTURE_CODE: {read_post['tool_response']!r}"
+    )
+    read_post["tool_use_id"] = read_pre["tool_use_id"]
+
+    pre_cmd = _claude_hook_cmd("PreToolUse", "read_cache.py")
+    post_cmd = _claude_hook_cmd("PostToolUse", "posttooluse_runner.py")
+    r_pre = _run_claude_hook(pre_cmd, read_pre, home, proj, snap)
+    assert r_pre.returncode == 0
+    r_post = _run_claude_hook(post_cmd, read_post, home, proj, snap)
+    assert r_post.returncode == 0
+
+    abs_fixture = str((proj / bhf.FIXTURE_NAME).resolve())
+    store = session_store.SessionStore(bhf.SID, snapshot_dir=snap)
+    try:
+        entry = store.get_file_entry(abs_fixture)
+        assert entry is not None, "Read confirmation left no file_reads row"
+        assert entry.get("pending_read") == "", f"Read confirmation left pending_read: {entry}"
+        assert entry.get("ranges_seen") == [[0, 0]], f"Read confirmation missed full range: {entry}"
+        assert entry.get("content_hash") == delta_diff.content_hash(bhf.FIXTURE_CODE)
+    finally:
+        store.close()
+
+
+def test_regression_p1_warm_effects_cannot_pass_on_warmup_or_legacy_seed(tmp_path):
+    """P1 regression: warm samples must prove fresh effects, valid absolute-path seed & epoch advance."""
+    import delta_diff
+    import session_store
+
+    entries = {(rt, ev, name): cmds for rt, man in bh.registrations(REPO, tmp_path)
+               for ev, name, cmds in bh.cases(man)}
+    tpl = bhf.build_populated_store_template(REPO, tmp_path / "tpl.db")
+    log = tmp_path / "claude.jsonl"
+    bhf.write_transcript(log, large=False, runtime="claude")
+    noop_cmds = [{"command": "exit 0", "timeout": 10}]
+
+    # 1. Seeded file_reads row before CwdChanged must use valid modern schema + absolute path.
+    cwd_home = tmp_path / "cwd_warm"
+    bh.sample(REPO, cwd_home, log, "claude", "CwdChanged", "",
+              entries[("claude", "CwdChanged", "")], store_template=tpl, is_cold=True)
+    # Warm sample with noop MUST fail: prepare_case_state must reseed the DB with a valid
+    # absolute-path row and verify_case_effects must catch that it was not removed / epoch did not advance.
+    with pytest.raises(AssertionError):
+        bh.sample(REPO, cwd_home, log, "claude", "CwdChanged", "",
+                  noop_cmds, store_template=tpl, is_cold=False, verify_effects=True)
+    # Inspect the seeded row that prepare_case_state left behind when noop didn't clear it:
+    abs_fixture = str((cwd_home / "project" / bhf.FIXTURE_NAME).resolve())
+    store = session_store.SessionStore(bhf.SID, snapshot_dir=cwd_home / "snapshots")
+    try:
+        row = store.get_file_entry(abs_fixture)
+        assert row is not None, "CwdChanged warm prepare_case_state did not reseed absolute-path row"
+        assert row["mtime_ns"] > 0, f"Seeded row has zero mtime_ns: {row}"
+        assert row["size_bytes"] == len(bhf.FIXTURE_CODE.encode("utf-8")), f"Seeded row wrong size_bytes: {row}"
+        assert row["ranges_seen"] == [[0, 0]], f"Seeded row has empty ranges_seen: {row}"
+        assert row["content_hash"] == delta_diff.content_hash(bhf.FIXTURE_CODE), f"Seeded row missing digest: {row}"
+        epoch_before = store.get_reset_epoch()
+    finally:
+        store.close()
+    # Real warm CwdChanged clears it and advances reset_epoch.
+    bh.sample(REPO, cwd_home, log, "claude", "CwdChanged", "",
+              entries[("claude", "CwdChanged", "")], store_template=tpl, is_cold=False, verify_effects=True)
+    store = session_store.SessionStore(bhf.SID, snapshot_dir=cwd_home / "snapshots")
+    try:
+        assert store.get_file_entry(abs_fixture) is None
+        assert store.get_reset_epoch() > epoch_before
+    finally:
+        store.close()
+
+    # 2. Warm Stop checkpoint cannot pass on warm-up's existing checkpoint file.
+    stop_home = tmp_path / "stop_warm"
+    bh.sample(REPO, stop_home, log, "claude", "Stop", "",
+              entries[("claude", "Stop", "")], store_template=tpl, is_cold=True)
+    with pytest.raises(AssertionError):
+        bh.sample(REPO, stop_home, log, "claude", "Stop", "",
+                  noop_cmds, store_template=tpl, is_cold=False, verify_effects=True)
+    bh.sample(REPO, stop_home, log, "claude", "Stop", "",
+              entries[("claude", "Stop", "")], store_template=tpl, is_cold=False, verify_effects=True)
+
+    # 3. Warm PostToolUse MCP & Bash ledger counts cannot pass on warm-up's cumulative rows.
+    mcp_home = tmp_path / "mcp_warm"
+    bh.sample(REPO, mcp_home, log, "claude", "PostToolUse", "mcp__fixture__lookup",
+              entries[("claude", "PostToolUse", "mcp__fixture__lookup")], store_template=tpl, is_cold=True)
+    mcp_fake = [{"command": 'printf \'{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedMCPToolOutput":"short"}}\n\'', "timeout": 10}]
+    with pytest.raises(AssertionError):
+        bh.sample(REPO, mcp_home, log, "claude", "PostToolUse", "mcp__fixture__lookup",
+                  mcp_fake, store_template=tpl, is_cold=False, verify_effects=True)
+    bh.sample(REPO, mcp_home, log, "claude", "PostToolUse", "mcp__fixture__lookup",
+              entries[("claude", "PostToolUse", "mcp__fixture__lookup")], store_template=tpl, is_cold=False, verify_effects=True)
+
+    bash_home = tmp_path / "bash_warm"
+    bh.sample(REPO, bash_home, log, "claude", "PostToolUse", "Bash",
+              entries[("claude", "PostToolUse", "Bash")], store_template=tpl, is_cold=True)
+    bash_fake = [{"command": 'printf \'{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"stdout":"short"}}}\n\'', "timeout": 10}]
+    with pytest.raises(AssertionError):
+        bh.sample(REPO, bash_home, log, "claude", "PostToolUse", "Bash",
+                  bash_fake, store_template=tpl, is_cold=False, verify_effects=True)
+    bh.sample(REPO, bash_home, log, "claude", "PostToolUse", "Bash",
+              entries[("claude", "PostToolUse", "Bash")], store_template=tpl, is_cold=False, verify_effects=True)
+
+
+def test_regression_p1_independent_inventory_codex_effects_nonfinite_and_percentile(tmp_path):
+    """P1 regression: independent inventory, Codex effect checks, nonfinite/negative rejection, nearest-rank."""
+    # 1. Independent pinned registration inventory rejects a 1-case inventory.
+    assert hasattr(bhf, "EXPECTED_BENCHMARK_CASES"), "Missing independent EXPECTED_BENCHMARK_CASES constant"
+    assert len(bhf.EXPECTED_BENCHMARK_CASES) == 49
+    one_case_rows = [
+        {"runtime": "claude", "event": "PreToolUse", "tool": "Read", "size": sz, "state": st,
+         "p50_ms": 10.0, "p95_ms": 12.0, "max_ms": 15.0,
+         "async_p50_ms": 0.0, "async_p95_ms": 0.0, "async_max_ms": 0.0}
+        for sz in ("small", "large") for st in ("cold", "warm")
+    ]
+    ok, failures = bhf.validate_benchmark_rows(one_case_rows, bhf.EXPECTED_BENCHMARK_CASES, budget_ms=60.0)
+    assert not ok and any("missing expected benchmark case" in m for m in failures)
+    # bench_hooks.py itself must NOT derive expected_cases from entries.
+    bench_src = (REPO / "scripts" / "bench_hooks.py").read_text(encoding="utf-8")
+    assert "EXPECTED_BENCHMARK_CASES" in bench_src
+    assert "expected_cases = [(rt, ev, name) for rt, ev, name, _ in entries]" not in bench_src
+
+    # 2. NaN, inf and negative times MUST be rejected by nearest_rank_p95 and validate_benchmark_rows.
+    for bad_samples in ([10.0, float("nan")], [10.0, float("inf")], [10.0, -0.1]):
+        with pytest.raises(ValueError):
+            bhf.nearest_rank_p95(bad_samples)
+    single_expected = [("claude", "PreToolUse", "Read")]
+    for bad_field, bad_val in (
+        ("p95_ms", float("nan")),
+        ("p95_ms", float("inf")),
+        ("p95_ms", -5.0),
+        ("p50_ms", float("nan")),
+        ("max_ms", -1.0),
+        ("async_p95_ms", float("nan")),
+    ):
+        bad_rows = [dict(r) for r in one_case_rows]
+        bad_rows[0][bad_field] = bad_val
+        ok_budget, f_budget = bhf.validate_benchmark_rows(bad_rows, single_expected, budget_ms=60.0)
+        assert not ok_budget, f"validate_benchmark_rows accepted {bad_field}={bad_val} with budget"
+        ok_none, f_none = bhf.validate_benchmark_rows(bad_rows, single_expected, budget_ms=None)
+        assert not ok_none, f"validate_benchmark_rows accepted {bad_field}={bad_val} without budget"
+
+    # 3. Codex runtime-specific effects MUST fail on exit 0 and pass on real hooks.
+    entries = {(rt, ev, name): cmds for rt, man in bh.registrations(REPO, tmp_path)
+               for ev, name, cmds in bh.cases(man)}
+    codex_log = tmp_path / "codex.jsonl"
+    bhf.write_transcript(codex_log, large=False, runtime="codex")
+    noop_cmds = [{"command": "exit 0", "timeout": 10}]
+    for ev, name in (
+        ("Stop", ""),
+        ("SessionStart", ""),
+        ("PreToolUse", "Bash"),
+        ("SubagentStart", ""),
+        ("SubagentStop", ""),
+        ("PostToolUse", "Bash"),
+        ("UserPromptSubmit", ""),
+    ):
+        with pytest.raises(AssertionError):
+            bh.sample(REPO, tmp_path / f"codex_noop_{ev}_{name}", codex_log,
+                      "codex", ev, name, noop_cmds, is_cold=True, verify_effects=True)
+        # Real hook passes cold and warm.
+        ch = tmp_path / f"codex_real_{ev}_{name}"
+        bh.sample(REPO, ch, codex_log, "codex", ev, name,
+                  entries[("codex", ev, name)], is_cold=True, verify_effects=True)
+        bh.sample(REPO, ch, codex_log, "codex", ev, name,
+                  entries[("codex", ev, name)], is_cold=False, verify_effects=True)
+
+    # 4. test_hook_latency_budget.py must not use floor-based p95 inside its budget test.
+    budget_src = (REPO / "tests" / "test_hook_latency_budget.py").read_text(encoding="utf-8")
+    in_budget_fn = budget_src.split("def test_hook_latency_budget_and_linear_scaling")[1].split("\ndef ")[0]
+    assert "int(len(xs) * 0.95) - 1" not in in_budget_fn
+    assert "nearest_rank_p95" in in_budget_fn

@@ -696,6 +696,10 @@ def _check_consent() -> bool:
         run_py = Path(__file__).resolve().parent / "run.py"
         if not run_py.is_file():
             return True
+        main_mod = sys.modules.get("__main__")
+        main_file = getattr(main_mod, "__file__", None)
+        if main_file and Path(main_file).resolve() == run_py.resolve() and hasattr(main_mod, "_check_consent"):
+            return main_mod._check_consent()
         spec = _importlib_util.spec_from_file_location("_to_run_consent", run_py)
         _run_mod = _importlib_util.module_from_spec(spec)
         spec.loader.exec_module(_run_mod)

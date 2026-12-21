@@ -92,15 +92,30 @@ def clear():
 
 
 def read(path, json_module):
+    key_path = str(path)
     try:
         stat = path.stat()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        ident = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         with _lock:
-            if key not in _cache:
+            cached = _cache.get(key_path)
+            if cached is None or cached[0] != ident:
                 value = json_module.loads(path.read_text(encoding='utf-8'))
-                _cache.clear()
-                _cache[key] = value if isinstance(value, dict) else {}
-            return copy.deepcopy(_cache[key])
+                _cache[key_path] = (ident, value if isinstance(value, dict) else {})
+            return copy.deepcopy(_cache[key_path][1])
     except (OSError, ValueError, TypeError):
-        clear()
+        with _lock:
+            _cache.pop(key_path, None)
         return {}
+
+
+def read_with_project_override(user_path, project_dir, json_module):
+    """Merge user settings with project overrides, keyed by file identity, mtime_ns and size."""
+    merged = read(user_path, json_module)
+    if project_dir is None:
+        return merged
+    for candidate in (project_dir / '.claude' / 'token-optimizer.json', project_dir / '.token-optimizer.json'):
+        override = read(candidate, json_module)
+        if override:
+            merged.update(override)
+            break
+    return merged

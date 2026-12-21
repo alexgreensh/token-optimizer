@@ -192,6 +192,12 @@
     "PostToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -270,6 +276,12 @@
     "PreToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet' \"$b\"; done; exit 0"
    ],
    [
@@ -343,6 +355,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py session-start; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -438,6 +456,12 @@
     "Stop",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -492,6 +516,12 @@
     "SubagentStart",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start' \"$b\"; done; exit 0"
    ],
    [
@@ -541,6 +571,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -619,6 +655,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -770,6 +812,12 @@
     "PostToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -848,6 +896,12 @@
     "PreToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet' \"$b\"; done; exit 0"
    ],
    [
@@ -921,6 +975,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py session-start; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -1016,6 +1076,12 @@
     "Stop",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -1070,6 +1136,12 @@
     "SubagentStart",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start' \"$b\"; done; exit 0"
    ],
    [
@@ -1119,6 +1191,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -1197,6 +1275,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" /TOSENTD/devroot/hooks/python-launcher.sh /TOSENTD/devroot/hooks/run.py skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r /TOSENTP/token-optimizer/.token-optimizer-current ] && IFS= read -r R < /TOSENTP/token-optimizer/.token-optimizer-current; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d /TOSENTP/token-optimizer/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R=/TOSENTP/token-optimizer/9.99.999/; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -1348,6 +1432,12 @@
     "PostToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -1426,6 +1516,12 @@
     "PreToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet' \"$b\"; done; exit 0"
    ],
    [
@@ -1499,6 +1595,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py session-start; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -1594,6 +1696,12 @@
     "Stop",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -1648,6 +1756,12 @@
     "SubagentStart",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start' \"$b\"; done; exit 0"
    ],
    [
@@ -1697,6 +1811,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -1775,6 +1895,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",
@@ -1926,6 +2052,12 @@
     "PostToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "PostToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT=1 exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/posttooluse_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -2004,6 +2136,12 @@
     "PreToolUse",
     "Bash",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet; done; exit 0"
+   ],
+   [
+    "PreToolUse",
+    "Bash",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_command_compress.py --quiet' \"$b\"; done; exit 0"
    ],
    [
@@ -2077,6 +2215,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py session-start; done; exit 0"
+   ],
+   [
+    "SessionStart",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/sessionstart_runner.py; done; exit 0"
    ],
    [
     "SessionStart",
@@ -2172,6 +2316,12 @@
     "Stop",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "Stop",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" hooks/stop_runner.py >/dev/null 2>&1' \"$b\"; done; exit 0"
    ],
    [
@@ -2226,6 +2376,12 @@
     "SubagentStart",
     "",
     "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start; done; exit 0"
+   ],
+   [
+    "SubagentStart",
+    "",
+    "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" -c 'R=\"$(ls -d '\"'\"'/TOSENT P/token-optimizer'\"'\"'/*/ 2>/dev/null | grep -E '\"'\"'/[0-9]+[.][0-9]+[.][0-9]+/$'\"'\"' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='\"'\"'/TOSENT P/token-optimizer/9.99.999/'\"'\"'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; exec \"$0\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-start' \"$b\"; done; exit 0"
    ],
    [
@@ -2275,6 +2431,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
+   ],
+   [
+    "SubagentStop",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" skills/token-optimizer/scripts/codex_hook_bridge.py subagent-stop >/dev/null 2>&1; done; exit 0"
    ],
    [
     "SubagentStop",
@@ -2353,6 +2515,12 @@
     "",
     "command",
     "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 && TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" '/TOSENT D/devroot/hooks/python-launcher.sh' '/TOSENT D/devroot/hooks/run.py' skills/token-optimizer/scripts/codex_hook_bridge.py user-prompt-submit; done; exit 0"
+   ],
+   [
+    "UserPromptSubmit",
+    "",
+    "command",
+    "for b in bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash; do command -v \"$b\" >/dev/null 2>&1 || continue; R=\"\"; [ -r '/TOSENT P/token-optimizer/.token-optimizer-current' ] && IFS= read -r R < '/TOSENT P/token-optimizer/.token-optimizer-current'; [ -n \"$R\" ] && [ -r \"${R}hooks/python-launcher.sh\" ] && [ -r \"${R}hooks/run.py\" ] || R=\"$(ls -d '/TOSENT P/token-optimizer'/*/ 2>/dev/null | grep -E '/[0-9]+[.][0-9]+[.][0-9]+/$' | sort -V | tail -n 1)\"; [ -n \"$R\" ] || R='/TOSENT P/token-optimizer/9.99.999/'; T=\"${R}hooks/python-launcher.sh\"; P=\"${R}hooks/run.py\"; [ -r \"$T\" ] && [ -r \"$P\" ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex exec \"$b\" \"$T\" \"$P\" hooks/userpromptsubmit_runner.py; done; exit 0"
    ],
    [
     "UserPromptSubmit",

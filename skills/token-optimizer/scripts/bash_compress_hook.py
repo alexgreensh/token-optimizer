@@ -72,37 +72,15 @@ def _pending_redaction_warning() -> str | None:
         return None
 
 
-def main() -> None:
-    """Read PostToolUse hook input, compress Bash stdout if eligible."""
-    try:
-        from hook_io import read_stdin_hook_input
-        payload = read_stdin_hook_input(max_bytes=5_242_880)  # 5MB
-        if not payload:
-            return
-    except (json.JSONDecodeError, OSError, ImportError):
-        return  # Bad input, exit silently
-
-    # CC delivers the session id in the PostToolUse payload, not the env. Thread
-    # it into CLAUDE_SESSION_ID so the archive key, cross-turn dedup, and the
-    # savings log (all of which read the env) attribute to the real session
-    # instead of "". Empty session_id priced every event oneshot-only, dropping
-    # its reread annuity (current-week-undercount). Scoped to this hook run:
-    # the finally below removes it again so in-process callers never observe a
-    # mutated parent environment.
+def run_payload(payload: dict) -> None:
+    """Process an already-parsed PostToolUse Bash payload with scoped env."""
+    if not payload:
+        return
     _sid = str(payload.get("session_id", "") or "")
     _previous_sid = os.environ.get("CLAUDE_SESSION_ID")
     _injected = bool(_sid) and _sid != _previous_sid
     if _injected:
         os.environ["CLAUDE_SESSION_ID"] = _sid
-    # Payload identity is authoritative for this invocation. A hook process may
-    # be reused or nested with a stale value in its environment, so always
-    # override it for the call, then restore the exact prior state. A supplied
-    # agent_id is an OPAQUE identity: strip is consulted ONLY to decide
-    # emptiness, never to normalize. A whitespace-only agent_id is not a real
-    # identity, so it falls back to the main-agent sentinel and a host that
-    # sends "  " cannot silently fork the main agent off its own dedup/streak
-    # history. A non-empty id is carried through UN-stripped, so " agent-A " and
-    # "agent-A" stay distinct stores (no accidental merge of two supplied ids).
     _raw_agent_id = str(payload.get("agent_id", "") or "")
     _agent_context = _raw_agent_id if _raw_agent_id.strip() else _MAIN_AGENT_SENTINEL
     _agent_was_present = _DEDUP_AGENT_ENV in os.environ
@@ -112,9 +90,6 @@ def main() -> None:
         _run(payload)
     finally:
         if _agent_was_present:
-            # os.environ values are always strings when the key is present, so
-            # the restore is unconditional (the prior value may be "" but never
-            # None here).
             os.environ[_DEDUP_AGENT_ENV] = _previous_agent_context
         else:
             os.environ.pop(_DEDUP_AGENT_ENV, None)
@@ -123,6 +98,18 @@ def main() -> None:
                 os.environ.pop("CLAUDE_SESSION_ID", None)
             else:
                 os.environ["CLAUDE_SESSION_ID"] = _previous_sid
+
+
+def main() -> None:
+    """Read PostToolUse hook input, compress Bash stdout if eligible."""
+    try:
+        from hook_io import read_stdin_hook_input
+        payload = read_stdin_hook_input(max_bytes=5_242_880)  # 5MB
+        if not payload:
+            return
+    except (json.JSONDecodeError, OSError, ImportError):
+        return  # Bad input, exit silently
+    run_payload(payload)
 
 
 def _run(payload: dict) -> None:
@@ -194,22 +181,25 @@ def _run(payload: dict) -> None:
     # nudge-firing runs (a large thrashing output is deduped, not skipped).
     _nudge = None
     try:
-        from thrash_guard import check as _thrash_check
-        # Scope the thrash streak store by the SAME agent identity as the
-        # cross-turn dedup path (issue #189). Without this, the streak store
-        # keys on the bare session id, so a subagent gets a "ran N times this
-        # session" nudge for runs the MAIN agent made, and the subagent's runs
-        # bump the main agent's streak -- the exact cross-agent contamination
-        # the dedup path was scoped to prevent. Pass the already-computed scoped
-        # store id (a string, so no circular import back into this module). The
-        # main/no-agent case resolves to the bare session id, so behavior there
-        # is byte-identical to before.
+        _cur_sid = os.environ.get("CLAUDE_SESSION_ID", "")
         _thrash_store_id = _dedup_store_id(
-            os.environ.get("CLAUDE_SESSION_ID", ""),
+            _cur_sid,
             os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
         )
-        _nudge = _thrash_check(command, stdout, stderr=stderr,
-                               exit_code=exit_code, store_id=_thrash_store_id)
+        _fast_used = False
+        if _thrash_store_id and _thrash_store_id == _cur_sid and not stderr and "thrash_guard" not in sys.modules:
+            try:
+                import hook_posttool_fast as _hpf
+                _snap_dir = _hpf._snapshot_dir()
+                if _hpf._can_fast_thrash(_snap_dir, _cur_sid, command, exit_code):
+                    _nudge = _hpf._fast_thrash_check(_snap_dir, _cur_sid, command, stdout, exit_code)
+                    _fast_used = True
+            except Exception:
+                _fast_used = False
+        if not _fast_used:
+            from thrash_guard import check as _thrash_check
+            _nudge = _thrash_check(command, stdout, stderr=stderr,
+                                   exit_code=exit_code, store_id=_thrash_store_id)
     except Exception:
         pass  # Fail open: the raw output stands
 
@@ -292,49 +282,51 @@ def _run(payload: dict) -> None:
 
     # Explicit output-limit guard (head -n, tail -n, sed -n) + Step 3 cat re-read.
     try:
-        from pipe_file_compress import (
-            FEATURE_BASH_REREAD, has_explicit_output_limit as _has_exp_lim,
-            hook_try_cat_reread as _try_cat,
-        )
-        if _has_exp_lim(command):
-            _cov("not_read_only", "explicit_limit", text=stdout)
-            if _nudge:
-                _nudge_only()
-            return
-        if "cat" in command:
-            _cat_sid = _dedup_store_id(
-                os.environ.get("CLAUDE_SESSION_ID", ""),
-                os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
+        if any(k in command for k in ("head", "tail", "sed", "cat")):
+            from pipe_file_compress import (
+                FEATURE_BASH_REREAD, has_explicit_output_limit as _has_exp_lim,
+                hook_try_cat_reread as _try_cat,
             )
-            _is_cat, _cat_out = _try_cat(command, stdout, payload, _cat_sid, exit_code, stderr)
-            if _is_cat:
-                if _cat_out is not None:
-                    try:
-                        from emit_safety_gate import gate_or_none as _emit_gate_none
-                        _cat_out = _emit_gate_none(
-                            stdout, _cat_out, feature=FEATURE_BASH_REREAD,
-                            tool_name="Bash", command=command, exit_code=exit_code,
-                            require_expand=True,
-                        )
-                    except Exception:
-                        _cat_out = None
-                if _cat_out is not None and verified_delivery(stdout, _cat_out, _nudge):
-                    _log_event(command, stdout, _delivered(_cat_out, _nudge), feature=FEATURE_BASH_REREAD)
-                    _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
-                    _emit_updated_tool_output(_cat_out, tool_response, nudge=_nudge)
-                else:
-                    _cov("not_read_only", "cat_file_read", text=stdout)
-                    if _nudge:
-                        _nudge_only()
+            if _has_exp_lim(command):
+                _cov("not_read_only", "explicit_limit", text=stdout)
+                if _nudge:
+                    _nudge_only()
                 return
+            if "cat" in command:
+                _cat_sid = _dedup_store_id(
+                    os.environ.get("CLAUDE_SESSION_ID", ""),
+                    os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
+                )
+                _is_cat, _cat_out = _try_cat(command, stdout, payload, _cat_sid, exit_code, stderr)
+                if _is_cat:
+                    if _cat_out is not None:
+                        try:
+                            from emit_safety_gate import gate_or_none as _emit_gate_none
+                            _cat_out = _emit_gate_none(
+                                stdout, _cat_out, feature=FEATURE_BASH_REREAD,
+                                tool_name="Bash", command=command, exit_code=exit_code,
+                                require_expand=True,
+                            )
+                        except Exception:
+                            _cat_out = None
+                    if _cat_out is not None and verified_delivery(stdout, _cat_out, _nudge):
+                        _log_event(command, stdout, _delivered(_cat_out, _nudge), feature=FEATURE_BASH_REREAD)
+                        _cov("compressed", FEATURE_BASH_REREAD, "cat", stdout, _removed_tokens(stdout, _cat_out))
+                        _emit_updated_tool_output(_cat_out, tool_response, nudge=_nudge)
+                    else:
+                        _cov("not_read_only", "cat_file_read", text=stdout)
+                        if _nudge:
+                            _nudge_only()
+                    return
         # Never chop deliberate bare cat / cat-chain file reads even when cwd
         # is unavailable or the file path cannot be resolved on disk.
-        from large_output_policy import is_deliberate_content_read as _is_delib_read
-        if _is_delib_read(command):
-            _cov("not_read_only", "deliberate_read", text=stdout)
-            if _nudge:
-                _nudge_only()
-            return
+        if any(k in command for k in ("cat", "nl", "bat", "jq", "yq", "python", "node", "ruby", "perl")):
+            from large_output_policy import is_deliberate_content_read as _is_delib_read
+            if _is_delib_read(command):
+                _cov("not_read_only", "deliberate_read", text=stdout)
+                if _nudge:
+                    _nudge_only()
+                return
     except Exception:
         pass  # Fail open
 
@@ -499,7 +491,9 @@ def _run(payload: dict) -> None:
         _log_feature = "bash_compress_pipeline"
         if comp_helped and "[Folded noisy matches:" in best:
             _log_feature = "bash_search_noise_fold"
-        else:
+        elif any(k in compress_command for k in (
+            "git", "gh", "terraform", "tofu", "mypy", "pnpm", "yarn", "pip", "uv", "brew", "kubectl", "npm"
+        )):
             try:
                 from command_compress_extra import feature_for_command as _extra_feat
                 _log_feature = _extra_feat(compress_command, cleaned_stdout) or "bash_compress_pipeline"

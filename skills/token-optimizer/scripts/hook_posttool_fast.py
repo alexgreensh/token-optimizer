@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
 from itertools import islice
@@ -25,21 +24,38 @@ import hook_state_markers
 _STDIN_MAX_BYTES = 5_242_880 + 262_144
 _ARCHIVE_THRESHOLD = 4096
 _QUALITY_THROTTLE_S = 120.0
-_FAILURE_ERROR_RE = re.compile(r"^Exit code (\d+)\n?(.*)$", re.DOTALL)
-_ERROR_RE = re.compile(
-    r"^.*(?:error|Error|ERROR|FAIL|FAILED|panic|exception|Exception"
-    r"|TypeError|ValueError|KeyError|ImportError|ModuleNotFoundError"
-    r"|SyntaxError|RuntimeError|AttributeError|NameError|OSError"
-    r"|FileNotFoundError|PermissionError|ConnectionError"
-    r"|traceback|Traceback).*$",
-    re.MULTILINE,
-)
-_INFRA_BASH_RE = re.compile(
-    r"\b(?:systemctl|nginx|docker|kubectl|service|daemon|launchctl"
-    r"|brew|apt|apt-get|yum|dnf|pacman)\b"
-)
-_GIT_WRITE_RE = re.compile(r"\bgit\s+(?:push|pull|merge|rebase|cherry-pick|tag)\b")
-_INSTALL_RE = re.compile(r"\b(?:pip|npm|pnpm|yarn|bun|cargo|go)\s+(?:install|add|update|upgrade)\b")
+_COMPILED_RES: dict[str, object] = {}
+
+
+def _get_re(name: str):
+    pat = _COMPILED_RES.get(name)
+    if pat is not None:
+        return pat
+    import re
+    if name == "failure":
+        pat = re.compile(r"^Exit code (\d+)\n?(.*)$", re.DOTALL)
+    elif name == "error":
+        pat = re.compile(
+            r"^.*(?:error|Error|ERROR|FAIL|FAILED|panic|exception|Exception"
+            r"|TypeError|ValueError|KeyError|ImportError|ModuleNotFoundError"
+            r"|SyntaxError|RuntimeError|AttributeError|NameError|OSError"
+            r"|FileNotFoundError|PermissionError|ConnectionError"
+            r"|traceback|Traceback).*$",
+            re.MULTILINE,
+        )
+    elif name == "infra":
+        pat = re.compile(
+            r"\b(?:systemctl|nginx|docker|kubectl|service|daemon|launchctl"
+            r"|brew|apt|apt-get|yum|dnf|pacman)\b"
+        )
+    elif name == "git":
+        pat = re.compile(r"\bgit\s+(?:push|pull|merge|rebase|cherry-pick|tag)\b")
+    else:
+        pat = re.compile(r"\b(?:pip|npm|pnpm|yarn|bun|cargo|go)\s+(?:install|add|update|upgrade)\b")
+    _COMPILED_RES[name] = pat
+    return pat
+
+
 _EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 _READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
 _AGENT_TOOLS = frozenset({"Agent", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"})
@@ -102,11 +118,11 @@ def _classify_tool(tool_name: str, command: str = "") -> str:
     if tool_name.startswith("mcp__"):
         return "mcp"
     if tool_name == "Bash":
-        if _INFRA_BASH_RE.search(command):
+        if _get_re("infra").search(command):
             return "bash_infra"
-        if _GIT_WRITE_RE.search(command):
+        if _get_re("git").search(command):
             return "bash_git"
-        if _INSTALL_RE.search(command):
+        if _get_re("install").search(command):
             return "bash_install"
         return "bash_other"
     if tool_name in ("WebSearch", "WebFetch"):
@@ -334,7 +350,7 @@ def _handle_failure_fast(payload: dict[str, Any]) -> int:
     try:
         if str(payload.get("tool_name") or "") not in ("Bash", "PowerShell"):
             return 0
-        m = _FAILURE_ERROR_RE.match(str(payload.get("error") or ""))
+        m = _get_re("failure").match(str(payload.get("error") or ""))
         if m is None:
             return 0
         tool_input = payload.get("tool_input")
@@ -395,7 +411,7 @@ def _small_response_no_decisions(tool_response: Any) -> tuple[bool, int]:
     if isinstance(tool_response, str):
         if len(tool_response) > 500:
             return False, 0
-        has_err = int(len(tool_response) >= 10 and bool(_ERROR_RE.search(tool_response)))
+        has_err = int(len(tool_response) >= 10 and bool(_get_re("error").search(tool_response)))
         return True, has_err
     return True, 0
 
@@ -508,12 +524,105 @@ def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
         return False
 
 
-def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
-    # Any Read at/above archive threshold (including dict responses) MUST go
-    # through synchronous posttooluse_runner so archive_result redacts, stores,
-    # and indexes it without silent drops.
-    if not _below_archive_threshold(payload):
+def _reuse_matching_store(holder: list, sid: str):
+    """Return an open SessionStore from holder if its session_id matches sid."""
+    if not holder:
+        return None
+    store = holder[0]
+    safe_sid = hook_state_markers._safe_sid(sid) if sid else ""
+    if safe_sid and getattr(store, "session_id", None) == safe_sid:
+        return store
+    try:
+        store.close()
+    except Exception:
+        pass
+    return None
+
+
+def _run_intel_or_activity(snap: str, sid: str, payload: dict[str, Any], tool_name: str,
+                           bucket: str, has_err: int, store, hooks_dir: str) -> int:
+    """Run canonical context_intel on large string outputs; spool activity otherwise."""
+    if not sid:
+        return 0
+    tool_response = payload.get("tool_response", "")
+    if isinstance(tool_response, str) and len(tool_response) > 500:
+        try:
+            import context_intel
+            context_intel.handle_post_tool_use(hook_input=payload, store=store)
+            return 0
+        except Exception:
+            return 0
+    if not _spool_record_direct(snap, sid, {
+        "kind": "activity",
+        "tool_name": tool_name[:64],
+        "bucket": bucket,
+        "has_error": has_err,
+        "timestamp": time.time(),
+    }):
+        if store is not None:
+            try:
+                from _measure import session_store_spool
+                session_store_spool.enqueue(store, {
+                    "kind": "activity",
+                    "tool_name": tool_name[:64],
+                    "bucket": bucket,
+                    "has_error": has_err,
+                    "timestamp": time.time(),
+                })
+                return 0
+            except Exception:
+                pass
         return _delegate_to_runner(payload, hooks_dir)
+    return 0
+
+
+def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
+    # Any Read at/above archive threshold (including dict responses) runs
+    # archive_result synchronously so R6 dictionary-Read archival is guaranteed.
+    if not _below_archive_threshold(payload):
+        holder: list = []
+        try:
+            import archive_result
+            archive_result.archive_result(quiet=True, hook_input=payload, store_out=holder)
+        except Exception:
+            pass
+        store = _reuse_matching_store(holder, sid)
+        try:
+            tool_response = payload.get("tool_response", "")
+            if isinstance(tool_response, str) and len(tool_response) > 500 and sid:
+                try:
+                    import context_intel
+                    context_intel.handle_post_tool_use(hook_input=payload, store=store)
+                except Exception:
+                    pass
+                return 0
+            if store is not None:
+                try:
+                    import read_delivery
+                    read_delivery.confirm_read(payload, store)
+                except Exception:
+                    pass
+            elif not _fast_confirm_read(snap, payload):
+                try:
+                    import read_delivery
+                    read_delivery.confirm_read(payload)
+                except Exception:
+                    pass
+            return _run_intel_or_activity(snap, sid, payload, "Read", "read", has_err, store, hooks_dir)
+        finally:
+            if store is not None:
+                try:
+                    store.close()
+                except Exception:
+                    pass
+    tool_response = payload.get("tool_response", "")
+    if isinstance(tool_response, str) and len(tool_response) > 500 and sid:
+        try:
+            import context_intel
+            context_intel.handle_post_tool_use(hook_input=payload)
+        except Exception:
+            pass
+        return 0
     if not _fast_confirm_read(snap, payload):
         try:
             import read_delivery
@@ -530,6 +639,51 @@ def _handle_read_posttool(snap: str, sid: str, payload: dict[str, Any], has_err:
         }):
             return _delegate_to_runner(payload, hooks_dir)
     return 0
+
+
+def _handle_mcp_posttool(snap: str, sid: str, payload: dict[str, Any], tool_name: str,
+                         has_err: int, hooks_dir: str) -> int:
+    holder: list = []
+    try:
+        import archive_result
+        archive_result.archive_result(quiet=True, hook_input=payload, store_out=holder)
+    except Exception:
+        pass
+    store = _reuse_matching_store(holder, sid)
+    try:
+        return _run_intel_or_activity(snap, sid, payload, tool_name, "mcp", has_err, store, hooks_dir)
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+
+
+def _handle_bash_posttool(snap: str, sid: str, payload: dict[str, Any], has_err: int, hooks_dir: str) -> int:
+    try:
+        import bash_compress_hook
+        bash_compress_hook.run_payload(payload)
+    except Exception:
+        pass
+    holder: list = []
+    if not _below_archive_threshold(payload):
+        try:
+            import archive_result
+            archive_result.archive_result(quiet=True, hook_input=payload, store_out=holder)
+        except Exception:
+            pass
+    store = _reuse_matching_store(holder, sid)
+    try:
+        tool_input = payload.get("tool_input")
+        cmd = str(tool_input.get("command", "")) if isinstance(tool_input, dict) else ""
+        return _run_intel_or_activity(snap, sid, payload, "Bash", _classify_tool("Bash", cmd), has_err, store, hooks_dir)
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
 
 
 def main(hooks_dir: str) -> int:
@@ -550,14 +704,23 @@ def main(hooks_dir: str) -> int:
     if _quality_throttle_due(sid, snap):
         return _delegate_to_runner(payload, hooks_dir)
 
-    # 1. Agent (small native result): matches ONLY archive_result + quality-cache.
+    # 1. Agent: matches ONLY archive_result + quality-cache (not context_intel).
     if tool_name == "Agent":
         if _below_archive_threshold(payload):
             return 0
-        return _delegate_to_runner(payload, hooks_dir)
+        try:
+            import archive_result
+            archive_result.archive_result(quiet=True, hook_input=payload)
+        except Exception:
+            pass
+        return 0
 
     tool_response = payload.get("tool_response", "")
     small_resp, has_err = _small_response_no_decisions(tool_response)
+
+    # 1b. MCP tools: archive_result + shared-store context_intel directly.
+    if "__" in tool_name:
+        return _handle_mcp_posttool(snap, sid, payload, tool_name, has_err, hooks_dir)
 
     # 2. Glob, Grep, PowerShell (small native result, no decision extraction).
     if tool_name in ("Glob", "Grep", "PowerShell"):
@@ -645,9 +808,12 @@ def main(hooks_dir: str) -> int:
                 return _delegate_to_runner(payload, hooks_dir)
         return 0
 
-    # 5. PostToolUse Read: confirm delivery immediately + spool activity directly;
-    # enqueue native archive_result durability job asynchronously.
-    if tool_name == "Read" and small_resp:
+    # 4b. Claude / large Bash: shared canonical pipeline (bash_compress + archive + activity/intel).
+    if tool_name == "Bash":
+        return _handle_bash_posttool(snap, sid, payload, has_err, hooks_dir)
+
+    # 5. PostToolUse Read: synchronous archive (when >= 4096) + delivery confirmation + activity/intel.
+    if tool_name == "Read":
         return _handle_read_posttool(snap, sid, payload, has_err, hooks_dir)
 
     return _delegate_to_runner(payload, hooks_dir)

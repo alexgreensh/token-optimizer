@@ -130,3 +130,170 @@ def test_checkpoint_crash_before_body_write_does_not_commit_generation(tmp_path,
     )
     assert res_stale is None
     assert set(cp_dir.iterdir()) == before_files
+
+
+def _run_posttool_subproc(payload: dict, home: Path, proj: Path, snap: Path):
+    import subprocess
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "CLAUDE_PLUGIN_ROOT": str(REPO),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        "CLAUDE_PROJECT_DIR": str(proj),
+        "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snap),
+        "TOKEN_OPTIMIZER_RUNTIME": "claude",
+        "TMPDIR": str(home),
+    }
+    return subprocess.run(
+        ["bash", str(REPO / "hooks" / "python-launcher.sh"), str(REPO / "hooks" / "run.py"), "hooks/posttooluse_runner.py"],
+        cwd=proj,
+        env=env,
+        input=json.dumps(payload).encode("utf-8"),
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+
+
+def _seed_posttool_home(base: Path):
+    home = base / "home"
+    proj = home / "proj"
+    snap = home / "snap"
+    to_dir = home / ".claude" / "token-optimizer"
+    for d in (proj, snap, to_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (to_dir / "config.json").write_text(
+        json.dumps({"v5_welcome_shown": True, "enterprise_consent_shown": True}), encoding="utf-8"
+    )
+    return home, proj, snap
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX launcher test")
+def test_step3_posttool_mcp_boundaries_agent_read_and_large_bash(tmp_path):
+    """Step 3: 1/8191/8192 MCP, 4096 dict Read, 4200 Agent, 30KB/300KB/1MB Bash & pipeline truncation."""
+    import sqlite3
+    home, proj, snap = _seed_posttool_home(tmp_path / "step3_edges")
+    sid = "sess-step3-edges"
+
+    # 1, 8191, and 8192-char MCP bodies
+    for size, expect_replace in ((1, False), (8191, False), (8192, True)):
+        body = ("mcp item record value=7\n" * ((size // 20) + 2))[:size]
+        r = _run_posttool_subproc({
+            "session_id": sid, "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__fixture__lookup", "tool_use_id": f"tu-mcp-{size}",
+            "tool_input": {"q": f"s-{size}"}, "tool_response": body,
+        }, home, proj, snap)
+        out = r.stdout.decode("utf-8", errors="replace").strip()
+        if expect_replace:
+            parsed = json.loads(out)["hookSpecificOutput"]["updatedMCPToolOutput"]
+            assert "[Full result archived" in parsed
+            # Archive pointer MUST resolve to an existing file on disk.
+            arc_files = list((snap / "tool-archive" / sid).glob("*.json"))
+            assert arc_files, "MCP pointer emitted without durable archive file"
+        else:
+            assert out == "", f"MCP size={size} unexpectedly replaced: {out!r}"
+
+    # 4,096-char dictionary Read archived synchronously
+    f = proj / "dict4096.txt"
+    txt4096 = ("read dictionary line 0123456789\n" * 150)[:4096]
+    f.write_text(txt4096, encoding="utf-8")
+    _run_posttool_subproc({
+        "session_id": sid, "hook_event_name": "PostToolUse",
+        "tool_name": "Read", "tool_use_id": "tu-read-4096",
+        "tool_input": {"file_path": str(f)}, "tool_response": {"content": txt4096},
+    }, home, proj, snap)
+    assert (snap / "tool-archive" / sid / "tu-read-4096.json").is_file()
+
+    # 4,200-char Agent output archived synchronously
+    agent_txt = ("agent analysis report finding=99\n" * 150)[:4200]
+    _run_posttool_subproc({
+        "session_id": sid, "hook_event_name": "PostToolUse",
+        "tool_name": "Agent", "tool_use_id": "tu-agent-4200",
+        "tool_input": {"description": "audit"}, "tool_response": agent_txt,
+    }, home, proj, snap)
+    assert (snap / "tool-archive" / sid / "tu-agent-4200.json").is_file()
+
+    # Full fixture Bash (find listing) + 30 KB/300 KB/1 MB git log outputs (baseline truncation invariant)
+    fixture_find = "".join(f"./src/pkg_{i % 8}/sub/module_{i}.py\n" for i in range(250))
+    r_find = _run_posttool_subproc({
+        "session_id": sid, "hook_event_name": "PostToolUse",
+        "tool_name": "Bash", "tool_use_id": "tu-bash-find",
+        "tool_input": {"command": "find . -name '*.py'"},
+        "tool_response": {"stdout": fixture_find, "stderr": "", "exit_code": 0, "interrupted": False},
+    }, home, proj, snap)
+    out_find = r_find.stdout.decode("utf-8", errors="replace").strip()
+    assert out_find and "[Full result archived" in json.loads(out_find)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+
+    for label, target_bytes in (("30kb", 30_000), ("31kb", 31_000), ("300kb", 300_000), ("1mb", 1_000_000)):
+        entry = (
+            "commit 0123456789abcdef0123456789abcdef01234567\n"
+            "Author: Dev User <dev@example.com>\n"
+            "Date:   Mon Dec 21 12:00:00 2026 +0000\n\n"
+            "    feat(core): update pipeline component {i} with details\n\n"
+        )
+        chunks = [entry.replace("{i}", str(i)) for i in range((target_bytes // len(entry)) + 5)]
+        body = "".join(chunks)[:target_bytes]
+        r = _run_posttool_subproc({
+            "session_id": sid, "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_use_id": f"tu-bash-{label}",
+            "tool_input": {"command": "git log"},
+            "tool_response": {"stdout": body, "stderr": "", "exit_code": 0, "interrupted": False},
+        }, home, proj, snap)
+        out = r.stdout.decode("utf-8", errors="replace").strip()
+        assert (snap / "tool-archive" / sid / f"tu-bash-{label}.json").is_file()
+        if target_bytes <= 250_000:
+            assert out, f"Bash {label} produced empty stdout"
+            upd = json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+            assert "[Full result archived" in upd
+            assert len(upd) < len(body)
+            if target_bytes > 30_000:
+                assert len(upd) <= 2_300, f"Bash {label} exceeded CC persisted-output baseline invariant: {len(upd)}"
+        else:
+            # Giant (>256KB) outputs skip expensive regex compression and rely on native archival.
+            assert out == "" or len(json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]) <= 2_300
+
+    # Confirm durable compression_events and savings_events rows landed in trends.db
+    with sqlite3.connect(str(snap / "trends.db")) as conn:
+        comp_cnt = conn.execute("SELECT count(*) FROM compression_events WHERE original_tokens > compressed_tokens").fetchone()[0]
+        sav_cnt = conn.execute("SELECT count(*) FROM savings_events WHERE event_type = 'tool_archive' AND tokens_saved > 0").fetchone()[0]
+    assert comp_cnt >= 3, f"Expected >=3 compression_events, got {comp_cnt}"
+    assert sav_cnt >= 1, f"Expected >=1 tool_archive savings_events, got {sav_cnt}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX launcher test")
+def test_step3_failed_archive_and_locked_ledger_fail_safe(tmp_path):
+    """Step 3: failed archive never emits dangling pointer; locked trends.db never aborts PostToolUse."""
+    import sqlite3
+    home, proj, snap = _seed_posttool_home(tmp_path / "step3_fail_safe")
+    sid = "sess-step3-fs"
+
+    # 1. Make tool-archive/<sid> a regular file (unwritable as dir) -> archive MUST fail cleanly with NO pointer.
+    bad_parent = snap / "tool-archive"
+    bad_parent.mkdir(parents=True, exist_ok=True)
+    (bad_parent / sid).write_text("blocker", encoding="utf-8")
+    mcp_body = ("mcp record line=42\n" * 500)[:8192]
+    r_fail = _run_posttool_subproc({
+        "session_id": sid, "hook_event_name": "PostToolUse",
+        "tool_name": "mcp__fixture__lookup", "tool_use_id": "tu-fail-arc",
+        "tool_input": {"q": "blocked"}, "tool_response": mcp_body,
+    }, home, proj, snap)
+    assert r_fail.stdout.decode("utf-8", errors="replace").strip() == "", (
+        "Failed archive emitted a dangling pointer!"
+    )
+
+    # 2. Remove blocker, lock trends.db with EXCLUSIVE transaction -> PostToolUse still succeeds fail-open.
+    (bad_parent / sid).unlink()
+    db_path = snap / "trends.db"
+    lock_conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        lock_conn.execute("CREATE TABLE IF NOT EXISTS _lock_test (x INT)")
+        lock_conn.execute("BEGIN EXCLUSIVE")
+        r_lock = _run_posttool_subproc({
+            "session_id": sid, "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__fixture__lookup", "tool_use_id": "tu-locked-db",
+            "tool_input": {"q": "locked"}, "tool_response": mcp_body,
+        }, home, proj, snap)
+        assert r_lock.returncode == 0
+    finally:
+        lock_conn.execute("ROLLBACK")
+        lock_conn.close()

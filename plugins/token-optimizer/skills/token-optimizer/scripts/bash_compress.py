@@ -20,16 +20,12 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import time
-import unicodedata
 from pathlib import Path
 
-# Windows: spawning a console exe (git, where, tasklist, ...) from a console-less
-# hook flashes a cmd window on every Bash call. CREATE_NO_WINDOW suppresses
-# it. getattr-guarded so it is 0 -- a no-op -- on POSIX and on builds without it.
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Windows: CREATE_NO_WINDOW (0x08000000) suppresses cmd flash; 0 on POSIX.
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 # ---------------------------------------------------------------------------
 # Claude Code tool-output truncation baseline (never show more than baseline)
@@ -2047,6 +2043,7 @@ def _unicode_safe_head(text, limit):
     cut = min(max(0, limit), len(text))
     if cut == len(text):
         return text
+    import unicodedata
     safe = 0
     for boundary in range(1, cut + 1):
         following = text[boundary]
@@ -2210,10 +2207,19 @@ def _shell_status(code):
     return 128 - code if code < 0 else code
 
 
+def __getattr__(name: str):
+    if name == "subprocess":
+        import subprocess as _sp
+        globals()["subprocess"] = _sp
+        return _sp
+    raise AttributeError(name)
+
+
 def _run_original(command_args):
     """Inherit the caller's streams, byte encoding and deadline."""
+    sp = globals().get("subprocess") or __import__("subprocess")
     try:
-        result = subprocess.run(command_args, shell=False, creationflags=_NO_WINDOW)
+        result = sp.run(command_args, shell=False, creationflags=_NO_WINDOW)
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
@@ -2229,15 +2235,8 @@ def main():
     command_args = sys.argv[1:]
     command_str = shlex.join(command_args)
 
-    # R13a: independently re-validate the argv before running anything, so a
-    # cached "always allow" on this wrapper's command prefix can never turn
-    # bash_compress.py into an unguarded command runner. Exact same whitelist +
-    # dangerous-character gate the Antigravity / Copilot / Claude bridges apply
-    # before rewriting. A direct `bash_compress.py <anything-not-whitelisted>`
-    # (or a hostile `rm -rf /`, `curl | sh`, etc.) is refused and spawns
-    # nothing.
-    #
-    # A partial payload missing the gate must still run the original command.
+    # R13a: re-validate argv before running so a cached allow can never bypass
+    # the whitelist/dangerous-char gate; partial payloads still run raw.
     try:
         import bash_whitelist as _self_check
     except Exception:
@@ -2257,8 +2256,8 @@ def main():
         _run_original(command_args)
 
     try:
-        result = subprocess.run(command_args, shell=False, capture_output=True,
-                                creationflags=_NO_WINDOW)
+        sp = globals().get("subprocess") or __import__("subprocess")
+        result = sp.run(command_args, shell=False, capture_output=True, creationflags=_NO_WINDOW)
         stdout = result.stdout or b""
         stderr = result.stderr or b""
         if stderr:

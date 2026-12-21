@@ -17,20 +17,15 @@ SOURCE OF TRUTH for read_stdin_hook_input: hook_io.py.
 
 from __future__ import annotations
 
-import heapq
-import io
-import itertools
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
-import unicodedata
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-
-import hashlib
-import time
 
 try:
     from credential_patterns import redact_credentials as _redact_creds_shared
@@ -48,7 +43,6 @@ from refetch_fingerprint import (
 )
 from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_RESULT_HARM_PCT, is_recovery_output
 from runtime_env import detect_runtime, settings_env_value
-from session_store import SessionStore, _sanitize_session_id as sanitize_sid
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -71,38 +65,12 @@ _ARCHIVE_RETENTION_MAX_BYTES_DEFAULT = 104_857_600  # 100 MiB
 _ARCHIVE_ACTIVE_GRACE_SECONDS_DEFAULT = 86_400
 _ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT = 60
 
-# Best-effort sweep staleness threshold for orphan lease artifacts in
-# ``archive_root/.locks/``. ``HookDeadline._watch`` calls ``os._exit(0)``, which
-# bypasses ``LeaseLock.release()`` (the only unlinker of the candidate hard
-# link), so ``.{sid}.lease.candidate-{nonce}`` files leak. Archive lock sites
-# use ``LeaseLock(..., acquire_timeout=0)`` with NO deadline, so the max lease a
-# candidate can represent is the default ``lease_seconds + reclaim_grace``
-# (10.0 + 0.25 = 10.25s). The sweep reaps candidates older than this; a younger
-# candidate is a live acquisition in flight and is never touched.
+# Orphan lease sweep thresholds in archive_root/.locks/ (candidates after
+# 10.25s lease+grace; deterministic reclaim claims after 300s).
 LOCK_SWEEP_STALE_SECONDS = 10.25
-# A reclaim claim is swept on a far longer fuse than a lease candidate, and the
-# asymmetry is deliberate. Reaping a live CANDIDATE is harmless: the acquirer
-# simply fails to acquire and fails open. Reaping a live RECLAIM claim is not --
-# the claim name is deterministic per generation precisely so that concurrent
-# same-generation reclaimers collide and exactly one wins. Free that name while
-# a reclaimer is still mid-sequence and a second reclaimer can take it, so two
-# processes can end up believing they hold the lock. A reclaimer paused past ten
-# seconds is plausible (suspended process, slow NFS, debugger); paused past five
-# minutes is not, and the orphaned-claim deadlock this cures is bounded and rare.
 RECLAIM_SWEEP_STALE_SECONDS = 300.0
 
-# WS4: Agent/Task result progressive disclosure — shipped MEASURE-ONLY.
-#
-# A head+tail+pointer treatment WOULD save most of the agent-result pool, but the
-# history backfill's harm proxy failed the gate: too often the
-# parent's NEXT assistant turn quotes (>=20-char verbatim) text from the
-# would-be-elided MIDDLE. Sub-agents put their findings in the middle (head =
-# preamble, tail = usage/continuation block), so an active replacement would lose
-# content the parent needs. Per the configured exception rule the DATA decides: far
-# above the 15% gate, so this ships measure-only. We log the would-be saving as an
-# OPPORTUNITY-tier event (never the realized headline) so the dashboard shows the
-# pool + the harm number; the full result is archived for `expand` either way.
-# Re-evaluate active only if a middle-preserving treatment lands a sub-15% proxy.
+# WS4: Agent/Task result progressive disclosure (measure-only opportunity tier).
 _AGENT_RESULT_MIN_CHARS = 8 * 1024   # only measure sub-agent results > 8KB
 _AGENT_RESULT_HEAD_CHARS = 2000
 _AGENT_RESULT_TAIL_CHARS = 2000
@@ -192,7 +160,10 @@ def _chmod_private_file(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def _sanitize_session_id(sid: str | None) -> str:
-    return sanitize_sid(sid or "")
+    s = sid or ""
+    if not s or not _ARCHIVE_KEY_RE.match(s):
+        return f"fallback-{os.urandom(6).hex()}"
+    return s
 
 
 # \Z, not $: "$" also matches before a trailing newline ("abc\n").
@@ -479,7 +450,6 @@ def cleanup_old_archives(
     directory never aborts the hook. The hot path reads its knobs locally to
     avoid importing measure.py. Returns the count of removed session dirs.
     """
-    import shutil
     if max_age_hours is None:
         max_age_hours = _int_env(
             "TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS",
@@ -537,6 +507,7 @@ def cleanup_old_archives(
                     if lock.acquire():
                         try:
                             if not _session_is_active(session_dir):
+                                import shutil
                                 shutil.rmtree(session_dir, ignore_errors=True)
                                 if not session_dir.exists():
                                     _drop_index(session_dir)
@@ -595,6 +566,7 @@ def cleanup_old_archives(
         try:
             if _session_is_active(session_dir):
                 continue
+            import shutil
             shutil.rmtree(session_dir, ignore_errors=True)
             if not session_dir.exists():
                 _drop_index(session_dir)
@@ -649,7 +621,7 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
             if accepted:
                 usage = [files, size]
         # A failed write only over-reserves until the next scheduled sweep.
-        _atomic_write_json(marker, [stamp, *usage])
+        _atomic_write_json(marker, [stamp, *usage], durable=False)
         return accepted
     except (OSError, ValueError, TypeError):
         return False
@@ -658,7 +630,7 @@ def _cleanup_archives_if_due(session_id: str, reserve=None) -> bool:
 
 
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
-                       verification=None, refetch=None) -> None:
+                       verification=None, refetch=None, tripwire_record=None) -> None:
     """Log savings without importing measure.py or waiting on a locked dashboard DB."""
     if tokens_saved <= 0 and not refetch:
         return
@@ -702,6 +674,15 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
         if verification:
             import archive_verify
             deferred = archive_verify.track_mcp(conn, event.lastrowid, session_id, *verification)
+        if tripwire_record is not None:
+            tw_tool, tw_aid = tripwire_record
+            conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_observations '
+                         '(tool TEXT NOT NULL, session TEXT NOT NULL, archive_id TEXT NOT NULL, '
+                         'created REAL NOT NULL, saved INTEGER NOT NULL, PRIMARY KEY(session, archive_id))')
+            conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_net_observations_tool_time '
+                         'ON mcp_archive_net_observations(tool, created DESC)')
+            conn.execute('INSERT OR IGNORE INTO mcp_archive_net_observations VALUES (?,?,?,?,?)',
+                         (tw_tool, session_id, tw_aid, time.time(), tokens_saved))
         conn.commit()
         refetch = None
         if verification and deferred:
@@ -949,20 +930,24 @@ def _ensure_private_archive_dir(archive_dir: Path) -> bool:
         return False
 
 
-def _atomic_write_json(path: Path, payload) -> None:
-    import tempfile
+def _atomic_write_json(path: Path, payload, *, durable: bool = True) -> None:
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive entry path")
-    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)
+    data = (payload if isinstance(payload, str) else json.dumps(payload)).encode("utf-8")
+    if durable:
+        from hook_context import atomic_write_bytes
+        if not atomic_write_bytes(path, data, durable=True, mode=0o600):
+            raise OSError(f"atomic write failed for {path}")
+        return
+    tmp = str(path.parent / f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload if isinstance(payload, str) else json.dumps(payload))
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
     except Exception:
         try:
-            os.unlink(tmp_path)
+            os.unlink(tmp)
         except OSError:
             pass
         raise
@@ -1135,18 +1120,20 @@ _PATHS_SAMPLE_LINES = 10_000   # lines sampled for the path preview
 
 
 def _is_extend_char(ch: str) -> bool:
-    """True when ``ch`` continues the grapheme cluster of the char before it:
-    combining marks, variation selectors, emoji modifiers, tag chars."""
+    """True when ``ch`` continues the grapheme cluster of the char before it."""
     if not ch:
         return False
+    cp = ord(ch)
+    if cp < 0x80:
+        return False
+    import unicodedata
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Mc", "Me"):
         return True
-    cp = ord(ch)
     return (
-        0xFE00 <= cp <= 0xFE0F            # variation selectors
-        or 0xE0100 <= cp <= 0xE01EF       # supplementary variation selectors
-        or 0x1F3FB <= cp <= 0x1F3FF       # emoji modifiers (skin tone)
-        or 0xE0020 <= cp <= 0xE007F       # tag chars (subdivision flags)
+        0xFE00 <= cp <= 0xFE0F
+        or 0xE0100 <= cp <= 0xE01EF
+        or 0x1F3FB <= cp <= 0x1F3FF
+        or 0xE0020 <= cp <= 0xE007F
     )
 
 
@@ -1333,9 +1320,9 @@ def _compress_mcp_json(text: str) -> str:
 
 
 def _compress_mcp_paths(text: str) -> str:
-    # Exact total via a single C-level scan (no full materialization), then tally
-    # directories over a bounded SAMPLE of lines so a 290k-line listing can't stall
-    # the synchronous hook. heapq.nlargest avoids sorting the whole dir dict.
+    import heapq
+    import io
+    import itertools
     total_lines = text.count("\n") + 1
     dirs: dict[str, int] = {}
     sampled = 0
@@ -1375,18 +1362,10 @@ def _compress_mcp_table(text: str) -> str:
 # Main logic
 # ---------------------------------------------------------------------------
 
-def archive_result(quiet: bool = False) -> None:
-    """PostToolUse hook handler: archive large tool results to disk.
-
-    Reads hook JSON from stdin. If tool_response >= _ARCHIVE_THRESHOLD chars,
-    saves the full result to disk and (for MCP tools) outputs a trimmed
-    replacement via stdout with updatedMCPToolOutput.
-
-    Logs a savings event only when MCP output is actually replaced. Native
-    Bash/Read/etc. archives are durability metadata unless a PreToolUse path
-    suppresses the original output before it enters context.
-    """
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
+def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store_out: list | None = None) -> None:
+    """PostToolUse hook handler: archive large tool results to disk."""
+    if hook_input is None:
+        hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
     if not hook_input or "tool_response" not in hook_input:
         return
 
@@ -1594,6 +1573,7 @@ def archive_result(quiet: bool = False) -> None:
             try:
                 from hook_state_markers import detect_language_fast; lineage_language = detect_language_fast(lineage_source_file)
             except Exception: lineage_language = None
+        from session_store import SessionStore
         store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
         store.insert_tool_output(
             tool_use_id=tool_use_id,
@@ -1607,18 +1587,22 @@ def archive_result(quiet: bool = False) -> None:
             source_file_path=lineage_source_file[:500] if lineage_source_file else None,
             language=lineage_language,
             archived_from="PostToolUse",
-            # Hand the whole stored response to SessionStore: it bounds
-            # output_text to a head+tail search index (index_truncated=1) so a
-            # few 5MB archives cannot fill the 50MB session DB, while the
-            # sidecar keeps the full redacted body for `expand`.
             output_text=safe_response,
             truncated=1 if truncated else 0,
         )
     except Exception:
-        pass
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+            store = None
     finally:
         if store is not None:
-            store.close()
+            if store_out is not None:
+                store_out.append(store)
+            else:
+                store.close()
 
     if mcp and pointer:
         from refetch_guard import repeat_or  # a byte-identical repeat gets a short pointer, never a deny
@@ -1627,8 +1611,12 @@ def archive_result(quiet: bool = False) -> None:
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
         transcript = hook_input.get("transcript_path")
         verification = (tool_use_id, raw_tool_use_id, tool_name, original_char_count, len(replacement), transcript)
-        _log_savings_event("tool_archive", tokens_saved, session_id, detail, verification if transcript else None)
-        tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
+        if tokens_saved > 0:
+            _log_savings_event("tool_archive", tokens_saved, session_id, detail,
+                               verification if transcript else None,
+                               tripwire_record=(tool_name, tool_use_id))
+        else:
+            tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
     elif tool_name in ("Grep", "Glob"):
         try:
             from builtin_tool_compress import maybe_emit_builtin_replacement

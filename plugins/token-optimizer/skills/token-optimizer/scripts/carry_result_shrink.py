@@ -344,6 +344,12 @@ def _strip_stage_wrappers(tokens: list[str]) -> list[str] | None:
         if t in ("2>&1", ">&2", "2>/dev/null"):
             i += 1
             continue
+        if t == "2>" and i + 2 < len(tokens) and tokens[i + 1] == "&" and tokens[i + 2] == "1":
+            i += 3
+            continue
+        if t == ">" and i + 2 < len(tokens) and tokens[i + 1] == "&" and tokens[i + 2] == "2":
+            i += 3
+            continue
         if t in ("2>", "2>>"):
             if i + 1 >= len(tokens) or tokens[i + 1] not in _SAFE_SINK_REDIRS:
                 return None
@@ -623,6 +629,61 @@ def _match_search_line(ln: str) -> Optional[tuple[str, int, str, str]]:
     return None
 
 
+def is_single_producer_command(command: str) -> bool:
+    """True when ``command`` has at most one output-producing command/pipeline
+    (ignoring harmless ``cd``/``export``/``set``/assignments, trailing ``|| true``/``|| :``,
+    and at most one literal ``echo <marker>`` boundary).
+
+    Multi-producer chains such as ``grep ... && ls -la`` or ``rg ... && echo X && du``
+    return False so no single-class shrinker can reorder or drop mixed output.
+    """
+    stages = _split_stages(command)
+    if not stages:
+        return False
+    # Group pipeline stages (`|`, `|&`) into statements separated by `&&`, `||`, `;`.
+    stmts: list[tuple[str, list[list[str]]]] = []
+    for sep, toks in stages:
+        if sep in ("|", "|&") and stmts:
+            stmts[-1][1].append(toks)
+        else:
+            stmts.append((sep, [toks]))
+    producers = 0
+    echo_boundaries = 0
+    for idx, (sep, pipe_stages) in enumerate(stmts):
+        cleaned_pipe: list[list[str]] = []
+        for st in pipe_stages:
+            c = _strip_stage_wrappers(st)
+            if c is None:
+                return False
+            if c:
+                cleaned_pipe.append(c)
+        if not cleaned_pipe:
+            continue
+        if len(cleaned_pipe) == 1:
+            head = cleaned_pipe[0][0]
+            args = cleaned_pipe[0][1:]
+            if sep == "||" and idx == len(stmts) - 1 and head in ("true", ":") and not args:
+                continue
+            if head == "cd" and len(args) <= 1 and args != ["-"]:
+                continue
+            if head == "export" and args and all(_ASSIGN_RE.match(t) for t in args):
+                continue
+            if head == "set" and args:
+                continue
+            if (
+                head == "echo"
+                and len(args) == 1
+                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args[0])
+                and echo_boundaries == 0
+            ):
+                echo_boundaries += 1
+                continue
+        producers += 1
+        if producers > 1:
+            return False
+    return producers == 1
+
+
 def is_search_shaped_output(stdout: str, command: str = "") -> tuple[bool, bool]:
     """Return ``(is_search_shaped, is_compound_or_wrapped)`` cheaply.
 
@@ -667,6 +728,8 @@ def shrink_search_output(
     Preserves every strict-critical hit (FATAL/Traceback/panic/non-zero exit),
     every error context line, and every non-match diagnostic line verbatim.
     """
+    if not is_single_producer_command(command):
+        return None
     is_srch, is_comp = is_search_shaped_output(stdout, command)
     if not is_srch:
         return None
@@ -791,22 +854,10 @@ def shrink_search_output(
         if has_context:
             out_lines.append("--")
 
-    # Preserve non-match lines: all errors/binaries verbatim, cap plain non-file noise.
+    # Lossless invariant: never drop any non-match / boundary / other-output line.
     if non_matches:
         out_lines.append("")
-        err_non = [ln for ln in non_matches if is_error_or_failure_line(ln) or ln.startswith("Binary file ")]
-        plain_non = [ln for ln in non_matches if ln not in err_non]
-        out_lines.extend(err_non)
-        out_lines.extend(plain_non[:10])
-        if len(plain_non) > 10:
-            rem_n = len(plain_non) - 10
-            out_lines.append(f"... {rem_n} more non-file lines (lines 11-{len(plain_non)}) omitted ...")
-
-    # Persist newly delivered match hashes to session index.
-    if new_hashes:
-        merged = list(dict.fromkeys((state.get("search") or []) + new_hashes))[-_MAX_SEARCH_HASHES:]
-        state["search"] = merged
-        _save_index(store_id, state)
+        out_lines.extend(non_matches)
 
     mode_note = "path-grouped"
     if elided_dups > 0:
@@ -818,6 +869,16 @@ def shrink_search_output(
         f"({mode_note}). ALL matching filenames listed.]"
     )
     preview = header + "\n" + "\n".join(out_lines)
+
+    from post_run_classify import echo_boundary_preserved
+    if not echo_boundary_preserved(command, cleaned, preview):
+        return None
+
+    # Persist newly delivered match hashes to session index.
+    if new_hashes:
+        merged = list(dict.fromkeys((state.get("search") or []) + new_hashes))[-_MAX_SEARCH_HASHES:]
+        state["search"] = merged
+        _save_index(store_id, state)
 
     orig_tok = _est_tokens(cleaned)
     prev_tok = _est_tokens(preview)

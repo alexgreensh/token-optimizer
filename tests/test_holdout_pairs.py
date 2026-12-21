@@ -379,7 +379,8 @@ def test_pilot_whole_workload_loss_precedes_positive_credits(local, monkeypatch)
     assert report["saved_since_install_usd"] == 10 and report["saved_7d_usd"] == 5
     text = "\n".join(pilot_report.render(report))
     assert "$50.00" in text and "above baseline" in text
-    assert "Saved " not in text and "not measured yet" not in text
+    assert text.index("$50.00") < text.index("Action credits")
+    assert "Saved " not in text and "Capacity since install: not measured yet" not in text
     assert report["net_shortfall_usd"] == -50
 
 

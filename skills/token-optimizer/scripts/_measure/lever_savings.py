@@ -125,7 +125,7 @@ def _tier_data(facade) -> dict[str, Any]:
 
 
 def _card_for(facade, model: Optional[str], tier_data: dict[str, Any],
-              prompt_tokens: Optional[int] = None, as_of: Any = None) -> Optional[dict[str, Any]]:
+              prompt_tokens: Optional[int] = None, *, as_of: Any) -> Optional[dict[str, Any]]:
     if not model:
         return None
     try:
@@ -266,7 +266,7 @@ def record_carry_shrink_session(
                     if idx < len(norm_turns):
                         ev_model = str(norm_turns[idx][1] or "")
         if basis == "unobserved_turns":
-            card = _card_for(facade, ev_model, tier_data)
+            card = _card_for(facade, ev_model, tier_data, as_of=_utc_naive(ev_ts_raw))
             if card is None:
                 continue
             oneshot_usd = removed * float(card["input"]) / 1e6
@@ -307,7 +307,7 @@ def _carry_reference_units(facade, turns: Sequence[tuple], compacts: Sequence[da
     units = 0.0
     for i in range(first, end):
         card = _card_for(facade, turns[i][1], tier_data,
-                         turns[i][2] if len(turns[i]) > 2 else None, turns[i][0])
+                         turns[i][2] if len(turns[i]) > 2 else None, as_of=turns[i][0])
         if not card:
             continue
         inp, cc = float(card["input"]), (turns[i][3] if len(turns[i]) > 3 else None)
@@ -398,7 +398,7 @@ def record_unused_setup_session(
             model = str(turn.get("model") or "")
             if model:
                 last_model = model
-            card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), _utc_naive(turn.get("timestamp")))
+            card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), as_of=_utc_naive(turn.get("timestamp")))
             if card is None:
                 continue
             is_first = (idx == 0)
@@ -615,7 +615,7 @@ def _score_ttl_policy_turns(facade, turns: Sequence[Mapping[str, Any]],
         ts_raw = turn.get("timestamp")
         if ts_raw is not None:
             last_ts = ts_raw
-        card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), _utc_naive(ts_raw))
+        card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), as_of=_utc_naive(ts_raw))
         cw_tot, cw1, cw5, cr = _turn_cache_class(turn)
         if cw_tot > 0 and cw1 == 0 and cw5 == 0:
             if prev_was_1h:
@@ -698,7 +698,7 @@ def _session_break_rewrite_rate(facade, turns: Sequence[Mapping[str, Any]], tier
         w1_tot += cw1
         w5_tot += cw5
         model = str(turn.get("model") or "")
-        card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), _utc_naive(ts_raw))
+        card = _card_for(facade, model, tier_data, _turn_prompt_tokens(turn), as_of=_utc_naive(ts_raw))
         if card is not None:
             best_card, best_model = card, model
     if best_card is None:

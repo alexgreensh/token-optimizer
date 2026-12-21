@@ -10,21 +10,26 @@ COMMANDS = {
     "cold-guard": "cold_guard",
     "keepwarm-decide": "keepwarm_auto",
     "next": "next_actions",
+}
+
+EXTERNAL_COMMANDS = {
     "instruction-audit": "instruction_audit",
 }
 
-_EXTERNAL_COMMANDS = frozenset({"instruction-audit"})
+
+def has_command(cmd):
+    return cmd in COMMANDS or cmd in EXTERNAL_COMMANDS
 
 
 def run(facade, args):
     """Run args[0]. Returns an exit code. Never raises."""
     try:
         cmd = args[0]
-        if cmd in _EXTERNAL_COMMANDS:
+        if cmd in EXTERNAL_COMMANDS:
             scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if scripts_dir not in sys.path:
                 sys.path.insert(0, scripts_dir)
-            module = importlib.import_module(COMMANDS[cmd])
+            module = importlib.import_module(EXTERNAL_COMMANDS[cmd])
         else:
             module = importlib.import_module("." + COMMANDS[cmd], __package__)
         return int(module.main(facade, list(args[1:])) or 0)

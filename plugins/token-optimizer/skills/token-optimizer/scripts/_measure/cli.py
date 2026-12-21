@@ -2167,7 +2167,7 @@ def main():
             finally:
                 _measure_facade.e = None
                 del _measure_facade.e
-    elif _measure_facade.args[0] in poc_commands.COMMANDS:
+    elif poc_commands.has_command(_measure_facade.args[0]):
         _measure_facade.sys.exit(poc_commands.run(_measure_facade, _measure_facade.args))
     elif _measure_facade.args[0] == "plugin-cleanup":
         from . import apply_safe

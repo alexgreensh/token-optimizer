@@ -350,7 +350,7 @@ def _run(payload: dict) -> None:
     try:
         from post_run_classify import unsafe_compound_output
         if unsafe_compound_output(command):
-            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True):
+            if _try_carry_shrink(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code, kinds=("file_read", "search", "log_noise", "dup_block"), allow_search_cap=True, single_producer_only=True):
                 return
             if _try_large_output_policy(command, stdout, stderr, payload, _nudge, _cov, exit_code=exit_code):
                 return
@@ -812,7 +812,8 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
                       payload: dict, nudge: str | None, cov_fn, *,
                       exit_code: int | None = None,
                       kinds: tuple[str, ...] = ("file_read", "search"),
-                      allow_search_cap: bool | None = None) -> bool:
+                      allow_search_cap: bool | None = None,
+                      single_producer_only: bool = False) -> bool:
     """Reversible arrival-time shrink for top carried tool-result classes."""
     if os.environ.get("TOKEN_OPTIMIZER_CARRY_SHRINK", "1").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -821,8 +822,11 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
     try:
         from carry_result_shrink import (
             FEATURE_FILE_READ, FEATURE_SEARCH,
+            is_single_producer_command,
             try_carry_file_read_shrink, try_carry_search_shrink,
         )
+        if single_producer_only and not is_single_producer_command(command):
+            return False
         sid = _dedup_store_id(
             os.environ.get("CLAUDE_SESSION_ID", ""),
             os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),

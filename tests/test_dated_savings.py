@@ -415,7 +415,8 @@ def test_every_exact_card_lookup_names_its_day():
 
 EXPECTED_DAYS = {
     "cold_guard.py": {"when"}, "continuity.py": {"dated_cards.today(_measure_facade)"},  # logged as it happens
-    "lean_resume_carry.py": {"when", "ev", "dt"}, "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
+    "lean_resume_carry.py": {"when", "ev", "dt"}, "lever_savings.py": {"as_of"},
+    "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
     "output_reread.py": {"turn[0]"}, "savings.py": {"turns[i][0]", "day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
 }
 
@@ -434,6 +435,16 @@ def test_which_day_each_exact_card_lookup_passes():
     assert "as_of=dated_cards.pricing_day(facade, model, timestamp))" in src
     src = (SCRIPTS / "lean_resume_carry.py").read_text(encoding="utf-8")
     assert "_card_for(m, model, ctx, tier_data, fallback_key, dt)" in src
+    # Every _card_for() call in lever_savings.py must pass an explicit non-None as_of date.
+    ls_tree = ast.parse((SCRIPTS / "_measure" / "lever_savings.py").read_text(encoding="utf-8"))
+    ls_calls = [
+        n for n in ast.walk(ls_tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_card_for"
+    ]
+    assert ls_calls, "expected _card_for calls in lever_savings.py"
+    for call in ls_calls:
+        kw = [k.value for k in call.keywords if k.arg == "as_of"]
+        assert kw and ast.unparse(kw[0]) != "None", f"lever_savings.py:{call.lineno} missing dated as_of"
 
 
 def test_no_claude_or_gpt_figure_depends_on_a_day(m, monkeypatch):

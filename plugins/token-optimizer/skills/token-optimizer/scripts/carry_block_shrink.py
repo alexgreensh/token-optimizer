@@ -285,6 +285,7 @@ def shrink_duplicate_blocks(
     stdout: str,
     *,
     store_id: str,
+    cwd: str = "",
     transcript_path: str = "",
 ) -> Optional[str]:
     """Losslessly elide contiguous blocks already shown earlier in the same
@@ -294,6 +295,10 @@ def shrink_duplicate_blocks(
     if not stdout or len(stdout) < MIN_DUP_CHARS or crs._is_binary_like(stdout):
         return None
     if not is_eligible_dup_block_command(command):
+        return None
+    # Single-file reads are exclusively owned by carry_file_read_shrink (which
+    # keeps first reads verbatim and never cross-matches distinct file paths).
+    if crs.extract_file_read_target(command, cwd=cwd) is not None:
         return None
     cleaned = crs._strip_ansi(stdout)
     lines = cleaned.splitlines()
@@ -429,6 +434,8 @@ def shrink_log_noise(command: str, stdout: str) -> Optional[str]:
 
     if not stdout or len(stdout) < MIN_NOISE_CHARS or crs._is_binary_like(stdout):
         return None
+    if not crs.is_single_producer_command(command):
+        return None
     cleaned = crs._strip_ansi(stdout)
     # Normalize CR progress overwrites to final frame per line.
     if "\r" in cleaned:
@@ -526,8 +533,9 @@ def try_carry_dup_block_shrink(
             return None
         import carry_result_shrink as crs
 
+        cwd = str(payload.get("cwd", "") or "") if isinstance(payload, dict) else ""
         tpath = str(payload.get("transcript_path", "") or "") if isinstance(payload, dict) else ""
-        preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, transcript_path=tpath)
+        preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, cwd=cwd, transcript_path=tpath)
         if not preview:
             return None
         delivered = crs._deliver_shrunk(

@@ -46,6 +46,7 @@ def _ledger_activity(facade, conn, days: int) -> dict[str, Any]:
     denom_units = 0.0
     unpriced_tokens = 0
     total_requests = 0
+    sessions_count = 0
 
     for raw_usage, raw_calls in conn.execute(f"SELECT {usage_col}, {calls_col} FROM session_log"):
         try:
@@ -81,6 +82,8 @@ def _ledger_activity(facade, conn, days: int) -> dict[str, Any]:
                 total_requests += n_req
                 # Session start + cold rewrites (where cache_read < 50% of prompt)
                 starts = 0 if session_started else 1
+                if not session_started:
+                    sessions_count += 1
                 session_started = True
                 cr = int(usage.get("cache_read") or 0)
                 cw = int(usage.get("cache_create") or usage.get("cache_create_1h") or 0)
@@ -93,7 +96,34 @@ def _ledger_activity(facade, conn, days: int) -> dict[str, Any]:
         "denominator_units": denom_units,
         "unpriced_tokens": unpriced_tokens,
         "total_requests": total_requests,
+        "sessions": sessions_count,
     }
+
+
+def expected_units_per_session(facade, activity: dict[str, Any], tokens: int) -> float | None:
+    """Compute expected input-equivalent carry limit units saved per session for `tokens`."""
+    tok = max(0, int(tokens or 0))
+    req_by_model = activity.get("requests_by_model") or {}
+    wr_by_model = activity.get("writes_events_by_model") or {}
+    sessions = int(activity.get("sessions") or 0)
+    if tok <= 0 or not req_by_model:
+        return None
+    if sessions <= 0:
+        sessions = 1
+    total_units = 0.0
+    for model, n_req in req_by_model.items():
+        n_wr = int(wr_by_model.get(model, 0) or 0)
+        res = lu.limit_units({
+            "model": model,
+            "input": 0,
+            "cache_read": tok * int(n_req),
+            "cache_write_1h": tok * n_wr,
+            "output": 0,
+        }, facade=facade)
+        if not res.get("priced"):
+            return None
+        total_units += float(res["units"])
+    return round(total_units / sessions, 2)
 
 
 def _component_tokens(comp: dict[str, Any], deferred_tools: bool) -> int:
@@ -132,6 +162,7 @@ def prefix_cost_report(
     denom_units = act["denominator_units"]
     req_by_model = act["requests_by_model"]
     wr_by_model = act["writes_events_by_model"]
+    sessions_count = int(act.get("sessions") or 0)
 
     rows: list[dict[str, Any]] = []
     total_prefix_units = 0.0
@@ -163,6 +194,7 @@ def prefix_cost_report(
         total_prefix_units += comp_units
         unpriced_prefix_tokens += comp_unpriced
         share_pct = (comp_units / denom_units * 100.0) if denom_units > 0 else 0.0
+        units_per_sess = round(comp_units / sessions_count, 2) if sessions_count > 0 and comp_unpriced == 0 else None
         row = {
             "name": name,
             "kind": kind,
@@ -170,6 +202,7 @@ def prefix_cost_report(
             "uses": uses,
             "unused_here": unused_here,
             "limit_units": round(comp_units, 2),
+            "expected_units_per_session": units_per_sess,
             "weekly_window_share_pct": round(share_pct, 2),
             "summary_line": f"costs you {share_pct:.1f}% of a weekly window, used {uses} times",
             "proposed_fix": _proposed_fix({"name": name, "kind": kind, "uses": uses}),
@@ -198,6 +231,7 @@ def prefix_cost_report(
         "advisory": True,
         "auto_applied": False,
         "days": days,
+        "sessions": sessions_count,
         "deferred_tools": bool(deferred_tools),
         "label": lu.LIMIT_UNITS_LABEL,
         "denominator_units": round(denom_units, 2),

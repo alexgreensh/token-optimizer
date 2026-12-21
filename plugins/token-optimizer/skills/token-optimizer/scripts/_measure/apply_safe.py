@@ -13,6 +13,24 @@ from . import cleanup_targets as targets
 from . import autocompact_advice, limit_units, own_price_card, prefix_cost, structural_ledger, transcript_product
 
 
+def _load_prefix_defer():
+    """Load opt-in MCP deferral helper lazily (kept outside _measure/ hook sources)."""
+    scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import prefix_defer  # noqa: PLC0415
+    return prefix_defer
+
+
+def _load_instruction_levers():
+    """Load zero-loss instruction dedupe & skill-listing trim helper lazily."""
+    scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import prefix_instruction_levers  # noqa: PLC0415
+    return prefix_instruction_levers
+
+
 def _old_enough(path):
     try:
         return path.lstat().st_mtime <= (datetime.now() - timedelta(days=30)).timestamp()
@@ -185,12 +203,28 @@ def build_plan(facade):
         net = None if kind == 'unused_mcp' else _price_prefix(facade, activity, tokens)
         if net is not None and net <= 0:
             continue
+        units_per_sess = prefix_cost.expected_units_per_session(facade, activity, tokens)
+        basis = '0 uses in 30 days, ~{} tokens when present'.format(tokens)
+        if units_per_sess is not None:
+            basis += ', ~{:.1f} units/session'.format(units_per_sess)
         items.append({'id': kind + ':' + name, 'kind': kind, 'label': ('Archive skill ' if kind != 'unused_mcp' else 'Disable unused server ') + name,
-                      'tokens_per_request': tokens, 'net_usd_month': net, 'own_cost_usd_month': 0.0,
+                      'tokens_per_request': tokens, 'expected_units_per_session': units_per_sess,
+                      'net_usd_month': net, 'own_cost_usd_month': 0.0,
                       'target_scope': row['target_scope'],
-                      'basis': '0 uses in 30 days, ~{} tokens when present'.format(tokens),
+                      'basis': basis,
                       'undo': 'measure.py apply-safe --undo <receipt_id>', 'default_selected': True})
-    items.sort(key=lambda item: (('duplicate_skill', 'unused_skill', 'unused_mcp').index(item['kind']), item['id']))
+    items.extend(_load_prefix_defer().plan_items(
+        facade, scope, data, components, observations, tools, tools_known, activity, settings_old, targets, prefix_cost,
+    ))
+    _levers = _load_instruction_levers()
+    already_planned_skills = {i['id'].split(':', 1)[1] for i in items if i['kind'] in ('duplicate_skill', 'unused_skill')}
+    items.extend(_levers.plan_dedupe_items(facade, scope, activity, targets, prefix_cost))
+    items.extend(_levers.plan_skill_listing_items(
+        facade, scope, data, components, observations, used_dirs, docs, activity, targets, prefix_cost, already_planned_skills,
+    ))
+    kind_order = ('duplicate_skill', 'unused_skill', 'trim_skill_listing', 'dedupe_instructions',
+                  'unused_mcp', 'defer_mcp', 'enable_tool_search')
+    items.sort(key=lambda item: (kind_order.index(item['kind']), item['id']))
     advice = autocompact_advice.recommend(facade)
     compact = autocompact_advice.plan_item(facade, advice) if advice and not advice.get('blocked') else None
     if compact:
@@ -301,6 +335,15 @@ def _intent(facade, item, receipt_id):
             row['archives_before'] = sorted(_archive_paths(facade, name))
     elif kind == 'unused_mcp':
         row['undo_action'] = 'enable'
+    elif kind == 'defer_mcp':
+        row['undo_action'] = 'restore_defer_mcp'
+    elif kind == 'enable_tool_search':
+        row['undo_action'] = 'restore_tool_search'
+        row['before'] = item.get('current')
+    elif kind == 'dedupe_instructions':
+        row['undo_action'] = 'restore_instruction_file'
+    elif kind == 'trim_skill_listing':
+        row['undo_action'] = 'restore_skill_frontmatter'
     elif kind == 'cold_guard':
         row.update(undo_action='lane', lane_result={'before': item.get('current'), 'after': 'ask'})
     return row
@@ -330,7 +373,7 @@ def _apply_locked(facade, selected_ids, token):
             raise ValueError('stale')
     except (KeyError, ValueError, TypeError):
         return {'ok': False, 'error': 'Your setup changed since the plan was shown. Run it again.'}
-    servers = [i for i in selected if i['kind'] == 'unused_mcp']
+    servers = [i for i in selected if i['kind'] in ('unused_mcp', 'defer_mcp', 'enable_tool_search')]
     if servers:
         from config_mutation import _identity
         target = facade.SETTINGS_PATH.resolve(strict=True)
@@ -372,7 +415,9 @@ def _apply_locked(facade, selected_ids, token):
     expected_settings = receipt['backup_sha256']
     # Archives need the initial digest. Each server move updates our expected
     # settings before the compact-window writer checks the final digest.
-    order = {'duplicate_skill': 0, 'unused_skill': 0, 'broken_link': 0, 'unused_mcp': 1}
+    order = {'duplicate_skill': 0, 'unused_skill': 0, 'trim_skill_listing': 0,
+             'dedupe_instructions': 0, 'broken_link': 0,
+             'unused_mcp': 1, 'defer_mcp': 1, 'enable_tool_search': 1}
     for item in sorted(selected, key=lambda i: order.get(i['kind'], 2)):
         ident, kind = item['id'], item['kind']
         name = ident.split(':', 1)[1] if ':' in ident else ''
@@ -384,17 +429,19 @@ def _apply_locked(facade, selected_ids, token):
             _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'applied', 'item': dict(row)})
 
         try:
-            if kind not in ('autocompact_window', 'keepwarm_auto'):
+            if kind not in ('autocompact_window', 'keepwarm_auto', 'dedupe_instructions', 'trim_skill_listing'):
                 row = _intent(facade, item, receipt_id)
-                if kind == 'unused_mcp':
+                if kind in ('unused_mcp', 'defer_mcp'):
                     if not row.get('target_scope'):
                         # Legacy approvals pin the entire file. Never select a
                         # different server from a fresh read after approval.
                         entry = original['mcpServers'][name]
                         row['target_scope'] = dict(path=str(target), identity=targets.server_identity(entry))
                     project = structural_ledger.encode_project(str(facade.Path.cwd()))
+                    before_tok = int(item.get('eager_tokens') or item['tokens_per_request'])
+                    after_tok = int(item.get('deferred_tokens') or 0) if kind == 'defer_mcp' else 0
                     trim = structural_ledger.make_trim('mcp_tools', name, 'project:' + project,
-                        item['tokens_per_request'], 0, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
+                        before_tok, after_tok, structural_ledger.now_iso(), 'apply_safe', evidence=str(backup))
                     row['trim_id'] = trim['id']
                 _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row)})
             if kind in ('duplicate_skill', 'unused_skill', 'broken_link'):
@@ -414,6 +461,69 @@ def _apply_locked(facade, selected_ids, token):
                         raise RuntimeError('trim not recorded')
                 elif row.get('applied'):
                     row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
+            elif kind == 'defer_mcp':
+                result = _load_prefix_defer().apply_defer_mcp(
+                    facade, name, original, row['target_scope'], expected_settings, targets,
+                    settings_replaced=record_applied,
+                )
+                row['ok'] = bool(result.get('ok'))
+                if row['ok']:
+                    row['before'] = result.get('before')
+                    row['after'] = result.get('after')
+                    row['after_identity'] = result.get('after_identity', '')
+                    saved = facade.SETTINGS_PATH.read_bytes()
+                    if not targets._same(targets._json(saved), original):
+                        raise ValueError('Settings changed after verification')
+                    expected_settings = targets.digest(saved)
+                    if not structural_ledger.record_trim(facade.SNAPSHOT_DIR, trim):
+                        raise RuntimeError('trim not recorded')
+                elif row.get('applied'):
+                    row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
+            elif kind == 'enable_tool_search':
+                result = _load_prefix_defer().apply_enable_tool_search(
+                    facade, item, original, row['target_scope'], expected_settings, targets,
+                    settings_replaced=record_applied,
+                )
+                row['ok'] = bool(result.get('ok'))
+                if row['ok']:
+                    row['before'] = result.get('before')
+                    row['after'] = result.get('after')
+                    row['removed_empty_env'] = bool(result.get('removed_empty_env'))
+                    saved = facade.SETTINGS_PATH.read_bytes()
+                    if not targets._same(targets._json(saved), original):
+                        raise ValueError('Settings changed after verification')
+                    expected_settings = targets.digest(saved)
+                elif row.get('applied'):
+                    row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
+            elif kind in ('dedupe_instructions', 'trim_skill_listing'):
+                row = _intent(facade, item, receipt_id)
+                def _rec_file_intent(bak, bsha, asha, dtimes=None):
+                    row.update(backup_file=bak, before_sha256=bsha, after_sha256=asha)
+                    if dtimes is not None:
+                        row['dir_times_ns'] = dtimes
+                    _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'intent', 'item': dict(row)})
+                def _rec_file_applied(bak, bsha, asha, dtimes=None):
+                    row.update(backup_file=bak, before_sha256=bsha, after_sha256=asha, applied=True)
+                    if dtimes is not None:
+                        row['dir_times_ns'] = dtimes
+                    _append_receipt(facade, {'receipt_id': receipt_id, 'status': 'applied', 'item': dict(row)})
+                _levers = _load_instruction_levers()
+                if kind == 'dedupe_instructions':
+                    result = _levers.apply_dedupe_instructions(
+                        facade, item, directory, targets, on_before_replace=_rec_file_intent, on_replaced=_rec_file_applied,
+                    )
+                else:
+                    result = _levers.apply_trim_skill_listing(
+                        facade, name, item, directory, targets, on_before_replace=_rec_file_intent, on_replaced=_rec_file_applied,
+                    )
+                row.update(
+                    ok=bool(result.get('ok')),
+                    backup_file=result.get('backup_file', row.get('backup_file')),
+                    before_sha256=result.get('before_sha256', row.get('before_sha256')),
+                    after_sha256=result.get('after_sha256', row.get('after_sha256')),
+                )
+                if result.get('dir_times_ns') is not None:
+                    row['dir_times_ns'] = result['dir_times_ns']
             elif kind == 'autocompact_window':
                 def record_window(setting):
                     intent = {'id': ident, 'kind': kind, 'ok': False,
@@ -567,6 +677,8 @@ def _undo_locked(facade, receipt_id):
                 item.update(ok=False, applied=False, unconfirmed=True)
                 if item.get('undo_action') == 'restore' and item.get('archive'):
                     item['applied'] = os.path.lexists(item['archive'])
+                elif item.get('undo_action') in ('restore_instruction_file', 'restore_skill_frontmatter'):
+                    item['applied'] = _load_instruction_levers().pending_file_was_applied(item)
             if item.get('id'):
                 by_id[item['id']] = item
         for item in by_id.values():
@@ -592,7 +704,8 @@ def _undo_locked(facade, receipt_id):
         if backup.is_symlink() or targets.digest(raw) != receipt.get('backup_sha256', targets.digest(raw)):
             raise ValueError('changed backup')
         original = targets._json(raw)
-        has_servers = any(i.get('undo_action') == 'enable' for i in receipt['items'])
+        has_servers = any(i.get('undo_action') in ('enable', 'restore_defer_mcp', 'restore_tool_search')
+                          for i in receipt['items'])
         legacy_unbound = 'mcp_binding' not in receipt and not (receipt.get('context') or {}).get('settings')
         if has_servers and not legacy_unbound:
             settings = facade.SETTINGS_PATH.resolve(strict=True)
@@ -640,6 +753,14 @@ def _undo_locked(facade, receipt_id):
                         target = item.get('target_scope') or dict(path=str(settings), identity=targets.server_identity(old))
                         ok = targets.move_server(facade, name, current, target, 'enable', scope['settings_sha256'],
                                                  keep_disabled_map='_disabledMcpServers' in original)
+            elif action == 'restore_defer_mcp':
+                ok = _load_prefix_defer().undo_defer_mcp(facade, name, original, item, str(settings), targets)
+            elif action == 'restore_tool_search':
+                ok = _load_prefix_defer().undo_enable_tool_search(facade, original, item, str(settings), targets)
+            elif action == 'restore_instruction_file':
+                ok = _load_instruction_levers().undo_dedupe_instructions(facade, item)
+            elif action == 'restore_skill_frontmatter':
+                ok = _load_instruction_levers().undo_trim_skill_listing(facade, item)
             elif action == 'restore_window':
                 ok = autocompact_advice.undo_item(facade, item.get('setting') or {})
             elif action == 'lane':

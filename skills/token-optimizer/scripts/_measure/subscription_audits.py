@@ -756,6 +756,58 @@ def audit_instruction_duplicates(components: dict, facade) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# 8. Flapping / late-connecting MCP servers breaking cross-session cache reuse
+# ---------------------------------------------------------------------------
+
+def audit_mcp_cache_stability(facade, days: int = 30) -> list[dict]:
+    """Flag flapping or late-connecting MCP servers breaking cross-session cache reuse."""
+    scripts_dir = str(Path(__file__).resolve().parent.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import mcp_cache_stability as mcs  # noqa: PLC0415
+        files = [Path(row[0]) for row in facade._find_all_jsonl_files(days=days)]
+    except Exception:
+        return []
+    if len(files) < 2:
+        return []
+    try:
+        state_path = (facade.SNAPSHOT_DIR / mcs.STATE_FILENAME) if getattr(facade, "SNAPSHOT_DIR", None) else None
+        analysis = mcs.analyze_user_sessions(files, price_fn=mcs._facade_price_fn(facade), state_path=state_path)
+    except Exception:
+        return []
+    unstable = [
+        s for s in analysis.get("servers") or ()
+        if s.get("state") in ("FLAPPING_SET", "LATE_CONNECT", "TOOL_DRIFT", "INSTRUCTIONS_DRIFT")
+        and float(s.get("lost_reuse_units") or 0.0) > 0.0
+    ]
+    if not unstable:
+        return []
+    tot_u = sum(float(s["lost_reuse_units"]) for s in unstable)
+    tot_usd = sum(float(s["lost_reuse_usd"]) for s in unstable)
+    top = ", ".join(f"{_clean_label(s['server'], facade)} ({s['state'].lower()})" for s in unstable[:5])
+    more = f" (+{len(unstable) - 5} more)" if len(unstable) > 5 else ""
+    return [{
+        "kind": "mcp_cache_instability",
+        "severity": "medium",
+        "bucket": "quick",
+        "servers": unstable[:10],
+        "lost_reuse_units": round(tot_u, 2),
+        "lost_reuse_usd": round(tot_usd, 4),
+        "title": f"Flapping/Drifting MCP Servers ({len(unstable)} breaking cache reuse)",
+        "markdown": (
+            f"**Stabilize {len(unstable)} MCP server(s) breaking prompt-cache reuse ({top}{more})**: "
+            f"MCP server-set flapping, late connects, or schema/instruction drift forced cross-session "
+            f"prefix rewrites costing ~{tot_u:,.0f} reference units (~${tot_usd:.2f} est. API equiv.). "
+            "Run `python3 measure.py mcp-stability` for the per-server breakdown, or "
+            "`python3 measure.py apply-safe` to disable unused flapping servers with backup and undo."
+        ),
+        "coach_detail": f"{len(unstable)} MCP server(s) ({top}{more}) broke warm cache reuse (~{tot_u:,.0f} units, ~${tot_usd:.2f}).",
+        "coach_fix": "Run measure.py mcp-stability and stabilize unused flapping servers via measure.py apply-safe.",
+    }]
+
+
+# ---------------------------------------------------------------------------
 # Integration entrypoints for audit.py
 # ---------------------------------------------------------------------------
 
@@ -772,6 +824,7 @@ def append_claude_recommendations(components, trends, quick, medium, deep, habit
         (audit_claude_effort, (components, facade)),
         (audit_monorepo_claude_md, (components, facade)),
         (audit_instruction_duplicates, (components, facade)),
+        (audit_mcp_cache_stability, (facade,)),
         (audit_output_style, (facade, trends)),
     ):
         try:
@@ -798,6 +851,7 @@ def append_coach_findings(components, trends, is_claude, is_codex, patterns_good
             (audit_claude_effort, (components, facade)),
             (audit_monorepo_claude_md, (components, facade)),
             (audit_instruction_duplicates, (components, facade)),
+            (audit_mcp_cache_stability, (facade,)),
             (audit_output_style, (facade, trends)),
         )
     elif is_codex:

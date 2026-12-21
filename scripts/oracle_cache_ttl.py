@@ -105,6 +105,8 @@ ALLOWED_REPORT_STRINGS: frozenset[str] = frozenset({
     "c_adaptive_causal_best_conservative", "selected_policy", "abstain_keep_1h",
     "d_avoidable_breaks_same_model", "d_avoidable_breaks_all",
     "e_keepwarm_hindsight_60m_to_120m", "e_keepwarm_hindsight_1ping", "e_keepwarm_causal_approved",
+    "f_base_keepwarm_hindsight", "f_base_keepwarm_causal",
+    "f_base_keepwarm_stab_hindsight", "f_base_keepwarm_stab_causal",
     "hindsight_capture_pct", "abstained_cold_start", "abstained_not_worth_it",
     "abstained_tripwire", "abstained_cap",
     "baseline_units", "counterfactual_units", "gross_saving_units", "lost_hit_or_extra_cost_units",
@@ -655,7 +657,15 @@ def analyze_cache_ttl_folder(
             usage_reqs = [r for r in ordered if r.has_usage]
             if usage_reqs:
                 last_ts = next((r.timestamp_s for r in reversed(usage_reqs) if r.timestamp_s is not None), None)
-                profile = obs.prefix_tracker.build_profile(s_idx, usage_reqs[0], last_ts)
+                last_ttl = 0.0
+                for r in reversed(usage_reqs):
+                    if r.cache_write_1h > r.cache_write_5m:
+                        last_ttl = TTL_1H_SECONDS
+                        break
+                    if r.cache_write_5m > r.cache_write_1h:
+                        last_ttl = TTL_5M_SECONDS
+                        break
+                profile = obs.prefix_tracker.build_profile(s_idx, usage_reqs[0], last_ts, last_ttl_s=last_ttl)
                 first_profiles.append(profile)
         observed_sessions.append(ObservedCacheSession(s_idx, rt, obs.session_is_subagent, ordered, fc, pe, profile))
 
@@ -710,6 +720,20 @@ def analyze_cache_ttl_folder(
         observed_sessions, sess_gap_map, ref_total, cw_units,
         hindsight_net_units=float(kw_hindsight["net_units"]),
     )
+    base_kw_h = _policies.eval_base_prefix_keepwarm_hindsight(
+        first_profiles, ref_total, cw_units, assume_stabilized=False,
+    )
+    base_kw_c = _policies.eval_base_prefix_keepwarm_causal(
+        first_profiles, ref_total, cw_units, assume_stabilized=False,
+        hindsight_net_units=float(base_kw_h["net_units"]),
+    )
+    base_kw_sh = _policies.eval_base_prefix_keepwarm_hindsight(
+        first_profiles, ref_total, cw_units, assume_stabilized=True,
+    )
+    base_kw_sc = _policies.eval_base_prefix_keepwarm_causal(
+        first_profiles, ref_total, cw_units, assume_stabilized=True,
+        hindsight_net_units=float(base_kw_sh["net_units"]),
+    )
     adaptive_seg_causal = _policies.eval_adaptive_causal_segment_calibrated(
         observed_sessions, sess_gap_map, ref_total, cw_units,
     )
@@ -762,6 +786,10 @@ def analyze_cache_ttl_folder(
             "e_keepwarm_hindsight_60m_to_120m": kw_hindsight,
             "e_keepwarm_hindsight_1ping": kw_hindsight_1p,
             "e_keepwarm_causal_approved": kw_causal,
+            "f_base_keepwarm_hindsight": base_kw_h,
+            "f_base_keepwarm_causal": base_kw_c,
+            "f_base_keepwarm_stab_hindsight": base_kw_sh,
+            "f_base_keepwarm_stab_causal": base_kw_sc,
         },
         "privacy_self_check": "passed",
     }
@@ -811,6 +839,25 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
         r = fp["early_divergence_causes"][dc]
         if r["pairs"] > 0:
             lines.append(f"    {dc:32} pairs={r['pairs']:4} ({r['pct_of_warm_pairs']:6.2f}%) tokens={r['write_tokens']:10} units={r['write_units']:11.2f} (bill={r['pct_of_bill']:6.2f}%)")
+    mb = fp["mcp_divergence_breakdown"]
+    lines.append(f"  MCP divergence 4-class split (reconciliation_ok={mb['reconciliation_ok']}, total_pairs={mb['total_mcp_pairs']}, units={mb['total_mcp_write_units']:.2f}, bill={mb['total_mcp_pct_of_bill']:.4f}%, late_connect_sessions={mb['sessions_with_late_mcp_connect']}):")
+    for mc in _prefix._mcp.MCP_DIVERGENCE_CLASSES:
+        r = mb[mc]
+        extra = f" [same_cwd={r['same_cwd_pairs']}, cross_cwd={r['cross_cwd_pairs']}, late={r['late_connect_involved_pairs']}]" if mc == "mcp_different_server_set" else ""
+        lines.append(f"    {mc:32} pairs={r['pairs']:4} ({r['pct_of_mcp_pairs']:6.2f}%) tokens={r['write_tokens']:10} units={r['write_units']:11.2f} (bill={r['pct_of_bill']:6.2f}%){extra}")
+    ir = fp["identical_prefix_rewrites"]
+    if ir["total_identical_pairs"] > 0:
+        lines.append(f"  Identical captured prefix rewrites (reconciliation_ok={ir['reconciliation_ok']}, pairs={ir['total_identical_pairs']}, units={ir['total_write_units']:.2f}):")
+        for isc in _prefix._mcp.IDENTICAL_REWRITE_SUBCAUSES:
+            r = ir[isc]
+            if r["pairs"] > 0:
+                lines.append(f"    {isc:38} pairs={r['pairs']:4} ({r['pct_of_identical_pairs']:6.2f}%) units={r['write_units']:11.2f} (bill={r['pct_of_bill']:6.2f}%)")
+    cs = fp["cold_first_requests_summary"]
+    lines.append(
+        f"  Cold first requests (no warm pred <=1h): count={cs['cold_first_requests_no_warm_pred']}, "
+        f"tokens={cs['cold_first_request_write_tokens']}, units={cs['cold_first_request_write_units']:.2f} ({cs['cold_first_request_write_pct_of_bill']:.4f}%), "
+        f"gaps[60-115m={cs['cold_gap_60m_to_115m']}, 115-175m={cs['cold_gap_115m_to_175m']}, gt175m_or_first={cs['cold_gap_gt_175m_or_first']}]"
+    )
     lines.extend(["", "4. Counterfactual Policies (net units saved vs baseline; positive = cheaper)"])
     for key, label in (
         ("a_all_5m_session_gap", "(a) All-5m (session gap)"),
@@ -828,6 +875,10 @@ def format_cache_ttl_report(report: dict[str, Any]) -> str:
         ("e_keepwarm_hindsight_60m_to_120m", "(e) Keepwarm hindsight (full schedule)"),
         ("e_keepwarm_hindsight_1ping", "(e) Keepwarm hindsight (1-ping only)"),
         ("e_keepwarm_causal_approved", "(e) Keepwarm causal (calibrated)"),
+        ("f_base_keepwarm_hindsight", "(f) Base-prefix keepwarm hindsight (as-is)"),
+        ("f_base_keepwarm_causal", "(f) Base-prefix keepwarm causal (as-is)"),
+        ("f_base_keepwarm_stab_hindsight", "(f) Base-prefix keepwarm hindsight (stab)"),
+        ("f_base_keepwarm_stab_causal", "(f) Base-prefix keepwarm causal (stab)"),
     ):
         r = cf[key]
         lines.append(f"  {label:42} gross={r['gross_saving_units']:11.2f} cost={r['lost_hit_or_extra_cost_units']:11.2f} net={r['net_units']:11.2f} ({r['pct_of_bill']:7.4f}% of bill)")

@@ -11,9 +11,10 @@ COMMANDS = {
     "keepwarm-decide": "keepwarm_auto",
     "next": "next_actions",
     "instruction-audit": "instruction_audit",
+    "mcp-stability": "mcp_cache_stability",
 }
 
-_EXTERNAL_COMMANDS = frozenset({"instruction-audit"})
+_EXTERNAL_COMMANDS = frozenset({"instruction-audit", "mcp-stability"})
 
 
 def run(facade, args):

@@ -134,8 +134,9 @@ function savingsStoryBands(data) {
       on: outputInEst > 0,
       why: orr.control_net == null && orr.available ? 'Not yet compared against sessions without the nudge.' : '' },
     { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', usd: num(est.autocompact_window_estimated), tok: num((s.autocompact_window_estimated || {}).tokens_saved), on: num(est.autocompact_window_estimated) !== 0 },
-    { key: 'other', label: 'Other estimates', usd: num(as.estimated_usd) - outputInEst - trimInEst - num(est.autocompact_window_estimated), tok: reloadTok,
-      on: Math.abs(num(as.estimated_usd) - outputInEst - trimInEst - num(est.autocompact_window_estimated)) > 0,
+    { key: 'cache_prefix_stabilized_estimated', label: 'Cache prefix stabilized', usd: num(est.cache_prefix_stabilized_estimated), tok: num((s.cache_prefix_stabilized_estimated || {}).tokens_saved), on: num(est.cache_prefix_stabilized_estimated) !== 0 },
+    { key: 'other', label: 'Other estimates', usd: num(as.estimated_usd) - outputInEst - trimInEst - num(est.autocompact_window_estimated) - num(est.cache_prefix_stabilized_estimated), tok: reloadTok,
+      on: Math.abs(num(as.estimated_usd) - outputInEst - trimInEst - num(est.autocompact_window_estimated) - num(est.cache_prefix_stabilized_estimated)) > 0,
       why: 'Loops stopped, sub-agent output, handovers and restores.' }
   ];
   function live(rows) {

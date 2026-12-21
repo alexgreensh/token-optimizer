@@ -31,6 +31,15 @@ def _load_instruction_levers():
     return prefix_instruction_levers
 
 
+def _load_mcp_stability():
+    """Load per-user MCP cache-stability helper lazily (off hook hot paths)."""
+    scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import mcp_cache_stability  # noqa: PLC0415
+    return mcp_cache_stability
+
+
 def _old_enough(path):
     try:
         return path.lstat().st_mtime <= (datetime.now() - timedelta(days=30)).timestamp()
@@ -222,8 +231,15 @@ def build_plan(facade):
     items.extend(_levers.plan_skill_listing_items(
         facade, scope, data, components, observations, used_dirs, docs, activity, targets, prefix_cost, already_planned_skills,
     ))
+    already_planned_servers = {i['id'].split(':', 1)[1] for i in items if i['kind'] in ('unused_mcp', 'defer_mcp')}
+    try:
+        items.extend(_load_mcp_stability().plan_stabilize_items(
+            facade, scope, data, components, tools, tools_known, targets, already_planned_servers,
+        ))
+    except Exception:
+        pass
     kind_order = ('duplicate_skill', 'unused_skill', 'trim_skill_listing', 'dedupe_instructions',
-                  'unused_mcp', 'defer_mcp', 'enable_tool_search')
+                  'unused_mcp', 'stabilize_mcp', 'defer_mcp', 'enable_tool_search')
     items.sort(key=lambda item: (kind_order.index(item['kind']), item['id']))
     advice = autocompact_advice.recommend(facade)
     compact = autocompact_advice.plan_item(facade, advice) if advice and not advice.get('blocked') else None
@@ -333,7 +349,7 @@ def _intent(facade, item, receipt_id):
             row['archive'] = str(targets.archive_path(facade, name, receipt_id))
         else:
             row['archives_before'] = sorted(_archive_paths(facade, name))
-    elif kind == 'unused_mcp':
+    elif kind in ('unused_mcp', 'stabilize_mcp'):
         row['undo_action'] = 'enable'
     elif kind == 'defer_mcp':
         row['undo_action'] = 'restore_defer_mcp'
@@ -373,7 +389,7 @@ def _apply_locked(facade, selected_ids, token):
             raise ValueError('stale')
     except (KeyError, ValueError, TypeError):
         return {'ok': False, 'error': 'Your setup changed since the plan was shown. Run it again.'}
-    servers = [i for i in selected if i['kind'] in ('unused_mcp', 'defer_mcp', 'enable_tool_search')]
+    servers = [i for i in selected if i['kind'] in ('unused_mcp', 'stabilize_mcp', 'defer_mcp', 'enable_tool_search')]
     if servers:
         from config_mutation import _identity
         target = facade.SETTINGS_PATH.resolve(strict=True)
@@ -417,7 +433,7 @@ def _apply_locked(facade, selected_ids, token):
     # settings before the compact-window writer checks the final digest.
     order = {'duplicate_skill': 0, 'unused_skill': 0, 'trim_skill_listing': 0,
              'dedupe_instructions': 0, 'broken_link': 0,
-             'unused_mcp': 1, 'defer_mcp': 1, 'enable_tool_search': 1}
+             'unused_mcp': 1, 'stabilize_mcp': 1, 'defer_mcp': 1, 'enable_tool_search': 1}
     for item in sorted(selected, key=lambda i: order.get(i['kind'], 2)):
         ident, kind = item['id'], item['kind']
         name = ident.split(':', 1)[1] if ':' in ident else ''
@@ -449,6 +465,16 @@ def _apply_locked(facade, selected_ids, token):
                     row['ok'] = targets.move_skill(facade, row, receipt_id)
                 elif kind == 'unused_skill':
                     row['ok'] = bool(facade._manage_skill('archive', name))
+            elif kind == 'stabilize_mcp':
+                row['ok'] = targets.move_server(facade, name, original, row['target_scope'], 'disable',
+                                                expected_settings, settings_replaced=record_applied)
+                if row['ok']:
+                    saved = facade.SETTINGS_PATH.read_bytes()
+                    if not targets._same(targets._json(saved), original):
+                        raise ValueError('Settings changed after verification')
+                    expected_settings = targets.digest(saved)
+                elif row.get('applied'):
+                    row['error'] = 'Settings changed but verification failed. Use this receipt to undo.'
             elif kind == 'unused_mcp':
                 row['ok'] = targets.move_server(facade, name, original, row['target_scope'], 'disable',
                                                 expected_settings, settings_replaced=record_applied)

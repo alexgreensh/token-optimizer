@@ -427,6 +427,7 @@
 "tests/test_locks_orphan_sweep.py": 0.01,
 "tests/test_malformed_detector_installer_resolver.py": 1.58,
 "tests/test_mcp_archive_tripwire.py": 0.61,
+"tests/test_mcp_cache_stability.py": 1.5,
 "tests/test_mcp_counter.py": 0.02,
 "tests/test_mcp_project_filters.py": 0.04,
 "tests/test_measure_no_window.py": 8.8,

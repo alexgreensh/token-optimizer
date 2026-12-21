@@ -21,10 +21,12 @@ from typing import Any, Optional, Sequence
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 try:
     from scripts import bench_replay as _replay
+    from scripts import oracle_cache_mcp as _mcp
 except ImportError:
     if str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
+    import oracle_cache_mcp as _mcp
 
 TTL_1H_SECONDS = 3600.0
 MULT_READ, MULT_WRITE_5M, MULT_WRITE_1H = 0.1, 1.25, 2.0
@@ -106,7 +108,7 @@ ALLOWED_PREFIX_REPORT_STRINGS: frozenset[str] = frozenset({
     "upper_bound_to_involved_units",
     "upper_bound_to_involved_pct_of_bill",
     "fine_break_subcauses",
-}) | set(DIVERGENCE_CAUSES) | set(FINE_BREAK_SUBCAUSES)
+}) | set(DIVERGENCE_CAUSES) | set(FINE_BREAK_SUBCAUSES) | _mcp.ALLOWED_MCP_REPORT_STRINGS
 
 _TO_MARKER_RE = re.compile(
     r"(\[Token Optimizer\b|<!--\s*/?TOKEN_OPTIMIZER:|<!--/?TO:R-->|"
@@ -188,6 +190,8 @@ class FirstRequestPrefixProfile:
     # Ordered prefix slots in Anthropic prompt-cache order
     slots: dict[str, str] = field(default_factory=dict)
     to_owned_text: str = ""
+    mcp_snapshot: _mcp.McpPrefixSnapshot = field(default_factory=_mcp.McpPrefixSnapshot)
+    req_meta: _mcp.RequestMetaSnapshot = field(default_factory=_mcp.RequestMetaSnapshot)
 
     @property
     def first_cache_write_total(self) -> int:
@@ -237,6 +241,7 @@ class PrefixBreakTracker:
         self._prev_branch_hash = ""
         self._slot_digests: dict[str, str] = {}
         self.req_change_flags: dict[int, frozenset[str]] = {}
+        self.mcp_tracker = _mcp.McpPrefixTracker()
 
     def _record_slot(self, slot: str, text: str) -> None:
         clean = text.strip()
@@ -261,6 +266,7 @@ class PrefixBreakTracker:
                 self._to_chunks.extend(to_lines)
 
     def on_row(self, row: dict[str, Any], session_cwd: str) -> None:
+        self.mcp_tracker.on_row(row)
         if session_cwd:
             ch = _sha16("cwd:" + session_cwd)
             if self._prev_cwd_hash and ch != self._prev_cwd_hash and self._seen_first_req:
@@ -343,6 +349,7 @@ class PrefixBreakTracker:
     def on_request(self, req_index: int) -> None:
         if not self._seen_first_req:
             self._seen_first_req = True
+            self.mcp_tracker.on_first_request()
             self.req_change_flags[req_index] = frozenset()
             self._pending_changes.clear()
             return
@@ -355,8 +362,15 @@ class PrefixBreakTracker:
         session_idx: int,
         first_req: Any,
         last_ts: Optional[float],
+        *,
+        last_ttl_s: float = 0.0,
     ) -> FirstRequestPrefixProfile:
         joined_slots = {k: "\n".join(v) for k, v in self._slots.items() if v}
+        first_ttl_s = (
+            TTL_1H_SECONDS if first_req.cache_write_1h > first_req.cache_write_5m
+            else (300.0 if first_req.cache_write_5m > 0 else 0.0)
+        )
+        eff_last_ttl = last_ttl_s if last_ttl_s > 0.0 else first_ttl_s
         return FirstRequestPrefixProfile(
             session_idx=session_idx,
             model_hash=first_req.model_hash,
@@ -371,6 +385,12 @@ class PrefixBreakTracker:
             first_cache_write_5m=first_req.cache_write_5m,
             slots=joined_slots,
             to_owned_text="\n".join(self._to_chunks),
+            mcp_snapshot=self.mcp_tracker.build_mcp_snapshot(),
+            req_meta=self.mcp_tracker.build_req_meta(
+                raw_model_hash=first_req.model_hash,
+                first_ttl_s=first_ttl_s,
+                last_ttl_s=eff_last_ttl,
+            ),
         )
 
 
@@ -433,22 +453,23 @@ def _classify_text_window(slot: str, window_a: str, window_b: str, full_a: str, 
 def _compare_pair(
     cur: FirstRequestPrefixProfile,
     prev: FirstRequestPrefixProfile,
-) -> tuple[str, int, str, bool, bool, int]:
+) -> tuple[str, int, str, bool, bool, int, Optional[str], bool]:
     """Compare cur vs warm predecessor prev.
 
     Returns:
-      (first_divergence_cause, lcp_tokens, pre_div_hash, to_differed, to_is_first, downstream_after_to_tokens)
+      (first_divergence_cause, lcp_tokens, pre_div_hash, to_differed, to_is_first,
+       downstream_after_to_tokens, mcp_class, mcp_late_involved)
     """
     to_differed = (cur.to_owned_text != prev.to_owned_text) and bool(cur.to_owned_text or prev.to_owned_text)
     if not cur.has_captured_text or not prev.has_captured_text:
         # No verbatim prefix text in transcript: classify from row-level metadata honestly.
         if cur.cwd_hash and prev.cwd_hash and cur.cwd_hash != prev.cwd_hash:
-            return "cwd_or_workspace", 0, _sha16("empty"), to_differed, False, 0
+            return "cwd_or_workspace", 0, _sha16("empty"), to_differed, False, 0, None, False
         if cur.git_branch_hash and prev.git_branch_hash and cur.git_branch_hash != prev.git_branch_hash:
-            return "git_status_or_branch", 0, _sha16("empty"), to_differed, False, 0
+            return "git_status_or_branch", 0, _sha16("empty"), to_differed, False, 0, None, False
         if cur.cli_version_hash and prev.cli_version_hash and cur.cli_version_hash != prev.cli_version_hash:
-            return "env_or_runtime_meta", 0, _sha16("empty"), to_differed, False, 0
-        return "no_prefix_text_in_transcript", 0, _sha16("empty"), to_differed, False, 0
+            return "env_or_runtime_meta", 0, _sha16("empty"), to_differed, False, 0, None, False
+        return "no_prefix_text_in_transcript", 0, _sha16("empty"), to_differed, False, 0, None, False
 
     cur_segs = cur.ordered_segments
     prev_segs = prev.ordered_segments
@@ -456,6 +477,8 @@ def _compare_pair(
     first_cause = "identical_captured_prefix"
     to_is_first = False
     downstream_after_to = 0
+    mcp_class: Optional[str] = None
+    mcp_late = False
 
     max_len = max(len(cur_segs), len(prev_segs))
     for idx in range(max_len):
@@ -474,7 +497,10 @@ def _compare_pair(
         else:
             slot = k_a or k_b
             first_cause = _classify_text_window(slot, txt_a[:240], txt_b[:240], txt_a, txt_b)
-        if first_cause == "session_start_hook_to":
+        if first_cause in ("mcp_list_order_only", "mcp_list_content"):
+            mcp_class, mcp_late = _mcp.classify_mcp_divergence(cur.mcp_snapshot, prev.mcp_snapshot)
+            first_cause = "mcp_list_order_only" if mcp_class == "mcp_same_servers_reordered" else "mcp_list_content"
+        elif first_cause == "session_start_hook_to":
             to_is_first = True
             rest = "\n".join(t for _, t in cur_segs[idx:])
             downstream_after_to = _replay.estimate(rest)
@@ -482,7 +508,7 @@ def _compare_pair(
 
     common_text = "\n\n".join(common_prefix_parts)
     lcp_tok = _replay.estimate(common_text) if common_text else 0
-    return first_cause, lcp_tok, _sha16(common_text), to_differed, to_is_first, downstream_after_to
+    return first_cause, lcp_tok, _sha16(common_text), to_differed, to_is_first, downstream_after_to, mcp_class, mcp_late
 
 
 def analyze_first_request_prefix_identity(
@@ -544,6 +570,16 @@ def analyze_first_request_prefix_identity(
     cause_stats: dict[str, dict[str, Any]] = {
         c: {"pairs": 0, "write_tokens": 0, "write_units": 0.0} for c in DIVERGENCE_CAUSES
     }
+    mcp_stats: dict[str, dict[str, Any]] = {
+        mc: {"pairs": 0, "write_tokens": 0, "write_units": 0.0} for mc in _mcp.MCP_DIVERGENCE_CLASSES
+    }
+    mcp_stats["mcp_different_server_set"].update({
+        "same_cwd_pairs": 0, "cross_cwd_pairs": 0, "late_connect_involved_pairs": 0,
+    })
+    ident_stats: dict[str, dict[str, Any]] = {
+        sc: {"pairs": 0, "write_tokens": 0, "write_units": 0.0} for sc in _mcp.IDENTICAL_REWRITE_SUBCAUSES
+    }
+    cold_records: list[tuple[Optional[float], int, float]] = []
 
     to_sess_tokens = [_replay.estimate(p.to_owned_text) for p in ordered if p.to_owned_text]
     pairs_to_div = pairs_to_first = 0
@@ -553,15 +589,16 @@ def analyze_first_request_prefix_identity(
     for p in ordered:
         key = (p.model_hash, p.is_subagent)
         prev = last_by_key.get(key)
-        is_warm = (
-            prev is not None
-            and p.first_ts is not None
-            and prev.last_ts is not None
-            and 0.0 <= (p.first_ts - prev.last_ts) <= TTL_1H_SECONDS
-        )
+        gap_s: Optional[float] = None
+        if prev is not None and p.first_ts is not None and prev.last_ts is not None:
+            raw_gap = p.first_ts - prev.last_ts
+            if raw_gap >= 0.0:
+                gap_s = raw_gap
+        is_warm = (gap_s is not None and gap_s <= TTL_1H_SECONDS)
         if is_warm and prev is not None and p.first_cache_write_total > 0:
             warm_pairs += 1
-            if p.cwd_hash and prev.cwd_hash and p.cwd_hash == prev.cwd_hash:
+            same_cwd = bool(p.cwd_hash and prev.cwd_hash and p.cwd_hash == prev.cwd_hash)
+            if same_cwd:
                 warm_same_cwd += 1
             else:
                 warm_cross_cwd += 1
@@ -573,13 +610,32 @@ def analyze_first_request_prefix_identity(
             else:
                 warm_partial_cr += 1
 
-            cause, lcp_tok, pre_h, to_div, to_first, after_to_tok = _compare_pair(p, prev)
+            cause, lcp_tok, pre_h, to_div, to_first, after_to_tok, mcp_cls, mcp_late = _compare_pair(p, prev)
             lcp_tokens_list.append(lcp_tok)
             pre_div_hashes.add(pre_h)
             row = cause_stats[cause]
             row["pairs"] += 1
             row["write_tokens"] += p.first_cache_write_total
             row["write_units"] += p.first_write_units
+
+            if mcp_cls is not None:
+                mrow = mcp_stats[mcp_cls]
+                mrow["pairs"] += 1
+                mrow["write_tokens"] += p.first_cache_write_total
+                mrow["write_units"] += p.first_write_units
+                if mcp_cls == "mcp_different_server_set":
+                    if same_cwd:
+                        mrow["same_cwd_pairs"] += 1
+                    else:
+                        mrow["cross_cwd_pairs"] += 1
+                    if mcp_late:
+                        mrow["late_connect_involved_pairs"] += 1
+            elif cause == "identical_captured_prefix":
+                isc = _mcp.classify_identical_prefix_rewrite(p, prev)
+                irow = ident_stats[isc]
+                irow["pairs"] += 1
+                irow["write_tokens"] += p.first_cache_write_total
+                irow["write_units"] += p.first_write_units
 
             save_mult = max(0.0, p.first_write_mult - MULT_READ)
             if to_div:
@@ -591,6 +647,8 @@ def analyze_first_request_prefix_identity(
                 savable = min(p.first_cache_write_total, after_to_tok) if after_to_tok > 0 else p.first_cache_write_total
                 strict_to_tok += savable
                 strict_to_u += savable * save_mult
+        elif p.first_cache_write_total > 0:
+            cold_records.append((gap_s, p.first_cache_write_total, p.first_write_units))
 
         if p.last_ts is not None:
             if prev is None or prev.last_ts is None or p.last_ts >= prev.last_ts:
@@ -600,6 +658,49 @@ def analyze_first_request_prefix_identity(
         row["pct_of_warm_pairs"] = round(row["pairs"] * 100.0 / warm_pairs, 2) if warm_pairs else 0.0
         row["pct_of_bill"] = round(row["write_units"] * 100.0 / ref_total, 4) if ref_total else 0.0
         row["write_units"] = round(row["write_units"], 2)
+
+    mcp_tot_pairs = cause_stats["mcp_list_order_only"]["pairs"] + cause_stats["mcp_list_content"]["pairs"]
+    mcp_tot_tok = cause_stats["mcp_list_order_only"]["write_tokens"] + cause_stats["mcp_list_content"]["write_tokens"]
+    mcp_tot_u = sum(r["write_units"] for r in mcp_stats.values())
+    mcp_reconciled = (
+        sum(r["pairs"] for r in mcp_stats.values()) == mcp_tot_pairs
+        and sum(r["write_tokens"] for r in mcp_stats.values()) == mcp_tot_tok
+    )
+    for mrow in mcp_stats.values():
+        mrow["pct_of_mcp_pairs"] = round(mrow["pairs"] * 100.0 / mcp_tot_pairs, 2) if mcp_tot_pairs else 0.0
+        mrow["pct_of_bill"] = round(mrow["write_units"] * 100.0 / ref_total, 4) if ref_total else 0.0
+        mrow["write_units"] = round(mrow["write_units"], 2)
+    mcp_breakdown: dict[str, Any] = {
+        "reconciliation_ok": mcp_reconciled,
+        "total_mcp_pairs": mcp_tot_pairs,
+        "total_mcp_write_tokens": mcp_tot_tok,
+        "total_mcp_write_units": round(mcp_tot_u, 2),
+        "total_mcp_pct_of_bill": round(mcp_tot_u * 100.0 / ref_total, 4) if ref_total else 0.0,
+        "sessions_with_late_mcp_connect": sum(1 for p in ordered if p.mcp_snapshot.late_added_servers),
+        "sessions_with_init_failed_mcp": sum(1 for p in ordered if p.mcp_snapshot.init_failed_mcp_count > 0),
+    }
+    mcp_breakdown.update(mcp_stats)
+
+    ident_tot_pairs = cause_stats["identical_captured_prefix"]["pairs"]
+    ident_tot_tok = cause_stats["identical_captured_prefix"]["write_tokens"]
+    ident_tot_u = sum(r["write_units"] for r in ident_stats.values())
+    ident_reconciled = (
+        sum(r["pairs"] for r in ident_stats.values()) == ident_tot_pairs
+        and sum(r["write_tokens"] for r in ident_stats.values()) == ident_tot_tok
+    )
+    for irow in ident_stats.values():
+        irow["pct_of_identical_pairs"] = round(irow["pairs"] * 100.0 / ident_tot_pairs, 2) if ident_tot_pairs else 0.0
+        irow["pct_of_bill"] = round(irow["write_units"] * 100.0 / ref_total, 4) if ref_total else 0.0
+        irow["write_units"] = round(irow["write_units"], 2)
+    identical_breakdown: dict[str, Any] = {
+        "reconciliation_ok": ident_reconciled,
+        "total_identical_pairs": ident_tot_pairs,
+        "total_write_tokens": ident_tot_tok,
+        "total_write_units": round(ident_tot_u, 2),
+        "pct_of_bill": round(ident_tot_u * 100.0 / ref_total, 4) if ref_total else 0.0,
+    }
+    identical_breakdown.update(ident_stats)
+    cold_summary = _mcp.summarize_cold_first_requests(cold_records, ref_total)
 
     warm_total_cached = warm_write_tok + warm_cr_tok
     return {
@@ -622,6 +723,7 @@ def analyze_first_request_prefix_identity(
             "warm_predecessor_cache_read_tokens": warm_cr_tok,
             "warm_predecessor_cache_read_share_pct": round(warm_cr_tok * 100.0 / warm_total_cached, 2) if warm_total_cached else 0.0,
         },
+        "cold_first_requests_summary": cold_summary,
         "prefix_identity_lifetimes": {
             "sessions_with_captured_prefix_text": len(captured),
             "distinct_full_prefix_hashes": len(cluster_times),
@@ -634,6 +736,8 @@ def analyze_first_request_prefix_identity(
             "distinct_pre_divergence_hashes": len(pre_div_hashes),
         },
         "early_divergence_causes": cause_stats,
+        "mcp_divergence_breakdown": mcp_breakdown,
+        "identical_prefix_rewrites": identical_breakdown,
         "to_owned_injection_ceiling": {
             "sessions_with_to_prefix_content": len(to_sess_tokens),
             "to_prefix_tokens_median": int(round(statistics.median(to_sess_tokens))) if to_sess_tokens else 0,

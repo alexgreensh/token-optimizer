@@ -46,6 +46,7 @@ KEEPWARM_MAX_PER_PAUSE = 2
 KEEPWARM_MAX_PER_SESSION_DAY = 4
 KEEPWARM_MAX_PER_DAY = 8
 KEEPWARM_TRIPWIRE_MIN_PINGS = 5
+BASE_PREFIX_MIN_TOKENS = 10_000
 WILSON_Z_95 = 1.6448536269514722
 
 ADAPTIVE_MIN_STRATUM_OBS = 20
@@ -682,6 +683,246 @@ def eval_keepwarm_causal_calibrated(
                 and rebuilt > 0 and pause_key not in credited_pauses):
             credited_pauses.add(pause_key)
             realized_saving = rebuilt * (w_mult - MULT_READ)
+            gross += realized_saving
+            avoided += 1
+        pending_outcomes.append((at + TTL_1H_SECONDS, one_ping_u, realized_saving))
+
+    net = gross - ping_cost
+    capture_pct = round(net * 100.0 / hindsight_net_units, 2) if hindsight_net_units > 0.0 else 0.0
+    return cf_summary(ref_total, gross, ping_cost, total_cw_units, {
+        "pings": pings,
+        "avoided_cold_rebuilds": avoided,
+        "ping_cost_units": round(ping_cost, 2),
+        "hindsight_capture_pct": capture_pct,
+        "abstained_cold_start": abstained_cold_start,
+        "abstained_not_worth_it": abstained_not_worth_it,
+        "abstained_tripwire": abstained_tripwire,
+        "abstained_cap": abstained_cap,
+    })
+
+
+def _base_prefix_overlap_tokens(prev: Any, nxt: Any, *, assume_stabilized: bool) -> int:
+    """Reusable base-prefix tokens when warming `prev`'s base prefix for `nxt`."""
+    base_tok = int(prev.first_cache_read) + int(prev.first_cache_write_total)
+    nxt_write = int(nxt.first_cache_write_total)
+    if base_tok <= 0 or nxt_write <= 0:
+        return 0
+    if assume_stabilized:
+        return min(base_tok, nxt_write)
+    if not prev.has_captured_text or not nxt.has_captured_text:
+        return 0
+    a, b = prev.full_text, nxt.full_text
+    if a == b:
+        return min(base_tok, nxt_write)
+    limit = min(len(a), len(b))
+    i = 0
+    while i < limit and a[i] == b[i]:
+        i += 1
+    if i <= 0:
+        return 0
+    # Conservative 4 chars/token LCP estimate bounded by observed base and write.
+    lcp_tok = max(0, i // 4)
+    return min(lcp_tok, base_tok, nxt_write)
+
+
+def _collect_base_prefix_gaps(
+    profiles: Sequence[Any],
+    *,
+    assume_stabilized: bool,
+) -> list[tuple[float, Optional[float], int, int, float, int]]:
+    """Collect inter-session base-prefix idle gaps per (model_hash, is_subagent).
+
+    Returns list of (start_ts, end_ts, base_tok, reusable_tok, write_mult, stream_id)
+    for every 1h-TTL session with base_tok >= BASE_PREFIX_MIN_TOKENS.
+    """
+    ordered = sorted(
+        profiles,
+        key=lambda p: (
+            0 if p.first_ts is not None else 1,
+            p.first_ts if p.first_ts is not None else 0.0,
+            p.session_idx,
+        ),
+    )
+    by_key: dict[tuple[str, bool], list[Any]] = defaultdict(list)
+    for p in ordered:
+        if p.first_ts is None or p.last_ts is None:
+            continue
+        by_key[(p.model_hash, p.is_subagent)].append(p)
+
+    gaps: list[tuple[float, Optional[float], int, int, float, int]] = []
+    for stream_id, (_key, seq) in enumerate(sorted(by_key.items())):
+        for idx, prev in enumerate(seq):
+            base_tok = int(prev.first_cache_read) + int(prev.first_cache_write_total)
+            last_ttl = float(getattr(getattr(prev, "req_meta", None), "last_ttl_s", TTL_1H_SECONDS) or TTL_1H_SECONDS)
+            if base_tok < BASE_PREFIX_MIN_TOKENS or last_ttl < TTL_1H_SECONDS:
+                continue
+            start_ts = float(prev.last_ts)
+            nxt = next((seq[j] for j in range(idx + 1, len(seq)) if seq[j].first_ts >= start_ts), None)
+            end_ts = float(nxt.first_ts) if nxt is not None else None
+            reusable = _base_prefix_overlap_tokens(prev, nxt, assume_stabilized=assume_stabilized) if nxt is not None else 0
+            w_mult = float(nxt.first_write_mult) if nxt is not None else MULT_WRITE_1H
+            gaps.append((start_ts, end_ts, base_tok, reusable, w_mult, stream_id))
+    return gaps
+
+
+def eval_base_prefix_keepwarm_hindsight(
+    profiles: Sequence[Any],
+    ref_total: float,
+    total_cw_units: float,
+    *,
+    assume_stabilized: bool = False,
+    offsets: Sequence[float] = KEEPWARM_PING_OFFSETS,
+) -> dict[str, Any]:
+    """Hindsight ceiling for keeping a shared base prefix warm across cold session starts.
+
+    Shares the exact feasible ping schedule `offsets` with causal, guaranteeing
+    `hindsight.net_units >= causal.net_units` on every corpus.
+    """
+    sorted_offsets = tuple(sorted(offsets))[:KEEPWARM_MAX_PER_PAUSE]
+    gaps = _collect_base_prefix_gaps(profiles, assume_stabilized=assume_stabilized)
+    gross = ping_cost = 0.0
+    pings = avoided = 0
+
+    for start_ts, end_ts, base_tok, reusable, w_mult, _sid in gaps:
+        if end_ts is None or reusable <= 0:
+            continue
+        gap_s = end_ts - start_ts
+        if gap_s <= TTL_1H_SECONDS:
+            continue
+        needed_k = 0
+        for k, offset in enumerate(sorted_offsets, 1):
+            if gap_s <= offset + TTL_1H_SECONDS:
+                needed_k = k
+                break
+        if needed_k <= 0:
+            continue
+        saving_u = reusable * max(0.0, w_mult - MULT_READ)
+        cost_u = needed_k * _one_ping_units(base_tok)
+        if saving_u > cost_u:
+            pings += needed_k
+            ping_cost += cost_u
+            gross += saving_u
+            avoided += 1
+
+    return cf_summary(ref_total, gross, ping_cost, total_cw_units, {
+        "pings": pings,
+        "avoided_cold_rebuilds": avoided,
+        "ping_cost_units": round(ping_cost, 2),
+    })
+
+
+def eval_base_prefix_keepwarm_causal(
+    profiles: Sequence[Any],
+    ref_total: float,
+    total_cw_units: float,
+    *,
+    assume_stabilized: bool = False,
+    hindsight_net_units: float = 0.0,
+    offsets: Sequence[float] = KEEPWARM_PING_OFFSETS,
+) -> dict[str, Any]:
+    """Strictly causal shared-base-prefix keep-warm policy for bursty cold session starts.
+
+    Reuses the exact calibrated keep-warm rules (zero lookahead, closed windows only,
+    at_risk >= 20, Laplace shrinkage + 95% Wilson LCB, shrunk empirical overlap share,
+    3x EV margin + 1.25x LCB margin, empirical closed EV > 0, rolling caps, and
+    closed-window causal net-profitability tripwire). Abstains whenever cold-start,
+    sparse, or prefix-unstable -> never net negative on any sample.
+    """
+    sorted_offsets = tuple(sorted(offsets))[:KEEPWARM_MAX_PER_PAUSE]
+    gaps = _collect_base_prefix_gaps(profiles, assume_stabilized=assume_stabilized)
+
+    candidates: list[tuple[float, int, int, int, float, int, int, float, Optional[float]]] = []
+    for g_idx, (start_ts, end_ts, base_tok, reusable, w_mult, stream_id) in enumerate(gaps):
+        gap_s = (end_ts - start_ts) if end_ts is not None else None
+        for ping_num, offset in enumerate(sorted_offsets):
+            if gap_s is not None and gap_s <= offset:
+                break
+            candidates.append((
+                start_ts + offset, stream_id, g_idx, ping_num,
+                offset, base_tok, reusable, w_mult, gap_s,
+            ))
+    candidates.sort(key=lambda c: (c[0], c[1], c[2], c[3]))
+
+    global_pings: deque[float] = deque()
+    first_ping_fired: set[int] = set()
+    credited_gaps: set[int] = set()
+    pending_outcomes: list[tuple[float, float, float]] = []
+    closed_pings = 0
+    closed_spend = closed_gross = 0.0
+
+    gross = ping_cost = 0.0
+    pings = avoided = 0
+    abstained_cold_start = abstained_not_worth_it = abstained_tripwire = abstained_cap = 0
+
+    for at, _sid, g_idx, ping_num, offset, base_tok, reusable, w_mult, gap_s in candidates:
+        still_open = []
+        for close_ts, p_cost, p_saved in pending_outcomes:
+            if close_ts <= at:
+                closed_pings += 1
+                closed_spend += p_cost
+                closed_gross += p_saved
+            else:
+                still_open.append((close_ts, p_cost, p_saved))
+        pending_outcomes = still_open
+
+        if ping_num > 0 and g_idx not in first_ping_fired:
+            continue
+        if closed_pings >= KEEPWARM_TRIPWIRE_MIN_PINGS and closed_gross < closed_spend:
+            abstained_tripwire += 1
+            continue
+
+        while global_pings and global_pings[0] < at - DAY_SECONDS:
+            global_pings.popleft()
+        if len(global_pings) >= KEEPWARM_MAX_PER_DAY:
+            abstained_cap += 1
+            continue
+
+        min_after = max(offset, TTL_1H_SECONDS)
+        at_risk = returned_saving = 0
+        closed_shares: list[float] = []
+        emp_saved_sum = emp_ping_sum = 0.0
+        for p_start, p_end, p_base, p_reus, p_wmult, _ps in gaps:
+            cutoff = p_start + offset + TTL_1H_SECONDS
+            if cutoff > at:
+                continue
+            if p_end is not None and p_end <= p_start + offset:
+                continue
+            at_risk += 1
+            emp_ping_sum += _one_ping_units(p_base)
+            if p_end is not None and p_start + min_after < p_end <= cutoff and p_reus > 0:
+                returned_saving += 1
+                closed_shares.append(min(1.0, p_reus / float(p_base)))
+                emp_saved_sum += p_reus * max(0.0, p_wmult - MULT_READ)
+
+        prob = (returned_saving / float(at_risk + KEEPWARM_PRIOR_NO_RETURN)) if at_risk >= KEEPWARM_MIN_AT_RISK else None
+        if prob is None:
+            abstained_cold_start += 1
+            continue
+
+        lcb = wilson_lower_bound(returned_saving, at_risk)
+        share = calibrated_rewrite_share(closed_shares) if closed_shares else 0.0
+        one_ping_u = _one_ping_units(base_tok)
+        avoided_u = base_tok * share * REWRITE_SAVING_1H_VS_READ
+        if (
+            prob * avoided_u < KEEPWARM_MARGIN * one_ping_u
+            or lcb * avoided_u < 1.25 * one_ping_u
+            or emp_saved_sum <= emp_ping_sum
+        ):
+            abstained_not_worth_it += 1
+            continue
+
+        global_pings.append(at)
+        first_ping_fired.add(g_idx)
+        pings += 1
+        ping_cost += one_ping_u
+
+        realized_saving = 0.0
+        if (
+            gap_s is not None and min_after < gap_s <= offset + TTL_1H_SECONDS
+            and reusable > 0 and g_idx not in credited_gaps
+        ):
+            credited_gaps.add(g_idx)
+            realized_saving = reusable * max(0.0, w_mult - MULT_READ)
             gross += realized_saving
             avoided += 1
         pending_outcomes.append((at + TTL_1H_SECONDS, one_ping_u, realized_saving))

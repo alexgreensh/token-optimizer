@@ -541,6 +541,11 @@ def collect(facade=None):
     except Exception:
         report["levers"] = []
     try:
+        import postcompact_restore  # noqa: PLC0415
+        report["postcompact_restore"] = postcompact_restore.pilot_entry(data)
+    except Exception:
+        pass
+    try:
         report["paired"] = holdout_report.trials()
     except (sqlite3.Error, OSError, ValueError):
         report["paired_unavailable"] = True
@@ -671,6 +676,9 @@ def render(report):
     raw_levers = report.get("levers")
     levers_list = raw_levers if (isinstance(raw_levers, list) and len(raw_levers) == 4) else lever_savings.pilot_levers(None)
     lever_lines = [lever_savings.format_pilot_line(lev) for lev in levers_list]
+    if isinstance(report.get("postcompact_restore"), dict):
+        import postcompact_restore as _pcr_pr  # noqa: PLC0415
+        lever_lines.append(_pcr_pr.format_pilot_line(report["postcompact_restore"]))
     status_lines = [routing_line, trims_text + " | " + nudges_text]
 
     def _line_count():

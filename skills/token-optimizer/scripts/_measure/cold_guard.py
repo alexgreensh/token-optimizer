@@ -802,6 +802,18 @@ def on_savings_refresh(facade, summary):
             )
         except Exception:
             pass
+    if (Path(facade.SNAPSHOT_DIR) / "postcompact-restore").is_dir():
+        try:
+            import postcompact_restore  # noqa: PLC0415
+            postcompact_restore.resolve(
+                facade,
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                trends_db=Path(facade.TRENDS_DB),
+                now=now,
+            )
+        except Exception:
+            pass
     previous = summary.get(ESTIMATE_KEY)
     current = estimate(
         facade, days=summary.get("period_days"), since=savings_story.install_anchor(), now=now,

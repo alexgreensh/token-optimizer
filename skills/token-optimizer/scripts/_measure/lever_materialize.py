@@ -456,10 +456,25 @@ def _materialize_job_in_tx(
             )
             sub_inserted += int(sub_res.get("inserted") or 0)
 
+    pcr_inserted = 0
+    if not is_subagent and (Path(facade.SNAPSHOT_DIR) / "postcompact-restore").is_dir():
+        try:
+            import postcompact_restore  # noqa: PLC0415
+            pcr_res = postcompact_restore.resolve(
+                facade,
+                snapshot_dir=Path(facade.SNAPSHOT_DIR),
+                projects_dir=Path(facade.CLAUDE_DIR) / "projects",
+                conn=conn,
+            )
+            pcr_inserted = int(pcr_res.get("inserted") or 0)
+        except Exception:
+            pass
+
     return STATE_APPLIED, {
         "lever2_inserted": int(l2.get("inserted") or 0),
         "lever3_inserted": int(l3.get("inserted") or 0),
         "subagent_inserted": sub_inserted,
+        "postcompact_inserted": pcr_inserted,
     }
 
 

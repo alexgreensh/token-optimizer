@@ -6755,7 +6755,7 @@ _LEGACY_SAVINGS_LABELS = {
     # was answered from the archive instead of re-running the tool.
     "tool_archive_refetch_block": "Re-fetches answered from archive",
     # keepwarm: cache rewrites avoided by keeping the prompt cache warm.
-    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]",
+    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]", "postcompact_restore_lean": "Lean post-compact restore",
 }
 
 # v5 Active Compression categories — stored in compression_events and
@@ -6891,7 +6891,7 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
      "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
-     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction"})
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "postcompact_restore_lean"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))

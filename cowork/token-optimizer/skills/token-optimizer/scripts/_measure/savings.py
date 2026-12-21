@@ -1298,7 +1298,7 @@ def _net_realized_savings(rows, reprice_deltas):
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
                  "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",
-                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction"):
+                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "postcompact_restore_lean"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -1360,7 +1360,7 @@ def _get_savings_summary(days=None, since=None):
             if not since: cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).isoformat()
             limit_units.reconcile_pending(_measure_facade, conn)
             _kw_pool = keepwarm_economics.headline_pool(_measure_facade, cutoff)
-            _lever_summary = lever_savings.summarize(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff, keepwarm_pool=_kw_pool)
+            _lever_summary = lever_savings.summarize(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff, keepwarm_pool=_kw_pool); import postcompact_restore as _pcr_mod; _pcr_summary = _pcr_mod.summarize_from_db(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff)
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
             trips = limit_units.trip_rows(conn, table, cutoff) if event_expr != "event_type" else []
@@ -1377,7 +1377,7 @@ def _get_savings_summary(days=None, since=None):
             unpriced_reprice = {}
             reprice_deltas, repriced_tokens, unmeasured_tokens = _measure_facade._session_model_reprice(
                 conn, cutoff, unpriced_out=unpriced_reprice)
-            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES + ("cache_prefix_stabilized", "mcp_cache_reuse_measured", "task_boundary_restart", "attachment_waste_reduction"):
+            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES + ("cache_prefix_stabilized", "mcp_cache_reuse_measured", "task_boundary_restart", "attachment_waste_reduction", "postcompact_restore_lean"):
                 reprice_deltas.pop(_no_reprice, None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,
@@ -1416,7 +1416,7 @@ def _get_savings_summary(days=None, since=None):
             "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"],
             "lever_savings": _lever_summary,
             "task_boundary_restart_estimated": dict(popped['task_boundary_restart'], label='Task-boundary clean restarts') if popped['task_boundary_restart'] else None,
-            "attachment_waste_estimated": dict(popped['attachment_waste_reduction'], label='Attachment waste avoided') if popped['attachment_waste_reduction'] else None,
+            "attachment_waste_estimated": dict(popped['attachment_waste_reduction'], label='Attachment waste avoided') if popped['attachment_waste_reduction'] else None, "postcompact_restore_savings": _pcr_summary,
             # U-G: observed-trigger / estimated-magnitude avoided-search from
             # proactive hints. Estimated tier, never in the realized total.
             "hint_followed_estimated": hint_followed_est, "nudge_followed": popped["nudge_followed"],
@@ -1471,7 +1471,7 @@ def _get_savings_summary(days=None, since=None):
             "reprice_detail": None,
             "cache_ttl_policy_estimated": None,
             "cache_break_avoided_estimated": None,
-            "lever_savings": lever_savings.summarize(_measure_facade, None, "", keepwarm_pool=None, reconcile=False),
+            "lever_savings": lever_savings.summarize(_measure_facade, None, "", keepwarm_pool=None, reconcile=False), "postcompact_restore_savings": None,
         }
 
 
@@ -6015,8 +6015,8 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated"):
-        if summary.get(key) is not None:
+    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated", "postcompact_restore_savings"):
+        if summary.get(key) is not None and (key != "postcompact_restore_savings" or int(summary[key].get("events") or 0) > 0):
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
     estimates["expand_overhead"] = -max(0.0, float(overhead.get("expand_usd") or 0))
@@ -6228,7 +6228,7 @@ def _get_merged_savings(days=None, since=None):
         "cache_prefix_stabilized_estimated": savings.get("cache_prefix_stabilized_estimated"),
         "cache_break_avoided_estimated": savings.get("cache_break_avoided_estimated"),
         "task_boundary_restart_estimated": savings.get("task_boundary_restart_estimated"),
-        "attachment_waste_estimated": savings.get("attachment_waste_estimated"),
+        "attachment_waste_estimated": savings.get("attachment_waste_estimated"), "postcompact_restore_savings": savings.get("postcompact_restore_savings"),
         "lever_savings": lever_savings.enrich_from_merged(savings.get("lever_savings") or {}, {"structural_detail": structural}),
         cold_guard.ESTIMATE_KEY: cold_guard.estimate(_measure_facade, days=days, since=since, handover=handover_rerun, mod_fresh=savings.get("mod_fresh_estimated")),
         # U-G: deterministically-triggered avoided-search from proactive hints
@@ -6874,7 +6874,7 @@ def savings_report(days=None, as_json=None):
         _row = summary.get(_k) or {}
         if int(_row.get("events") or 0) > 0 and _est_cents.get(_k, 0):
             print(f"  + est. {_lbl}: ~${_money(_est_cents[_k])}{per} ({savings_story.n(_row['events'], _u)}) [estimated]")
-    from . import autocompact_advice; autocompact_advice.print_savings_line(summary, _est_cents, per, _money)
+    from . import autocompact_advice; autocompact_advice.print_savings_line(summary, _est_cents, per, _money); import postcompact_restore as _pcr_cli; _pcr_cli.print_savings_line(summary, _est_cents, per, _money)
     if summary.get("cache_prefix_stabilized_estimated") or (summary.get("by_category") or {}).get("mcp_cache_reuse_measured"):
         try:
             import mcp_cache_stability; mcp_cache_stability.print_savings_lines(summary, _est_cents, per, _money)

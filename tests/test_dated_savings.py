@@ -417,7 +417,7 @@ EXPECTED_DAYS = {
     "cold_guard.py": {"when"}, "continuity.py": {"dated_cards.today(_measure_facade)"},  # logged as it happens
     "lean_resume_carry.py": {"when", "ev", "dt"}, "lever_savings.py": {"as_of"},
     "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
-    "output_reread.py": {"turn[0]"}, "savings.py": {"turns[i][0]", "day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
+    "output_reread.py": {"turn[0]"}, "postcompact_savings.py": {"as_of"}, "savings.py": {"turns[i][0]", "day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
 }
 
 

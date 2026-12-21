@@ -85,6 +85,8 @@ _ENGINE_SCRIPTS = (
     "mcp_cache_stability.py",
     "task_boundary_guard.py",
     "attachment_guard.py",
+    "postcompact_restore.py",
+    "postcompact_savings.py",
     "archive_result.py",
     "archive_retention.py",
     "builtin_tool_compress.py",

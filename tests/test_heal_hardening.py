@@ -593,6 +593,9 @@ def test_restart_reports_failure_when_run_fails_and_nothing_serves(
     monkeypatch.setattr(m, "_heal_windows_task_action", lambda *a, **k: False)
     monkeypatch.setattr(m, "_verify_daemon_port", lambda **k: False)
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    # Never ask the real port: a dashboard may be running on this machine.
+    from _measure import dashboard_restart
+    monkeypatch.setattr(dashboard_restart, "inspect", lambda m, timeout=3: ("down", None))
 
     def _run_fails(argv, *a, **k):
         return _result(rc=1 if "/Run" in argv else 0)

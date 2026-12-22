@@ -208,3 +208,16 @@ def test_undo_with_a_damaged_record_does_not_claim_success(tmp_path, monkeypatch
     # Once the entries are gone there is nothing left to undo, so "reverted" is true.
     settings.write_text('{"model": "opus"}\n', encoding="utf-8")
     assert slp.revert_policy(facade, reason="user_revert", user_initiated=True)["state"] == slp.STATE_REVERTED
+
+
+def test_the_data_notice_says_when_saved_output_goes_early(monkeypatch, capsys):
+    import archive_retention
+    import measure
+    from _measure import lifecycle
+
+    monkeypatch.setattr(measure, "_write_config_flag", lambda *_: None)
+    lifecycle._show_v5_welcome()
+    line = next(row for row in capsys.readouterr().out.splitlines() if "Tool output archives" in row)
+    assert archive_retention.RETENTION_MAX_FILES_DEFAULT == 1000 and "1,000 files" in line
+    assert archive_retention.RETENTION_MAX_BYTES_DEFAULT == 100 << 20 and "100 MiB" in line
+    assert archive_retention.RETENTION_HOURS_DEFAULT == 168 and "7 days" in line

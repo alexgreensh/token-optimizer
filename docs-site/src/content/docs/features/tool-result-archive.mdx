@@ -89,7 +89,7 @@ TOKEN_OPTIMIZER_RUNTIME=codex python3 measure.py expand --list
 | Inline replacement | Eligible non-exempt MCP tools; Agent results are archive-only |
 | Trigger | Automatic on PostToolUse |
 | Retrieval | Manual (`expand`) |
-| Auto-purge | After 168 hours (7 days), applied when the hook writes a new archive or the session-end worker runs |
+| Auto-purge | After 168 hours (7 days), applied when the hook writes a new archive or the session-end worker runs; sooner when the aggregate limits are reached |
 | Manual purge | `archive-cleanup`: older than 168 hours by default (`TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` overrides), or all archives for one session |
 
 ## Risk rating
@@ -98,7 +98,7 @@ Low. The archive writes the full result to a local file before replacing it inli
 
 ## Related environment variables
 
-`TOKEN_OPTIMIZER_RUNTIME` selects the platform whose hooks and archive location are used. `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` sets the shared age cutoff for automatic and manual cleanup (default 24). Both are defined in the [configuration reference](/reference/configuration/).
+`TOKEN_OPTIMIZER_RUNTIME` selects the platform whose hooks and archive location are used. `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` sets the shared age cutoff for automatic and manual cleanup (default 168). Both are defined in the [configuration reference](/reference/configuration/).
 
 ## Platform availability
 

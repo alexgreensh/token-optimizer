@@ -180,7 +180,7 @@ function savingsStoryHtml(data, extras) {
   var trimLedger = B.trimLedger, trims = B.trims, measured = B.measured, estimated = B.estimated;
   var mUsd = B.mUsd, eUsd = B.eUsd, totalUsd = B.totalUsd, totalTok = B.totalTok;
   var routing30 = has(mr.realized_cost_usd) ? num(mr.realized_cost_usd) : num(as.routing_usd);
-  if (mr.evidence === 'pending' || mr.evidence === 'unavailable') routing30 = 0;
+  if (mr.evidence === 'pending' || mr.evidence === 'unavailable' || routing30 < 0) routing30 = 0;
   var bigTotal = totalUsd + routing30, bandCents = savingsBandCents(B, routing30);
   var overall = s.overall_headline;
   function sum(rows, k) { return rows.reduce(function(a, r) { return a + num(r[k]); }, 0); }
@@ -228,7 +228,7 @@ function savingsStoryHtml(data, extras) {
     var catBreakdown = catRows ? '<p><strong>Measured breakdown by feature</strong></p><ul>' + catRows + '</ul>' : '';
     var basis = savingsRoutingBasis(data);
     var routingRow = routing30 > 0 ? '<p><strong>Estimated, model routing, ' + savingsCents(bandCents.routing / 100) + '</strong></p><ul><li>Model routing: ' + savingsCents(bandCents.routing / 100) + '. ' +
-      esc(basis.lead) + ' Your current work priced at that mix, against what it actually cost.</li></ul>' : '';
+      esc(basis.lead) + ' Your current work priced at that mix, against what it actually cost.</li></ul>' : (mr.not_counted ? '<p>' + esc(mr.not_counted) + '</p>' : '');
     var allCents = bandCents.total;
     var missing = num(cov.ran_no_ledger_sessions);
     var coverage = num(cov.sessions) > 0 && num(cov.ran_sessions) > 0
@@ -439,7 +439,7 @@ function savingsOverallFallback(data) {
   var si = savingsSinceInstall(data), action = s.action_savings || {};
   return '<div class="card st-hero">' + savingsOverallAmount(overall) +
     '<div class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--usd">' +
-    f.usd(f.num(action.total_usd) + f.num(action.routing_usd)) + '</span><span class="st-mega__unit">Last ' +
+    f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))) + '</span><span class="st-mega__unit">Last ' +
     savingsN(Number(s.period_days) || 30, 'day') + ' (moves as days roll off)</span></div>' +
     f.fold('How this is calculated', (si ? savingsSinceInstallBody(data, si) : '') + savingsCountedSplit(s)) + '</div>';
 }
@@ -675,7 +675,7 @@ function savingsLimitsHtml(data) {
   var warmCard = warm ? '<div class="card st-card"><h2 class="st-h">Keep-warm and your limits</h2>' + warm + '</div>' : '';
   var sv = (data && data.savings) || {}, ba = sv.before_after || {};
   var action = sv.action_savings || {}, si = sv.since_install || {};
-  if (num(si.total_usd) < 0 || num(action.total_usd) + num(action.routing_usd) < 0 ||
+  if (num(si.total_usd) < 0 || num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 ||
       ba.transformation_state === 'net_negative' || si.pricing_complete === false || action.pricing_complete === false) return warmCard;
   var weekly = typeof weeklyLimitCardHtml === 'function' ? weeklyLimitCardHtml(data, warm) : '';
   if (weekly) return weekly;

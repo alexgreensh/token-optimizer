@@ -37,13 +37,14 @@ def _number(value):
 
 
 def routing_value(routing):
-    from . import routing_credit
+    """The model-choice amount in every total: a gain or nothing.
+
+    Someone who picks a dearer model spends their own money; that is not a loss
+    Token Optimizer caused. routing_credit.not_counted says so in words.
+    """
     if routing.get("evidence") in ("pending", "unavailable"):
         return 0.0
-    signed = routing_credit.window_net(routing)
-    if signed is not None and signed < 0:
-        return signed
-    return float(routing.get("realized_cost_usd") or 0)
+    return max(0.0, float(routing.get("realized_cost_usd") or 0))
 
 
 def pricing_complete(summary, counted):

@@ -68,7 +68,8 @@ def test_invalid_realized_routing_uses_the_dashboard_fallback():
 def test_explicit_nonpositive_routing_does_not_use_a_stale_fallback(routing):
     s = _summary(usd_action=55.0, routing=100.0)
     s["model_routing"]["realized_cost_usd"] = routing
-    assert savings_headline.build(s)["usd_30d"] == 55.0 + routing
+    # A dearer model is the person's choice, so a negative amount adds nothing.
+    assert savings_headline.build(s)["usd_30d"] == 55.0
     assert savings_headline.build(s)["display"] is None
 
 

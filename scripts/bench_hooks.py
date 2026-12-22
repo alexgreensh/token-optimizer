@@ -191,6 +191,22 @@ def transcript(path, large, codex=False, runtime=None):
     write_transcript(Path(path), large, runtime=target_runtime)
 
 
+def _place_transcript(log: Path, local: Path, proj: Path) -> None:
+    """Put the transcript where the host keeps it, naming this sample's project.
+
+    A restore only happens in the folder the session's own log names, and the
+    seeded logs name a placeholder folder.
+    """
+    named, own = '"cwd": "/work/fixture"', '"cwd": ' + json.dumps(str(proj))
+    with Path(log).open(encoding="utf-8") as src:
+        if named not in src.readline():
+            os.link(log, local)
+            return
+        src.seek(0)
+        with local.open("w", encoding="utf-8") as out:
+            out.writelines(line.replace(named, own) for line in src)
+
+
 def _resolved_snap_dir(home: Path, runtime: str, installed_layout: bool) -> Path:
     if not installed_layout:
         return home / "snapshots"
@@ -206,7 +222,7 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
     snap = _resolved_snap_dir(home, runtime, installed_layout)
     proj = home / "project"
     # Checkpoint capture rejects symlinks and paths outside the runtime's
-    # session root. Hard links keep the large fixture at one copy per format.
+    # session root. Logs without a folder name are hard links, to save space.
     local = home / ("." + runtime) / "projects" / "fixture" / (SID + ".jsonl")
     if runtime == "codex":
         local = home / ".codex/sessions/2026/12/20" / ("rollout-2026-12-20T10-00-00-" + SID + ".jsonl")
@@ -214,7 +230,7 @@ def sample(root, home, log, runtime, event, name, commands, profile=False,
         snap.mkdir(parents=True)
         proj.mkdir(parents=True)
         local.parent.mkdir(parents=True)
-        os.link(log, local)
+        _place_transcript(log, local, proj)
         config = home / (".gemini" if runtime == "antigravity" else "." + runtime) / "token-optimizer"
         config.mkdir(parents=True)
         consent = dict(v5_welcome_shown=True, enterprise_consent_shown=True)

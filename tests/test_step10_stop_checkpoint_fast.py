@@ -130,3 +130,28 @@ def test_transcript_confinement_rejects_escape_and_symlink(tmp_path):
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         else:
             os.environ["CLAUDE_CONFIG_DIR"] = old_cfg
+
+
+def test_an_ordered_save_does_not_wait_for_the_disk(tmp_path, monkeypatch):
+    """Six syncs per Stop protected only the order of saves running at the same
+    time. The order itself must still hold: a save that was overtaken is dropped."""
+    import types
+
+    def capture(name):
+        def compact_capture(**_kwargs):
+            path = tmp_path / f"{name}.md"
+            path.write_text("## Active Task\n- x\n", encoding="utf-8")
+            path.with_suffix(".json").write_text("{}", encoding="utf-8")
+            return str(path)
+        return types.SimpleNamespace(SNAPSHOT_DIR=tmp_path / "snap", compact_capture=compact_capture)
+
+    synced = []
+    monkeypatch.setattr(os, "fsync", synced.append)
+    save = hook_checkpoint_fast.run_ordered_compact_capture
+    assert save(capture("first"), ["--ordering-generation"], session_id="sess-order", trigger="stop")
+    late = hook_checkpoint_fast.hook_state_markers.claim_capture_generation(tmp_path / "snap", "sess-order")
+    assert save(capture("second"), ["--ordering-generation"], session_id="sess-order", trigger="stop")
+    assert save(capture("late"), ["--generation", str(late)], session_id="sess-order", trigger="auto") is None
+    assert not synced
+    assert (tmp_path / "second.md").exists() and not (tmp_path / "late.md").exists()
+    assert json.loads((tmp_path / "second.json").read_text(encoding="utf-8"))["ordering_generation"] == late + 1

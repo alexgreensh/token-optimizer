@@ -717,6 +717,10 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
     generation commits before this capture finishes, removes the stale output
     and returns None so an async PreCompact capture can never supersede a newer
     checkpoint.
+
+    Nothing here waits for the disk. The generation only orders saves that are
+    running at the same time, so it need not survive a power cut, and the
+    checkpoint itself is not synced either. Every write is still atomic.
     """
     arg_list = list(args or ())
     ord_gen = None
@@ -731,7 +735,7 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
     eff_sid = str(session_id or (Path(transcript_path).stem if transcript_path else "") or "unknown")
     if ord_gen is None and "--ordering-generation" in arg_list:
         ord_gen = hook_state_markers.claim_capture_generation(
-            snap, eff_sid, reason=str(trigger or "auto"), durable=True
+            snap, eff_sid, reason=str(trigger or "auto")
         )
     if ord_gen is None or ord_gen <= 0:
         return facade.compact_capture(
@@ -748,7 +752,7 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
     )
     if not result:
         return result
-    if not hook_state_markers.try_commit_capture_generation(snap, eff_sid, ord_gen, durable=True):
+    if not hook_state_markers.try_commit_capture_generation(snap, eff_sid, ord_gen):
         # Superseded by a newer capture generation: discard stale files.
         for stale in (Path(result), Path(result).with_suffix(".json")):
             try:
@@ -765,6 +769,7 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
                 _atomic_write_bytes(
                     str(sidecar_path),
                     json.dumps(data, indent=2, default=str).encode("utf-8"),
+                    durable=False,
                 )
         except (OSError, ValueError, TypeError):
             pass

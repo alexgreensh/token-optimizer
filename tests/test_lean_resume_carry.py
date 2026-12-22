@@ -215,12 +215,13 @@ def test_counterfactual_compaction_uses_lowest_observed_auto_threshold(m, tmp_pa
 
 @pytest.mark.parametrize("model,context,env,settings,threshold", [
     ("claude-sonnet-4-5", 100000, {}, {}, 200000),                      # 200K model default
-    ("claude-opus-5", 100000, {}, {}, 967000),                          # 1M user who never passed 200K
-    ("claude-sonnet-4-5", 201000, {}, {}, 967000),                      # the session proves a 1M window
+    ("claude-opus-5", 100000, {}, {}, 367000),                          # 1M user on the default
+    ("claude-opus-5", 400000, {}, {}, 967000),                          # grew past the default: 1M asked for, or an older Claude Code
+    ("claude-sonnet-4-5", 201000, {}, {}, 367000),                      # the session proves a 1M window
     ("claude-opus-5", 100000, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}, {}, 300000),
     ("claude-opus-5", 100000, {}, {"autoCompactWindow": 400000}, 400000),
     ("claude-opus-5", 100000, {}, {"modelSettings": {"claude-opus-5": {"autoCompactWindow": 450000}}}, 450000),
-    ("claude-opus-5", 100000, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, {}, 483500),
+    ("claude-opus-5", 100000, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, {}, 183500),
 ])
 def test_counterfactual_fallback_is_the_users_effective_window(m, tmp_path, monkeypatch, model, context, env, settings, threshold):
     mod, carry = m

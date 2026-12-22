@@ -148,7 +148,7 @@ def test_compact_window_pct_override_counts_as_override(sb, monkeypatch):
     _seed_transcript(sb)
     _write_settings(sb, {})
     cw = sb.status_bar_payload(SID)["compactWindow"]
-    assert cw["tokens"] == 967000 * 50 // 100
+    assert cw["tokens"] == 367000 * 50 // 100
     assert "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" in cw["source"]
 
 

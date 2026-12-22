@@ -281,7 +281,7 @@ def test_compaction_and_disable_share_only_approved_settings(profile, monkeypatc
                 'modelSettings': {'model': {'autoCompactWindow': 600000}}}
     measure.SETTINGS_PATH.write_text(json.dumps(original))
     plan = _scoped_plan(dict(id='autocompact_window', kind='autocompact_window', model='model',
-                             per_model=True, current=600000, target=300000))
+                             per_model=True, current=600000, target=400000))
     plan['items'].extend(mcp_plan()['items'])
     plan['token'] = apply_safe.plan_token(plan['items'])
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: plan)
@@ -289,7 +289,7 @@ def test_compaction_and_disable_share_only_approved_settings(profile, monkeypatc
     assert result['ok']
     current = json.loads(measure.SETTINGS_PATH.read_text())
     assert 'lab' in current['_disabledMcpServers']
-    assert current['modelSettings']['model']['autoCompactWindow'] == 300000
+    assert current['modelSettings']['model']['autoCompactWindow'] == 400000
     assert 'autoCompactWindow' not in current
     assert apply_safe.undo(measure, result['receipt']['receipt_id'])['ok']
     assert json.loads(measure.SETTINGS_PATH.read_text()) == original
@@ -462,7 +462,7 @@ def test_cold_guard_refuses_damaged_config_after_preview(profile, monkeypatch):
 def test_compaction_does_not_switch_to_global_after_backup(profile, monkeypatch):
     measure.SETTINGS_PATH.write_text('{"modelSettings":{"model":{"autoCompactWindow":600000}}}')
     plan = _scoped_plan(dict(id='autocompact_window', kind='autocompact_window', model='model',
-                             per_model=True, current=600000, target=300000))
+                             per_model=True, current=600000, target=400000))
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: plan)
     append = apply_safe._append_receipt
 
@@ -483,7 +483,7 @@ def test_compaction_requires_same_precedence_under_lock(profile, per_model):
     if per_model:
         original['modelSettings'] = {'model': {'autoCompactWindow': 600000}}
     measure.SETTINGS_PATH.write_text(json.dumps(original))
-    item = dict(model='model', target=300000, per_model=not per_model)
+    item = dict(model='model', target=400000, per_model=not per_model)
     assert not apply_safe.autocompact_advice.apply_item(measure, item)['ok']
     assert json.loads(measure.SETTINGS_PATH.read_text()) == original
     item['per_model'] = per_model

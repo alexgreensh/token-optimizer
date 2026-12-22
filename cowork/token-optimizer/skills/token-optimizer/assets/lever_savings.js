@@ -55,6 +55,7 @@ function leverSavingsHtml(data) {
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
     { key: 'tool_loading', label: 'Tools loaded on demand', defTier: 'measured' },
     { key: 'listing_trim', label: 'Shorter MCP guides', defTier: 'measured' },
+    { key: 'skill_bodies', label: 'Shorter skills after a compaction', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
@@ -62,6 +63,10 @@ function leverSavingsHtml(data) {
     { key: 'suggestion_pause', label: 'Unused prompt guesses', defTier: 'estimated' },
     { key: 'skill_listing_policy', label: 'Skill-listing policy', defTier: 'measured' }
   ];
+  // Off by default, so its line appears only once something was booked (SHOWN_ONCE_BOOKED in lever_savings.py).
+  if (!(Number((raw.skill_bodies || {}).events) > 0)) {
+    order = order.filter(function(spec) { return spec.key !== 'skill_bodies'; });
+  }
   var pcrItem = raw.postcompact_restore || s.postcompact_restore_savings;
   if (pcrItem && typeof pcrItem === 'object') {
     order.push({ key: 'postcompact_restore', label: pcrItem.label || 'Lean post-compact restore', defTier: 'estimated', item: pcrItem });

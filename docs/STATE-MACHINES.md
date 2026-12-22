@@ -891,6 +891,43 @@ parse or write leaves Claude Code's own text.
 
 ---
 
+## 20t. Shorter skills after a compaction (`_measure/skill_bodies.py` + `desktop/.../skill-bodies.ts`)
+
+After a compaction Claude Code sends every skill used so far once more. An older long one goes
+out with its opening, headings and rule lines, and the path of the file that holds the rest.
+No skill file is ever changed.
+
+**Skill, in one process:** `WHOLE -> SHORT -> REOPENED`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | 6,000 characters or more, not the skill used last (or it came back before), not on the keep list, its file still holds the same text, and the cut is 3,000 characters or more | SHORT |
+| WHOLE | any of those fails, or no policy file younger than 45 days | stays WHOLE |
+| SHORT | Claude reads the file, shows it in the shell or calls the skill | REOPENED: whole after every later compaction |
+
+**Skill, across sessions:** `OPEN -> WHOLE` when a finished session opened it again; `WHOLE -> OPEN`
+after 30 days without another one.
+
+**Feature, per person:** `OFF -> ON` only by the switch. While on, `ON -> PAUSED` when at least 5 sessions were booked in the last 30 days and
+together they lost money; `PAUSED -> ON` once those sessions are older than 30 days.
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or Claude Code's own record shows another length, other skills or no note | stays NONE |
+| both halves agree | RECORDED once; every skill opened again is charged with its text and one more request |
+
+**Invalid:** a skill missing from the list or under another name; SHORT without the path of a file
+that was just compared; anything cut in a subagent; a policy file holding text.
+**Invariants:** the same input gives the same output within a process; a list that does not read
+as expected goes out untouched; any failure to read or parse leaves Claude Code's own text.
+**Switch:** off by default; `TOKEN_OPTIMIZER_SKILL_BODIES=1` turns it on from the next session. Off
+means no policy file is written and the module leaves every list alone; what was shortened before
+is still counted, losses included.
+
+---
+
 ## 20k. Lean restore after a compaction (`postcompact_restore.py`)
 
 **Session:** `ABSENT -> RESTORED_LEAN | RESTORED_PASSTHROUGH -> RESOLVED_*`

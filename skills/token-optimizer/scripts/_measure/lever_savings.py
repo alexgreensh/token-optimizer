@@ -31,6 +31,8 @@ Levers:
      never uses them (see `suggestion_savings`).
   8. `listing_trim` (measured): opening sentences in place of whole instructions for
      hardly used MCP servers; recorded by `_measure/listing_trim.py`.
+  9. `skill_bodies` (measured): long skills come back shorter after a compaction;
+     recorded by `_measure/skill_bodies.py`.
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -71,6 +73,7 @@ EVENT_CACHE_BREAK = "cache_break_avoided_estimated"
 EVENT_KEEPWARM = "keepwarm_estimated"
 EVENT_TOOL_LOADING = "tool_schema_deferral"
 EVENT_LISTING_TRIM = "listing_trim"
+EVENT_SKILL_BODIES = "skill_bodies"
 EVENT_SKILL_LISTING_OBSERVED = skill_listing_savings.EVENT_OBSERVED
 EVENT_SKILL_LISTING_ESTIMATED = skill_listing_savings.EVENT_ESTIMATED
 EVENT_SKILL_LISTING_REVERSAL = skill_listing_savings.EVENT_REVERSAL
@@ -85,15 +88,17 @@ POPPED_EVENT_TYPES = (
     EVENT_SHARED_PREFIX, EVENT_SUGGESTION,
     EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
 )
-# tool_schema_deferral and listing_trim are counted nowhere else, so they stay in the measured total.
-LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING, EVENT_LISTING_TRIM)
+# tool_schema_deferral, listing_trim and skill_bodies are counted nowhere else, so they stay in the measured total.
+LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING, EVENT_LISTING_TRIM, EVENT_SKILL_BODIES)
 CORE_LEVER_ORDER = ("carry_result_shrink", "tool_loading", "listing_trim", "unused_setup", "cache_write_policy", "keepwarm")
-LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy",)
-MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim", "skill_listing_policy")
+LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy", "skill_bodies")
+SHOWN_ONCE_BOOKED = ("skill_bodies",)  # only long sessions with long skills ever have this line
+MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim", "skill_bodies", "skill_listing_policy")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "tool_loading": "Tools loaded on demand",
     "listing_trim": "Shorter MCP guides",
+    "skill_bodies": "Shorter skills after a compaction",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
@@ -105,6 +110,7 @@ PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "tool_loading": "Tools on demand",
     "listing_trim": "Shorter MCP guides",
+    "skill_bodies": "Shorter re-sent skills",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
@@ -920,7 +926,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
 
     c1, c2, c3a, c3b = agg[EVENT_CARRY_SHRINK], agg[EVENT_UNUSED_SETUP], agg[EVENT_CACHE_TTL], agg[EVENT_CACHE_BREAK]
     c3_ev, c5 = c3a["events"] + c3b["events"], agg[EVENT_TOOL_LOADING]
-    c6 = agg[EVENT_LISTING_TRIM]
+    c6, c8 = agg[EVENT_LISTING_TRIM], agg[EVENT_SKILL_BODIES]
     kw = keepwarm_pool if isinstance(keepwarm_pool, Mapping) else None
     kw_ev = int((kw or {}).get("events") or 0)
     kw_extra: dict[str, Any] = {}
@@ -949,6 +955,10 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             "listing_trim", tier="measured", events=c6["events"], tokens_saved=c6["tokens"],
             cost_saved_usd=c6["usd"] if c6["events"] > 0 else None,
             extra={"guides": c6["guides"]} if c6.get("guides") else None,
+        ),
+        "skill_bodies": _lever_entry(
+            "skill_bodies", tier="measured", events=c8["events"], tokens_saved=c8["tokens"],
+            cost_saved_usd=c8["usd"] if c8["events"] > 0 else None,
         ),
         "unused_setup": _lever_entry(
             "unused_setup", tier="measured" if (c2["tiers"] == {"measured"}) else "estimated",
@@ -1027,7 +1037,7 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]], *, include_optiona
                 if item.get(extra_key) is not None:
                     entry[extra_key] = item[extra_key]
             out.append(entry)
-        else:
+        elif key not in SHOWN_ONCE_BOOKED:
             out.append({
                 "key": key, "label": LEVER_LABELS[key], "pilot_label": PILOT_LABELS[key],
                 "tier": default_tier, "status": "not_measured", "events": 0,

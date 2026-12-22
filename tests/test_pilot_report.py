@@ -275,10 +275,27 @@ def test_worst_case_report_collapses_lower_priority_lines_to_keep_every_lever():
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert lines[-5:] == [
+    assert lines[-6:] == [
         "Tool-result shrink: not measured yet",
         "Tools on demand: not measured yet",
+        "Shorter MCP guides: not measured yet",
         "Unused-setup trims: not measured yet",
         "Cache-write & breaks: not measured yet",
         "Keep-warm: not measured yet",
     ]
+
+
+def test_every_saving_at_once_keeps_the_headline_lines(measure, monkeypatch):
+    _install_marker(measure)
+    _wire_dashboard(measure, monkeypatch)
+    report = pilot_report.collect(measure)
+    assert len(report["levers"]) == 9 and "postcompact_restore" in report and "postcompact_reread" in report
+    report["levers"][0].update(status="ok", cost_saved_usd=1.5)
+    lines = pilot_report.render(report)
+    assert len(lines) <= 12
+    assert lines[0].startswith("Token Optimizer") and " | " not in lines[0]
+    assert lines[1].startswith("Capacity")
+    assert lines[2].startswith("Saved since install: $150.00")
+    assert "Tool-result shrink: $1.50 [measured]" in lines
+    text = "\n".join(lines)
+    assert all(lever["pilot_label"] + ": not measured yet" in text for lever in report["levers"][1:])

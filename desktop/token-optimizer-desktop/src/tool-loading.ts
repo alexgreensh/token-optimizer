@@ -97,17 +97,19 @@ export function listTools(text: string, pool: readonly string[], { tools, group 
   return { text: sent, cut: full.length - sent.length }
 }
 
-/** Token Optimizer's newest policy across its data folders, with the folder it sits in. */
-export async function readPolicy(io: Pick<DataIo, 'now' | 'stat' | 'read'>, dirs: readonly string[]): Promise<{ policy: ToolPolicy; dir: string } | null> {
+/** The newest of `file` across Token Optimizer's data folders, parsed, with the folder it sits in. */
+export async function newestPolicy<P>(io: Pick<DataIo, 'now' | 'stat' | 'read'>, dirs: readonly string[], file: string, parse: (raw: string, nowS: number) => P | null): Promise<{ policy: P; dir: string } | null> {
   const [now, ...files] = await Promise.all([io.now(), ...dirs.map(async dir => {
-    const path = `${dir}/${POLICY_FILE}`
+    const path = `${dir}/${file}`
     const [stat, raw] = await Promise.all([io.stat(path).catch(() => null), io.read(path).catch(() => '')])
     return stat?.kind === 'file' ? { dir, mtimeMs: stat.mtimeMs, raw } : null
   })])
   const newest = files.filter(x => x !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
-  const policy = newest ? parsePolicy(newest.raw, now / 1000) : null
+  const policy = newest ? parse(newest.raw, now / 1000) : null
   return newest && policy ? { policy, dir: newest.dir } : null
 }
+
+export const readPolicy = (io: Pick<DataIo, 'now' | 'stat' | 'read'>, dirs: readonly string[]) => newestPolicy(io, dirs, POLICY_FILE, parsePolicy)
 
 /** What the receipt says; the counting side trusts nothing else about what was moved or shortened. */
 export function receipt(sessionId: string, policyId: string, moved: ReadonlyMap<string, number>, listCut: number, nowMs: number): string {

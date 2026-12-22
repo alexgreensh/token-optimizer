@@ -710,6 +710,14 @@ def render(report):
         capacity_lines = []
 
     non_lever = [header] + workload_lines + paired_lines + capacity_lines + saved_lines + split_lines + status_lines
+    while len(non_lever) + len(lever_lines) > 12 and len(non_lever) > 3:
+        non_lever[-2:] = [non_lever[-2] + " | " + non_lever[-1]]
+    if len(non_lever) + len(lever_lines) > 12:
+        # Still too long: savings without a figure share one line, so the headline lines stay readable.
+        tail = ": " + lever_savings.NOT_MEASURED
+        waiting = [line for line in lever_lines if line.endswith(tail)]
+        if len(waiting) > 1:
+            lever_lines = [line for line in lever_lines if not line.endswith(tail)] + [" | ".join(waiting)]
     while len(non_lever) + len(lever_lines) > 12 and len(non_lever) > 1:
         non_lever[-2:] = [non_lever[-2] + " | " + non_lever[-1]]
     return non_lever + lever_lines

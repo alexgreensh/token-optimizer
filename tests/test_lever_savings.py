@@ -921,13 +921,15 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
 
 @pytest.mark.parametrize("mode", ["net_negative_workload", "capacity_units_disagree"])
 def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
-    """Worst-case 15-line combination collapses lower-priority lines first; all 8 lever lines survive <= 12."""
+    """Worst-case 15-line combination collapses lower-priority lines first; all 9 lever lines survive <= 12."""
     lever_payload = {
         "carry_result_shrink": {"key": "carry_result_shrink", "label": "Lossless tool-result shrink",
                                 "pilot_label": "Tool-result shrink", "tier": "measured", "status": "ok",
                                 "events": 5, "tokens_saved": 80_000, "cost_saved_usd": 1.40},
         "tool_loading": {"key": "tool_loading", "label": "Tools loaded on demand", "pilot_label": "Tools on demand",
                          "tier": "measured", "status": "ok", "events": 4, "tokens_saved": 60_000, "cost_saved_usd": 0.90},
+        "listing_trim": {"key": "listing_trim", "label": "Shorter MCP guides", "pilot_label": "Shorter MCP guides",
+                         "tier": "measured", "status": "ok", "events": 4, "tokens_saved": 9_000, "cost_saved_usd": 0.12},
         "unused_setup": {"key": "unused_setup", "label": "Unused-setup trims", "pilot_label": "Unused-setup trims",
                          "tier": "estimated", "status": "ok", "events": 2, "tokens_saved": 20_000, "cost_saved_usd": 0.65},
         "cache_write_policy": {"key": "cache_write_policy", "label": "Cache-write policy & breaks",
@@ -967,9 +969,10 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert lines[-8:] == [
+    assert lines[-9:] == [
         "Tool-result shrink: $1.40 [measured]",
         "Tools on demand: $0.90 [measured]",
+        "Shorter MCP guides: $0.12 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
         "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",

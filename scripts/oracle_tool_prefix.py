@@ -116,7 +116,7 @@ class Session(object):
         self.uses = {}       # tool name -> [request index of each call]
         self.loads = set()
         self.events = []     # (request index, kind, payload)
-        self.agents = set()
+        self.agents = {}         # agent type -> request index of its first run
 
 
 def parse(path, wire):
@@ -178,7 +178,7 @@ def parse(path, wire):
                     tool, args = block.get("name") or "", block.get("input") or {}
                     session.uses.setdefault(tool, []).append(index)
                     if tool in ("Agent", "Task"):
-                        session.agents.add(str(args.get("subagent_type") or "general-purpose"))
+                        session.agents.setdefault(str(args.get("subagent_type") or "general-purpose"), index)
                     if tool == "ToolSearch":
                         query = str(args.get("query") or "")
                         if query.startswith("select:"):

@@ -29,6 +29,8 @@ Levers:
      prompt instead of rewritten (see `shared_prefix_savings`).
   7. `suggestion_pause` (estimated): next-prompt guesses not made for a person who
      never uses them (see `suggestion_savings`).
+  8. `listing_trim` (measured): opening sentences in place of whole instructions for
+     hardly used MCP servers; recorded by `_measure/listing_trim.py`.
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -68,6 +70,7 @@ EVENT_CACHE_TTL = "cache_ttl_policy_estimated"
 EVENT_CACHE_BREAK = "cache_break_avoided_estimated"
 EVENT_KEEPWARM = "keepwarm_estimated"
 EVENT_TOOL_LOADING = "tool_schema_deferral"
+EVENT_LISTING_TRIM = "listing_trim"
 EVENT_SKILL_LISTING_OBSERVED = skill_listing_savings.EVENT_OBSERVED
 EVENT_SKILL_LISTING_ESTIMATED = skill_listing_savings.EVENT_ESTIMATED
 EVENT_SKILL_LISTING_REVERSAL = skill_listing_savings.EVENT_REVERSAL
@@ -82,14 +85,15 @@ POPPED_EVENT_TYPES = (
     EVENT_SHARED_PREFIX, EVENT_SUGGESTION,
     EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
 )
-# tool_schema_deferral is counted nowhere else, so it stays in the measured total.
-LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING,)
-CORE_LEVER_ORDER = ("carry_result_shrink", "tool_loading", "unused_setup", "cache_write_policy", "keepwarm")
+# tool_schema_deferral and listing_trim are counted nowhere else, so they stay in the measured total.
+LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING, EVENT_LISTING_TRIM)
+CORE_LEVER_ORDER = ("carry_result_shrink", "tool_loading", "listing_trim", "unused_setup", "cache_write_policy", "keepwarm")
 LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy",)
-MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "skill_listing_policy")
+MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim", "skill_listing_policy")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "tool_loading": "Tools loaded on demand",
+    "listing_trim": "Shorter MCP guides",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
@@ -100,6 +104,7 @@ LEVER_LABELS = {
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "tool_loading": "Tools on demand",
+    "listing_trim": "Shorter MCP guides",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
@@ -902,6 +907,8 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                         bucket["tiers"].add(parsed["tier"])
                     if et == EVENT_TOOL_LOADING:
                         bucket["tools"] = [str(x) for x in parsed.get("tools") or ()]
+                    if et == EVENT_LISTING_TRIM:
+                        bucket["guides"] = len(parsed.get("servers") or ())
                     if et == EVENT_CACHE_TTL and parsed.get("sub_lever") == "cohort_5m":
                         cohort_ttl_events += 1
                         cohort_ttl_tokens += int(tok or 0)
@@ -913,6 +920,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
 
     c1, c2, c3a, c3b = agg[EVENT_CARRY_SHRINK], agg[EVENT_UNUSED_SETUP], agg[EVENT_CACHE_TTL], agg[EVENT_CACHE_BREAK]
     c3_ev, c5 = c3a["events"] + c3b["events"], agg[EVENT_TOOL_LOADING]
+    c6 = agg[EVENT_LISTING_TRIM]
     kw = keepwarm_pool if isinstance(keepwarm_pool, Mapping) else None
     kw_ev = int((kw or {}).get("events") or 0)
     kw_extra: dict[str, Any] = {}
@@ -936,6 +944,11 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             "tool_loading", tier="measured", events=c5["events"], tokens_saved=c5["tokens"],
             cost_saved_usd=c5["usd"] if c5["events"] > 0 else None,
             extra={"tools": c5["tools"]} if c5.get("tools") else None,
+        ),
+        "listing_trim": _lever_entry(
+            "listing_trim", tier="measured", events=c6["events"], tokens_saved=c6["tokens"],
+            cost_saved_usd=c6["usd"] if c6["events"] > 0 else None,
+            extra={"guides": c6["guides"]} if c6.get("guides") else None,
         ),
         "unused_setup": _lever_entry(
             "unused_setup", tier="measured" if (c2["tiers"] == {"measured"}) else "estimated",
@@ -1010,7 +1023,7 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]], *, include_optiona
                 "display_value": _format_display_value(usd, tier),
             }
             for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count",
-                              "tools", "observed_events", "observed_usd", "estimated_events", "estimated_usd"):
+                              "tools", "guides", "observed_events", "observed_usd", "estimated_events", "estimated_usd"):
                 if item.get(extra_key) is not None:
                     entry[extra_key] = item[extra_key]
             out.append(entry)

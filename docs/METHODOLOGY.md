@@ -282,6 +282,16 @@ so the page carries one capacity figure, the since-install one.
 - **Charges**: the extra names in the tool list, a full rewrite of the tool list on any request that found it cold, and the whole round trip for each tool loaded later.
 - **Not counted**: savings inside subagents, and anything after a resume of a session already recorded.
 
+### Shorter MCP guides (measured)
+
+`_measure/listing_trim.py` records one `listing_trim` row per session, positive or negative. It is in the measured total because no other line counts it.
+
+- **Evidence**: the hooks module's receipt with the short text it sent, and that exact text in Claude Code's record of what the model was given. If either is missing, nothing is counted.
+- **Credit**: the characters left out (3 per token) times each request, at the cache-read price only, until the next compaction. After one, the short text must be on record again.
+- **Charges**: a whole text handed over later, at the cache-write price and then on every request after it (2.4 characters per token). No extra request is charged: in 24 test runs that needed a shortened server, the model made as many requests as with the whole text. If the receipt says one was handed over and Claude Code's record does not show it, that server earns nothing.
+- **Agent types are left alone**. Their descriptions were tried the same way and rejected. Cut to the first sentence, an agent whose trigger stood in the second sentence was never chosen (0 of 6 runs, against 6 of 6 with the whole text), and handing the rest over at the first run costs a full extra request. With every "when to use it" sentence kept, the replay finds at most 0.08% to save. `scripts/oracle_listing_trim.py` reproduces the prices.
+- **Not counted**: savings inside subagents, and anything after a resume of a session already recorded.
+
 ---
 
 ## 5. Outside the headline

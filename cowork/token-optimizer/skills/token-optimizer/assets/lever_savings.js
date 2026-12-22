@@ -54,6 +54,7 @@ function leverSavingsHtml(data) {
   var order = [
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
     { key: 'tool_loading', label: 'Tools loaded on demand', defTier: 'measured' },
+    { key: 'listing_trim', label: 'Shorter MCP guides', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
@@ -114,6 +115,9 @@ function leverSavingsHtml(data) {
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
     if (Array.isArray(item.tools) && item.tools.length) subParts.push('waiting behind ToolSearch: ' + item.tools.join(', '));
+    if (item.guides) {
+      subParts.push('last session: ' + item.guides + (item.guides === 1 ? ' MCP server' : ' MCP servers'));
+    }
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
     var lossAttr = isLoss ? ' data-loss="true"' : '';
     var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');
@@ -137,6 +141,6 @@ function leverSavingsHtml(data) {
   return '<div class="card st-card st-levers" data-card="lever-savings">' +
     '<h2 class="st-h">Savings by lever</h2>' +
     '<ul class="st-rows">' + rows.join('') + '</ul>' +
-    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Observed and estimated tiers are kept separate.</p>' +
+    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Tools you hardly use stay listed by name and load when needed; TOKEN_OPTIMIZER_TOOL_LOADING=0 keeps them all in front. MCP servers you hardly use are announced by their first sentence and explained in full on first use; TOKEN_OPTIMIZER_LISTING_TRIM=0 announces them all in full. Observed and estimated tiers are kept separate.</p>' +
     '</div>';
 }

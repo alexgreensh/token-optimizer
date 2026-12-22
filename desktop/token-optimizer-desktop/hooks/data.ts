@@ -22,7 +22,8 @@ import {
   type TokenOptimizerRoot,
 } from '../src/parse.ts'
 import { switchedOff } from '../src/switches.ts'
-import { readPolicy, type ToolPolicy } from '../src/tool-loading.ts'
+import { TRIM_POLICY_FILE, parseTrimPolicy, type TrimPolicy } from '../src/listing-trim.ts'
+import { newestPolicy, readPolicy, type ToolPolicy } from '../src/tool-loading.ts'
 
 /** Redraw once a second, but only inside the cache warning window. */
 export const TICK_WARNING_MS = 1_000
@@ -189,12 +190,12 @@ export function shouldReset(stored: TokenOptimizerDesktopSession | null, liveSes
 }
 
 /** The user's home, as the engine's process sees it. */
-export async function readHome(io: DataIo): Promise<string> {
+export async function readHome(io: Pick<DataIo, 'envHome' | 'envUserProfile'>): Promise<string> {
   return (await attempt(() => io.envHome(), undefined)) || (await attempt(() => io.envUserProfile(), undefined)) || ''
 }
 
 /** The Claude folder: CLAUDE_CONFIG_DIR when set (as Token Optimizer's claude_home()), else ~/.claude. */
-export async function claudeDir(io: DataIo, home: string): Promise<string> {
+export async function claudeDir(io: Pick<DataIo, 'envConfigDir'>, home: string): Promise<string> {
   const set = io.envConfigDir ? await attempt(() => io.envConfigDir!(), undefined) : undefined
   const dir = set ? set.trim().replace(/[\\/]+$/, '') : ''
   // Absolute only, as Token Optimizer requires: a relative one would point the band elsewhere.
@@ -203,7 +204,7 @@ export async function claudeDir(io: DataIo, home: string): Promise<string> {
 }
 
 /** Token Optimizer's data folders: each plugin install's, then the legacy `~/.claude/token-optimizer`. */
-export async function dataDirs(io: DataIo, claude: string): Promise<string[]> {
+export async function dataDirs(io: Pick<DataIo, 'list'>, claude: string): Promise<string[]> {
   const dataRoot = `${claude}/plugins/data`
   const entries = await attempt(() => io.list(dataRoot), [])
   const dirs = entries
@@ -701,4 +702,12 @@ export function toolPolicy(io: DataIo, setting: Promise<string | undefined>): Pr
     const [value, home, set] = await Promise.all([setting, readHome(io), claudeDir(io, '')])
     return switchedOff(value) ? null : readPolicy(io, await dataDirs(io, set || `${home}/.claude`))
   }, null)
+}
+
+/** Where listing trims are kept, and the frozen policy, null when switched off or with nothing fresh and valid to read. */
+export async function trimHome(io: Pick<DataIo, 'now' | 'envHome' | 'envUserProfile' | 'envConfigDir' | 'list' | 'stat' | 'read'>, setting: Promise<string | undefined>): Promise<{ policy: TrimPolicy | null; dir: string; dirs: string[] }> {
+  const [value, home, set] = await Promise.all([setting, readHome(io), claudeDir(io, '')])
+  const dirs = await dataDirs(io, set || `${home}/.claude`)
+  const found = switchedOff(value) ? null : await newestPolicy(io, dirs, TRIM_POLICY_FILE, parseTrimPolicy)
+  return { policy: found?.policy ?? null, dir: found?.dir ?? dirs[0]!, dirs }
 }

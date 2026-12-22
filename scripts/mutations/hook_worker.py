@@ -100,6 +100,11 @@ MUTATIONS = [
      CLIENT,
      [("$end ||= $now + $WAIT;", "$end = $now + $WAIT;")]),
 
+    ("hook worker: a clock that stands still holds the hook",
+     [LIMITS + "test_a_clock_that_stands_still_does_not_hold_the_hook"],
+     CLIENT,
+     [("return unless ready($sock, 1, $left);", "ready($sock, 1, $left);")]),
+
     ("hook worker: every project visited keeps its own worker",
      [LIMITS + "test_the_least_recently_used_worker_leaves_when_there_are_too_many"],
      WORKER,

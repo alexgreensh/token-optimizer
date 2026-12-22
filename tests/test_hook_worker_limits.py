@@ -51,6 +51,16 @@ def test_a_worker_that_reads_slowly_does_not_stretch_the_limit(rig):  # noqa: F8
     assert held[0] < 5  # 900 KB in 4 KB pieces would take 11 s
 
 
+def test_a_clock_that_stands_still_does_not_hold_the_hook(rig):  # noqa: F811
+    rig.edit("hooks/hook_client.pl", "return $s + $us / 1e6;", "return 1000;")
+    server = _fake_worker(rig, HELD.append)
+    try:
+        code, _, _ = rig.fire(b'{"id": 6}', env=_padded(900_000), timeout=15)
+    finally:
+        server.close()
+    assert code == 0 and [(r["id"], r["worker"]) for r in rig.runs()] == [(6, False)]
+
+
 def test_a_large_request_still_goes_to_a_healthy_worker(rig):  # noqa: F811
     rig.warm()
     out = json.loads(rig.fire(b'{"id": 3}', env=_padded(300_000))[1])

@@ -161,6 +161,17 @@ Every MCP server can bring instructions, and Claude Code sends all of them with 
 - **Left alone**: agent descriptions, and everything inside subagents.
 - **Switch**: `TOKEN_OPTIMIZER_LISTING_TRIM=0` in the `env` block of `~/.claude/settings.json`. Text already promised in a running session still arrives.
 
+## Shorter skills after a compaction
+
+After a compaction, Claude Code sends every skill you used in the session once more and carries it in every request that follows. The hooks module shortens the older long ones: opening, headings and rule lines stay, and Claude is told which file holds the rest.
+
+- **Which skills**: 6,000 characters or more, and not the one used last. A skill that Claude opened again after it was shortened stays whole for 30 days. A skill whose file is gone or has changed is never shortened. Skills inside subagents are left alone.
+- **It stops by itself**: if at least five sessions of the last 30 days had shortened skills and together they lost money, nothing is shortened until those sessions are older than 30 days. Opening a skill again costs one more request, so for some people this does not pay.
+- **Your files are never edited**, and neither are a plugin's.
+- **Where it is counted**: `_measure/skill_bodies.py`, in the background after a session ends. It writes `skill-bodies.json` in Token Optimizer's data folder: names of skills that stay whole, a date, and whether it stopped. Without that file, or when it is older than 45 days, nothing is shortened.
+- **Receipt**: `skill-bodies-receipts/<session id>.json` holds skill names and sizes, never text. Receipts are removed after 60 days.
+- **Switch**: `TOKEN_OPTIMIZER_SKILL_BODIES=0` in the `env` block of `~/.claude/settings.json`, from the next session.
+
 ## Generating a Security Report
 
 ```

@@ -27651,7 +27651,7 @@
     "suggestion_savings",
     "skill_listing_savings",
     "booked_correction", "tool_loading",
-    "listing_trim",
+    "listing_trim", "skill_bodies",
     "instruction_reach",
     "trim_truth",
     "carry_netting"

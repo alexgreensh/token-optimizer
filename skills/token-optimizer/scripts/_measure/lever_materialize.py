@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings, listing_trim, shared_prefix_savings, skill_listing_savings, tool_loading, structural_ledger, trim_truth
+from . import _compat, lever_savings, listing_trim, shared_prefix_savings, skill_bodies, skill_listing_savings, tool_loading, structural_ledger, trim_truth
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -466,6 +466,7 @@ def _materialize_job_in_tx(
 
     l5 = {"inserted": 0} if is_subagent else tool_loading.materialize(facade, conn, session_uuid=sid, transcript=tp)
     l6 = {"inserted": 0} if is_subagent else listing_trim.materialize(facade, conn, session_uuid=sid, transcript=tp)
+    l8 = {"inserted": 0} if is_subagent else skill_bodies.materialize(facade, conn, session_uuid=sid, transcript=tp)
 
     ttl_action, default_ttl_s, ttl_cohort = _resolve_ttl_action(
         facade, is_subagent=is_subagent, session_start_epoch=sess_start, session_uuid=sid,
@@ -529,6 +530,7 @@ def _materialize_job_in_tx(
         "tool_loading_inserted": int(l5.get("inserted") or 0),
         "cohort_ttl_applied": bool(ttl_action == "cohort_5m" and int(l3.get("inserted") or 0) > 0),
         "listing_trim_inserted": int(l6.get("inserted") or 0),
+        "skill_bodies_inserted": int(l8.get("inserted") or 0),
     }
 
 
@@ -698,6 +700,7 @@ def drain_queue(
         if stats["applied"]:
             tool_loading.after_drain(facade, conn, deadline=deadline)
             listing_trim.after_drain(facade, conn, deadline=deadline)
+            skill_bodies.after_drain(facade, conn)
     finally:
         if conn is not None and conn.in_transaction:
             conn.rollback()

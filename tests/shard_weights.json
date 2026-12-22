@@ -703,6 +703,7 @@
 "tests/test_shipped_comments_private.py": 1.15,
 "tests/test_signed_ledger.py": 1.77,
 "tests/test_since_install_all_in.py": 1.73,
+"tests/test_skill_bodies.py": 5.0,
 "tests/test_skill_listing_budget.py": 0.02,
 "tests/test_skill_listing_default_off.py": 8,
 "tests/test_skill_listing_delivery.py": 1.05,

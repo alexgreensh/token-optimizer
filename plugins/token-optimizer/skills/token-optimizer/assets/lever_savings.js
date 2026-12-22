@@ -55,6 +55,7 @@ function leverSavingsHtml(data) {
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
     { key: 'tool_loading', label: 'Tools loaded on demand', defTier: 'measured' },
     { key: 'listing_trim', label: 'Shorter MCP guides', defTier: 'measured' },
+    { key: 'skill_bodies', label: 'Shorter skills after a compaction', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },

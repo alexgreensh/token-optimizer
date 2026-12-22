@@ -294,6 +294,15 @@ so the page carries one capacity figure, the since-install one.
 
 ---
 
+### Shorter skills after a compaction (measured)
+
+`_measure/skill_bodies.py` records one `skill_bodies` row per session, positive or negative. It is in the measured total because no other line counts it. The line appears in the report once a session had one.
+
+- **Evidence**: the hooks module's receipt (skill names, characters left out, length of the text sent) and Claude Code's own record of a text of exactly that length with the same skills shortened. If either is missing, nothing is counted.
+- **Credit**: the characters left out (2.8 per token) at the cache-write price for the request that first carried the text, then at the cache-read price for every request until the next compaction. Measured on real prompts, skills come to 2.6 characters per token on Opus and 2.75 on Fable, so this understates.
+- **Charges**: when Claude opens a shortened skill again, its text (2.4 characters per token) is charged at the write price and then on every request that carries it, plus one whole extra request.
+- **Who it is for**: sessions that compact after using long skills. A session without a compaction saves nothing.
+
 ## 5. Outside the headline
 
 | Figure | What it is | Rule |

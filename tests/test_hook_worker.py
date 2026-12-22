@@ -510,8 +510,15 @@ def test_only_one_worker_survives_a_stampede(rig):
 
 def test_a_stopped_worker_leaves_nothing_running_and_the_next_hook_starts_another(rig):
     pid = rig.warm()
-    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
-    assert len(kids) == 3
+
+    def idle():
+        # Not every child: a cold plugin's background compile may still be running.
+        rows = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+        found = [r.split(None, 2) for r in rows.splitlines()]
+        return [r[0] for r in found if len(r) == 3 and r[1] == str(pid) and str(rig.dir) in r[2]]
+
+    _wait(lambda: len(idle()) == 3, what="exactly three idle children")
+    kids = idle()
     started = time.monotonic()
     os.kill(pid, signal.SIGTERM)
     _wait(lambda: not _alive(pid) and not any(_alive(k) for k in kids), 5, "worker and idle children to exit")

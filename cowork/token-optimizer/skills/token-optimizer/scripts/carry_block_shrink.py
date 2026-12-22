@@ -306,7 +306,9 @@ def shrink_duplicate_blocks(
     if n < MIN_DUP_LINES:
         return None
 
-    norm_lines = [crs._parse_gutter_line(ln)[1] for ln in lines]
+    from shown_lines import numbers_lines
+    numbered = numbers_lines([st for st in (crs._strip_stage_wrappers(t) for _sep, t in crs._split_stages(command) or []) if st])
+    norm_lines = [crs._parse_gutter_line(ln)[1] for ln in lines] if numbered else lines
     cur_windows = [
         crs._window_hash(norm_lines[i:i + WINDOW_LINES])
         for i in range(0, n - WINDOW_LINES + 1)
@@ -317,8 +319,7 @@ def shrink_duplicate_blocks(
     prev_ctx: set[str] = set(prev_ctx_list)
 
     if not prev_ctx:
-        state["ctx"] = list(dict.fromkeys(cur_windows))[-_MAX_CTX_HASHES:]
-        crs._save_index(store_id, state)
+        crs._remember(store_id, state, stdout, windows=cur_windows)
         return None
 
     matched = [False] * n
@@ -366,8 +367,7 @@ def shrink_duplicate_blocks(
         i = j
 
     # Always merge current windows AFTER scoring so future calls benefit.
-    state["ctx"] = list(dict.fromkeys(prev_ctx_list + cur_windows))[-_MAX_CTX_HASHES:]
-    crs._save_index(store_id, state)
+    crs._remember(store_id, state, stdout, windows=cur_windows)
 
     if hidden_total <= 0:
         return None

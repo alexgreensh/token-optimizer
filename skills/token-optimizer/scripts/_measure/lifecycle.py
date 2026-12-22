@@ -3780,7 +3780,7 @@ def _show_v5_welcome():
     print("  - Session metrics and trends (trends.db)")
     print("  - Checkpoint snapshots with truncated conversation context")
     print("  - Quality score cache")
-    print("  - Tool output archives (auto-deleted after 24h)")
+    print("  - Tool output archives (auto-deleted after 7 days)")
     print("  - Per-session file read cache (expires after 48h; read-cache-clear removes expired ones)")
     print()
     print("No telemetry. Network use: keep-warm, when on, sends a paused session to its model provider; an open dashboard loads Google Fonts and a GitHub star count; installs and updates download from GitHub.")

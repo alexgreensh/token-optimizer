@@ -66,7 +66,7 @@ python3 measure.py expand --search "stack trace" --session SESSION_ID
 # Manually archive the current pending result (normally automatic)
 python3 measure.py archive-result
 
-# Delete archives older than 24h (default; TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS
+# Delete archives older than 168h (default, 7 days; TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS
 # overrides), or all archives for one session
 python3 measure.py archive-cleanup
 python3 measure.py archive-cleanup SESSION_ID
@@ -89,12 +89,12 @@ TOKEN_OPTIMIZER_RUNTIME=codex python3 measure.py expand --list
 | Inline replacement | Eligible non-exempt MCP tools; Agent results are archive-only |
 | Trigger | Automatic on PostToolUse |
 | Retrieval | Manual (`expand`) |
-| Auto-purge | After 24 hours, applied when the hook writes a new archive or the session-end worker runs |
-| Manual purge | `archive-cleanup`: older than 24 hours by default (`TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` overrides), or all archives for one session |
+| Auto-purge | After 168 hours (7 days), applied when the hook writes a new archive or the session-end worker runs |
+| Manual purge | `archive-cleanup`: older than 168 hours by default (`TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` overrides), or all archives for one session |
 
 ## Risk rating
 
-Low. The archive writes the full result to a local file before replacing it inline, with credential redaction and a size cap; redacted credentials and a tail beyond the cap cannot be recovered. The realistic failure is the model not retrieving an archived result it needed, which the inline hint is built to prevent by naming the exact `expand` command and id. Automatic and manual cleanup share the 24-hour default; a result you still need beyond that window should be saved out of the archive explicitly.
+Low. The archive writes the full result to a local file before replacing it inline, with credential redaction and a size cap; redacted credentials and a tail beyond the cap cannot be recovered. The realistic failure is the model not retrieving an archived result it needed, which the inline hint is built to prevent by naming the exact `expand` command and id. Automatic and manual cleanup share the 7-day default; a result you still need beyond that window should be saved out of the archive explicitly.
 
 ## Related environment variables
 

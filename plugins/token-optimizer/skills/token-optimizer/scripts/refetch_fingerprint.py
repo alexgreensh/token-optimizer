@@ -25,6 +25,16 @@ from pathlib import Path
 # a renamed field makes `entry.get("args_hash")` return None and the guard stops
 # denying with zero error).
 ARGS_HASH_KEY = "args_hash"
+# Which conversation a result was delivered to: "" for the main one, a digest for a
+# subagent. They share a session id but not what they have seen.
+AGENT_KEY = "agent"
+
+
+def agent_tag(hook_input):
+    """Storage form of the hook payload's agent_id, an opaque string."""
+    agent = str(hook_input.get("agent_id") or "")
+    return hashlib.sha256(agent.encode("utf-8", errors="replace")).hexdigest()[:16] if agent.strip() else ""
+
 
 _DEFAULT_EXEMPT_PATTERNS = (
     "mcp__context7__query-docs",

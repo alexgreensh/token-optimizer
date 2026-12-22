@@ -152,7 +152,7 @@ def _legacy_pair(root, response):
             (directory / (tid + ".json")).write_text(json.dumps({"response": response}))
             manifest.write(json.dumps(dict(
                 tool_name=TOOL, tool_use_id=tid, tokens_est=2400,
-                args_hash=fingerprint.tool_fingerprint(TOOL, {}),
+                args_hash=fingerprint.tool_fingerprint(TOOL, {}), agent="",
                 timestamp=(datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat(),
             )) + "\n")
 

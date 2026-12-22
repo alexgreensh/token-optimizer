@@ -154,55 +154,8 @@ def _index_path(store_id: str) -> Path:
 
 
 def _compaction_epoch(transcript_path: str, prev_state: dict[str, Any]) -> str:
-    """Compute a lightweight compaction-epoch signature for ``transcript_path``.
-
-    Caches by ``(path_hash, size, mtime_ns)`` so repeated calls on an unchanged
-    transcript do 1 stat() and 0 reads, and incremental growth scans only newly
-    appended bytes. Returns ``""`` when transcript_path is absent.
-    """
-    if not transcript_path or not isinstance(transcript_path, str):
-        return ""
-    try:
-        tp = Path(transcript_path)
-        if tp.is_symlink() or not tp.is_file():
-            return ""
-        st = tp.stat()
-        p_hash = _sha256_16(str(tp))
-        prev_ep = prev_state.get("epoch_meta") if isinstance(prev_state.get("epoch_meta"), dict) else {}
-        if (
-            prev_ep.get("path_hash") == p_hash
-            and prev_ep.get("size") == st.st_size
-            and prev_ep.get("mtime_ns") == st.st_mtime_ns
-            and isinstance(prev_ep.get("epoch"), str)
-        ):
-            return prev_ep["epoch"]
-
-        prev_size = int(prev_ep.get("size", 0)) if prev_ep.get("path_hash") == p_hash else 0
-        count = int(prev_ep.get("compact_count", 0)) if (prev_ep.get("path_hash") == p_hash and st.st_size >= prev_size) else 0
-        start_off = prev_size if (prev_ep.get("path_hash") == p_hash and st.st_size >= prev_size) else 0
-
-        from compact_markers import compact_boundary_id
-        with tp.open("rb") as fh:
-            if start_off > 0:
-                fh.seek(start_off)
-            chunk = fh.read(min(2_097_152, max(0, st.st_size - start_off)))
-        for idx, raw_line in enumerate(chunk.splitlines(), 1):
-            if b"compact" not in raw_line and b"context_management" not in raw_line:
-                continue
-            bid = compact_boundary_id(raw_line, f"off{start_off}_{idx}")
-            if bid is not None:
-                count += 1
-        epoch = f"c{count}"
-        prev_state["epoch_meta"] = {
-            "path_hash": p_hash,
-            "size": st.st_size,
-            "mtime_ns": st.st_mtime_ns,
-            "compact_count": count,
-            "epoch": epoch,
-        }
-        return epoch
-    except Exception:
-        return ""
+    from shown_lines import compaction_epoch
+    return compaction_epoch(transcript_path, prev_state)
 
 
 def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
@@ -293,6 +246,46 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Class 1: Bash file_read target extraction and unchanged-region shrink
 # ---------------------------------------------------------------------------
+
+
+# What the last _remember() replaced, per store: a later shrinker in the same
+# call may still cut the output that was recorded as shown.
+_replaced: dict[str, dict[str, Any]] = {}
+
+
+def _remember(store_id: str, state: dict[str, Any], raw: str, *, file_id: str = "",
+              windows: Optional[list[str]] = None, search: Optional[list[str]] = None) -> None:
+    """Record lines of ``raw`` as shown, unless the host only shows part of it."""
+    from shown_lines import shown_whole
+    if not shown_whole(raw):
+        return
+    before: dict[str, Any] = {"ctx": state["ctx"], "search": state["search"]}
+    if file_id:
+        before["file"] = (file_id, state["files"].get(file_id))
+        prev = state["files"].get(file_id) or []
+        state["files"][file_id] = list(dict.fromkeys(prev + (windows or [])))[-_MAX_WINDOWS_PER_FILE:]
+    if windows:
+        state["ctx"] = list(dict.fromkeys(state["ctx"] + windows))[-_MAX_CTX_HASHES:]
+    if search:
+        state["search"] = list(dict.fromkeys(state["search"] + search))[-_MAX_SEARCH_HASHES:]
+    _save_index(store_id, state)
+    _replaced[store_id] = before
+
+
+def forget_last(store_id: str) -> None:
+    """Undo this call's record: the output was cut after all."""
+    before = _replaced.pop(store_id, None)
+    if before is None:
+        return
+    state = _load_index(store_id)
+    state["ctx"], state["search"] = before["ctx"], before["search"]
+    file_id, windows = before.get("file") or ("", None)
+    if file_id and windows is None:
+        state["files"].pop(file_id, None)
+    elif file_id:
+        state["files"][file_id] = windows
+    _save_index(store_id, state)
+
 
 def _split_stages(command: str) -> list[tuple[str, list[str]]] | None:
     if not command:
@@ -413,6 +406,12 @@ def _extract_single_read_file(stage: list[str]) -> Optional[str]:
 
 def extract_file_read_target(command: str, cwd: str = "") -> Optional[tuple[str, str]]:
     """Return ``(normalized_full_path, basename)`` for a single-file Bash read, else None."""
+    found = _file_read(command, cwd)
+    return found[:2] if found else None
+
+
+def _file_read(command: str, cwd: str = "") -> Optional[tuple[str, str, list[list[str]]]]:
+    """``(full_path, basename, pipeline stages)`` for a single-file Bash read, else None."""
     stages = _split_stages(command)
     if not stages:
         return None
@@ -462,6 +461,7 @@ def extract_file_read_target(command: str, cwd: str = "") -> Optional[tuple[str,
     target = _extract_single_read_file(first)
     if not target:
         return None
+    argvs = [first]
     # Any trailing pipeline stages must be pure line-preserving read filters (nl, sed, head, tail, cat).
     for k in range(1, len(rem)):
         st = _strip_stage_wrappers(rem[k][1])
@@ -470,13 +470,14 @@ def extract_file_read_target(command: str, cwd: str = "") -> Optional[tuple[str,
         fcmd = st[0].rsplit("/", 1)[-1].lower()
         if fcmd not in _FILE_READ_FILTERS:
             return None
+        argvs.append(st)
 
     t_norm = target.replace("\\", "/")
     if not t_norm.startswith("/") and cur_cwd:
         t_norm = posixpath.join(cur_cwd, t_norm)
     t_norm = posixpath.normpath(t_norm)
     base = posixpath.basename(t_norm) or "file"
-    return t_norm, base
+    return t_norm, base, argvs
 
 
 def _parse_gutter_line(line: str) -> tuple[Optional[int], str]:
@@ -504,17 +505,19 @@ def shrink_file_read_output(
     """
     if not stdout or len(stdout) < MIN_FILE_READ_CHARS or _is_binary_like(stdout):
         return None
-    target_info = extract_file_read_target(command, cwd=cwd)
+    target_info = _file_read(command, cwd)
     if target_info is None:
         return None
-    full_path, basename = target_info
+    full_path, basename, stages = target_info
     cleaned = _strip_ansi(stdout)
     lines = cleaned.splitlines()
     n = len(lines)
     if n < MIN_FILE_READ_LINES:
         return None
 
-    parsed = [_parse_gutter_line(ln) for ln in lines]
+    from shown_lines import file_line_of_output, numbers_lines
+    numbered = numbers_lines(stages)
+    parsed = [_parse_gutter_line(ln) if numbered else (None, ln) for ln in lines]
     gutter_ok = sum(1 for ln_no, _ in parsed if ln_no is not None) >= int(n * 0.8)
     norm_lines = [txt for _, txt in parsed]
 
@@ -531,9 +534,7 @@ def shrink_file_read_output(
 
     if not prev_windows:
         # First time this file is seen in this session/epoch: record and pass through verbatim!
-        state["files"][file_id] = list(dict.fromkeys(cur_windows))[-_MAX_WINDOWS_PER_FILE:]
-        state["ctx"] = list(dict.fromkeys((state.get("ctx") or []) + cur_windows))[-_MAX_CTX_HASHES:]
-        _save_index(store_id, state)
+        _remember(store_id, state, stdout, file_id=file_id, windows=cur_windows)
         return None
 
     # Mark lines belonging to any previously-seen window.
@@ -559,6 +560,7 @@ def shrink_file_read_output(
                 keep[k] = True
 
     # Build output replacing contiguous unkept runs >= MIN_ELIDE_LINES and >= MIN_ELIDE_CHARS.
+    first_no = None if numbered or all(keep) else file_line_of_output(stages, cleaned, full_path)
     out_lines: list[str] = []
     hidden_total = 0
     i = 0
@@ -575,22 +577,19 @@ def shrink_file_read_output(
         run_len = j - i
         if run_len >= MIN_ELIDE_LINES and run_chars >= MIN_ELIDE_CHARS:
             if gutter_ok and parsed[i][0] is not None and parsed[j - 1][0] is not None:
-                lo_no, hi_no = parsed[i][0], parsed[j - 1][0]
+                where = f"lines {parsed[i][0]}-{parsed[j - 1][0]} unchanged in {basename}"
+            elif first_no is not None:
+                where = f"lines {first_no + i}-{first_no + j - 1} unchanged in {basename}"
             else:
-                lo_no, hi_no = i + 1, j
-            out_lines.append(
-                f"... {run_len} lines omitted (lines {lo_no}-{hi_no} unchanged in {basename}, already shown earlier) ..."
-            )
+                where = f"lines {i + 1}-{j} of this output, unchanged in {basename}"
+            out_lines.append(f"... {run_len} lines omitted ({where}, already shown earlier) ...")
             hidden_total += run_len
         else:
             out_lines.extend(lines[i:j])
         i = j
 
     # Merge new windows into index regardless so future reads benefit from any newly shown lines.
-    merged_windows = list(dict.fromkeys((prev_list or []) + cur_windows))[-_MAX_WINDOWS_PER_FILE:]
-    state["files"][file_id] = merged_windows
-    state["ctx"] = list(dict.fromkeys((state.get("ctx") or []) + cur_windows))[-_MAX_CTX_HASHES:]
-    _save_index(store_id, state)
+    _remember(store_id, state, stdout, file_id=file_id, windows=cur_windows)
 
     if hidden_total <= 0:
         return None
@@ -876,9 +875,7 @@ def shrink_search_output(
 
     # Persist newly delivered match hashes to session index.
     if new_hashes:
-        merged = list(dict.fromkeys((state.get("search") or []) + new_hashes))[-_MAX_SEARCH_HASHES:]
-        state["search"] = merged
-        _save_index(store_id, state)
+        _remember(store_id, state, stdout, search=new_hashes)
 
     orig_tok = _est_tokens(cleaned)
     prev_tok = _est_tokens(preview)

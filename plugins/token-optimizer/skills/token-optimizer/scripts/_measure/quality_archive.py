@@ -3133,7 +3133,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
             print(f"[Error] Failed to read archived result: {e}", file=_measure_facade.sys.stderr)
             _measure_facade.sys.exit(1)
 
-    print(f"[Error] Tool result not found: {tool_use_id}", file=_measure_facade.sys.stderr)
+    print(f"[Error] Tool result not found: {tool_use_id}. If its saved copy was cleaned up, run the original call again.", file=_measure_facade.sys.stderr)
     if not session_id:
         print("  For ambiguous keys, specify --runtime and --session. Use 'expand --list' to see snapshots.", file=_measure_facade.sys.stderr)
     _measure_facade.sys.exit(1)
@@ -3217,7 +3217,7 @@ def archive_cleanup(session_id=None):
     """Clean up archived tool results.
 
     If session_id is given, removes that session's archive directory.
-    Otherwise, removes archives older than 24 hours.
+    Otherwise, removes archives older than 7 days.
     """
     _measure_facade = _compat.facade()
     import shutil

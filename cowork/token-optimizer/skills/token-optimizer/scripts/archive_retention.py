@@ -31,7 +31,7 @@ from refetch_fingerprint import (
     unique_location,
 )
 
-RETENTION_HOURS_DEFAULT = 24
+RETENTION_HOURS_DEFAULT = 168  # A resumed conversation still points at its copies.
 RETENTION_MAX_FILES_DEFAULT = 1000
 RETENTION_MAX_BYTES_DEFAULT = 104_857_600  # 100 MiB
 ACTIVE_GRACE_SECONDS_DEFAULT = 86_400

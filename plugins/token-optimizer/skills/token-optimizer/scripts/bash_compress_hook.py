@@ -108,9 +108,11 @@ def main() -> None:
     _agent_was_present = _DEDUP_AGENT_ENV in os.environ
     _previous_agent_context = os.environ.get(_DEDUP_AGENT_ENV)
     os.environ[_DEDUP_AGENT_ENV] = _agent_context
+    _call["payload"] = payload
     try:
         _run(payload)
     finally:
+        _call.clear()
         if _agent_was_present:
             # os.environ values are always strings when the key is present, so
             # the restore is unconditional (the prior value may be "" but never
@@ -134,6 +136,7 @@ def _run(payload: dict) -> None:
         for notice in notices:
             if notice.changed and notice.response.delivered is None:
                 _emit_updated_tool_output(notice.stdout, notice.response)
+            _call["whole"] = notice.original, notice.response.delivered or ""
             notice.finish(_log_event, payload)
 
 
@@ -217,14 +220,12 @@ def _pipeline(payload: dict, notices: list) -> None:
         # store id (a string, so no circular import back into this module). The
         # main/no-agent case resolves to the bare session id, so behavior there
         # is byte-identical to before.
-        _thrash_store_id = _dedup_store_id(
-            os.environ.get("CLAUDE_SESSION_ID", ""),
-            os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
-        )
+        _thrash_store_id = _store_id()
         _nudge = _thrash_check(command, stdout, stderr=stderr,
                                exit_code=exit_code, store_id=_thrash_store_id)
     except Exception:
         pass  # Fail open: the raw output stands
+    _call["nudge"] = _nudge
 
     # Control group (TOKEN_OPTIMIZER_HOLDOUT, default 0 = off, see holdout.py): a
     # control session replaces nothing and gets no nudge. What this hook would
@@ -333,10 +334,7 @@ def _pipeline(payload: dict, notices: list) -> None:
                 _nudge_only()
             return
         if "cat" in command:
-            _cat_sid = _dedup_store_id(
-                os.environ.get("CLAUDE_SESSION_ID", ""),
-                os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
-            )
+            _cat_sid = _store_id()
             _is_cat, _cat_out = _try_cat(
                 command, stdout, payload, _cat_sid, exit_code, stderr, nudge=_nudge
             )
@@ -660,6 +658,12 @@ def _stdout_has_error_patterns(stdout: str, *, is_search: bool = False) -> bool:
         return False
 
 
+def _store_id() -> str:
+    """The store identity of the call being handled."""
+    return _dedup_store_id(os.environ.get("CLAUDE_SESSION_ID", ""),
+                           os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL))
+
+
 def _dedup_store_id(session_id: str, agent_id: str) -> str:
     """Return the storage identity for one model-visible conversation context.
 
@@ -742,6 +746,10 @@ def _record_coverage(gate: str, reason: str, pattern: str, text: str,
         pass
 
 
+# The call being handled, so _log_event can note what has to show up in the transcript.
+_call: dict = {}
+
+
 def _delivered(stdout, nudge):
     """Count the separate additionalContext field exactly once."""
     return stdout + "\n" + nudge if nudge else stdout
@@ -766,6 +774,8 @@ def _log_event(command: str, original: str, compressed: str,
         # adjacent path in the same main() flow was missed.
         from credential_patterns import redact_credentials as _redact
         session_id = os.environ.get("CLAUDE_SESSION_ID", "")
+        nudge = _call.get("nudge")
+        replaced = compressed[:-len(nudge) - 1] if nudge and compressed.endswith("\n" + nudge) else compressed
         log_compression_event(
             feature=feature,
             original_text=original[:_baseline_visible_chars(len(original))],
@@ -776,6 +786,7 @@ def _log_event(command: str, original: str, compressed: str,
             verified=True,
             tier="measured",
             idempotency_key=idempotency_key, detail=detail,
+            delivery=(_call["payload"], *_call.get("whole", (original, replaced))) if _call.get("payload") else None,
         )
     except Exception:
         pass
@@ -856,10 +867,7 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
         )
         if single_producer_only and not is_single_producer_command(command):
             return False
-        sid = _dedup_store_id(
-            os.environ.get("CLAUDE_SESSION_ID", ""),
-            os.environ.get(_DEDUP_AGENT_ENV, _MAIN_AGENT_SENTINEL),
-        )
+        sid = _store_id()
         _tr = payload.get("tool_response") if isinstance(payload, dict) else {}
         for kind in kinds:
             if kind == "file_read":
@@ -883,6 +891,9 @@ def _try_carry_shrink(command: str, stdout: str, stderr: str,
             else:
                 continue
             if res is not None:
+                if kind == "log_noise":
+                    from carry_result_shrink import forget_last
+                    forget_last(sid)
                 delivered, clean_orig = res
                 tid = str(payload.get("tool_use_id") or "") if isinstance(payload, dict) else ""
                 idem = f"carry:{sid}:{tid}:{feat}" if tid else None
@@ -928,6 +939,8 @@ def _try_large_output_policy(command: str, stdout: str, stderr: str,
         from visibility_rule import verified_delivery
         if compressed is None or not verified_delivery(stdout, compressed, nudge):
             return False
+        from carry_result_shrink import forget_last
+        forget_last(_store_id())
         _log_event(command, cleaned_orig, _delivered(compressed, nudge), feature=FEATURE_NAME)
         cov_fn("compressed", FEATURE_NAME, FEATURE_NAME, stdout,
                _removed_tokens(cleaned_orig, compressed))

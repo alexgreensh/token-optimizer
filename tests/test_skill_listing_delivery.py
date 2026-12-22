@@ -123,7 +123,7 @@ def _make_env(tmp_path: Path, monkeypatch, *, raw_settings: str, span_days: int 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
     monkeypatch.setenv("TOKEN_OPTIMIZER_SNAPSHOT_DIR", str(snap_dir))
-    monkeypatch.delenv(slp.ENV_OPT_OUT_VAR, raising=False)
+    monkeypatch.setenv(slp.ENV_OPT_OUT_VAR, "1")   # off by default since the skill-picking test
     monkeypatch.setattr(measure, "HOME", home)
     monkeypatch.setattr(measure, "CLAUDE_DIR", claude_dir)
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", snap_dir)

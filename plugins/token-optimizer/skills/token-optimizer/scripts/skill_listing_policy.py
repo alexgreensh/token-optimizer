@@ -43,7 +43,9 @@ LOCK_FILE_NAME = ".policy.lock"
 SESSIONS_DIR_NAME = "sessions"
 BACKUPS_DIR_NAME = "backups"
 
-DEFAULT_ENABLED = True
+# Off: with names only, Claude picked the right skill 23 and 20 times out of 40 instead of
+# 39 and 40 (Opus 5.6, Sonnet 5.6). `measure.py skill-listing apply` still turns it on.
+DEFAULT_ENABLED = False
 DEFAULT_WINDOW_DAYS = 30
 DAILY_APPLY_INTERVAL_SECONDS = 86400.0
 MIN_DESC_TOKENS_SAVED = 8
@@ -123,6 +125,10 @@ def policy_path(snapshot_dir: Path) -> Path:
 
 def opt_out_path(snapshot_dir: Path) -> Path:
     return policy_dir(snapshot_dir) / OPT_OUT_FILE_NAME
+
+
+def opt_in_path(snapshot_dir: Path) -> Path:
+    return policy_dir(snapshot_dir) / "opt_in.json"
 
 
 def sessions_dir(snapshot_dir: Path) -> Path:
@@ -289,6 +295,11 @@ def _env_opted_out(env: Optional[Mapping[str, str]] = None) -> bool:
     return str(env_map.get(ENV_OPT_OUT_VAR, "")).strip().lower() in _FALSEY_ENV
 
 
+def _env_opted_in(env: Optional[Mapping[str, str]] = None) -> bool:
+    env_map = os.environ if env is None else env
+    return str(env_map.get(ENV_OPT_OUT_VAR, "")).strip().lower() in ("1", "on", "true", "yes")
+
+
 def is_opted_out(
     snapshot_dir: Path,
     *,
@@ -309,6 +320,10 @@ def is_opted_out(
     cdata, cstatus = _read_regular_json(cfg, max_bytes=65536)
     if cstatus == "ok" and isinstance(cdata, dict) and bool(cdata.get("skill_listing_policy_disabled")):
         return True, "config_disabled"
+    if not (DEFAULT_ENABLED or _env_opted_in(env)):
+        chosen, chosen_status = _read_regular_json(opt_in_path(snapshot_dir), max_bytes=16384)
+        if chosen_status != "ok" or not isinstance(chosen, dict) or chosen.get("enabled") is not True:
+            return True, "default_off"
     return False, None
 
 
@@ -332,6 +347,7 @@ def opt_in(snapshot_dir: Path) -> bool:
         if dest.exists():
             dest.unlink()
             _fsync_dir(dest.parent)
+        _atomic_write_json(opt_in_path(snapshot_dir), {"enabled": True, "updated_at": _utc_now_iso()})
         return True
     except OSError:
         return False
@@ -758,9 +774,6 @@ def load_active_policy(
     runtime: str = "claude",
 ) -> Dict[str, Any]:
     """Canonical fail-closed policy reader (also the fast path; <0.5 ms)."""
-    if not DEFAULT_ENABLED:
-        return {"state": STATE_OPTED_OUT, "reason": "default_off", "generation": 0,
-                "owned_keys": [], "overrides": {}, "applied_in_settings": False}
     if runtime != "claude":
         return {"state": STATE_ABSENT, "reason": f"runtime_unsupported:{runtime}", "generation": 0,
                 "owned_keys": [], "overrides": {}, "applied_in_settings": False}

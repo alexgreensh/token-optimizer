@@ -77,6 +77,7 @@ def apply_policy(
             reason=str(oo_reason or "opted_out"),
             user_initiated=not automatic,
             now=now_dt,
+            create_if_absent=oo_reason != "default_off",
         )
         return dict(rev, state=_slp.STATE_OPTED_OUT, reason=str(oo_reason or "opted_out"))
     if not automatic and opted and oo_reason != "env_opt_out":
@@ -878,6 +879,7 @@ def cli_main(facade=None, argv: Optional[Sequence[str]] = None) -> int:
         if as_json:
             print(json.dumps(res, indent=2, sort_keys=True))
             return 0
+        print("Heads-up: in our test Claude found the right skill about half as often with names only.")
         if res.get("notice"):
             print(res["notice"])
         else:

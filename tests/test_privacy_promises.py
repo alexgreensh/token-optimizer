@@ -179,3 +179,32 @@ def test_the_short_restore_names_the_file_with_the_details(tmp_path):
     assert str(saved.with_suffix(".json")) in text.splitlines()[0]
     # Control: nothing left out, no path to pay for.
     assert "sidecar" not in restore("## Key Decisions\n- Use sqlite").lower()
+
+
+@pytest.mark.usefixtures("aged_by_mtime")
+@pytest.mark.parametrize("damage", ["{broken", "{}"])
+def test_undo_with_a_damaged_record_does_not_claim_success(tmp_path, monkeypatch, capsys, damage):
+    import skill_listing_apply
+
+    env = delivery._make_env(tmp_path, monkeypatch, raw_settings='{\n  "model": "opus"\n}\n')
+    facade, settings = env["measure"], env["user_settings"]
+    applied = slp.apply_policy(facade, automatic=False, cwd=env["work_dir"])
+    assert applied["changed"] is True
+    changed = settings.read_bytes()
+    record = slp.policy_path(env["snap_dir"])
+    record.write_text(damage, encoding="utf-8")
+
+    result = slp.revert_policy(facade, reason="user_revert", user_initiated=True)
+    assert result["state"] == slp.STATE_QUARANTINED and result["changed"] is False
+    assert "nothing undone" in result["reason"] and str(settings) in result["reason"]
+    assert settings.read_bytes() == changed
+    assert skill_listing_apply.cli_main(facade, ["revert"]) == 1
+    assert "nothing undone" in capsys.readouterr().out
+
+    # Uninstall keeps the folder with the settings backups, and says why.
+    cleaned = slp.cleanup_preview_and_revert(facade, this_install_only=True)
+    assert cleaned["errors"] and record.exists()
+
+    # Once the entries are gone there is nothing left to undo, so "reverted" is true.
+    settings.write_text('{"model": "opus"}\n', encoding="utf-8")
+    assert slp.revert_policy(facade, reason="user_revert", user_initiated=True)["state"] == slp.STATE_REVERTED

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from path_privacy import safe_path
+from shown_lines import context_transcript
 
 FEATURE_PIPE_COMPRESS = "pipe_compress"
 FEATURE_BASH_REREAD = "bash_reread_unchanged"
@@ -869,7 +870,7 @@ def hook_try_cat_reread(
         command, stdout,
         session_id=sid,
         store_id=store_id,
-        transcript_path=str(payload.get("transcript_path", "") or ""),
+        transcript_path=context_transcript(payload),
         cwd=cwd,
         tool_use_id=str(payload.get("tool_use_id", "") or ""),
         agent_id=str(payload.get("agent_id", "") or ""),

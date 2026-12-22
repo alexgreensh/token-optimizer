@@ -42,6 +42,20 @@ def shown_whole(text: str) -> bool:
         return False
 
 
+def context_transcript(payload: Any) -> str:
+    """The file this call's result is written to. A subagent has its own."""
+    if not isinstance(payload, dict):
+        return ""
+    path = str(payload.get("transcript_path") or "")
+    agent = str(payload.get("agent_id") or "").strip()
+    if path and agent and not Path(path).name.startswith("agent-"):
+        name = agent if agent.startswith("agent-") else "agent-" + agent
+        if Path(name).name != name:
+            return ""
+        path = str(Path(path).with_suffix("") / "subagents" / (name + ".jsonl"))
+    return path
+
+
 def compaction_epoch(transcript_path: Any, prev_state: dict[str, Any]) -> str:
     """Signature that changes whenever earlier output may have left the context.
 

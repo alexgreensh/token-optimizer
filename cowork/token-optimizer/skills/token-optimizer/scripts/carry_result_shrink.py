@@ -39,6 +39,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
+from shown_lines import context_transcript
+
 FEATURE_FILE_READ = "carry_file_read_shrink"
 FEATURE_SEARCH = "carry_search_shrink"
 
@@ -169,8 +171,8 @@ def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
     except Exception:
         pass
     epoch = _compaction_epoch(transcript_path, state)
-    if epoch and state.get("epoch") and state.get("epoch") != epoch:
-        # Compaction occurred: prior lines are no longer guaranteed in context!
+    if (transcript_path and not epoch) or (epoch and state.get("epoch") and state.get("epoch") != epoch):
+        # Compaction occurred, or cannot be ruled out: prior lines may have left the context.
         state["files"] = {}
         state["search"] = []
         state["ctx"] = []
@@ -925,7 +927,7 @@ def try_carry_file_read_shrink(
         if not stdout or len(stdout) < MIN_FILE_READ_CHARS:
             return None
         cwd = str(payload.get("cwd", "") or "") if isinstance(payload, dict) else ""
-        tpath = str(payload.get("transcript_path", "") or "") if isinstance(payload, dict) else ""
+        tpath = context_transcript(payload)
         preview = shrink_file_read_output(
             command,
             stdout,
@@ -961,7 +963,7 @@ def try_carry_search_shrink(
             return None
         if not stdout or len(stdout) < MIN_SEARCH_CHARS:
             return None
-        tpath = str(payload.get("transcript_path", "") or "") if isinstance(payload, dict) else ""
+        tpath = context_transcript(payload)
         preview = shrink_search_output(
             command,
             stdout,

@@ -786,7 +786,6 @@ def _log_event(command: str, original: str, compressed: str,
             verified=True,
             tier="measured",
             idempotency_key=idempotency_key, detail=detail,
-            # A cut of only the first lines logs those; the check needs the whole texts.
             delivery=(_call["payload"], *_call.get("whole", (original, replaced))) if _call.get("payload") else None,
         )
     except Exception:

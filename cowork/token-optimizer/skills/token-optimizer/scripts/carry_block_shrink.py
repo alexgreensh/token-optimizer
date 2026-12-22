@@ -15,6 +15,8 @@ import posixpath
 import re
 from typing import Any, Optional
 
+from shown_lines import context_transcript
+
 FEATURE_DUP_BLOCK = "carry_dup_block_shrink"
 FEATURE_LOG_NOISE = "carry_log_noise_shrink"
 
@@ -213,7 +215,7 @@ def record_read_tool_output(hook_input: dict[str, Any]) -> None:
         file_id = crs._sha256_16(t_norm)
 
         store_id = _scoped_store_id(sid, str(hook_input.get("agent_id") or ""))
-        tpath = str(hook_input.get("transcript_path") or "")
+        tpath = context_transcript(hook_input)
         state = crs._load_index(store_id, transcript_path=tpath)
 
         windows = [
@@ -534,7 +536,7 @@ def try_carry_dup_block_shrink(
         import carry_result_shrink as crs
 
         cwd = str(payload.get("cwd", "") or "") if isinstance(payload, dict) else ""
-        tpath = str(payload.get("transcript_path", "") or "") if isinstance(payload, dict) else ""
+        tpath = context_transcript(payload)
         preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, cwd=cwd, transcript_path=tpath)
         if not preview:
             return None

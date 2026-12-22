@@ -18,7 +18,8 @@ import os
 import sqlite3
 import stat
 from datetime import datetime
-from pathlib import Path
+
+from shown_lines import context_transcript
 
 TABLE = "compression_deliveries"
 MAX_FILES = 8
@@ -34,23 +35,10 @@ def _digest(text):
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:32]
 
 
-def _transcript(payload):
-    """The file this call's result is written to. A subagent has its own."""
-    path = str(payload.get("transcript_path") or "")
-    agent = str(payload.get("agent_id") or "").strip()
-    if path and agent and not Path(path).name.startswith("agent-"):
-        main = Path(path)
-        name = agent if agent.startswith("agent-") else "agent-" + agent
-        if Path(name).name != name:
-            return ""
-        path = str(main.with_suffix("") / "subagents" / (name + ".jsonl"))
-    return path
-
-
 def track(conn, event_id, payload, original, delivered):
     """Note one logged saving. Runs in the logger's own transaction."""
     key = str(payload.get("tool_use_id") or "")
-    path = _transcript(payload)
+    path = context_transcript(payload)
     if not (event_id and key and path and delivered.strip()):
         return
     try:

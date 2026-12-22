@@ -55,7 +55,7 @@ import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHea
 import { moodOf, type ActionId } from '../src/ladder.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
 import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
-import { registerListingTrim } from './listing-trim.ts'
+import { startListingTrim } from './listing-trim.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
 import {
   QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
@@ -1082,6 +1082,7 @@ export const register: Register = on => {
   enabled = animate = hoverCards = savingsChip = true
   on('session.start', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
+    try { startListingTrim($, on) } catch { /* An older Claude Code: its own listings stand. */ }
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     // After the band is live: a wait before that would drop a turn ending meanwhile.
@@ -1109,19 +1110,16 @@ export const register: Register = on => {
         })
       } catch { /* An older Claude Code: its own tool list stands. */ }
     }
-    try { registerListingTrim(on) } catch { /* An older Claude Code: its own listings stand. */ }
     if (active) await start($)
     return result
   })
 
-  // A clear: no session.start follows; this start carries the new id. It also
-  // carries the session's transcript path, which compact-capture wants, each time
-  // it fires. This is the only
-  // classic.SessionStart handler on purpose: a policy plugin seated ahead of
-  // ours (Claude Code's `cc-plugin-sec-default` on managed machines) skips every
-  // classic.* event for a person's plugin and Claude Code tells the user once
-  // per skipped event, so each extra classic handler costs one notice there.
-  // Without a path the status and checkpoint commands look the session up by id.
+  // A clear: no session.start follows; this start carries the new id. It also carries the
+  // session's transcript path, which compact-capture wants, each time it fires. This is the
+  // only classic.SessionStart handler on purpose: a policy plugin seated ahead of ours (Claude
+  // Code's `cc-plugin-sec-default` on managed machines) skips every classic.* event for a
+  // person's plugin and Claude Code tells the user once per skipped event, so each extra
+  // classic handler costs one notice there. Without a path the commands look the session up by id.
   on('classic.SessionStart', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     const result = await next(e)

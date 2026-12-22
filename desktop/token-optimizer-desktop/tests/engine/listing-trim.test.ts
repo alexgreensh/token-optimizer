@@ -44,6 +44,12 @@ test('a hardly used server is announced short, and its whole text comes with the
   expect(JSON.parse(s.w.files[RECEIPT]![1]).given).toEqual(['garden'])
 })
 
+test('the policy is read when the session starts, not when a listing waits for it', async ($, on) => {
+  const s = await begin($, on)
+  delete s.w.files[POLICY]
+  expect((await s.announce('mcp_instructions_delta', LIST))!.includes('(Shortened.')).toBe(true)
+})
+
 test('a subagent sees its own listing whole and takes nothing from the main conversation', async ($, on) => {
   const s = await begin($, on)
   expect(await s.announce('mcp_instructions_delta', LIST, 'a1')).toBe(LIST)

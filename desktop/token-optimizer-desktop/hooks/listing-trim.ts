@@ -69,8 +69,12 @@ async function owed($: EngineInterface, want: string[]): Promise<string[]> {
   return step.texts
 }
 
-/** Called from session.start, not at load: a Claude Code without these events keeps the rest of the module. */
-export function registerListingTrim(on: On): void {
+/**
+ * Called from session.start, not at load: a Claude Code without these events keeps the rest
+ * of the module. Starts the reads a listing will need, so that one waits for its receipt alone.
+ */
+export function startListingTrim($: EngineInterface, on: On): void {
+  void current($).catch(() => undefined)
   if (isRegistered) return
   isRegistered = true
 

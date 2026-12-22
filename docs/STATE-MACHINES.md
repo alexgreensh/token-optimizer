@@ -48,8 +48,8 @@ Inventoried in full (states, invariants, transitions below):
 | 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
-| 20e | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
-| 20f | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
+| 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
+| 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -669,7 +669,7 @@ itself: the skill-list meter reads the shorter text Claude Code recorded.
 
 ---
 
-## 20e. Skill-list policy (`skill_listing_apply.py`)
+## 20h. Skill-list policy (`skill_listing_apply.py`)
 
 Marks unused skills `"name-only"` under `skillOverrides` in the user's settings.json. Runs at most
 once a day after a session, or when the user asks. `ALLOWED_TRANSITIONS` is the full table.
@@ -696,7 +696,7 @@ settings, here or in a project, stop the run; `skillOverrides` is removed only i
 
 ---
 
-## 20f. Upgrade correction of booked savings (`_measure/booked_correction.py`)
+## 20i. Upgrade correction of booked savings (`_measure/booked_correction.py`)
 
 Older versions booked savings that were not earned. The first savings summary after the upgrade
 checks them again, once per history.
@@ -938,7 +938,7 @@ for approval before any public issue is filed.
 | Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
 | Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
 | Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
-| Skill-list policy (20e) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
-| Upgrade correction (20f) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
+| Skill-list policy (20h) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
+| Upgrade correction (20i) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
 
 New regression tests added by this workstream are listed here as they land.

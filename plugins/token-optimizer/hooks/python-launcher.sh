@@ -19,7 +19,8 @@
 # reads as "block". So: only a whole file runs, and only our own exec'd Python
 # may end with anything but 0 (a successful exec never runs this trap).
 trap 'exit 0' EXIT
-IFS= read -r -d '' _self 2>/dev/null <"$0" || :
+# $(<file) reads it at once; `read -d ''` goes byte by byte, 30 ms more per hook.
+{ _self=$(<"$0"); } 2>/dev/null || :
 case "$_self" in *"# end of python-launcher"*) ;; "#!/usr/bin/env bash"*) exit 0 ;; esac
 unset _self
 
@@ -37,7 +38,7 @@ shopt -s execfail
 if [ "$#" -eq 3 ] && [ "${2-}" = "skills/token-optimizer/scripts/refetch_guard.py" ] && [ "${3-}" = "--quiet" ]; then
     _mcp_fast="${0%/*}/mcp-preflight.sh"
     if [ -r "$_mcp_fast" ]; then
-        IFS= read -r -d '' _mcp_code 2>/dev/null <"$_mcp_fast" || :
+        { _mcp_code=$(<"$_mcp_fast"); } 2>/dev/null || :
         # Only a whole file: a half-written one is a syntax error under set -e.
         case "$_mcp_code" in *"
 _mcp_preflight_try \"\$@\""*) eval "$_mcp_code" ;; esac

@@ -36,6 +36,7 @@ class HookDeadline:
         # (the dashboard rebuild does this). Each one is bounded; a callback
         # that hangs is abandoned, never allowed to delay the exit.
         self._on_timeout = [on_timeout] if on_timeout is not None else []
+        self.report = None  # Runs after them, so it never takes their time.
         self._cancelled = threading.Event()
         self._thread = threading.Thread(
             target=self._watch,
@@ -61,7 +62,7 @@ class HookDeadline:
     def _run_on_timeout(self, budget: float = 1.0) -> None:
         """Run the timeout callbacks, each on its own bounded thread."""
         end = time.monotonic() + max(0.0, budget)
-        for callback in list(self._on_timeout):
+        for callback in [*self._on_timeout, *([self.report] if self.report else [])]:
             runner = threading.Thread(
                 target=self._call_quietly,
                 args=(callback,),

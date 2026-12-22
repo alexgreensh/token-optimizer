@@ -212,7 +212,8 @@ def keepwarm_reload_value(facade, record):
     if record.get('auto_warm') and record.get('ttl_kind') == '1h':
         from .keepwarm_auto import avoided_reload
         return max(0.0, avoided_reload(facade, prefix, record.get('model')))
-    model = facade._keepwarm_model_norm(record.get('model'))
+    from .keepwarm_economics import price_key
+    model = price_key(facade, record.get('model'))
     ttl = record.get('ttl_kind') or 'unknown'
     write = facade._KEEPWARM_INPUT_USD_PER_TOKEN[model] * facade._KEEPWARM_WRITE_PREMIUM.get(ttl, facade._KEEPWARM_WRITE_PREMIUM['unknown'])
     return prefix * max(0.0, write - facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[model])

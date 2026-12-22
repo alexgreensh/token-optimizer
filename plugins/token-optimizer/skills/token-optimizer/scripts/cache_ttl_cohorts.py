@@ -9,8 +9,8 @@ using ONLY matured historical observations (`end_ts + 3600 <= now`) stratified b
   - `resumed`
   - `interactive`
 
-Economic rule (exact parity with `scripts/oracle_cache_ttl_causal.py`):
-  0.75 * discounted_writes > 1.5 * 1.15 * extra_lost_reads
+Economic rule (same as `scripts/oracle_cache_ttl_causal.py`, which still assumes 0.1x reads):
+  saved write premium > 1.5 * cost of lost reads, both at the card of the model that ran
   + one-sided 95% LCB on per-segment margin-adjusted surplus > 0
   + Wilson 95% UCB pause-risk bound clears 1.5x margin
   + default 1h on doubt, explicit overrides always win, kill switch default OFF.
@@ -48,13 +48,10 @@ import tempfile
 import time
 from typing import Any, Mapping, Optional, Sequence
 
+from price_ratios import ratios
+
 TTL_5M_SECONDS = 300.0
 TTL_1H_SECONDS = 3600.0
-MULT_READ = 0.1
-MULT_WRITE_5M = 1.25
-MULT_WRITE_1H = 2.0
-WRITE_PREMIUM_1H_VS_5M = MULT_WRITE_1H - MULT_WRITE_5M   # 0.75
-REWRITE_SAVING_5M_VS_READ = MULT_WRITE_5M - MULT_READ    # 1.15
 COHORT_EV_MARGIN = 1.5
 WILSON_Z_95 = 1.6448536269514722
 
@@ -314,6 +311,12 @@ def classify_prestart_cohort(
     return COHORT_INTERACTIVE
 
 
+def _prices(obs: Mapping[str, Any]) -> tuple[float, float]:
+    """(what a written token saves at 5m, what a lost read costs), from the segment's own model."""
+    price = ratios(obs.get("model"))
+    return price.write_1h - price.write_5m, price.write_5m - price.read
+
+
 def _eval_cohort_decision(
     entry: Mapping[str, Any],
     *,
@@ -332,18 +335,17 @@ def _eval_cohort_decision(
         return "1h", "cold_start_default_1h", STATE_COLD_START
 
     total_w = sum(_nonneg_int(o.get("discounted_writes")) for o in obs)
-    total_l = sum(_nonneg_int(o.get("extra_lost_reads")) for o in obs)
     if total_w <= 0:
         return "1h", "zero_writes_default_1h", STATE_PROBING_1H
 
-    gross_u = total_w * WRITE_PREMIUM_1H_VS_5M
-    loss_u = total_l * REWRITE_SAVING_5M_VS_READ
+    gross_u = sum(_nonneg_int(o.get("discounted_writes")) * _prices(o)[0] for o in obs)
+    loss_u = sum(_nonneg_int(o.get("extra_lost_reads")) * _prices(o)[1] for o in obs)
     if not (gross_u > margin * loss_u):
         return "1h", "below_margin_or_uncertain_default_1h", STATE_PROBING_1H
 
     surpluses = [
-        _nonneg_int(o.get("discounted_writes")) * WRITE_PREMIUM_1H_VS_5M
-        - margin * _nonneg_int(o.get("extra_lost_reads")) * REWRITE_SAVING_5M_VS_READ
+        _nonneg_int(o.get("discounted_writes")) * _prices(o)[0]
+        - margin * _nonneg_int(o.get("extra_lost_reads")) * _prices(o)[1]
         for o in obs
     ]
     mean_s = sum(surpluses) / float(n)
@@ -354,9 +356,8 @@ def _eval_cohort_decision(
 
     paused_cnt = sum(1 for o in obs if bool(o.get("paused_5_60")))
     p_ucb = _wilson_upper_bound(paused_cnt, n)
-    mean_w = total_w / float(n)
-    mean_at_risk = sum(_nonneg_int(o.get("at_risk_context")) for o in obs) / float(n)
-    if not (mean_w * WRITE_PREMIUM_1H_VS_5M > margin * p_ucb * mean_at_risk * REWRITE_SAVING_5M_VS_READ):
+    at_risk_u = sum(_nonneg_int(o.get("at_risk_context")) * _prices(o)[1] for o in obs)
+    if not (gross_u / float(n) > margin * p_ucb * at_risk_u / float(n)):
         return "1h", "below_margin_or_uncertain_default_1h", STATE_PROBING_1H
 
     return "5m", "clears_1_5x_margin_and_bounds", STATE_ACTIVE_5M
@@ -486,14 +487,16 @@ def _settle_pending_in_place(
             "at_risk_context": _nonneg_int(item.get("at_risk_context")),
             "paused_5_60": bool(item.get("paused_5_60")),
         }
+        if item.get("model"):
+            obs_rec["model"] = str(item["model"])
         obs_list = list(entry.get("mature_obs") or [])
         obs_list.append(obs_rec)
         entry["mature_obs"] = obs_list[-MAX_MATURE_HISTORY_PER_COHORT:]
 
         if str(item.get("chosen_ttl") or "") == "5m":
             realized_net = (
-                obs_rec["discounted_writes"] * WRITE_PREMIUM_1H_VS_5M
-                - obs_rec["extra_lost_reads"] * REWRITE_SAVING_5M_VS_READ
+                obs_rec["discounted_writes"] * _prices(obs_rec)[0]
+                - obs_rec["extra_lost_reads"] * _prices(obs_rec)[1]
             )
             entry["mature_5m_segments"] = _nonneg_int(entry.get("mature_5m_segments")) + 1
             entry["mature_5m_net_units"] = round(
@@ -533,6 +536,7 @@ def record_segment_observation(
     at_risk_context: int,
     paused_5_60: bool,
     unknown_gap_reads: int = 0,
+    model: Optional[str] = None,
     now: Optional[float] = None,
     min_mature_segments: int = COHORT_MIN_MATURE_SEGMENTS,
     margin: float = COHORT_EV_MARGIN,
@@ -574,6 +578,7 @@ def record_segment_observation(
                 "extra_lost_reads": conservative_lost,
                 "at_risk_context": _nonneg_int(at_risk_context),
                 "paused_5_60": bool(paused_5_60 or unknown_gap_reads > 0),
+                "model": str(model or ""),
             })
             seen.append(seg_id)
             state["seen_segment_ids"] = seen[-MAX_SEEN_SEGMENT_IDS:]

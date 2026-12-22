@@ -28,19 +28,13 @@ from pathlib import Path
 import sys
 from typing import Any, Mapping, Optional, Sequence
 
+from price_ratios import ratios
+
 TTL_5M_SECONDS = 300.0
 TTL_1H_SECONDS = 3600.0
 
-# Exact reference pricing multipliers:
-# U = fresh + 0.1 * cache_read + 1.25 * write_5m + 2.0 * write_1h + 5.0 * output
-MULT_READ = 0.1
-MULT_WRITE_5M = 1.25
-MULT_WRITE_1H = 2.0
-MULT_OUTPUT = 5.0
-WRITE_PREMIUM_1H_VS_5M = MULT_WRITE_1H - MULT_WRITE_5M   # 0.75
-REWRITE_SAVING_5M_VS_READ = MULT_WRITE_5M - MULT_READ    # 1.15
-REWRITE_SAVING_1H_VS_READ = MULT_WRITE_1H - MULT_READ    # 1.90
-BREAK_EVEN_RATIO = WRITE_PREMIUM_1H_VS_5M / REWRITE_SAVING_5M_VS_READ  # 0.652174
+# Reference units: 1 = one uncached input token of the same model. Every other token is
+# weighed by that model's own card (price_ratios), because cache reads cost 0.025x to 0.1x.
 
 # Existing approved control thresholds (matching measure.py & _measure/keepwarm_auto.py)
 SUBAGENT_CC_VERSION_FLOOR = (2, 1, 243)
@@ -259,11 +253,12 @@ def _turn_gap_seconds(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> Option
 
 
 def _turn_write_split(turn: Mapping[str, Any], fallback_ttl_s: float) -> tuple[int, int, int, float]:
+    price = ratios(turn.get("model"))
     cw1 = _nonneg_int(turn.get("cache_creation_1h"))
     cw5 = _nonneg_int(turn.get("cache_creation_5m"))
     cw_tot = max(_nonneg_int(turn.get("cache_creation")), cw1 + cw5)
     if cw_tot <= 0:
-        return 0, 0, 0, MULT_WRITE_1H if fallback_ttl_s >= TTL_1H_SECONDS else MULT_WRITE_5M
+        return 0, 0, 0, price.write_1h if fallback_ttl_s >= TTL_1H_SECONDS else price.write_5m
     if cw1 == 0 and cw5 == 0:
         if fallback_ttl_s >= TTL_1H_SECONDS:
             cw1 = cw_tot
@@ -276,7 +271,7 @@ def _turn_write_split(turn: Mapping[str, Any], fallback_ttl_s: float) -> tuple[i
                 cw1 += unsplit
             else:
                 cw5 += unsplit
-    mult = (cw1 * MULT_WRITE_1H + cw5 * MULT_WRITE_5M) / float(cw_tot)
+    mult = (cw1 * price.write_1h + cw5 * price.write_5m) / float(cw_tot)
     return cw_tot, cw1, cw5, mult
 
 
@@ -345,7 +340,7 @@ def detect_runtime_cache_breaks(
                     else:
                         break_events += 1
                         rebuilt_tokens += rebuilt
-                        waste_u = rebuilt * (w_mult - MULT_READ)
+                        waste_u = rebuilt * (w_mult - ratios(turn.get("model")).read)
                         wasted_units += waste_u
                         events_summary.append({
                             "turn_index": idx,
@@ -397,6 +392,7 @@ def _aggregate_session_metrics(
     cold_rebuild_gt_60m_tokens = 0
     cold_rebuild_gt_60m_units = 0.0
     cold_gt_60m_ping_units = 0.0
+    units = dict.fromkeys(("premium_1h", "premium_5m", "saving_1h", "read_on_1h", "avoidable_5m", "unknown_reads"), 0.0)
 
     for sess in sessions_turns:
         if not isinstance(sess, Mapping):
@@ -423,6 +419,11 @@ def _aggregate_session_metrics(
                 requests += 1
             w1h += cw1
             w5m += cw5
+            price = ratios(turn.get("model"))
+            premium, saving = price.write_1h - price.write_5m, price.write_5m - price.read
+            units["premium_1h"] += cw1 * premium
+            units["premium_5m"] += cw5 * premium
+            units["saving_1h"] += cw1 * saving
 
             if prev is not None:
                 is_compact = bool(turn.get("after_compaction") or turn.get("is_compaction"))
@@ -432,19 +433,22 @@ def _aggregate_session_metrics(
                     if gap_s is None and cr > 0 and prev_was_1h:
                         unknown_gap_reqs += 1
                         unknown_gap_reads += cr
+                        units["unknown_reads"] += cr * saving
                     elif gap_s is not None and TTL_5M_SECONDS < gap_s <= TTL_1H_SECONDS:
                         if prev_was_1h and cr > 0:
                             read_5_60_on_1h += cr
+                            units["read_on_1h"] += cr * saving
                         if (not prev_was_1h) and cw5 > 0 and prev_cached > 0:
                             write_5_60_on_5m_avoidable += min(cw5, prev_cached)
+                            units["avoidable_5m"] += min(cw5, prev_cached) * saving
                     elif gap_s is not None and gap_s > TTL_1H_SECONDS and prev_was_1h and prev_cached >= KEEPWARM_MIN_CONTEXT:
                         dropped = max(0, prev_cached - cr)
                         rebuilt = min(cw_tot, dropped)
                         if rebuilt >= CACHE_BREAK_MIN_TOKENS:
                             cold_rebuilds_gt_60m += 1
                             cold_rebuild_gt_60m_tokens += rebuilt
-                            cold_rebuild_gt_60m_units += rebuilt * (w_mult - MULT_READ)
-                            cold_gt_60m_ping_units += prev_cached * MULT_READ + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_ALLOWANCE * MULT_OUTPUT
+                            cold_rebuild_gt_60m_units += rebuilt * (w_mult - price.read)
+                            cold_gt_60m_ping_units += prev_cached * price.read + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_ALLOWANCE * price.output
 
             if cw1 > cw5:
                 prev_ttl_s, prev_was_1h = TTL_1H_SECONDS, True
@@ -465,6 +469,7 @@ def _aggregate_session_metrics(
         "cold_rebuild_gt_60m_tokens": cold_rebuild_gt_60m_tokens,
         "cold_rebuild_gt_60m_units": cold_rebuild_gt_60m_units,
         "cold_gt_60m_ping_units": cold_gt_60m_ping_units,
+        "units": units,
     }
 
 
@@ -481,13 +486,14 @@ def _evaluate_main_lever(controls: Mapping[str, Any], metrics: Mapping[str, Any]
     sess_n = int(metrics["sessions"])
 
     # Exact unrounded math (never compare rounded figures!)
-    gross_5m_from_1h = w1h * WRITE_PREMIUM_1H_VS_5M
-    lost_cost_5m_from_1h = lost_5_60 * REWRITE_SAVING_5M_VS_READ
+    units = metrics["units"]
+    gross_5m_from_1h = units["premium_1h"]
+    lost_cost_5m_from_1h = units["read_on_1h"]
     net_5m_from_1h = gross_5m_from_1h - lost_cost_5m_from_1h
-    worst_net_5m_from_1h = net_5m_from_1h - unk_reads * REWRITE_SAVING_5M_VS_READ
+    worst_net_5m_from_1h = net_5m_from_1h - units["unknown_reads"]
 
-    premium_1h_from_5m = w5m * WRITE_PREMIUM_1H_VS_5M
-    saved_1h_from_5m = avoid_5m * REWRITE_SAVING_5M_VS_READ
+    premium_1h_from_5m = units["premium_5m"]
+    saved_1h_from_5m = units["avoidable_5m"]
     net_1h_from_5m = saved_1h_from_5m - premium_1h_from_5m
 
     base = {
@@ -498,7 +504,7 @@ def _evaluate_main_lever(controls: Mapping[str, Any], metrics: Mapping[str, Any]
         "write_1h_tokens": w1h,
         "write_5m_tokens": w5m,
         "read_5_60_tokens": lost_5_60,
-        "break_even_ratio": round(BREAK_EVEN_RATIO, 6),
+        "break_even_ratio": round(units["premium_1h"] / units["saving_1h"], 6) if units["saving_1h"] > 0 else None,
         "observed_ratio": round(lost_5_60 / float(w1h), 6) if w1h > 0 else 0.0,
         "net_5m_downgrade_units": round(net_5m_from_1h, 2),
         "net_1h_upgrade_units": round(net_1h_from_5m, 2),
@@ -565,8 +571,9 @@ def _evaluate_subagent_lever(
     avoidable_5m = int(metrics["write_5_60_on_5m_avoidable_tokens"])
 
     # Unrounded combined payoff matching _measure/cache_policy.py subagent_cache_payoff
-    premium_u = (w5m + w1h) * WRITE_PREMIUM_1H_VS_5M
-    saved_u = (avoidable_5m + realized_1h) * REWRITE_SAVING_5M_VS_READ
+    units = metrics["units"]
+    premium_u = units["premium_5m"] + units["premium_1h"]
+    saved_u = units["avoidable_5m"] + units["read_on_1h"]
     net_1h_u = saved_u - premium_u
 
     base = {

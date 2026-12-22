@@ -90,6 +90,7 @@ _ENGINE_SCRIPTS = (
     "skill_listing_settings.py",
     "skill_listing_apply.py",
     "mcp_cache_stability.py",
+    "price_ratios.py",
     "task_boundary_guard.py",
     "attachment_guard.py",
     "postcompact_restore.py",

@@ -16,12 +16,11 @@ def test_priced_model_pings_at_its_exact_card_not_the_family_row(m):
     assert ping - reply == pytest.approx(0.046)
     # Avoided: 200,000 x ($8.00 - $0.20)/M = $1.56, times 0.73 = $1.1388.
     assert avoided == pytest.approx(1.1388)
-    family = facade._keepwarm_ping_cost_est(200_000, 'claude-opus-5-5')
-    assert family == pytest.approx(0.11)
-    assert family > 2 * (ping - reply)
+    # The older watchdog budgets no reply, and uses the same card. It used the family's ($0.11).
+    assert facade._keepwarm_ping_cost_est(200_000, 'claude-opus-5-5') == pytest.approx(ping - reply)
 
 
-def test_unpriced_model_keeps_the_conservative_family_estimate(policy):
+def test_unpriced_model_keeps_the_watchdog_estimate(policy):
     policy._is_priced_model = lambda model: False
     policy._keepwarm_ping_cost_est = lambda tokens, model: 5.0
     assert auto._priced_value(policy, 120_000, 'x')[0] == 5.0

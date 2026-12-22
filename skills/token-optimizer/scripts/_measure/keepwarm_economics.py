@@ -26,6 +26,13 @@ def toggle(facade, enabled):
     return False
 
 
+def price_key(facade, model):
+    """The model's own row in the keep-warm price tables. `_keepwarm_model_norm` is only its family."""
+    table = facade._KEEPWARM_INPUT_USD_PER_TOKEN
+    key = facade._claude_price_key(model, table) if model else None
+    return key if key in table else 'sonnet'
+
+
 def wilson_lower_bound(successes, trials, z=WILSON_Z_95):
     """One-sided Wilson lower confidence bound for a binomial proportion.
 

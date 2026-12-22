@@ -87,6 +87,7 @@
 "tests/test_capacity_gain_dashboard.py": 0.34,
 "tests/test_card_harness_parity.py": 1.68,
 "tests/test_meter_gaps.py": 12,
+"tests/test_price_ratios.py": 20,
 "tests/test_shell_noise.py": 9.0,
 "tests/test_replay_result_hooks.py": 10.0,
 "tests/test_carry_result_shrink.py": 4.5,

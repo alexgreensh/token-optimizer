@@ -41,9 +41,9 @@ import sqlite3
 import tempfile
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+import price_ratios
+
 TTL_5M_SECONDS, TTL_1H_SECONDS = 300.0, 3600.0
-MULT_READ, MULT_WRITE_5M, MULT_WRITE_1H, MULT_OUTPUT = 0.1, 1.25, 2.0, 5.0
-REWRITE_SAVING_1H_VS_READ = MULT_WRITE_1H - MULT_READ
 
 BASE_PREFIX_MIN_TOKENS = 10_000
 KEEPWARM_MARGIN, KEEPWARM_LCB_MARGIN = 3.0, 1.25
@@ -150,11 +150,15 @@ def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> bool:
 def _default_price_usd(model: str, tokens: int, w1h: int, w5m: int) -> float:
     if tokens <= 0:
         return 0.0
-    total_w = w1h + w5m
-    w_mult = ((w1h * MULT_WRITE_1H + w5m * MULT_WRITE_5M) / float(total_w)) if total_w > 0 else MULT_WRITE_1H
-    low = (model or "").lower()
-    base_in = 15.0 if "opus" in low else (0.8 if "haiku" in low else 3.0)
-    return tokens * max(0.0, w_mult - MULT_READ) * base_in / 1_000_000.0
+    card = price_ratios.card(model) or price_ratios.card("sonnet") or {}
+    return tokens * _rewrite_units(model, w1h, w5m) * float(card.get("input") or 0.0) / 1_000_000.0
+
+
+def _rewrite_units(model: Any, w1h: int, w5m: int) -> float:
+    """What writing one token again costs over reading it, in the model's own input tokens."""
+    price, total = price_ratios.ratios(model), w1h + w5m
+    write = (w1h * price.write_1h + w5m * price.write_5m) / float(total) if total > 0 else price.write_1h
+    return max(0.0, write - price.read)
 
 
 def _facade_price_fn(facade) -> Callable[[str, int, int, int], float]:
@@ -379,9 +383,8 @@ def _extract_session_snapshot(path: Path) -> Optional[dict[str, Any]]:
                             rebuilt = min(cw, max(0, prev_cached - cr))
                             if rebuilt >= 1024 and (rebuilt / float(prev_cached)) >= 0.10:
                                 share = rebuilt / float(len(pending_late))
-                                wm = ((w1h * MULT_WRITE_1H + w5m * MULT_WRITE_5M) / float(cw)) if cw > 0 else MULT_WRITE_1H
                                 for lsrv in pending_late:
-                                    late_breaks[lsrv].append((int(round(share)), share * max(0.0, wm - MULT_READ)))
+                                    late_breaks[lsrv].append((int(round(share)), share * _rewrite_units(model, w1h, w5m)))
                         pending_late.clear()
                     prev_cached, prev_ts, prev_model = cr + cw, ts, model
                     prev_ttl = cur_ttl if cur_ttl > 0.0 else TTL_1H_SECONDS
@@ -460,6 +463,7 @@ def evaluate_base_prefix_keepwarm(
     overlaps: list[float] = []
     base_sizes: list[int] = []
     emp_saved = emp_ping = 0.0
+    prices: list[price_ratios.Ratios] = []
     for seq in by_model.values():
         for i, prev in enumerate(seq):
             base_tok = int(prev.get("first_cr") or 0) + int(prev.get("first_cw") or 0)
@@ -475,7 +479,9 @@ def evaluate_base_prefix_keepwarm(
                 continue
             at_risk += 1
             base_sizes.append(base_tok)
-            emp_ping += base_tok * MULT_READ + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_EST * MULT_OUTPUT
+            price = price_ratios.ratios(prev.get("model"))
+            prices.append(price)
+            emp_ping += base_tok * price.read + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_EST * price.output
             if nxt is not None and end_ts is not None and start_ts + min_after < end_ts <= cutoff:
                 same_pfx = (
                     prev.get("tool_order_digest") == nxt.get("tool_order_digest")
@@ -487,7 +493,7 @@ def evaluate_base_prefix_keepwarm(
                     reus = min(base_tok, nxt_cw)
                     returned += 1
                     overlaps.append(reus / float(base_tok))
-                    emp_saved += reus * REWRITE_SAVING_1H_VS_READ
+                    emp_saved += reus * (price.write_1h - price.read)
 
     if at_risk < KEEPWARM_MIN_AT_RISK:
         return dict(out, state="COLD_START", reason="insufficient_closed_windows", at_risk=at_risk, returned=returned)
@@ -495,8 +501,9 @@ def evaluate_base_prefix_keepwarm(
     p_shrunk = returned / float(at_risk + KEEPWARM_PRIOR_NO_RETURN)
     p_lcb = _wilson_lcb(returned, at_risk)
     share = _calibrated_share(overlaps)
-    ping_u = med_base * MULT_READ + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_EST * MULT_OUTPUT
-    avoided_u = med_base * share * REWRITE_SAVING_1H_VS_READ
+    typical = price_ratios.Ratios(*(sum(column) / len(prices) for column in zip(*prices)))
+    ping_u = med_base * typical.read + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_EST * typical.output
+    avoided_u = med_base * share * (typical.write_1h - typical.read)
     base_res = {
         "at_risk": at_risk, "returned": returned, "p_shrunk": round(p_shrunk, 4),
         "p_lcb": round(p_lcb, 4), "calibrated_overlap": round(share, 4),
@@ -621,8 +628,7 @@ def _analyze_snapshots(
         ) else None
         if gap_s is not None and gap_s <= TTL_1H_SECONDS and prev is not None and cw > 0:
             warm_pairs += 1
-            wm = ((w1h * MULT_WRITE_1H + w5m * MULT_WRITE_5M) / float(cw)) if cw > 0 else MULT_WRITE_1H
-            lost_u = cw * max(0.0, wm - MULT_READ)
+            lost_u = cw * _rewrite_units(cur.get("model"), w1h, w5m)
             lost_usd = pricer(str(cur.get("model") or ""), cw, w1h, w5m)
             same_cwd = bool(cur.get("cwd") and prev.get("cwd") and cur["cwd"] == prev["cwd"])
             if cur.get("tool_order_digest") != prev.get("tool_order_digest") or cur.get("instr_order_digest") != prev.get("instr_order_digest"):

@@ -1758,8 +1758,8 @@ def _keepwarm_avoided_write_usd(prefix_tokens, ttl_kind, model, elapsed_seconds)
     = prefix_tokens * input_rate * write_premium(ttl) * P(resume | elapsed).
     This is the right-hand side of the per-pause break-even inequality. Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
+    key = keepwarm_economics.price_key(_measure_facade, model)
     input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
     try:
@@ -1777,8 +1777,8 @@ def _keepwarm_ping_cost_est(prefix_tokens, model):
     write refresh we approximate as a fraction of the read. Conservative (slightly
     high) so break-even errs toward stopping. Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
+    key = keepwarm_economics.price_key(_measure_facade, model)
     read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN.get(
         key, _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN["sonnet"])
     try:
@@ -1842,7 +1842,7 @@ def keepwarm_policy_decision(record, now, tripwire_state=None, history_stats=Non
     if elapsed >= 3 * 3600 or ping_count >= 3:
         return {"action": "stop", "reason": "hard-cap", "phase": "probe"}
     phase = "probe"
-    key = _measure_facade._keepwarm_model_norm(model)
+    key = keepwarm_economics.price_key(_measure_facade, model)
     input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN[key]
     read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[key]
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
@@ -2561,7 +2561,7 @@ def _keepwarm_replay_pause(pause, predictor_mode, now, project_resume_index=None
             # Price it at the realized avoided write (full prefix at the write
             # premium), NOT the P(resume)-discounted expectation -- this pause DID
             # resume, so the whole write is genuinely spared.
-            key = _measure_facade._keepwarm_model_norm(pause["model"])
+            key = keepwarm_economics.price_key(_measure_facade, pause["model"])
             input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
                 key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
             premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(
@@ -2989,8 +2989,8 @@ def _keepwarm_realized_write_usd(prefix_tokens, model):
     matching U6's honesty stance. Reuses the watchdog per-token pricing tables
     (_KEEPWARM_INPUT_USD_PER_TOKEN + _KEEPWARM_WRITE_PREMIUM['1h']). Pure.
     """
-    _measure_facade = _compat.facade()
-    key = _measure_facade._keepwarm_model_norm(model)
+    _measure_facade = _compat.facade(); from . import keepwarm_economics
+    key = keepwarm_economics.price_key(_measure_facade, model)
     input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
         key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
     try:

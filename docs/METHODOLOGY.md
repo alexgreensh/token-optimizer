@@ -644,6 +644,11 @@ express the same estimate in input-equivalent units for each model. The estimate
 stays out of the counted total. See `test_cold_guard.py`.
 ### 11.4 Automatic keep-warm (lane D)
 
+Cache reads cost 0.1x of input on some models, 0.05x on Opus and Sonnet 5.5/5.6 and 0.025x on Fable
+5.1/5.2. A ping, the rebuild it avoids, the cache-lifetime advice and the MCP cache report all read
+the model's own card. `price_ratios.py` does this where the measure engine is not loaded. A
+model without a card gets 0.1x. Cache-lifetime observations stored without a model also count at 0.1x.
+
 Automatic keep-warm is on by default in Claude Code, in session and headless, inside a
 daily dollar limit, and only after a one-line notice. Each ping spends plan limits
 or API credits: a cache read of the whole prefix plus a small fresh request.

@@ -20,13 +20,16 @@ REAL_LAYOUT = "tests/test_module_runner_real_layout.py"
 
 DRIFT = "tests/test_release_drift.py"
 
-UPS_HOOK = SWALLOWED + "::test_hook_raises_no_programming_error[UserPromptSubmit[*]:hooks/userpromptsubmit_runner.py]"
-POST_HOOK = (SWALLOWED + "::test_hook_raises_no_programming_error[PostToolUse[Bash|PowerShell|Read|Glob|Grep|"
+# Every hook test runs on both launcher routes (tests/_hook_harness.py, hook_route).
+UPS_HOOK = [SWALLOWED + f"::test_hook_raises_no_programming_error[{route}-UserPromptSubmit[*]:hooks/userpromptsubmit_runner.py]"
+            for route in ("short", "long")]
+# The short route never loads module_runner for PostToolUse, so only the long one can catch that bug.
+POST_HOOK = (SWALLOWED + "::test_hook_raises_no_programming_error[long-PostToolUse[Bash|PowerShell|Read|Glob|Grep|"
              "Agent|Edit|Write|MultiEdit|NotebookEdit|mcp__.*]:hooks/posttooluse_runner.py]")
 
 MUTATIONS = [
     ("swallowed NameError in the UserPromptSubmit runner",
-     [UPS_HOOK],
+     UPS_HOOK,
      UPS_RUNNER,
      [("def main() -> int:\n",
        "def main() -> int:\n    try:\n        _planted_helper_renamed_away()  # noqa: F821\n"

@@ -104,7 +104,7 @@ MUTATIONS = [
      "skills/token-optimizer/scripts/copilot_install.py",
      [('    "spawn_utils.py",\n    "hook_runtime.py",\n', "")]),
     ("#148 class: Cursor installer ships bash_compress without credential_patterns",
-     [MATRIX + "::test_installed_bridge_payload_imports_without_the_repo[cursor_install]"],
+     ["tests/test_payload_load_time_imports.py::test_bash_compress_never_ships_without_the_credential_patterns"],
      "skills/token-optimizer/scripts/cursor_install.py",
      [('    "credential_patterns.py",\n', "")]),
     ("#57 OpenCode beside Claude Code: a stray CLAUDE_PLUGIN_ROOT beats the opencode ancestor",

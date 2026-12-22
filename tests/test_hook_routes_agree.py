@@ -56,7 +56,8 @@ def _transcript(home: Path, project: Path, tokens: int) -> Path:
 
 class _Session:
     def __init__(self, base: Path, route: str, tokens: int):
-        self.base, self.route, self.tokens = base / route, route, tokens
+        # Folder names of one length: the product cuts long paths, so both routes must cut at the same place.
+        self.base, self.route, self.tokens = base / route.ljust(5, "x"), route, tokens
         self.base.mkdir()
         self.home, self.project = consented_home(self.base), self.base / "proj"
         self.project.mkdir()

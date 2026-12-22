@@ -49,9 +49,10 @@ MUTATIONS = [
      SS_RUNNER,
      [('    return "SessionStart" if event != "SessionStart" else event',
        '    return "UserPromptSubmit" if os.environ.get("CLAUDE_CODE_REMOTE") else "SessionStart"')]),
+    # After a compaction: only then is there plain text to wrap. A fresh start has one JSON notice.
     ("#81 Codex SessionStart prints plain '[Token Optimizer] ...' text instead of one JSON object",
-     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[startup-codex-global]",
-      WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[startup-claude]"],
+     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[compact-codex-global]",
+      WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[compact-claude]"],
      SS_RUNNER,
      [("        measure._emit_hook_stdout_envelope,\n        combined,\n        _envelope_event(hook_input),",
        "        lambda text, _event: print(text),\n        combined,\n        _envelope_event(hook_input),")]),
@@ -63,7 +64,7 @@ MUTATIONS = [
        "        sys.stdout.write('[Token Optimizer] checkpoint saved\\n')\n"
        "        for buf in _stdout_bufs:\n            sys.stdout.write(buf)")]),
     ("#81 (Codex plugin copy) SessionStart prints plain text instead of one JSON object",
-     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[startup-codex-plugin]"],
+     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[compact-codex-plugin]"],
      "plugins/token-optimizer/" + SS_RUNNER,
      [("        measure._emit_hook_stdout_envelope,\n        combined,\n        _envelope_event(hook_input),",
        "        lambda text, _event: print(text),\n        combined,\n        _envelope_event(hook_input),")]),

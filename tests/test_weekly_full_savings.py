@@ -57,6 +57,8 @@ def test_runway_does_not_claim_whole_workload_transformation_dollars(measure, mo
     assert wk['saved_usd'] == 37.10
     assert snap['saved_usd_context'] + snap['saved_usd_routing'] == 37.10
     assert next(w for w in snap['windows'] if w['key'] == 'five_hour')['saved_usd'] is None
+    # The dashboard draws these two as dollars, so the estimate must not reach them either.
+    assert snap['weekly_full_value'] is None and wk['full_value'] is None
 
 
 def test_activity_window_uses_grown_old_session_and_includes_child(measure, monkeypatch, tmp_path):

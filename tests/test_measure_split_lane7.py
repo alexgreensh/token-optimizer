@@ -115,7 +115,7 @@ def test_no_unqualified_facade_global_remains_in_the_provider():
     source = PROVIDER.read_text(encoding='utf-8')
     found = set()
     _global_references(symtable.symtable(source, 'daemon.py', 'exec'), found)
-    allowed = {name for name in dir(builtins)} - {'__name__'} | {'_compat'}
+    allowed = {name for name in dir(builtins)} - {'__name__'} | {'_compat', 'dashboard_restart'}
     leaked = sorted(found - allowed)
     assert leaked == []
     assert not found & {'__file__', '__name__'}

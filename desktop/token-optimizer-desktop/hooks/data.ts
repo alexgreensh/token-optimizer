@@ -407,11 +407,12 @@ export async function readStatusBar(
   root: TokenOptimizerRoot,
   sid: string,
   transcript?: string,
+  timeoutMs = STATUS_TIMEOUT_MS,
 ): Promise<StatusBar | 'outdated' | 'nopython' | null> {
   const args = statusBarArgs(sid, transcript)
   let result: { exitCode: number; stdout: string; stderr?: string } | 'nopython' | null = null
   try {
-    result = await runMeasure(io, root, args, { timeoutMs: STATUS_TIMEOUT_MS })
+    result = await runMeasure(io, root, args, { timeoutMs })
   } catch (error) {
     result = noLauncher(error) ? 'nopython' : null
   }
@@ -641,12 +642,12 @@ export function mergeStored(
 }
 
 /** Persist one mod action through the installed Token Optimizer CLI. */
-export async function bookModAction(io: DataIo, event: Record<string, unknown>): Promise<boolean> {
+export async function bookModAction(io: DataIo, event: Record<string, unknown>, timeoutMs = STATUS_TIMEOUT_MS): Promise<boolean> {
   let root: TokenOptimizerRoot | null = null
   try {
     root = await findTokenOptimizerRoot(io, await readHome(io))
     if (!root) return false
-    const result = await runMeasure(io, root, ['mod-action'], { timeoutMs: STATUS_TIMEOUT_MS, stdin: JSON.stringify(event) })
+    const result = await runMeasure(io, root, ['mod-action'], { timeoutMs, stdin: JSON.stringify(event) })
     if (result.exitCode === 0 && JSON.parse(result.stdout).ok === true) return true
     await diagnostic(io, root, `booking ${String(event.action)} exited ${result.exitCode}`)
     return false

@@ -73,6 +73,8 @@ def m(monkeypatch, tmp_path):
     # happens after it; test_keepwarm_consent.py covers every state without one.
     assert str(mod.CONFIG_PATH).startswith(str(tmp_path))
     mod._write_config_flag("keepwarm_consent", "enabled")
+    # The resumed-copy ping is off unless its owner saved this switch; these tests cover it switched on.
+    mod._write_config_flag("keepwarm_headless", True)
     yield mod, tmp_path
     if "measure" in sys.modules:
         del sys.modules["measure"]

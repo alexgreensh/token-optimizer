@@ -31,7 +31,7 @@ def history(facade, *, stamp=NOW, at_risk=20, returned=14):
 @pytest.fixture
 def policy(tmp_path, monkeypatch):
     # The fixture card bills $1 a ping; the daily dollar limit has its own tests.
-    settings = {'keepwarm_auto': True, 'keepwarm_daily_usd': 1000}
+    settings = {'keepwarm_auto': True, 'keepwarm_daily_usd': 1000, 'keepwarm_headless': True}
     facade = SimpleNamespace(
         SNAPSHOT_DIR=tmp_path, CONFIG_PATH=tmp_path / 'config.json', os=SimpleNamespace(environ={}), time=SimpleNamespace(time=lambda: NOW),
         _read_config_flag=lambda key, default: settings.get(key, default),

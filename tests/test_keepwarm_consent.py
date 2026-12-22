@@ -65,10 +65,15 @@ def test_gate_by_consent_state(policy, monkeypatch, consent, flag, env, expected
     assert decide(policy, headless=True)['reason'] == (expected or 'due')
 
 
-@pytest.mark.parametrize('consent,flag,env', [c for c in NO_YES + YES if c[1] is None])
-def test_mod_in_session_warmup_needs_the_decide_switch(policy, monkeypatch, consent, flag, env):
+@pytest.mark.parametrize('consent,flag,env,reason', [(*c, 'off') for c in NO_YES] + [(*c, 'due') for c in YES])
+def test_mod_in_session_warmup_needs_a_yes_of_either_kind(policy, monkeypatch, consent, flag, env, reason):
+    # An older yes covered only the resumed-copy ping. That one is off now, so the yes covers this one.
     set_state(policy, monkeypatch, consent, flag, env)
-    assert decide(policy)['reason'] == 'off'
+    monkeypatch.setattr(policy, 'keepwarm_consent', lambda: consent)
+    read = policy._read_config_flag
+    monkeypatch.setattr(policy, '_read_config_flag',
+                        lambda key, default=None: 1000 if key == 'keepwarm_daily_usd' else read(key, default))
+    assert decide(policy)['reason'] == reason
 
 
 @pytest.mark.parametrize('consent,flag,env,allowed',

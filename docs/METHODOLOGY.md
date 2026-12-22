@@ -649,8 +649,10 @@ Cache reads cost 0.1x of input on some models, 0.05x on Opus and Sonnet 5.5/5.6 
 the model's own card. `price_ratios.py` does this where the measure engine is not loaded. A
 model without a card gets 0.1x. Cache-lifetime observations stored without a model also count at 0.1x.
 
-Automatic keep-warm is on by default in Claude Code, in session and headless, inside a
-daily dollar limit, and only after a one-line notice. Each ping spends plan limits
+Automatic keep-warm is on by default in Claude Code, in the terminal and the desktop app, for
+every model with a price card, inside a daily dollar limit, and only after
+a one-line notice. The open session sends the ping itself (`$.model.fork`), so nothing pings once
+Claude Code is closed. VS Code sessions are not pinged. Each ping spends plan limits
 or API credits: a cache read of the whole prefix plus a small fresh request.
 
 **Notice first.** With no answer saved, nothing pings until a session start in an
@@ -681,23 +683,26 @@ unreadable cost stops pings. `keepwarm-decide set budget
 DOLLARS` lowers or raises it and 0 is off. A repository and the environment cannot change it.
 The default is $3, the owner's choice from a 30-day replay of one heavy user's history under
 the worst-case rule above: at $3 a day the replay came out ahead, at $1 a day it forecast a
-small loss. Label: estimate. One heavy user, in-sample, and no real ping has been measured yet.
+small loss. Label: estimate. One heavy user, in-sample.
 
 **Answers.** No answer, and a question that was shown but not answered, follow the default.
 An existing decline is never asked and never pinged. An unreadable settings file or an unknown
 saved value is off, for everyone. So is an unknown value in a keep-warm environment switch. A yes needs no notice and has the same limit.
 
 A yes is one of: `measure.py keepwarm-decide set on` (or approving it in the
-savings plan), or an existing keep-warm consent of `enabled`. The first covers
-in-session and headless pings; the second covers headless only. The environment is
+savings plan), or an existing keep-warm consent of `enabled`. Either covers the open session's
+pings. The environment is
 never a yes, because a repository's `.claude/settings.json` can set it and nothing
 tells that apart from the user: `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=on` is ignored.
 Before the notice and after any off there is no ping, no pause record and no watcher process.
 Versions 5.13.76 through 5.13.85 ran headless by default while the documentation said it was
 disabled, with no notice and no dollar limit.
 
-Headless covers live terminal sessions and the desktop fallback. It runs against
-the open session's paused transcript and forks without saving the fork.
+The older ping, which resumed a copy of the paused session from outside, is off. A copy with
+other tools misses the whole cache, and in the live test it then rewrote everything. Only
+`"keepwarm_headless": true` in the user's own `config.json`, on top of a yes or the notice, turns
+it back on (`in-session-only`); a repository and the environment cannot. It covers terminal
+sessions and forks without saving the fork.
 The newest explicit choice wins, on both paths. `keepwarm-decide set on` is a fresh
 yes and clears an earlier decline. `set off` and `keepwarm-disable` stop both paths
 and clear an earlier yes. `TOKEN_OPTIMIZER_KEEPWARM=off` stops both paths,
@@ -716,19 +721,25 @@ At the cache warning, a local decision evaluates these checks in order:
    the last seven days stop automatic warm-ups.
 3. The session has a measured one-hour cache.
 4. The prefix holds at least 100,000 tokens.
-5. The model has a known price.
+5. The model has a known price (`unpriced`) and is not on the switch-off list
+   (`MODELS_OFF`, empty today, `model-off`).
 6. Usage is below 80% of the five-hour limit and 90% of the weekly limit.
    Subscription warm-ups require both readings.
 7. The shared ledger allows another ping. The caps are two per pause, four per
    session in 24 hours and eight across the installation in 24 hours. Reservations
    take a slot before any request can spend tokens.
-8. The session has no failed automatic proof in the last 24 hours.
+8. The session never had a miss (`failed-proof`), and the model had misses in fewer than two
+   sessions in the last seven days (`model-stopped`). A miss is a ping that wrote the cache
+   instead of reading it, or a ping that read it while the person's next request, on the same
+   model and within the kept hour, wrote it anyway. Each is booked as a loss. A return after the
+   kept hour, or on another model, is only a cost.
 9. The return-history cache is at most seven days old. The nearest of the
    55-, 115- and 175-minute buckets needs at least 20 observable pauses.
 10. The probability of a return, calculated as returns divided by observations
     plus ten, times 73% of the avoided write premium is at least three times the
-    ping cost. Both sides use the model's exact card: the ping is a cache read of
-    the prefix plus 5%, and 1,000 fresh input tokens. 73% (`REWRITE_SHARE`) is the
+    ping cost, and the lower end of the 95% range of that probability still covers 1.25 times
+    the ping cost. Both sides use the model's exact card: the ping is a cache read of
+    the prefix plus 5%, 100 fresh input tokens and 100 reply tokens (live pings used 14 and 4). 73% (`REWRITE_SHARE`) is the
     share of the old prefix that real resumes rewrote (0.736 over 436 deduped
     resumes, one install, 31 days). The forecast applies the same share. The
     history refresh uses 30 days of local timings and stores counts.
@@ -743,11 +754,29 @@ hooks and blocks permission prompts so a model reply cannot act on the
 project. A changed headless prefix can still fail the proof.
 
 `keepwarm_estimated` reports the signed net at API rates. A later, proven warm
-return after the original deadline can earn one avoided rewrite per pause.
+return after the original deadline can earn one avoided rewrite per pause. The credit leaves out
+what the session's first request already read from the cache: other sessions keep that part warm.
 Every warm-up cost is deducted once, including failed or unused pings. When
 the headless receipt is missing its cost, the ledger reserves the cost of a
 full rewrite. Status, Savings and Limits reuse that net. The Limits view
 labels it in API-rate dollars because it has no measured quota conversion.
+
+**Live test, one hour.** Real interactive sessions on a subscription, asked again 75 minutes after
+their last reply. On Opus 5.6 two of two pinged sessions wrote 18 tokens. Two that were not pinged
+wrote about 19,400, and two pinged with another tool list wrote about 19,500. The test drove the
+same `$.model.fork` call outside this plugin; the plugin's own timer has only simulated-clock tests.
+Other models have not been through this test yet. The two stops in check 8 are what limits the
+cost of a model whose cache does not hold: at most one missed ping in each of two sessions a week, plus pings
+already on their way. A terminal session sends one ping per pause, the desktop app up to two, and the second
+has to pass every check again with the odds of its own, later moment. After `/model` a waiting ping is dropped.
+
+**Size.** Replay of 30 days of one heavy user, bill $11,455, all models, with the limits above:
+217 pings, $48 net (95% range $25 to $71), which is 0.42% of the bill (0.22 to 0.62), or 0.27%
+without the two best sessions. 65 of the 92 sessions with a ping lose a few cents. The cap of eight
+a day refused 393 pauses. Until 5.13.88 the gate priced a ping at 1,000 fresh and 4,096 reply
+tokens, the ceiling a reservation holds, and in the same replay it never pinged at all.
+Label: projection, from one user's history. The numbers for this install are measured in its own ledger.
+
 ### 11.5 Next actions and the status-bar action (lane E)
 
 `measure.py next` uses the user's last 30 days and reports each action separately.

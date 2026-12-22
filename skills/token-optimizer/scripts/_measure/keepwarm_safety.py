@@ -357,6 +357,11 @@ def _headless_preference_disabled(facade, env):
         return 'ping-process'
     if facade._keepwarm_llm_ping_disabled(env):
         return 'kill-switch'
+    # The open session now pings itself. A resumed copy with other tools misses the whole cache,
+    # so this path needs the person's own saved switch; a repository's file is not read.
+    from . import config_cache
+    if config_cache.read(facade.CONFIG_PATH, json).get('keepwarm_headless') is not True:
+        return 'in-session-only'
     headless = str(env.get('TOKEN_OPTIMIZER_KEEPWARM_HEADLESS', '')).strip().lower()
     preference = facade._read_config_flag('keepwarm_auto', None)
     if headless in keepwarm_auto.OFF or preference is False:

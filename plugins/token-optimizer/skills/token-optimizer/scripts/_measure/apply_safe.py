@@ -291,9 +291,11 @@ def _finish_plan(facade, now, items, scope, advice):
             item['default_selected'] = False
         else:
             item.setdefault('target_scope', scope)
+            item.setdefault('default_selected', True)
+    # The token approves what a plain yes applies; other offers are taken by name (--only).
     plan = {'schema': 2, 'generated_at': now.isoformat(), 'window_days': 30, 'items': items,
             'total_net_usd_month': sum(float(i['net_usd_month']) for i in items if i.get('net_usd_month') is not None),
-            'token': plan_token(items) if scope is not None else None}
+            'token': plan_token([i for i in items if i['default_selected']]) if scope is not None else None}
     if advice:
         plan['advice'] = advice
     if scope is None:
@@ -953,11 +955,17 @@ def main(facade, args, duplicates_only=False):
                 print('  {} in {}'.format(item.get('config_path') or scope.get('path', scope['settings']), scope['project']))
             if item.get('basis'):
                 print('  ' + str(item['basis']))
+            if plan['token'] is not None and not options.only and not item.get('default_selected', True):
+                print('  Not included unless you name it: apply-safe --only ' + item['id'])
         if plan.get('advice'):
             print(plan['advice'])
         if plan['token'] is not None:
             print('Plan token: ' + plan['token'])
-    selected = [item['id'] for item in plan['items'] if item.get('default_selected', True)]
+    named = bool(options.only) and not plan.get('preview_only')
+    selected = [item['id'] for item in plan['items'] if named or item.get('default_selected', True)]
+    if options.yes and not selected:
+        print('Nothing here is included by default. Name an offer with --only.')
+        return 1
     if not selected or (options.json and not options.yes):
         return 0
     if options.yes:

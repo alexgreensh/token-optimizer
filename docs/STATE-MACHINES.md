@@ -48,6 +48,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
+| 20e | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -664,6 +665,40 @@ skill used lately is never cut; cutting twice changes nothing; a changed list si
 rewritten description or a damaged book leaves the host's text alone. It books nothing
 itself: the skill-list meter reads the shorter text Claude Code recorded.
 **Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`.
+
+---
+
+## 20e. Duplicate-rule offers (`prefix_instruction_levers.py` + `instruction_audit.py`)
+
+A paragraph that stands in two always-loaded instruction files is paid for twice. The lower
+file can give up its copy, only after the person approves.
+
+**Paragraph, per preview:** `(KEEP | FREE | ASK)`
+
+| Guard | State |
+|---|---|
+| no other copy the model reads: it is in an HTML comment, in a `claudeMdExcludes` file, or missing | KEEP: no offer |
+| another live copy, and this file is not shared through git | FREE: offered, preselected |
+| another live copy in the same repository, so a clone keeps it | FREE |
+| this file is shared through git and every other copy is outside that repository | ASK: offered only when nothing in the file is FREE, never preselected, says who loses the rule |
+| git cannot say whether the file is shared | ASK |
+
+**File:** `CLEAN -> PREVIEWED -> BACKUP_WRITTEN -> APPLIED -> UNDONE`
+
+| From | Guard | Next |
+|---|---|---|
+| CLEAN | preview; writes nothing | PREVIEWED |
+| PREVIEWED | approved token matches a fresh plan, and each copy that stays is unchanged | BACKUP_WRITTEN |
+| PREVIEWED | the file, a copy that stays, or the sharing changed | CLEAN: nothing is written |
+| BACKUP_WRITTEN | atomic replace, read back | APPLIED: one saving row opens |
+| BACKUP_WRITTEN | crash after the replace | the pending receipt still undoes it |
+| APPLIED | undo, and the file is as we left it | UNDONE: the row closes |
+| APPLIED | the paragraph is back in the file | the row closes (`trim_truth.settle`) |
+
+**Invariants:** the plan token covers preselected offers only, so an ASK offer never blocks the
+others and is applied only when named with `--only`; text in a comment is never removed;
+symlinked files are never written. Tests: `tests/test_dedupe_live_copies.py`,
+`tests/test_instruction_audit.py`.
 
 ---
 

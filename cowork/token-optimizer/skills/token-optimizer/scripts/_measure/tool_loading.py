@@ -123,14 +123,19 @@ def _wire_chars(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def list_cut(lines: Iterable[Any]) -> int:
-    """Characters `mcp__s__{a,b}` takes off a list of `mcp__s__a`, `mcp__s__b` lines."""
+def list_cut(lines: Iterable[Any], sent: Any = None) -> int:
+    """Characters `mcp__s__{a,b}` takes off a list of `mcp__s__a`, `mcp__s__b` lines.
+
+    `sent` is the text Claude Code recorded as sent, where it did: a server counts only if that
+    text really names it once (another plugin may have put the long list back)."""
+    text = None if sent is None else json.dumps(sent, ensure_ascii=False)
     servers: dict[str, int] = {}
     for line in lines:
         match = _MCP_NAME.match(str(line))
         if match:
             servers[match.group(1)] = servers.get(match.group(1), 0) + 1
-    return sum((count - 1) * len(head) - 2 for head, count in servers.items() if count > 1)
+    return sum((count - 1) * len(head) - 2 for head, count in servers.items()
+               if count > 1 and (text is None or head + "{" in text))
 
 
 def read_session(path: Path) -> dict[str, Any]:
@@ -175,7 +180,7 @@ def read_session(path: Path) -> dict[str, Any]:
             elif row.get("type") == "attachment":
                 item = row.get("attachment") if isinstance(row.get("attachment"), dict) else {}
                 if item.get("type") == "deferred_tools_delta":
-                    cut = list_cut(item.get("addedLines") or item.get("addedNames") or ())
+                    cut = list_cut(item.get("addedLines") or item.get("addedNames") or (), row.get("rendered"))
                     cuts[len(requests)] = cuts.get(len(requests), 0) + cut
             elif row.get("type") == "assistant":
                 message = row.get("message") if isinstance(row.get("message"), dict) else {}

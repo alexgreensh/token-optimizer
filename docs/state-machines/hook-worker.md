@@ -33,9 +33,10 @@ entry point as the ordinary path. No hook has a second implementation.
 | From | Event / Trigger | Guard | Action | To |
 |---|---|---|---|---|
 | `CONNECTING` | Connect succeeds | Folder is private | Send the request | `ASKED` |
-| `CONNECTING` | No socket, refused, unsafe folder, off | none | Start a worker if none was tried in 20 s (never when off or unsafe) | `ORDINARY` |
+| `CONNECTING` | No socket, refused, queue full, unsafe folder, off | none | Start a worker if none was tried in 20 s (never when off or unsafe) | `ORDINARY` |
 | `ASKED` | Child answers `R` | Within 100 ms of silence | Turn SIGTERM and SIGINT into a clean exit | `OFFERED` |
 | `ASKED` | `N`, close, garbage or silence | none | Close | `ORDINARY` |
+| `ASKED` | The request is not taken whole within 100 ms | Any size, also when it is taken slowly | Close | `ORDINARY` |
 | `OFFERED` | `sendmsg` takes the byte | none | Wait for the socket to close | `COMMITTED` |
 | `OFFERED` | `sendmsg` fails | none | Nothing was sent | `ORDINARY` |
 | `COMMITTED` | Child sends `X` | The descriptors did not arrive, or the entry file is being replaced, so it ran nothing and read nothing | none | `ORDINARY` |
@@ -76,7 +77,7 @@ stateDiagram-v2
 - **I-HW4 (No memory between firings)**: no plugin module survives into a child, and a child serves one firing. Module bodies run fresh each time.
 - **I-HW5 (Current code)**: cached code is used only while the source file has the same device, inode, size, mtime and ctime. An upgrade or edit applies from the next firing.
 - **I-HW6 (Single owner)**: one parent per name, held by `flock`, which the kernel releases on any death.
-- **I-HW7 (Fails open)**: a missing, dead, hung, broken or foreign worker costs at most the 100 ms limit before the ordinary path starts.
+- **I-HW7 (Fails open)**: a missing, dead, hung, broken or foreign worker costs at most 100 ms to hand over the request plus 100 ms to wait for the answer before the ordinary path starts. The client's socket never blocks, so the size of the request does not matter.
 - **I-HW8 (No answers for strangers)**: the kernel reports the peer's user id, and only our own is served. Only scripts inside the plugin root run.
 - **I-HW9 (The user's Python)**: a worker serves only firings for which the launcher would choose among the same Pythons: the same `PATH` folders holding one, with the same files in them. If one is a version manager's stand-in (pyenv, mise, asdf), only firings from the same project folder. A relative `PATH` folder holding one means the ordinary path.
 

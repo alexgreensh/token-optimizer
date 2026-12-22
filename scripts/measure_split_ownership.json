@@ -8725,17 +8725,6 @@
           "sha256": "978694e68a694279f1ba5a66b612cecbccc215758356613b4ad676bf2cdaf0e0"
         },
         {
-          "name": "_estimate_output_waste",
-          "module": "savings",
-          "lane": 3,
-          "start": 55865,
-          "end": 55905,
-          "kind": "FunctionDef",
-          "signature": "def _estimate_output_waste(days=30):",
-          "global_declarations": [],
-          "sha256": "c3de586af11f9f55c93a3062a784f9661d9040cd5f114476326a49e09124e9c6"
-        },
-        {
           "name": "_estimate_cache_drop_savings",
           "module": "savings",
           "lane": 3,

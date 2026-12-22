@@ -54,7 +54,7 @@ FROZEN_RECEIPT = pytest.mark.skip(reason="lane 3 frozen snapshot; savings.py evo
 
 def test_every_lane3_symbol_has_one_body_in_savings_and_one_binding():
     names = _names()
-    assert len(names) == 134 and len(set(names)) == 134
+    assert len(names) == 133 and len(set(names)) == 133
     facade = ast.parse((SCRIPTS / 'measure.py').read_text(encoding='utf-8'))
     facade_defs = {n.name for n in facade.body if isinstance(n, DEFINITION)}
     bound = {}

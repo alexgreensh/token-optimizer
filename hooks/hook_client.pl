@@ -1,6 +1,8 @@
 # Hand one hook firing to the warm hook worker, or run it the ordinary way.
 #
 # Usage: perl hook_client.pl PLUGIN_ROOT CWD SCRIPT [ARGS...]
+# hooks.json reads this file whole and evals it, so an update that is replacing
+# it cannot stop a hook: without the last line below it takes the ordinary way.
 #
 # Perl only because it starts in a fraction of the time Python needs. It never
 # reads the hook's input and never sees its output: it passes its own stdin,
@@ -184,10 +186,12 @@ direct() unless ready($sock, 0) && sysread($sock, $answer, 1) && $answer eq 'R';
 # From here a signal ends this process, which the child sees and acts on the
 # way a hook acts on the signal itself.
 $SIG{TERM} = $SIG{INT} = sub { exit 0 };
-direct() unless commit($sock);
+$main::committed = 1;    # the loader in hooks.json starts nothing from here on
+unless (commit($sock)) { direct() }
 while (1) {
     my $n = sysread $sock, my $word, 1;
     next if !defined $n && $! == 4;    # EINTR, by number: %! loads a module
     direct() if $n && $word eq 'X';    # the child ran nothing and read nothing
     exit 0;
 }
+# end of hook_client.pl

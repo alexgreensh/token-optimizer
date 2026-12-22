@@ -39,6 +39,10 @@ def _fallback_to_run(run_py: str, argv_rest: list[str]) -> int:
         runpy.run_path(run_py, run_name="__main__")
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 0
+    except (OSError, SyntaxError) as exc:
+        if exc.filename != run_py:
+            raise
+        return 0  # an update is replacing run.py; this hook sits out
     return 0
 
 

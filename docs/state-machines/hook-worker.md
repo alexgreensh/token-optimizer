@@ -14,7 +14,8 @@ entry point as the ordinary path. No hook has a second implementation.
   - `off`: created by a person. Every hook takes the ordinary path while it exists.
 - **Writers**: client (`.try`), worker parent (socket, `.lock`). Children write nothing here.
 - **Hooks touching it**: every command in `hooks/hooks.json`. Installs for other hosts write their own commands and stay on the ordinary path.
-- **Off switches**: `TOKEN_OPTIMIZER_HOOK_WORKER=0`, or the `off` file. `PERL5OPT` or `PERL5LIB` being set, no `/usr/bin/perl`, and Windows also mean the ordinary path.
+- **Off switches**: `TOKEN_OPTIMIZER_HOOK_WORKER=0`, or the `off` file. Any Perl setting that changes how Perl starts (`PERL5OPT`, `PERL5LIB`, `PERLLIB`, `PERL_UNICODE`, `PERLIO`, `PERL_HASH_SEED`, `PERL_HASH_SEED_DEBUG`, `PERL_BADLANG`) being set, no `/usr/bin/perl`, and Windows also mean the ordinary path.
+- **Files being replaced by an update**: `hooks.json` never hands a file name to Perl or to the direct Python start, because both end in 2 (a block) when it is gone. A few words of code read the file whole instead. The client runs only with its last line present, otherwise the ordinary path starts. `fast_dispatch.py` missing or half written means `run.py`, and without that exit 0. An exit code our own Python returns is passed on unchanged.
 
 ## Client States
 1. `CONNECTING`: looks for the socket. Nothing has run.
@@ -37,7 +38,7 @@ entry point as the ordinary path. No hook has a second implementation.
 | `ASKED` | `N`, close, garbage or silence | none | Close | `ORDINARY` |
 | `OFFERED` | `sendmsg` takes the byte | none | Wait for the socket to close | `COMMITTED` |
 | `OFFERED` | `sendmsg` fails | none | Nothing was sent | `ORDINARY` |
-| `COMMITTED` | Child sends `X` | The descriptors did not arrive, so it ran nothing and read nothing | none | `ORDINARY` |
+| `COMMITTED` | Child sends `X` | The descriptors did not arrive, or the entry file is being replaced, so it ran nothing and read nothing | none | `ORDINARY` |
 | `COMMITTED` | Socket closes | none | Exit 0 | `DONE` |
 | `COMMITTED` | Host signals or kills the client | none | Child sees the close, signals itself, and `run.py` cancels as it always did | `DONE` |
 

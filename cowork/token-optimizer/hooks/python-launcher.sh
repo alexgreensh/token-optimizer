@@ -14,6 +14,15 @@
 # longer flash. See _maybe_swap_to_pythonw for the constraints.
 # Exits 127 with a diagnostic message if none found.
 
+# Bash runs a script while it reads it. If a plugin update is replacing this
+# file, a half-written one would end in a syntax error, exit 2, which a host
+# reads as "block". So: only a whole file runs, and only our own exec'd Python
+# may end with anything but 0 (a successful exec never runs this trap).
+trap 'exit 0' EXIT
+IFS= read -r -d '' _self 2>/dev/null <"$0" || :
+case "$_self" in *"# end of python-launcher"*) ;; "#!/usr/bin/env bash"*) exit 0 ;; esac
+unset _self
+
 set -eu
 # A failed `exec` (bad shebang, file gone between discovery and exec, ENOEXEC)
 # must return to the caller instead of terminating the shell non-zero, so
@@ -27,8 +36,17 @@ shopt -s execfail
 # satisfied. Returns cleanly to fall through to Python on any uncertainty.
 if [ "$#" -eq 3 ] && [ "${2-}" = "skills/token-optimizer/scripts/refetch_guard.py" ] && [ "${3-}" = "--quiet" ]; then
     _mcp_fast="${0%/*}/mcp-preflight.sh"
-    [ -r "$_mcp_fast" ] && . "$_mcp_fast"
+    if [ -r "$_mcp_fast" ]; then
+        IFS= read -r -d '' _mcp_code 2>/dev/null <"$_mcp_fast" || :
+        # Only a whole file: a half-written one is a syntax error under set -e.
+        case "$_mcp_code" in *"
+_mcp_preflight_try \"\$@\""*) eval "$_mcp_code" ;; esac
+        unset _mcp_code
+    fi
 fi
+
+# The same text as in hooks.json (tests/test_hook_start_guard.py compares them).
+_TO_START='import sys;exec("a=sys.argv[1:];c=None\nwhile a and a[0].endswith((\"/fast_dispatch.py\",\"/run.py\")):\n try:\n  with open(a[0],\"rb\") as f: s=f.read()\n  if not s: raise ValueError\n  c=compile(s,a[0],\"exec\");break\n except (OSError,SyntaxError,ValueError): a=a[1:]\nif c is None: sys.exit(0)\nsys.argv=a;__file__=a[0]\nif not sys.flags.isolated and not getattr(sys.flags,\"safe_path\",0): sys.path[0]=a[0].rpartition(\"/\")[0]\ntry: exec(c)\nexcept Exception:\n if s.rstrip().endswith(b\"main())\"): raise\n sys.exit(0)")'
 
 # _try_exec <interpreter> [args...] -- exec, returning 1 if the exec fails.
 # bash 3.2 (macOS /bin/bash) exits the shell on a failed `exec` whenever errexit
@@ -54,6 +72,12 @@ _try_exec() {
     # Python exits 2 on a missing script, and a host reads 2 as "block".
     case "$script" in
         hooks/run.py|*[/\\]hooks[/\\]run.py) [ -r "$script" ] || exit 0 ;;
+    esac
+    # The file can still go between that check and Python opening it. _TO_START
+    # opens it inside Python, where a missing or half-written one ends in 0.
+    case "${OSTYPE-}:$script" in
+        darwin*:*/hooks/run.py|linux*:*/hooks/run.py|darwin*:*/hooks/fast_dispatch.py|linux*:*/hooks/fast_dispatch.py)
+            set -- "${@:1:$((_i - 1))}" -c "$_TO_START" "${@:$_i}" ;;
     esac
     set +e
     exec "$@"
@@ -899,3 +923,4 @@ echo "       or install Python 3 from https://python.org/ , then restart your ag
 # the shell, so the guarantee has to live here. Degrade cleanly instead: skip the
 # optimization and let the tool proceed. Diagnostics above went to stderr.
 exit 0
+# end of python-launcher

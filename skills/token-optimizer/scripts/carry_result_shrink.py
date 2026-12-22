@@ -160,7 +160,7 @@ def _compaction_epoch(transcript_path: str, prev_state: dict[str, Any]) -> str:
     return compaction_epoch(transcript_path, prev_state)
 
 
-def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
+def _load_index(store_id: str, transcript_path: str = "", call_id: str = "") -> dict[str, Any]:
     path = _index_path(store_id)
     state: dict[str, Any] = {"v": _INDEX_VERSION, "gen": 0, "epoch": "", "files": {}, "search": [], "ctx": []}
     try:
@@ -171,8 +171,12 @@ def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
     except Exception:
         pass
     epoch = _compaction_epoch(transcript_path, state)
-    if (transcript_path and not epoch) or (epoch and state.get("epoch") and state.get("epoch") != epoch):
-        # Compaction occurred, or cannot be ruled out: prior lines may have left the context.
+    from read_evidence import rewound
+    # Two installs can fire on one call: the lines the other one recorded are this very output.
+    twin = bool(call_id) and state.get("call") == call_id and call_id not in _own_calls
+    if (twin or (transcript_path and not epoch) or (epoch and state.get("epoch") and state.get("epoch") != epoch)
+            or rewound(transcript_path, state.get("call"))):
+        # Compaction or /rewind occurred, or cannot be ruled out: prior lines may have left the context.
         state["files"] = {}
         state["search"] = []
         state["ctx"] = []
@@ -186,6 +190,9 @@ def _load_index(store_id: str, transcript_path: str = "") -> dict[str, Any]:
         state["ctx"] = []
     if not isinstance(state.get("gen"), int):
         state["gen"] = 0
+    state["twin"] = twin
+    if call_id or transcript_path:
+        state["call"] = call_id
     return state
 
 
@@ -253,14 +260,16 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
 # What the last _remember() replaced, per store: a later shrinker in the same
 # call may still cut the output that was recorded as shown.
 _replaced: dict[str, dict[str, Any]] = {}
+_own_calls: set[str] = set()  # Calls this process recorded itself.
 
 
 def _remember(store_id: str, state: dict[str, Any], raw: str, *, file_id: str = "",
               windows: Optional[list[str]] = None, search: Optional[list[str]] = None) -> None:
     """Record lines of ``raw`` as shown, unless the host only shows part of it."""
     from shown_lines import shown_whole
-    if not shown_whole(raw):
+    if state.get("twin") or not shown_whole(raw):
         return
+    _own_calls.add(str(state.get("call") or ""))
     before: dict[str, Any] = {"ctx": state["ctx"], "search": state["search"]}
     if file_id:
         before["file"] = (file_id, state["files"].get(file_id))
@@ -499,6 +508,7 @@ def shrink_file_read_output(
     store_id: str,
     cwd: str = "",
     transcript_path: str = "",
+    call_id: str = "",
 ) -> Optional[str]:
     """Reversibly shrink unchanged regions of a Bash file read already shown in context.
 
@@ -523,7 +533,7 @@ def shrink_file_read_output(
     gutter_ok = sum(1 for ln_no, _ in parsed if ln_no is not None) >= int(n * 0.8)
     norm_lines = [txt for _, txt in parsed]
 
-    state = _load_index(store_id, transcript_path=transcript_path)
+    state = _load_index(store_id, transcript_path=transcript_path, call_id=call_id)
     file_id = _sha256_16(full_path)
     prev_list = state["files"].get(file_id)
     prev_windows: set[str] = set(prev_list) if isinstance(prev_list, list) else set()
@@ -721,6 +731,7 @@ def shrink_search_output(
     *,
     store_id: str,
     transcript_path: str = "",
+    call_id: str = "",
     allow_cap: Optional[bool] = None,
 ) -> Optional[str]:
     """Reversibly shrink Bash search output via lossless path-prefix factoring,
@@ -774,7 +785,7 @@ def shrink_search_output(
     if total_matches < MIN_SEARCH_LINES:
         return None
 
-    state = _load_index(store_id, transcript_path=transcript_path)
+    state = _load_index(store_id, transcript_path=transcript_path, call_id=call_id)
     prev_search: set[str] = set(state.get("search", []))
     # Explicit allow_cap=False forbids capping (e.g. explicit `| head -n N` or context searches).
     if allow_cap is False or has_context:
@@ -934,6 +945,7 @@ def try_carry_file_read_shrink(
             store_id=store_id,
             cwd=cwd,
             transcript_path=tpath,
+            call_id=str(payload.get("tool_use_id") or ""),
         )
         if not preview:
             return None
@@ -969,6 +981,7 @@ def try_carry_search_shrink(
             stdout,
             store_id=store_id,
             transcript_path=tpath,
+            call_id=str(payload.get("tool_use_id") or ""),
             allow_cap=allow_cap,
         )
         if not preview:

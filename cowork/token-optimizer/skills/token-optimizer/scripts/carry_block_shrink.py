@@ -216,7 +216,7 @@ def record_read_tool_output(hook_input: dict[str, Any]) -> None:
 
         store_id = _scoped_store_id(sid, str(hook_input.get("agent_id") or ""))
         tpath = context_transcript(hook_input)
-        state = crs._load_index(store_id, transcript_path=tpath)
+        state = crs._load_index(store_id, transcript_path=tpath, call_id=str(hook_input.get("tool_use_id") or ""))
 
         windows = [
             crs._window_hash(norm_lines[i:i + crs.WINDOW_LINES])
@@ -289,6 +289,7 @@ def shrink_duplicate_blocks(
     store_id: str,
     cwd: str = "",
     transcript_path: str = "",
+    call_id: str = "",
 ) -> Optional[str]:
     """Losslessly elide contiguous blocks already shown earlier in the same
     ``(session_id, agent_id, compaction_epoch)`` across eligible inspection/query Bash outputs."""
@@ -316,7 +317,7 @@ def shrink_duplicate_blocks(
         for i in range(0, n - WINDOW_LINES + 1)
     ]
 
-    state = crs._load_index(store_id, transcript_path=transcript_path)
+    state = crs._load_index(store_id, transcript_path=transcript_path, call_id=call_id)
     prev_ctx_list = state.get("ctx") if isinstance(state.get("ctx"), list) else []
     prev_ctx: set[str] = set(prev_ctx_list)
 
@@ -537,7 +538,8 @@ def try_carry_dup_block_shrink(
 
         cwd = str(payload.get("cwd", "") or "") if isinstance(payload, dict) else ""
         tpath = context_transcript(payload)
-        preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, cwd=cwd, transcript_path=tpath)
+        preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, cwd=cwd, transcript_path=tpath,
+                                          call_id=str(payload.get("tool_use_id") or ""))
         if not preview:
             return None
         delivered = crs._deliver_shrunk(

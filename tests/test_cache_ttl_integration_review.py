@@ -77,3 +77,20 @@ def test_asking_the_purge_command_for_help_deletes_nothing(tmp_path: Path, extra
     with closing(sqlite3.connect(db)) as conn:
         kept = conn.execute("SELECT COUNT(*) FROM savings_events").fetchone()[0]
     assert kept == left, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("drops_first", [False, True])
+def test_a_losing_5m_session_shuts_the_cohort_off_also_after_it_went_back_to_probing(tmp_path, drops_first):
+    """A 5-minute session can end long after its cohort dropped to PROBING_1H. Its loss must still count."""
+    import cache_ttl_cohorts as cohorts
+    def done(n, end, ttl="1h", writes=100_000, lost=0):
+        return cohorts.record_segment_observation(
+            tmp_path, session_id="s%d" % n, segment_index=0, cohort="tool_heavy_burst", chosen_ttl=ttl, segment_end_ts=end,
+            discounted_writes=writes, extra_lost_reads=lost, at_risk_context=1000, paused_5_60=False, now=end + 3601)
+    for n in range(5):
+        assert done(n, 1000.0 + n)["recorded"]
+    assert done(5, 2000.0)["cohort_state"] == "ACTIVE_5M"
+    if drops_first:
+        assert done(6, 3000.0, writes=0, lost=2_000_000)["cohort_state"] == "PROBING_1H"
+    assert done(7, 4000.0, "5m", writes=0, lost=50_000).get("cohort_state") == "SHUTOFF"
+    assert done(8, 5000.0)["recorded"]                    # and the queue behind it keeps moving

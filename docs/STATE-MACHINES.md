@@ -50,6 +50,10 @@ Inventoried in full (states, invariants, transitions below):
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
 | 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
 | 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
+| 20m | Queue that books session savings | `_measure/lever_materialize.py` | `session-store/lever-materialize.queue/`, trends.db `lever_materialize_receipts` |
+| 20n | Cache lifetime per kind of session | `cache_ttl_cohorts.py`, `cache_ttl_launch.py` | `cache-ttl-cohorts/state.json`, `cache-ttl-cohorts/launches.json` |
+| 20o | MCP cache stability | `mcp_cache_stability.py` | `mcp_stability_state.json`, savings rows |
+| 20p | Setup trims | `_measure/structural_ledger.py`, `_measure/trim_truth.py` | `structural_trims.jsonl`, `prefix_history.jsonl`, `structural_baseline.json` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -737,6 +741,122 @@ earliest close wins; running it twice changes nothing.
 
 ---
 
+## 20m. Queue that books session savings (`_measure/lever_materialize.py`)
+
+Session end drops a small job file. A detached worker or a collect turns it into savings rows.
+
+**Job:** `WRITING -> PENDING -> (APPLIED | CANCELED) -> CLEANED`, or `FAILED`
+
+| From | Guard | Next |
+|---|---|---|
+| none | session ended; the job id is a hash of session, transcript path, size and time | WRITING (`.writing` file) |
+| WRITING | flushed to disk | PENDING (renamed to `.pending`) |
+| WRITING | its process died | file swept by the next drain |
+| PENDING | transcript has usage of its own | APPLIED: rows and receipt in one transaction |
+| PENDING | transcript missing, empty, or its requests were counted in another session | CANCELED: receipt only |
+| PENDING | database locked or busy | PENDING, the attempt is not counted |
+| PENDING | any other error | PENDING with one more attempt; FAILED (`.failed`, message on stderr) at the 5th |
+| PENDING | file is not a valid job | FAILED |
+| APPLIED, CANCELED | committed | CLEANED: `.pending` removed |
+
+**Invariants:** a receipt exists for every finished job, so a crash between commit and removal
+books nothing twice; rows carry a unique key per session and lever; a request is credited to one
+session only; hooks never drain the queue.
+
+---
+
+## 20n. Cache lifetime per kind of session (`cache_ttl_cohorts.py`, `cache_ttl_launch.py`)
+
+Chooses the 5-minute cache for a kind of session only when past sessions of that kind prove it
+pays. Off by default. `record_segment_observation` has no caller yet, so in practice every kind
+stays in COLD_START.
+
+**Kind of session:** `COLD_START -> (PROBING_1H | ACTIVE_5M) -> SHUTOFF`
+
+| From | Guard | Next |
+|---|---|---|
+| COLD_START | fewer than 5 finished sessions, each ended over an hour ago | COLD_START: 1 hour |
+| COLD_START, PROBING_1H, ACTIVE_5M | the gain clears 1.5 times the loss, also at the unlucky end of both 95% bounds | ACTIVE_5M |
+| COLD_START, PROBING_1H, ACTIVE_5M | it does not | PROBING_1H: 1 hour |
+| COLD_START, PROBING_1H, ACTIVE_5M | the 5-minute sessions so far lost money in total | SHUTOFF: 1 hour |
+| SHUTOFF | `reset_cohort_shutoff` | COLD_START |
+
+OVERRIDDEN is only a reported view, never stored: another host, unreadable settings, a lifetime
+the user set, or the switch off. A damaged state file means 1 hour.
+
+**Launch receipt:** `LAUNCHED -> BOUND -> CREDITED`, or `LAUNCHED -> CANCELED`
+
+| From | Guard | Next |
+|---|---|---|
+| none | kind is ACTIVE_5M and Token Optimizer starts the process itself | LAUNCHED, or BOUND if the session id is known |
+| LAUNCHED | the session reports its id | BOUND |
+| LAUNCHED | the process never started | CANCELED |
+| BOUND | saving booked | CREDITED |
+
+**Invariants:** settings.json is never written; interactive and resumed sessions never get 5
+minutes; no BOUND receipt, no credit; every write raises `generation`; a loss always reaches its
+kind, also after that kind left ACTIVE_5M.
+**Kill switch:** on only with `TOKEN_OPTIMIZER_CACHE_TTL_COHORT=1` or config `cache_ttl_cohort_mode`.
+
+---
+
+## 20o. MCP cache stability (`mcp_cache_stability.py`)
+
+Finds servers that break the shared cache between sessions, and books what turning one off saved.
+
+**Server, recomputed on every run; the first match wins:**
+
+| Guard, over sessions that start within an hour of each other | State |
+|---|---|
+| connects after the first request | LATE_CONNECT |
+| there in some sessions, missing in others | FLAPPING_SET |
+| tool list or descriptions differ | TOOL_DRIFT |
+| instructions differ | INSTRUCTIONS_DRIFT |
+| only the order differs | REORDERED_ONLY |
+| none of these | STABLE |
+
+Turning a server off is offered only for LATE_CONNECT, FLAPPING_SET and INSTRUCTIONS_DRIFT, and
+only if it was not used in the window.
+
+**Scan cache:** `EMPTY -> READY(generation)`. An entry counts only while file size and time match.
+A damaged or linked cache file means a full scan.
+
+**Saving, per session after the change:** `NONE -> MEASURED`
+
+| Guard | Result |
+|---|---|
+| no approved change, or it was undone | NONE |
+| the server is still there, or no follow-on session was seen while it was on | NONE |
+| the first request reuses more than such sessions did with the server on | MEASURED: only the extra part, once per session |
+
+The keep-warm verdict in the report (OFF, TRIPPED, COLD_START, PREFIX_UNSTABLE,
+CALIBRATED_ABSTAIN, ELIGIBLE_PING) is advice. It is never stored and sends nothing.
+**Kill switch:** nothing changes without approval in `apply-safe`; its undo ends the credit.
+
+---
+
+## 20p. Setup trims (`_measure/structural_ledger.py`, `_measure/trim_truth.py`)
+
+One record per thing taken out of the setup. It earns in each later session that would have
+loaded it, for as long as it stays out.
+
+**Trim:** `OPEN -> CLOSED -> REOPENED`, or `VOID`
+
+| From | Guard | Next |
+|---|---|---|
+| none | an approved `apply-safe` change, or an audit change proven by its own backup | OPEN, measured |
+| none | an item shrank and nothing proves it was us | OPEN, unattributed: shown, never added up |
+| none | the owner states an older change | OPEN, estimated |
+| OPEN | the item is back, its file no longer loads, or its backup proves nothing | CLOSED (dates: 20i) |
+| CLOSED | undo of the upgrade correction | REOPENED |
+| any | the import that brought it in was reverted | VOID: never earns |
+
+**Invariants:** records are only appended; the state is worked out from all of them; a session
+that starts on or after the close earns nothing; the first snapshot of an install is never
+taken again; growth elsewhere never reduces a trim.
+
+---
+
 ## 21. Invalid states and transitions — findings
 
 Status legend: **confirmed** (executable evidence attached, reachable in the shipped host),
@@ -940,5 +1060,9 @@ for approval before any public issue is filed.
 | Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
 | Skill-list policy (20h) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
 | Upgrade correction (20i) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
+| Queue that books session savings (20m) | `tests/test_lever_materialize.py` |
+| Cache lifetime (20n) | `tests/test_cache_ttl_causal_cohorts.py`, `tests/test_cache_ttl_launch_delivery.py`, `tests/test_cache_ttl_integration_review.py` |
+| MCP cache stability (20o) | `tests/test_mcp_cache_stability.py`, `tests/test_meter_review.py` |
+| Setup trims (20p) | `tests/test_structural_ledger.py`, `tests/test_meter_review.py`, `tests/test_booked_correction.py` |
 
 New regression tests added by this workstream are listed here as they land.

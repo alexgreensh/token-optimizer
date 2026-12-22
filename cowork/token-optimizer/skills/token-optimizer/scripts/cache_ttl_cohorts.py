@@ -17,8 +17,8 @@ Economic rule (exact parity with `scripts/oracle_cache_ttl_causal.py`):
 
 Explicit state machine (SNAPSHOT_DIR/cache-ttl-cohorts/state.json):
   Named durable states per cohort:
-    COLD_START -> COLD_START | PROBING_1H | ACTIVE_5M
-    PROBING_1H -> PROBING_1H | ACTIVE_5M
+    COLD_START -> COLD_START | PROBING_1H | ACTIVE_5M | SHUTOFF
+    PROBING_1H -> PROBING_1H | ACTIVE_5M | SHUTOFF
     ACTIVE_5M  -> ACTIVE_5M | PROBING_1H | SHUTOFF
     SHUTOFF    -> SHUTOFF | COLD_START (explicit manual reset only)
   Runtime view state when kill switch is off or explicit override is active:
@@ -78,8 +78,9 @@ STATE_OVERRIDDEN = "OVERRIDDEN"
 DURABLE_STATES = frozenset({STATE_COLD_START, STATE_PROBING_1H, STATE_ACTIVE_5M, STATE_SHUTOFF})
 VALID_STATES = DURABLE_STATES | {STATE_OVERRIDDEN}
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    STATE_COLD_START: frozenset({STATE_COLD_START, STATE_PROBING_1H, STATE_ACTIVE_5M}),
-    STATE_PROBING_1H: frozenset({STATE_PROBING_1H, STATE_ACTIVE_5M}),
+    # A 5m session can end after its cohort left ACTIVE_5M (dropped back, or was reset): its loss still shuts off.
+    STATE_COLD_START: frozenset({STATE_COLD_START, STATE_PROBING_1H, STATE_ACTIVE_5M, STATE_SHUTOFF}),
+    STATE_PROBING_1H: frozenset({STATE_PROBING_1H, STATE_ACTIVE_5M, STATE_SHUTOFF}),
     STATE_ACTIVE_5M: frozenset({STATE_ACTIVE_5M, STATE_PROBING_1H, STATE_SHUTOFF}),
     STATE_SHUTOFF: frozenset({STATE_SHUTOFF, STATE_COLD_START}),
 }

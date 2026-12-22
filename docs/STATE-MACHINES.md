@@ -597,13 +597,15 @@ decision. The policy file goes one way, the receipts go the other.
 | IDLE | valid policy, read once at the first start event | ARMED: policy frozen for the process |
 | ARMED | a tool was moved or a name list shortened | MOVED: the receipt says which |
 
-**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+**Saving, per session and per subagent:** `NONE -> RECORDED`, one row under a stable key, positive or negative
 
 | Guard | Effect |
 |---|---|
 | no receipt, or no recorded request without the moved schemas | stays NONE |
 | both halves present | RECORDED once; replaying the queue adds nothing |
 | shorter name list, but the recorded sent text lacks the grouped names | that list earns nothing |
+| subagent: its own waiting list does not name the tool the parent's receipt moved | stays NONE: it may never have had the tool |
+| request copied from another transcript (a fork) | counted only for the first session that claims it |
 
 **Invariants:** a tool is moved behind ToolSearch, never removed; every moved tool is
 announced by name; grouping drops no name; both `KEEP` sets are equal; any failure to read,

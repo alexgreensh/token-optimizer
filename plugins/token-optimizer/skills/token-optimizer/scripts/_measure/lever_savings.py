@@ -905,7 +905,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                 if parsed is not None:
                     if parsed.get("tier") in ("measured", "estimated"):
                         bucket["tiers"].add(parsed["tier"])
-                    if et == EVENT_TOOL_LOADING:
+                    if et == EVENT_TOOL_LOADING and not (parsed.get("subagent") and bucket.get("tools")):
                         bucket["tools"] = [str(x) for x in parsed.get("tools") or ()]
                     if et == EVENT_LISTING_TRIM:
                         bucket["guides"] = len(parsed.get("servers") or ())

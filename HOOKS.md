@@ -129,13 +129,24 @@ Two disclosures specific to this adapter:
 
 ## Desktop status bar
 
-The plugin's `hooks/hooks.json` also names one hooks module under `modules`: `desktop/token-optimizer-desktop/hooks/register.tsx`. It is not a hook runner: it uses Claude Code's mods feature (2.1.287+) to draw a status bar above the prompt in the Claude desktop app. It adds no entries to the hook inventory above and changes nothing for terminal or VS Code sessions. Older Claude Code versions skip the module and run every hook above as before. The Codex and Cowork builds leave it out.
+The plugin's `hooks/hooks.json` also names one hooks module under `modules`: `desktop/token-optimizer-desktop/hooks/register.tsx`. It is not a hook runner: it uses Claude Code's mods feature (2.1.287+) to draw a status bar above the prompt in the Claude desktop app, and to load rarely used built-in tools on demand in every kind of session (next section). It adds no entries to the hook inventory above. Older Claude Code versions skip the module and run every hook above as before. The Codex and Cowork builds leave it out.
 
 - **Install**: comes with the main plugin; nothing extra to install.
 - **Reads**: Token Optimizer's local data (its quality cache, the installed-plugins list, and `measure.py status-bar`), the session itself, and the current git branch. No network access of its own.
-- **Writes**: no files of its own. `status-bar` keeps a small per-session cache under Token Optimizer's data folder, refreshed in the background, and the plugin keeps its own state in Claude Code (its stored values and a pending Start fresh hand-off). Its three buttons and the **Full dashboard** link (in the unfolded line) act only on a click: Clean up compacts using Token Optimizer's guidance, Start fresh saves a checkpoint and clears after a second click, and Keep warm sends a manual one-click cache refresh that uses a small amount of usage. Full dashboard runs `measure.py dashboard --user` (the same dashboard the `token-dashboard` skill opens) and opens it in your default browser; `--user` marks the run as a person's click, so the 20-second hook budget does not cut off a heavy rebuild.
+- **Writes**: one small receipt per session when tools were moved (next section), and no other files of its own. `status-bar` keeps a small per-session cache under Token Optimizer's data folder, refreshed in the background, and the plugin keeps its own state in Claude Code (its stored values and a pending Start fresh hand-off). Its three buttons and the **Full dashboard** link (in the unfolded line) act only on a click: Clean up compacts using Token Optimizer's guidance, Start fresh saves a checkpoint and clears after a second click, and Keep warm sends a manual one-click cache refresh that uses a small amount of usage. Full dashboard runs `measure.py dashboard --user` (the same dashboard the `token-dashboard` skill opens) and opens it in your default browser; `--user` marks the run as a person's click, so the 20-second hook budget does not cut off a heavy rebuild.
 - **Switch**: Anthropic can turn mods off remotely. When off, the bar does not appear and nothing else changes.
 - **Settings**: `TOKEN_OPTIMIZER_STATUS_BAR=0` hides the bar and `TOKEN_OPTIMIZER_STATUS_BAR_ANIMATE=0` keeps Clawd still, set in the `env` block of `~/.claude/settings.json` like the other Token Optimizer switches.
+
+## Tools loaded on demand
+
+Claude Code sends the full description of every built-in tool with every request. The same hooks module moves the ones you hardly use behind ToolSearch, Claude Code's own on-demand loader. They stay listed by name and load the first time they are needed. The list of waiting tools also names each MCP server once: `mcp__mail__read` and `mcp__mail__send` become `mcp__mail__{read,send}`. No name is dropped.
+
+- **Which tools**: a built-in tool that came along in at least 20 of your sessions from the last 30 days and was used in 5% of them or fewer, or in at least 10 and never used. It moves back once you use it in more than 10%. Everyday tools (Bash, Read, Edit, Write, Skill, ToolSearch) never move. Neither do MCP tools you chose to keep in front.
+- **Where the decision is made**: `_measure/tool_loading.py`, in the background after a session ends. It reads your local transcripts and writes `tool-loading.json` in Token Optimizer's data folder: tool names, a date and an id. The module reads that file once when Claude Code starts and ignores it after 45 days.
+- **Receipt**: the module writes `tool-loading-receipts/<session id>.json`, the names and description sizes of the tools it moved and how much shorter the list got. Savings are counted only when a receipt exists and Claude Code's own record agrees. Receipts are removed after 60 days.
+- **Cost of a wrong guess**: one ToolSearch call. That cost, the longer name list and any cold cache are subtracted from the saving.
+- **Left alone**: with `ENABLE_TOOL_SEARCH=false`, on models without tool search, and for subagents with a fixed tool list, Claude Code keeps the tools in front as usual.
+- **Switch**: `TOKEN_OPTIMIZER_TOOL_LOADING=0` in the `env` block of `~/.claude/settings.json` turns both parts off from the next session.
 
 ## Generating a Security Report
 

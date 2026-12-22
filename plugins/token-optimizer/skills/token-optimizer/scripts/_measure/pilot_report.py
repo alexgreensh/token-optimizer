@@ -679,7 +679,7 @@ def render(report):
 
     from . import lever_savings
     raw_levers = report.get("levers")
-    if isinstance(raw_levers, list) and len(raw_levers) in (4, len(lever_savings.LEVER_ORDER)):
+    if isinstance(raw_levers, list) and len(raw_levers) in (len(lever_savings.CORE_LEVER_ORDER), len(lever_savings.LEVER_ORDER)):
         levers_list = raw_levers
     else:
         levers_list = lever_savings.pilot_levers(None, include_optional=False)

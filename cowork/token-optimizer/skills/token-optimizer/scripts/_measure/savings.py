@@ -1377,7 +1377,7 @@ def _get_savings_summary(days=None, since=None):
             unpriced_reprice = {}
             reprice_deltas, repriced_tokens, unmeasured_tokens = _measure_facade._session_model_reprice(
                 conn, cutoff, unpriced_out=unpriced_reprice)
-            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.POPPED_EVENT_TYPES + ("cache_prefix_stabilized", "mcp_cache_reuse_measured", "task_boundary_restart", "attachment_waste_reduction", "postcompact_restore_lean", "postcompact_reread_guided"):
+            for _no_reprice in ("nudge_followed", "autocompact_window_estimated") + lever_savings.LEVER_EVENT_TYPES + ("cache_prefix_stabilized", "mcp_cache_reuse_measured", "task_boundary_restart", "attachment_waste_reduction", "postcompact_restore_lean", "postcompact_reread_guided"):
                 reprice_deltas.pop(_no_reprice, None)
             tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
             resume_fix = _measure_facade._counted_pricing_v5.resume_lean_reprice(conn, _measure_facade._counted_table(conn, "savings_events"), cutoff,

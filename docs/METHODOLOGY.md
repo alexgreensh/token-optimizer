@@ -272,6 +272,16 @@ meter. Without both figures the card is left out and the older limits card shows
 While the card shows, the short-window capacity line ("+N% more work, last 7 days") is hidden,
 so the page carries one capacity figure, the since-install one.
 
+### Tools loaded on demand (measured)
+
+`_measure/tool_loading.py` records one `tool_schema_deferral` row per session, positive or negative. It is in the measured total because no other line counts it.
+
+- **Evidence**: the hooks module's receipt that it moved the tool, and Claude Code's record of a request without that tool's description. If either is missing, nothing is counted.
+- **Credit**: the tool's size on the wire (3.05 characters per token) times each request, at the cache-read price only. The size comes from this person's earlier sessions. For a tool never seen on the wire, only its description counts.
+- **Shorter name list**: the characters saved by writing each MCP server once (2.4 characters per token), at the cache-read price, for each list Claude Code recorded, until the next compaction. Never more than the receipt reports, and only where the text Claude Code recorded as sent really has the shorter names.
+- **Charges**: the extra names in the tool list, a full rewrite of the tool list on any request that found it cold, and the whole round trip for each tool loaded later.
+- **Not counted**: savings inside subagents, and anything after a resume of a session already recorded.
+
 ---
 
 ## 5. Outside the headline

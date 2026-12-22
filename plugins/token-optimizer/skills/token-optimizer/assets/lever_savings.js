@@ -53,6 +53,7 @@ function leverSavingsHtml(data) {
   if (!raw || typeof raw !== 'object') return '';
   var order = [
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
+    { key: 'tool_loading', label: 'Tools loaded on demand', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
@@ -110,6 +111,7 @@ function leverSavingsHtml(data) {
       subParts.push('cohort TTL ' + fmtUsd(cohUsd) + (cohUsd < 0 ? ' net loss' : '') + ' [estimated]');
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
+    if (Array.isArray(item.tools) && item.tools.length) subParts.push('waiting behind ToolSearch: ' + item.tools.join(', '));
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
     var lossAttr = isLoss ? ' data-loss="true"' : '';
     var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');

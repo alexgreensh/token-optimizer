@@ -727,8 +727,8 @@ def test_uninstall_reverts_first_keeps_backup_outside_then_removes_policy_dir(tm
 
 
 def test_pilot_report_preserves_four_lever_contract_and_fifth_skill_listing_line():
-    """KNOWN-BAD CONTROL (Fix 2): fallback pilot_report keeps the 4 core levers at lines[-4:],
-    while explicit 5-lever reports keep all 5 within the 12-line Slack cap."""
+    """KNOWN-BAD CONTROL (Fix 2): fallback pilot_report keeps the 5 core levers at lines[-5:],
+    while explicit 6-lever reports keep all 6 within the 12-line Slack cap."""
     from _measure import pilot_report  # noqa: E402
 
     base = {
@@ -754,8 +754,9 @@ def test_pilot_report_preserves_four_lever_contract_and_fifth_skill_listing_line
     }
     lines4 = pilot_report.render(base)
     assert len(lines4) <= 12
-    assert lines4[-4:] == [
+    assert lines4[-5:] == [
         "Tool-result shrink: not measured yet",
+        "Tools on demand: not measured yet",
         "Unused-setup trims: not measured yet",
         "Cache-write & breaks: not measured yet",
         "Keep-warm: not measured yet",
@@ -777,8 +778,9 @@ def test_pilot_report_preserves_four_lever_contract_and_fifth_skill_listing_line
     }))
     lines5 = pilot_report.render(with_five)
     assert len(lines5) <= 12
-    assert lines5[-5:] == [
+    assert lines5[-6:] == [
         "Tool-result shrink: not measured yet",
+        "Tools on demand: not measured yet",
         "Unused-setup trims: not measured yet",
         "Cache-write & breaks: not measured yet",
         "Keep-warm: not measured yet",

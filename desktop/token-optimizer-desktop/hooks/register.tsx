@@ -36,7 +36,7 @@ import {
   liveTokens,
   noteNow,
   prepareHandoff,
-  requestContextTokens,
+  requestContextTokens, stillRunning,
   stripCrossSessionPointer,
   warmToast,
   withBusy,
@@ -46,7 +46,7 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
-import { canKeepWarm, initialClock, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
+import { canKeepWarm, initialClock, planDefault, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
 import { drawBand, tonesFor, type Model, type Handlers, type ClawdLayer } from '../src/band.tsx'
@@ -54,21 +54,12 @@ import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHea
   HEADLESS_STOP, HEADLESS_TIMEOUT_MS, PROOF_STOP } from '../src/autowarm.ts'
 import { moodOf, type ActionId } from '../src/ladder.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
+import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
 import {
-  QUALITY_REFRESH_MS,
-  STATUS_AFTER_TURN_MS,
-  STATUS_TIMEOUT_MS,
-  TICK_IDLE_MS,
-  TICK_WARNING_MS,
-  cleanId,
-  findTokenOptimizerRoot,
-  gather,
-  mergeStored,
-  readHome,
-  runMeasure, bookModAction, logForkFailure,
-  type DataIo,
-  type GatherOptions,
+  QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
+  bookModAction, cleanId, findTokenOptimizerRoot, gather, logForkFailure, mergeStored, readHome, runMeasure,
+  sameShown, toolPolicy, transcripts, type DataIo, type GatherOptions,
 } from './data.ts'
 
 /** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
@@ -98,16 +89,7 @@ let settleQueued = false
 /** The cache coldness last told to Clawd; null until the first tick tells him, so a cold pose kept across a reload never sticks. */
 let lastCold: boolean | null = null
 let frameText = ''
-/** The transcript Claude Code named for one session: never handed to another session's read. */
-let transcript: { sessionId: string; path: string } | null = null
-
-function noteTranscript(sessionId: unknown, path: unknown): void {
-  if (typeof path === 'string' && path && typeof sessionId === 'string' && sessionId) transcript = { sessionId: cleanId(sessionId), path }
-}
-
-function transcriptFor(sid: string): string | undefined {
-  return transcript !== null && sid !== '' && transcript.sessionId === sid ? transcript.path : undefined
-}
+const { note: noteTranscript, of: transcriptFor } = transcripts()
 let warmInFlight = false
 let lastAutoAsk: { sid: string; anchor: number | null } | null = null
 const autoStopped = new Set<string>()
@@ -141,16 +123,6 @@ let resyncFor = ''
 let compactionsLanded = 0; let modCompactEvidence: { usage?: unknown; before?: number; after?: number } | null = null
 
 let timeOpts = timeOptions(undefined)
-
-const attempt = async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
-  try {
-    return await work()
-  } catch {
-    return fallback
-  }
-}
-
-/** Session ids become file names; keep what Token Optimizer's sanitizer keeps (as data.ts does). */
 
 // ---- data ----
 
@@ -208,10 +180,6 @@ async function refresh($: EngineInterface, options: GatherOptions = {}): Promise
   await update($, sessionAtom, cur => gen === sessionGen ? mergeStored(cur, fresh, options.reset, options.savings === true) : cur)
   if (gen !== sessionGen) return
   await syncClock($, fresh, gen)
-}
-
-function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
-  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
 }
 
 /**
@@ -304,12 +272,6 @@ async function closeAsks($: EngineInterface): Promise<void> {
   if (!poseLive) poseLive = await attempt(() => read($, poseAtom), null)
   for (let i = poseLive?.permissions ?? 0; i > 0; i--) await feedPose($, { type: 'permission-closed' })
   for (let i = poseLive?.questions ?? 0; i > 0; i--) await feedPose($, { type: 'question-closed' })
-}
-
-function planDefault(s: TokenOptimizerDesktopSession | null): 3600 | 300 {
-  // Rate limits mean a Claude plan: an hour of cache; the API keeps five minutes.
-  // A limit seen once this session keeps it a plan, even if usage briefly stops reporting one.
-  return s && (s.fiveHour || s.week || s.sawLimits) ? 3600 : 300
 }
 
 /**
@@ -431,11 +393,6 @@ async function handoffThatFits($: EngineInterface, h: Handoff, as?: { sessionId:
   await setUi($, u => withNote(u, line, now))
   toast($, line)
   return null
-}
-
-/** The refusal for a press while our compaction or clear still runs. */
-function stillRunning(kind: 'compact' | 'clear'): string {
-  return kind === 'compact' ? 'Still finishing the last clean-up.' : 'Still clearing.'
 }
 
 /**
@@ -1102,15 +1059,55 @@ async function applySwitches($: EngineInterface): Promise<void> {
   statusTimer = null
 }
 
+let loading: Awaited<ReturnType<typeof toolPolicy>> = null // this process's policy (src/tool-loading.ts)
+let reading: ReturnType<typeof toolPolicy> | undefined // begun once, by whichever start event comes first: session.start waits for it
+let firstToolList = false // main's own; cleared by the first agent.spawn too: `$.tool.list()` names tools a subagent lacks
+const movedTools = new Map<string, number>(); let listCut = 0 // what the receipt says: tools moved, and the most characters grouping took off one of main's lists
+let receiptChain: Promise<void> = Promise.resolve()
+
+/** Says which tools were moved, for the session as it is now: savings are counted from this file alone. One write at a time, latest last. */
+function saveReceipt($: EngineInterface): void {
+  if (!loading || (!movedTools.size && !listCut)) return
+  const { policy, dir } = loading
+  receiptChain = receiptChain.then(() => attempt(async () => {
+    const sid = cleanId(await $.session.id())
+    if (sid) await $.fs.write(`${dir}/${RECEIPT_DIR}/${sid}.json`, receipt(sid, policy.id, movedTools, listCut, await $.clock.now()))
+  }, undefined))
+}
+
 // ---- hooks ----
 
 export const register: Register = on => {
-  enabled = animate = true
-  hoverCards = savingsChip = true
-
+  enabled = animate = hoverCards = savingsChip = true
   on('session.start', async ($, e, next) => {
+    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
+    // After the band is live: a wait before that would drop a turn ending meanwhile.
+    const first = !loading
+    loading = await reading
+    if (loading && first) {
+      const { policy, policy: { tools } } = loading
+      // Registered here, not at load: a Claude Code without these events keeps the band.
+      try {
+        firstToolList = tools.size > 0
+        if (firstToolList) on('tool.describe', { tool: [...tools] }, async ($, e, next) => {
+          const answer = await next(e)
+          if (e.isDeferred || answer.isDeferred) return answer
+          movedTools.set(e.tool, answer.description.length)
+          saveReceipt($)
+          return { ...answer, isDeferred: true }
+        })
+        on('prompt.attachment', { type: 'deferred_tools_delta' }, async ($, e, next) => {
+          const main = e.agentId === undefined
+          const asks = main && firstToolList
+          if (main) firstToolList = false
+          const { text, cut } = listTools(e.text, asks ? (await attempt(() => $.tool.list(), [])).map(t => t.name) : [], policy)
+          if (main && cut > listCut) listCut = cut, saveReceipt($)
+          return next({ ...e, text })
+        })
+      } catch { /* An older Claude Code: its own tool list stands. */ }
+    }
     if (active) await start($)
     return result
   })
@@ -1124,8 +1121,10 @@ export const register: Register = on => {
   // per skipped event, so each extra classic handler costs one notice there.
   // Without a path the status and checkpoint commands look the session up by id.
   on('classic.SessionStart', async ($, e, next) => {
+    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     const result = await next(e)
     noteTranscript(e.session_id, e.transcript_path)
+    saveReceipt($) // a clear or a resume carries a new id under the same tools
     if (!active || e.source !== 'clear') return result
     // Work begun in the old session drops its result from here on.
     sessionGen += 1
@@ -1241,6 +1240,7 @@ export const register: Register = on => {
   })
 
   on('agent.spawn', async ($, e, next) => {
+    firstToolList = false
     const result = await next(e)
     if (active && result.agentId) await feedPose($, { type: 'agent-spawn', agentId: result.agentId, background: e.background })
     return result

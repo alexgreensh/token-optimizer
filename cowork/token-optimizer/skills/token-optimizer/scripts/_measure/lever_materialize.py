@@ -1,4 +1,4 @@
-"""Durable, crash-safe, idempotent background materialization for Levers 2 & 3.
+"""Durable, crash-safe, idempotent background materialization for Levers 2, 3 and 5.
 
 Runs strictly off blocking hook hot paths (only inside the detached
 `session-end-flush-worker`, `collect_sessions`, and `session_store_spool.drain_collect`).
@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings, skill_listing_savings, structural_ledger, trim_truth
+from . import _compat, lever_savings, skill_listing_savings, tool_loading, structural_ledger, trim_truth
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -462,6 +462,8 @@ def _materialize_job_in_tx(
             commit=False,
         )
 
+    l5 = {"inserted": 0} if is_subagent else tool_loading.materialize(facade, conn, session_uuid=sid, transcript=tp)
+
     ttl_action, default_ttl_s, ttl_cohort = _resolve_ttl_action(
         facade, is_subagent=is_subagent, session_start_epoch=sess_start, session_uuid=sid,
     )
@@ -520,6 +522,7 @@ def _materialize_job_in_tx(
         "skill_listing_inserted": int(l_skill.get("inserted") or 0),
         "invoked_shortened": list(l_skill.get("invoked_shortened") or ()),
         "subagent_inserted": sub_inserted,
+        "tool_loading_inserted": int(l5.get("inserted") or 0),
         "cohort_ttl_applied": bool(ttl_action == "cohort_5m" and int(l3.get("inserted") or 0) > 0),
     }
 
@@ -687,6 +690,8 @@ def drain_queue(
                         _atomic_write_json(pending, dict(job, attempts=attempts))
                     except OSError:
                         pass
+        if stats["applied"]:
+            tool_loading.after_drain(facade, conn, deadline=deadline)
     finally:
         if conn is not None and conn.in_transaction:
             conn.rollback()

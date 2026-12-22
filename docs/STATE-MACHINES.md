@@ -749,7 +749,7 @@ summary already says it; failed checks, open items, rules and files stay whole.
 
 **Invalid:** a second steer of one file in one epoch; a steer of a changed file or a ranged Read.
 **Invariants:** the range list costs no extra turn; steering is off by default; no file content is stored.
-**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=off` (the default).
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE=off` stops the list; `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on` opts in to steering.
 
 ---
 

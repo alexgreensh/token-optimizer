@@ -27636,6 +27636,7 @@
     "shared_prefix_savings",
     "suggestion_savings",
     "skill_listing_savings",
+    "dashboard_restart",
     "booked_correction", "tool_loading",
     "listing_trim",
     "instruction_reach",

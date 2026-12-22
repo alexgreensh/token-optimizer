@@ -583,7 +583,7 @@ def test_windows_action_is_dead_path_classifier(m, monkeypatch):
 
 
 def test_restart_reports_failure_when_run_fails_and_nothing_serves(
-        m, monkeypatch):
+        m, monkeypatch, tmp_path):
     """`schtasks /Run` exiting nonzero with nothing serving the
     port is a DEMONSTRABLY failed restart. The None-version safe-degrade must
     not convert it into a false 'restarted' (that is how a permanently-dead
@@ -598,7 +598,11 @@ def test_restart_reports_failure_when_run_fails_and_nothing_serves(
         return _result(rc=1 if "/Run" in argv else 0)
 
     monkeypatch.setattr(m.subprocess, "run", _run_fails)
+    monkeypatch.setattr(m, "DAEMON_LOG_DIR", tmp_path / "first")
     assert m._restart_dashboard_daemon("Windows") == "restart-failed"
+    # The same machine waits a minute before it tries again.
+    assert m._restart_dashboard_daemon("Windows") == "noop-starting"
+    monkeypatch.setattr(m, "DAEMON_LOG_DIR", tmp_path / "second")
 
     # rc==0 keeps the documented safe-degrade (slow cold start != failure).
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: _result())

@@ -8,6 +8,7 @@ The dashboards here are real processes on a spare port. Only the service
 manager is replaced, by a small fake that behaves like launchd.
 """
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -49,7 +50,8 @@ class Launchd:
         self.version, self.delay = measure.TOKEN_OPTIMIZER_VERSION, 0
 
     def start(self, wait=True):
-        self.proc = subprocess.Popen([sys.executable, str(self.script), str(self.port), self.version, str(self.delay)])
+        self.proc = subprocess.Popen([sys.executable, str(self.script), str(self.port), self.version, str(self.delay)],
+                                     env={**os.environ, "HOME": str(self.script.parent), "CLAUDE_CONFIG_DIR": str(self.script.parent)})
         self.runs += 1
         deadline = time.time() + 60
         while wait and time.time() < deadline:

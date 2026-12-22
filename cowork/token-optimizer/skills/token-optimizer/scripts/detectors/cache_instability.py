@@ -540,19 +540,20 @@ def _scan_runtime_cache_breaks(turns):
     rebuilt = int(res.get("rebuilt_tokens") or 0)
     if breaks <= 0 or rebuilt < 1024:
         return []
-    wasted_u = float(res.get("wasted_reference_units") or 0.0)
+    wasted_usd = float(res.get("wasted_reference_units") or 0.0) / 1e6  # counted in millionths of a dollar
+    wasted = f"~${wasted_usd:,.2f}" if wasted_usd >= 0.01 else "under $0.01"
     return [{
         "name": "cache_instability",
         "confidence": 0.8 if breaks >= 2 else 0.7,
         "evidence": (
             f"Observed {breaks} within-TTL same-model cache break(s) rewriting "
-            f"~{rebuilt:,} cached prefix tokens (~{wasted_u:,.0f} reference units wasted)"
+            f"~{rebuilt:,} cached prefix tokens ({wasted} wasted)"
         ),
         "savings_tokens": rebuilt,
         "suggestion": (
             "Stabilize prompt prefix elements that changed mid-session (CLAUDE.md headers, "
-            "MCP server/tool list, or dynamic system reminders) so warm turns read at 0.1x "
-            "instead of rewriting the prefix."
+            "MCP server/tool list, or dynamic system reminders) so warm turns read the "
+            "cached prefix instead of rewriting it."
         ),
         "occurrence_count": breaks,
     }]

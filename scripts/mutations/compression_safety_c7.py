@@ -12,7 +12,7 @@ MUTATIONS = [
     ("exempt all file:line search hits including FATAL",
      ["tests/test_emit_safety_gate.py"],
      ESG,
-     [("            if not has_search_strict or not _CRIT_SEARCH_STRICT_RE.search(line):\n                return []",
+     [("            if not has_search_strict or not _re(\"_CRIT_SEARCH_STRICT_RE\").search(line):\n                return []",
        "            return []")]),
     ("drop context lines check in independent replay gate",
      ["tests/test_replay_critical_vectors.py::test_evidence_hidden_flagged_when_context_lines_dropped"],

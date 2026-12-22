@@ -229,15 +229,54 @@ def test_archive_hot_path_does_not_scan_tree_before_each_write(monkeypatch, tmp_
         assert json.loads(path.read_text())["host_key"] == key
 
 
-def test_hot_path_and_session_end_both_run_configured_cleanup():
+@pytest.mark.parametrize("tool", ["mcp__example", "Agent"])
+@pytest.mark.parametrize("in_hook", [False, True], ids=["inline", "queued"])
+def test_archiving_a_result_removes_expired_archives(monkeypatch, tmp_path, tool, in_hook):
+    module = _load_archive_result(monkeypatch, tmp_path)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES", "100")
+    monkeypatch.delenv("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", raising=False)
+    if in_hook:
+        monkeypatch.setenv("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", str(time.time()))
+    expired = tmp_path / "tool-archive" / "old-session"
+    expired.mkdir(parents=True)
+    (expired / "result.json").write_text("{}")
+    long_ago = time.time() - 48 * 3600
+    os.utime(expired / "result.json", (long_ago, long_ago))
+    os.utime(expired, (long_ago, long_ago))
+    monkeypatch.setattr(module, "read_stdin_hook_input", lambda _cap: {
+        "session_id": "session-1", "tool_use_id": "tool-1", "tool_name": tool, "tool_response": "x" * 8192})
+
+    module.archive_result(quiet=True)
+    if in_hook:
+        import hook_bg_queue
+        hook_bg_queue.drain_queue(tmp_path, budget_seconds=10)
+
+    assert not (expired / "result.json").exists()
+    assert list((tmp_path / "tool-archive" / "session-1").glob("*.json"))
+
+
+def test_the_queued_cleanup_job_removes_expired_archives(monkeypatch, tmp_path):
+    module = _load_archive_result(monkeypatch, tmp_path)
+    expired = tmp_path / "tool-archive" / "old-session"
+    expired.mkdir(parents=True)
+    (expired / "result.json").write_text("{}")
+    os.utime(expired, (1, 1))
+    os.utime(expired / "result.json", (1, 1))
+
+    module._cleanup_archives_later("session-1", True)
+    assert (expired / "result.json").exists()  # not in the hook itself
+    import hook_bg_queue
+    hook_bg_queue.drain_queue(tmp_path, budget_seconds=10)
+    assert not (expired / "result.json").exists()
+
+
+def test_session_end_runs_configured_cleanup():
     archiver = (SCRIPTS / "archive_result.py").read_text(encoding="utf-8")
     measure = _split_measure_source(SCRIPTS / "measure.py")
-    hot_path = archiver[archiver.index("def archive_result(") :]
     worker = measure[
         measure.index("def _run_session_end_flush_worker(") :
         measure.index("def _defer_session_end_flush(")
     ]
 
-    assert "_cleanup_archives_if_due(session_id)" in hot_path
-    assert "max_age_hours=48" not in hot_path
+    assert "max_age_hours=48" not in archiver[archiver.index("def archive_result(") :]
     assert "cleanup_old_archives()" in worker

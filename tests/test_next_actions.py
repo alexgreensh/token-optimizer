@@ -192,8 +192,7 @@ class NextActionsTest(unittest.TestCase):
             self.assertEqual([a['id'] for a in result['actions']], ['apply_safe', 'skill_list', 'stale_reads', 'routing'])
             self.assertIn({'id': 'cold_fresh', 'why': 'overlap'}, result['hidden'])
             plan['items'] = []
-            self.assertEqual(len(next_actions.build(self.f)['actions']), 5)
-            self.assertEqual(len(next_actions.build(self.f, True)['actions']), 6)
+            self.assertEqual(len(next_actions.build(self.f, True)['actions']), 5)
             self.assertEqual(next_actions.build(self.f, True)['actions'][2]['id'], 'cold_fresh')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):

@@ -2198,9 +2198,9 @@ def __getattr__(name: str):
 
 def _run_original(command_args):
     """Inherit the caller's streams, byte encoding and deadline."""
-    sp = globals().get("subprocess") or __import__("subprocess")
+    import subprocess
     try:
-        result = sp.run(command_args, shell=False, creationflags=_NO_WINDOW)
+        result = subprocess.run(command_args, shell=False, creationflags=_NO_WINDOW)
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
@@ -2237,8 +2237,8 @@ def main():
         _run_original(command_args)
 
     try:
-        sp = globals().get("subprocess") or __import__("subprocess")
-        result = sp.run(command_args, shell=False, capture_output=True, creationflags=_NO_WINDOW)
+        import subprocess
+        result = subprocess.run(command_args, shell=False, capture_output=True, creationflags=_NO_WINDOW)
         stdout = result.stdout or b""
         stderr = result.stderr or b""
         if stderr:

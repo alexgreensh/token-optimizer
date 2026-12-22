@@ -166,7 +166,7 @@ export function transcriptClock(raw: string): { lastRequestEpoch: number | null;
   return { lastRequestEpoch, cacheLifetime }
 }
 
-async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
+export async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
   try {
     return await work()
   } catch {
@@ -200,6 +200,17 @@ export async function claudeDir(io: DataIo, home: string): Promise<string> {
   return absolute ? dir : home ? `${home}/.claude` : ''
 }
 
+/** Token Optimizer's storage directories: each plugin install's data dir, then the legacy one. */
+export async function dataDirs(io: DataIo, claude: string): Promise<string[]> {
+  const dataRoot = `${claude}/plugins/data`
+  const entries = await attempt(() => io.list(dataRoot), [])
+  const dirs = entries
+    .filter(entry => entry.name.includes('token-optimizer'))
+    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
+  dirs.push(`${claude}/token-optimizer`)
+  return dirs
+}
+
 /**
  * The freshest `quality-cache-<sid>.json` across Token Optimizer's storage
  * directories: each plugin install's data dir, then the legacy
@@ -210,13 +221,7 @@ export async function readQuality(io: DataIo, home: string, sid: string): Promis
     return null
   }
 
-  const claude = await claudeDir(io, home)
-  const dataRoot = `${claude}/plugins/data`
-  const entries = await attempt(() => io.list(dataRoot), [])
-  const dirs = entries
-    .filter(entry => entry.name.includes('token-optimizer'))
-    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
-  dirs.push(`${claude}/token-optimizer`)
+  const dirs = await dataDirs(io, await claudeDir(io, home))
 
   let freshest: { path: string; mtimeMs: number } | null = null
 

@@ -46,8 +46,9 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
-import { toast } from './host.ts'
+import { dataIo, LIMITS_KEY, toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
+import { registerSkillHold } from './skill-hold.ts'
 import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
@@ -71,12 +72,9 @@ import {
   sameShown,
   readHome,
   runMeasure, bookModAction, logForkFailure,
-  type DataIo,
   type GatherOptions,
 } from './data.ts'
 
-/** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
-const LIMITS_KEY = 'rate-limits'
 const sessionAtom = atom({ plugin: 'token-optimizer', key: 'session' } as const, null)
 const handoffAtom = atom({ plugin: 'token-optimizer', key: 'handoff' } as const, null)
 const clockAtom = atom({ plugin: 'token-optimizer', key: 'clock' } as const, null)
@@ -155,33 +153,6 @@ const attempt = async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
 }
 
 // ---- data ----
-
-/** The gatherer's port over `$` (data.ts never sees `$`). */
-function dataIo($: EngineInterface): DataIo {
-  return {
-    now: () => $.clock.now(),
-    sessionId: () => $.session.id(),
-    cwd: () => $.session.cwd(),
-    envHome: () => $.env.get('HOME'),
-    envUserProfile: () => $.env.get('USERPROFILE'),
-    envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
-    envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
-    usage: () => $.session.usage(),
-    savedLimits: () => $.store.get(LIMITS_KEY),
-    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
-    list: path => $.fs.list(path),
-    stat: path => $.fs.stat(path),
-    read: async path => {
-      const text = await $.fs.read(path)
-      return typeof text === 'string' ? text : ''
-    },
-    run: (argv, init) => $.process.run(argv, init),
-    pluginRoot: () => $.plugin.root,
-    log: async text => {
-      await $.ui.log(text, { to: 'debug' })
-    },
-  }
-}
 
 /** Gather and store the session's figures, then let the cache clock learn from them. */
 async function refresh($: EngineInterface, options: GatherOptions = {}): Promise<void> {
@@ -1099,6 +1070,7 @@ export const register: Register = on => {
   hoverCards = savingsChip = true
   registerSharedPrefix(on)
   registerSuggestionPause(on)
+  registerSkillHold(on)
 
   on('session.start', async ($, e, next) => {
     void primeSharedPrefix($)

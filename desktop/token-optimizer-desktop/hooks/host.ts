@@ -1,7 +1,10 @@
 // Small calls on the host that more than one hooks file makes.
 import type { EngineInterface } from 'claude-code'
+import type { DataIo } from './data.ts'
 
 const CAS_TRIES = 3
+/** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
+export const LIMITS_KEY = 'rate-limits'
 
 /** Applies `change` to the value stored at `key`, never losing another session's edit; the value it left, or null. */
 export async function editStored<T>($: EngineInterface, key: string, shape: (raw: unknown) => T, change: (held: T) => T): Promise<T | null> {
@@ -20,5 +23,32 @@ export function toast($: EngineInterface, text: string): void {
     $.ui.toast(text)
   } catch {
     // A toast that cannot show is not worth failing a press over.
+  }
+}
+
+/** The gatherer's port over `$` (data.ts never sees `$`). */
+export function dataIo($: EngineInterface): DataIo {
+  return {
+    now: () => $.clock.now(),
+    sessionId: () => $.session.id(),
+    cwd: () => $.session.cwd(),
+    envHome: () => $.env.get('HOME'),
+    envUserProfile: () => $.env.get('USERPROFILE'),
+    envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
+    envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
+    usage: () => $.session.usage(),
+    savedLimits: () => $.store.get(LIMITS_KEY),
+    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
+    list: path => $.fs.list(path),
+    stat: path => $.fs.stat(path),
+    read: async path => {
+      const text = await $.fs.read(path)
+      return typeof text === 'string' ? text : ''
+    },
+    run: (argv, init) => $.process.run(argv, init),
+    pluginRoot: () => $.plugin.root,
+    log: async text => {
+      await $.ui.log(text, { to: 'debug' })
+    },
   }
 }

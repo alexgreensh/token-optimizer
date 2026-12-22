@@ -23,6 +23,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" 
 sys.path.insert(0, str(SCRIPTS))
 
 import measure  # noqa: E402
+from _measure import dashboard_restart  # noqa: E402
 import pytest  # noqa: E402
 
 
@@ -33,6 +34,8 @@ def _allow_scheduler_code_under_sandbox_home(monkeypatch):
     This file drives that installer/restart code with the service-manager
     subprocess layer stubbed, so it opts out of the refusal explicitly."""
     monkeypatch.setattr(measure, "_HOME_REDIRECTED", False)
+    # What listens on the port: our dashboard from before it reported a version.
+    monkeypatch.setattr(dashboard_restart, "inspect", lambda *a, **k: ("ours", ""))
 
 CUR = measure.TOKEN_OPTIMIZER_VERSION
 

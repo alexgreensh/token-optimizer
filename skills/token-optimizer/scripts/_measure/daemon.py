@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat
+from . import _compat, dashboard_restart
 
 def _parse_elapsed_time(elapsed_str):
     """Parse ps elapsed time format (dd-HH:MM:SS or HH:MM:SS or MM:SS) to seconds."""
@@ -2490,6 +2490,7 @@ The SessionEnd hook regenerates the HTML file; this daemon just serves what's on
 # NameError and the health route crashed on every call). Exposed as a cheap
 # constant the non-blocking health route can answer from without doing work.
 TOKEN_OPTIMIZER_DAEMON_VERSION = "{_measure_facade.TOKEN_OPTIMIZER_VERSION}"
+{dashboard_restart.quiet_lines(_measure_facade)}
 import hmac
 import http.server
 import json
@@ -3730,6 +3731,7 @@ def _reclaim_posix_daemon_port(port=None, script_name=None):
                 _measure_facade.os.kill(pid, _measure_facade.signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
                 continue
+            dashboard_restart.record(_measure_facade, "stop", "port holder asked to exit", stopped_pid=pid, port=port)
             # Give the old process a moment to release the port.
             _measure_facade.time.sleep(0.5)
 
@@ -3864,7 +3866,9 @@ def _install_launchd_daemon(dry_run=None, soft_fail=None, effective_host=None):
             _measure_facade.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
             _measure_facade.DAEMON_LOG_DIR.mkdir(parents=True, exist_ok=True)
             daemon_script = _measure_facade.SNAPSHOT_DIR / "dashboard-server.py"
-            script_changed = _measure_facade._write_file_if_changed(daemon_script, _measure_facade._generate_daemon_script(), 0o755)
+            script_changed = False
+            if not (soft_fail and dashboard_restart.outranked(_measure_facade)):
+                script_changed = _measure_facade._write_file_if_changed(daemon_script, _measure_facade._generate_daemon_script(), 0o755)
             _measure_facade.LAUNCH_AGENTS_DIR.mkdir(parents=True, exist_ok=True)
             plist_changed = _measure_facade._write_file_if_changed(_measure_facade.PLIST_PATH, _measure_facade._generate_plist())
         except OSError as e:
@@ -3883,6 +3887,10 @@ def _install_launchd_daemon(dry_run=None, soft_fail=None, effective_host=None):
             print(f"    http://localhost:{_measure_facade.DAEMON_PORT}/token-optimizer")
             return True
 
+        # The silent self-install restored the files; a live dashboard keeps running.
+        if soft_fail and dashboard_restart.leave_running(_measure_facade):
+            return True
+        dashboard_restart.record(_measure_facade, "replace", "install")
         # Stop existing daemon if running (bootout is idempotent -- non-zero
         # exit when nothing is loaded is expected and ignored).
         try:
@@ -5922,7 +5930,7 @@ def _ensure_dashboard_daemon(force=None):
     # quick attempt with NO inter-retry sleep is all we can afford.
     alive = _measure_facade._verify_daemon_port(timeout_seconds=1, retries=1, retry_sleep=0)
     if installed and alive:
-        return "noop-healthy"
+        return dashboard_restart.settle(_measure_facade, system)
 
     # A repair is due. Refuse it (before stamping the throttle) when the
     # account's job belongs to another install: writing ours would re-point it.
@@ -5947,6 +5955,9 @@ def _ensure_dashboard_daemon(force=None):
         except Exception:
             pass
 
+    # systemd's installer stops the unit first. Never do that to a live dashboard.
+    if not installed and system == "Linux" and dashboard_restart.leave_running(_measure_facade):
+        return "noop-healthy"
     if installed:
         # Installed but dead -> restart (lock-free, idempotent).
         # 'restart-failed' is NOT
@@ -6660,20 +6671,11 @@ def _restart_dashboard_daemon(system):
     'restart-stale' (service restart ran but the OLD version is still serving),
     or 'restart-failed'. Never raises.
 
-    WHY REAP FIRST: `launchctl kickstart -k` only restarts the launchd job's OWN
-    child. An orphaned dashboard-server.py -- from a prior label, a manual
-    launch, or ANOTHER runtime (Codex/OpenCode) on the same port -- survives the
-    restart and keeps binding DAEMON_PORT, serving the dashboard from its old
-    hardcoded measure.py path (the silent version-skew drift). Reaping the port
-    holder BEFORE restart frees the port so the service manager's fresh child
-    can bind. The reaper only SIGTERMs our own dashboard-server.py and never a
-    foreign process, so this is safe.
-
-    IDEMPOTENCY / RACE GUARD: if the port is ALREADY serving the current version
-    -- e.g. a sibling SessionStart just restarted it -- do nothing and report
-    success. Without this, two near-simultaneous sessions race: session B's reap
-    would SIGTERM session A's freshly-bound correct daemon, causing a restart
-    flap. Checking the served version first makes the whole restart idempotent.
+    WHETHER to restart is decided in dashboard_restart.decide(): an older install
+    never replaces a newer one, and a slow or starting dashboard is left alone
+    (returns 'noop-newer', 'noop-busy' or 'noop-starting'). A replacement stops
+    the port holder first, because an orphan from another label or runtime
+    survives the service manager's restart and keeps the port.
     """
     _measure_facade = _compat.facade()
     if _measure_facade._daemon_snapshot_sandboxed():
@@ -6682,32 +6684,29 @@ def _restart_dashboard_daemon(system):
         # Already current (a sibling session fixed it)? Do not reap/restart,
         # and do not pay for the job check below (`schtasks /Query` on
         # Windows): nothing is about to be written.
-        if _measure_facade._daemon_served_version() == _measure_facade.TOKEN_OPTIMIZER_VERSION:
+        served = _measure_facade._daemon_served_version()
+        if served == _measure_facade.TOKEN_OPTIMIZER_VERSION:
             return "restarted"
         # About to reap and restart: refuse when the job is another install's.
         if _measure_facade._scheduler_install_refused():
             return "noop-sandbox"
 
-        # Reap our own orphaned port-holder first (never a foreign process).
-        try:
-            _measure_facade._reclaim_posix_daemon_port()
-        except Exception:
-            pass
+        action, reason = dashboard_restart.decide(_measure_facade, served)
+        if action == "leave":
+            return reason
+        if system not in ("Darwin", "Linux", "Windows"):
+            return "restart-failed"
+        dashboard_restart.record(_measure_facade, action, reason)
+        if action == "replace":
+            # Our own port holder only, never a foreign process.
+            try:
+                _measure_facade._reclaim_posix_daemon_port()
+            except Exception:
+                pass
 
         _run_result = None  # Windows-only landing signal (schtasks /Run rc)
-        if system == "Darwin":
-            uid = _measure_facade.subprocess.run(
-                ["id", "-u"], capture_output=True, text=True, creationflags=_measure_facade._NO_WINDOW
-            ).stdout.strip()
-            _measure_facade.subprocess.run(
-                ["launchctl", "kickstart", "-k", f"gui/{uid}/{_measure_facade.DAEMON_LABEL}"],
-                capture_output=True, timeout=5, creationflags=_measure_facade._NO_WINDOW,
-            )
-        elif system == "Linux":
-            _measure_facade.subprocess.run(
-                ["systemctl", "--user", "restart", _measure_facade.SYSTEMD_UNIT_NAME],
-                capture_output=True, timeout=10, creationflags=_measure_facade._NO_WINDOW,
-            )
+        if system in ("Darwin", "Linux"):
+            dashboard_restart.run_posix(_measure_facade, system, action)
         elif system == "Windows":
             _measure_facade.subprocess.run(
                 ["schtasks", "/End", "/TN", _measure_facade.WINDOWS_TASK_NAME],
@@ -6725,8 +6724,6 @@ def _restart_dashboard_daemon(system):
                 ["schtasks", "/Run", "/TN", _measure_facade.WINDOWS_TASK_NAME],
                 capture_output=True, timeout=5, creationflags=_measure_facade._NO_WINDOW,
             )
-        else:
-            return "restart-failed"
 
         # Verify the restart LANDED: the process now serving DAEMON_PORT must
         # report the CURRENT version. None (unknown -- no HTTP, or a pre-fix
@@ -6734,6 +6731,7 @@ def _restart_dashboard_daemon(system):
         # never a false 'restart-stale'; the reap above already handles those.
         served = _measure_facade._daemon_served_version()
         if served is not None and served != _measure_facade.TOKEN_OPTIMIZER_VERSION:
+            dashboard_restart.note_unresolved(_measure_facade)
             return "restart-stale"
         # A nonzero `schtasks /Run` with nothing
         # serving the port is a DEMONSTRABLY failed restart (e.g. a disabled
@@ -6798,4 +6796,6 @@ def _apply_daemon_restart_outcome(restart_status):
         return ("stale",
                 f"daemon still serving a stale version after auto-update "
                 f"({escalated}); run: measure.py setup-daemon")
+    if str(restart_status).startswith("noop-"):
+        return ("ok", f"dashboard left running ({restart_status[5:]})")
     return ("failed", "daemon restart failed after auto-update")

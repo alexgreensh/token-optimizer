@@ -4977,8 +4977,8 @@ def run_ensure_health():
     # Auto-regenerate daemon script when it's outdated (e.g. after plugin update).
     # The daemon is a generated file outside the plugin, so it doesn't update
     # automatically. Staleness marker (v5.4.6+): the generated script embeds the
-    # version that created it. Any mismatch against the current running version
-    # triggers a regen + restart. This is version-bound, not capability-bound,
+    # version that created it. An older one triggers a regen + restart; a newer
+    # install's script is left alone. This is version-bound, not capability-bound,
     # so every future version bump propagates the daemon refresh automatically.
     #
     # Path-aware write (v5.4.7+): users who ran setup-daemon BEFORE the plugin-data
@@ -4987,7 +4987,7 @@ def run_ensure_health():
     # Users who set it up AFTER point at the plugin-data SNAPSHOT_DIR. We write
     # to BOTH locations so whichever one the service manager expects gets served.
     try:
-        current_marker = f'TOKEN_OPTIMIZER_DAEMON_VERSION = "{_measure_facade.TOKEN_OPTIMIZER_VERSION}"'
+        from . import dashboard_restart
         legacy_dir = _measure_facade.RUNTIME_DIR / "_backups" / "token-optimizer"
         candidate_paths = set() if (_measure_facade._daemon_snapshot_sandboxed() or _lean) else {
             _measure_facade.SNAPSHOT_DIR / "dashboard-server.py", legacy_dir / "dashboard-server.py"}
@@ -4998,15 +4998,8 @@ def run_ensure_health():
         # rewrites and bootout+bootstrap, which the install/repair paths now guard
         # with _write_file_if_changed + _launchagent_loaded. So this block keeps its
         # original version-marker staleness check (daemon stays version-current).
-        needs_refresh = False
-        for p in candidate_paths:
-            if p.exists():
-                try:
-                    if current_marker not in p.read_text(encoding="utf-8", errors="replace"):
-                        needs_refresh = True
-                        break
-                except OSError:
-                    continue
+        # An older session never writes over a newer install's script.
+        needs_refresh = dashboard_restart.refresh_due(_measure_facade, candidate_paths)
         if needs_refresh:
             # v5.4.19 (a follow-up fix): serialise concurrent ensure-health updates so
             # two Claude sessions starting simultaneously don't both write the

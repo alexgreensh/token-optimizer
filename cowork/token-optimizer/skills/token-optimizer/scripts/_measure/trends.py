@@ -644,10 +644,34 @@ def _counted_sql(table, template):
     return {name: sql for (name,), sql in variants.items()}
 
 
+def _keep_trends_private(path):
+    """Owner-only, like every other store: sqlite3 creates files with the umask's mode.
+
+    Never opens an existing database: closing any descriptor of it would drop
+    the locks this process holds through SQLite.
+    """
+    import os
+    if os.name == "nt":
+        return
+    for name in (str(path), f"{path}-wal", f"{path}-shm"):
+        try:
+            if os.stat(name).st_mode & 0o077:
+                os.chmod(name, 0o600)
+        except FileNotFoundError:
+            if name == str(path):
+                try:
+                    os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                except OSError:
+                    pass  # sqlite3 reports a folder it cannot write to
+        except OSError:
+            pass
+
+
 def _connect_trends_db():
     """Open the trends DB with the standard pragmas (no migrations run)."""
     from . import history_migration
     _measure_facade = _compat.facade()
+    _keep_trends_private(_measure_facade.TRENDS_DB)
     conn = history_migration.connect(_measure_facade)
     conn.execute("PRAGMA journal_mode=WAL")
     # Checkpoint every ~400 KiB to limit WAL growth between transactions.

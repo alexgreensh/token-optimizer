@@ -29,15 +29,15 @@ These files are read locally and never transmitted.
 
 ## What Token Optimizer Stores
 
-Token Optimizer writes several local data stores. On macOS and Linux, all are stored with restrictive file permissions (`0o700` directories, `0o600` files). On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
+Token Optimizer writes several local data stores. On macOS and Linux, the stores that hold text, file paths or tool output from your sessions are readable only by you (`0o600` files). Small bookkeeping files (timers, counters, version marks) and the shared parent folders get your system's default permissions. On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
 
 ### Session Metrics Database (trends.db)
 
-SQLite database containing per-session aggregates: token counts, model usage, cost estimates, session UUIDs, JSONL file paths. Used for the dashboard and savings tracking.
+SQLite database containing per-session aggregates: token counts, model usage, cost estimates, session UUIDs, JSONL file paths, and a session topic (up to 120 characters of your first message, credential-redacted). Used for the dashboard and savings tracking.
 
 - **Path:** `<plugin-data>/data/trends.db`
 - **Retention:** Configurable via `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default: unlimited)
-- **Sensitive content:** Contains JSONL file paths which embed the local username as a path component
+- **Sensitive content:** The session topics, and JSONL file paths which embed the local username as a path component
 
 ### Connector Records (connector-records-v1.db)
 
@@ -47,9 +47,17 @@ SQLite database that saves the dashboard from reading every transcript again. Fo
 - **Retention:** Capped at 32 MB of records; the oldest transcripts are dropped first. After a complete scan, records of transcripts outside the dashboard's window are removed; a scan that was incomplete (for example, an unreadable line) removes nothing else. A corrupt or foreign file is deleted and rebuilt. `purge` and `cleanup` delete it, and it can be deleted at any time
 - **Sensitive content:** Names of the connectors you use
 
+### Report Cache (report-inputs.db)
+
+SQLite database that saves reports from reading every transcript again. For each transcript it holds the results of parsing it: token counts, costs, times, models, tool, skill and connector names, the session topic, and the start (up to 300 characters, credential-redacted) of that session's most expensive prompts. It also holds the process ids and versions of running sessions. Transcript paths are hashed.
+
+- **Path:** `<plugin-data>/data/report-inputs.db` (owner-only, mode 0600)
+- **Retention:** No time limit. A transcript that changes replaces its own entry. `purge` deletes the file, and it can be deleted at any time; the next report rebuilds it
+- **Sensitive content:** The session topics and the prompt excerpts
+
 ### Per-Session File Cache (session stores)
 
-SQLite databases with file read records, content hashes, token estimates, and cached file content (up to 50KB per file). **Cached content is credential-redacted before storage** using 23 pattern types (AWS keys, API tokens, URL query/fragment auth params, etc.).
+SQLite databases with file read records, content hashes, token estimates, and cached file content (up to 50KB per file). **Cached content is credential-redacted before storage** (see [Credential Handling](#credential-handling)).
 
 - **Path:** `<plugin-data>/data/session-store/<session-id>.db`
 - **Retention:** Expires after 48 hours without use, configurable via `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (1 to 720). Expired stores are removed when the read cache of all sessions is cleared (`measure.py read-cache-clear`); `measure.py purge` removes all of them
@@ -57,18 +65,23 @@ SQLite databases with file read records, content hashes, token estimates, and ca
 
 ### Checkpoints
 
-Markdown files containing truncated conversation context for session continuity. Each checkpoint includes up to 300 characters of the last user message and last assistant message, extracted file paths, decision text, error snippets (up to 150 characters), and todo items.
+Truncated conversation context for session continuity. Each checkpoint is two files with the same name: a Markdown file that can be restored into a session, and a JSON file with the full details. **Both are credential-redacted before storage**; if that fails, no checkpoint is written. A checkpoint can include:
+
+- your last message (up to 4,000 characters) and the assistant's last message (up to 500 characters)
+- the message that started the task (up to 1,500 characters), your recent messages (the newest up to 1,500 characters, older ones up to 400) and rules you stated
+- decisions, open questions, error snippets, todo items, checks that were run with their commands, and descriptions of subagents
+- file paths, the project folder, the git branch and short commit id, the session id
 
 - **Path:** `~/.claude/token-optimizer/checkpoints/`
-- **Retention:** Configurable via `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` (default: 7 days) `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` (default: 5 per session) and `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` (default: 400 files in total)
-- **Sensitive content:** Truncated conversation snippets may contain PII or sensitive information the user typed into the coding assistant
+- **Retention:** Configurable via `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` (default: 7 days), `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` (default: the newest 5 per session, plus the newest of each trigger) and `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` (default: 400 checkpoints in total). **The newest checkpoint of each session is kept whatever its age**, also past these limits, so an old session can still be resumed; `purge` removes it
+- **Sensitive content:** The conversation snippets may contain PII or sensitive information the user typed into the coding assistant
 
 ### Tool Archives
 
-JSON files containing the full output of large tool calls (over 4KB), used for retrieval during the same session. **Content is credential-redacted before storage.**
+JSON files containing the full output of large tool calls (over 4KB), used to get the output back later (`measure.py expand`). **Content is credential-redacted before storage.**
 
 - **Path:** `<plugin-data>/data/tool-archive/<session-id>/`
-- **Retention:** Configurable via `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` (default: 7 days), with aggregate caps of 1,000 files and 100 MiB
+- **Retention:** Configurable via `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` (default: up to 7 days). A copy goes sooner when all sessions together pass 1,000 files or 100 MiB: then the oldest copies of sessions that have been idle for a day are removed first
 - **Sensitive content:** Tool output (credential-redacted) which may include file contents, command output, or API responses
 
 ### Quality Cache
@@ -82,9 +95,14 @@ JSON files with per-session quality score snapshots (6-signal metric).
 ### Configuration and Auxiliary Files
 
 - **Config:** `~/.claude/token-optimizer/config.json` (feature flags, consent status, timestamps)
+- **Savings policies:** `tool-loading.json`, `listing-trim.json` and, only when that feature is switched on, `skill-bodies.json`, next to the config file. They hold a date and names of built-in tools, connectors or skills, no conversation text
+- **Savings receipts:** one file per session in `tool-loading-receipts/`, `listing-trim-receipts/` and `skill-bodies-receipts/`, next to the policies. They hold what was shortened: names, sizes and, for `listing-trim-receipts/`, the shortened descriptions of your skills and tools. Deleted after 60 days
+- **Skill list policy:** `<plugin-data>/data/skill-listing-policy/` (off by default): names of skills shown by name only, and copies of `settings.json` made before a change
+- **Quality resume state:** `~/.claude/token-optimizer/quality-resume-*.json` (paths of files read and changed, sizes of tool results, no contents), same retention as the quality cache
+- **Dashboard restart log:** `dashboard-restarts.jsonl` in the daemon's log folder (times and reasons, at most 64 KB)
 - **Checkpoint event log:** `~/.claude/token-optimizer/checkpoint-events.jsonl` (rotated at 1000 entries)
 - **Live fill cache:** `~/.claude/token-optimizer/live-fill.json`
-- **Dashboard:** `<plugin-data>/data/dashboard.html` (generated visualization)
+- **Dashboard:** `<plugin-data>/data/dashboard.html` (generated visualization; includes session topics and the credential-redacted start of your most expensive prompts, up to 300 characters each)
 - **Daemon token:** `<plugin-data>/data/daemon-token` (32-byte random secret, 0600 permissions on macOS and Linux)
 - **Daemon logs:** `<plugin-data>/data/logs/` (stdout/stderr from dashboard server)
 
@@ -107,7 +125,7 @@ and is removed by `antigravity-uninstall`.
 
 ## Credential Handling
 
-Token Optimizer scans for 28 credential patterns (AWS keys, API tokens, GitHub PATs, database URIs, JWTs, PEM keys, URL query/fragment auth params, and more) and replaces them with `[CREDENTIAL REDACTED: <type>]` before writing to the session store and tool archive. This redaction is one-way and permanent in stored content.
+Token Optimizer scans for 35 credential patterns (AWS keys, API tokens, GitHub PATs, database URIs, JWTs, PEM keys, URL query/fragment auth params, and more) and replaces them with `[CREDENTIAL REDACTED: <type>]` before writing to the per-session file cache, tool archives, checkpoints, session topics and the prompt excerpts on the dashboard. File names and paths are stored as they are, so a secret used as a file name is not removed. This redaction is one-way and permanent in stored content.
 
 **Known tradeoff:** Credential redaction in the read cache means delta reads against files containing credentials will produce non-empty diffs on every re-read (the stored version has the redacted placeholder, the live file has the actual credential). This is a deliberate security-over-efficiency tradeoff.
 
@@ -148,10 +166,10 @@ Existing users who already saw the v5 welcome notice are automatically considere
 
 ## Transcript Preservation
 
-Token Optimizer sets `cleanupPeriodDays=99999` in the host platform's `settings.json` to preserve session transcripts for trend analysis. This is the host platform's cleanup setting, not Token Optimizer's data.
+Token Optimizer sets `cleanupPeriodDays=99999` once in the host platform's `settings.json` to preserve session transcripts for trend analysis. This is the host platform's cleanup setting, not Token Optimizer's data.
 
 - Transcripts are the host platform's data (JSONL files), not Token Optimizer's
-- Users can override this setting in their `settings.json`
+- You can change this setting in your `settings.json`. It is written once: if you remove it, it stays removed
 - The `purge` command does NOT delete transcripts (they belong to the host platform)
 
 ## Settings Self-Heal

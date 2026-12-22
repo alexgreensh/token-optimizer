@@ -5649,7 +5649,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
         total_subagent_cost += sub_total
         all_subagent_costs.extend(sub_costs)
 
-        prompts = _measure_facade._report_work.cached("coach", jf, lambda: _measure_facade._extract_costly_prompts(
+        prompts = _measure_facade._report_work.cached("costly-prompts", jf, lambda: _measure_facade._extract_costly_prompts(
             str(jf), tier=tier, top_n=3), priced=True)
         all_costly_prompts.extend(prompts)
 

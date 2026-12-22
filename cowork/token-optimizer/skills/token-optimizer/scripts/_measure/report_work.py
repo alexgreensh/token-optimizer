@@ -134,10 +134,19 @@ class Pass:
             self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute("CREATE TABLE IF NOT EXISTS inputs (kind TEXT, source BLOB, stamp TEXT, "
                             "value BLOB, PRIMARY KEY(kind,source)) WITHOUT ROWID")
+            self._drop_unredacted()
         except (OSError, sqlite3.Error):
             if self.db:
                 self.db.close()
             self.db = None
+
+    def _drop_unredacted(self):
+        """Builds before 5.13.89's release kept prompt excerpts as typed, under
+        the kind 'coach'. Overwrite them instead of only unlinking the pages."""
+        if self.db.execute("SELECT 1 FROM inputs WHERE kind='coach' LIMIT 1").fetchone():
+            self.db.execute("PRAGMA secure_delete=ON")
+            self.db.execute("DELETE FROM inputs WHERE kind='coach'")
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def prices(self):
         if self.price_key is None:

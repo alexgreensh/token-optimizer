@@ -79,6 +79,8 @@ def apply_policy(
             now=now_dt,
             create_if_absent=oo_reason != "default_off",
         )
+        if rev.get("state") == _slp.STATE_QUARANTINED:
+            return rev
         return dict(rev, state=_slp.STATE_OPTED_OUT, reason=str(oo_reason or "opted_out"))
     if not automatic and opted and oo_reason != "env_opt_out":
         _slp.opt_in(snap)
@@ -387,6 +389,26 @@ def apply_policy(
         return result
 
 
+def _undo_blocked_by_damage(facade, raw, status: str) -> Optional[str]:
+    """Why an undo cannot be claimed: our record of which entries are ours is
+    damaged AND settings.json still holds entries that could be ours. None when
+    the record is readable or nothing is left to undo."""
+    import skill_listing_settings as _sls  # noqa: PLC0415
+
+    if status == "absent" or (status == "ok" and "schema_version" in (raw or {})):
+        return None
+    settings, sstatus = _slp._read_regular_json(Path(facade.SETTINGS_PATH), max_bytes=_sls.MAX_SETTINGS_BYTES)
+    if sstatus == "absent":
+        return None
+    overrides = settings.get("skillOverrides") if sstatus == "ok" else None
+    left = sum(v == "name-only" for v in overrides.values()) if isinstance(overrides, dict) else 0
+    if sstatus == "ok" and not left:
+        return None
+    count = f"{left} name-only entries are" if sstatus == "ok" else "settings.json cannot be read, so entries may be"
+    return (f"nothing undone: our record of the skill list (policy.json) is damaged. {count} still in "
+            f"skillOverrides in {facade.SETTINGS_PATH}; delete the ones you did not set yourself")
+
+
 def revert_policy(
     facade,
     *,
@@ -429,6 +451,11 @@ def revert_policy(
             doc = _slp._normalize_existing_state(raw_existing, pstatus)
             prev_state = doc["state"]
             prev_gen = doc["generation"]
+
+            blocked = _undo_blocked_by_damage(facade, raw_existing, pstatus)
+            if blocked:
+                return {"state": _slp.STATE_QUARANTINED, "changed": False, "owned_keys": [],
+                        "removed_keys": [], "reason": blocked, "backup_path": None}
 
             candidates = set(doc.get("owned_keys") or ()) | set(doc.get("pending_add_keys") or ())
             backup_path_str = doc.get("last_backup_path")
@@ -748,6 +775,7 @@ def cleanup_preview_and_revert(
             cur_so = dict(sdata["skillOverrides"])
         owned_all = set()
         policy_dirs: List[str] = []
+        blocked_dirs: List[str] = []
         state = _slp.STATE_ABSENT
         for snap in snaps:
             pdir = _slp.policy_dir(snap)
@@ -759,6 +787,9 @@ def cleanup_preview_and_revert(
                 state = doc["state"]
             eff, _ = _slp._reconcile_owned_against_settings(doc, cur_so)
             owned_all |= eff
+            blocked = _undo_blocked_by_damage(facade, raw, pstatus)
+            if blocked:
+                blocked_dirs.append(blocked)
         return {
             "state": state,
             "changed": False,
@@ -768,7 +799,7 @@ def cleanup_preview_and_revert(
             "removed_policy_dirs": [],
             "kept_policy_dirs": [],
             "backup_path": None,
-            "errors": [],
+            "errors": blocked_dirs,
         }
 
     uninstall_bdir = _uninstall_backup_dir(facade)
@@ -793,7 +824,7 @@ def cleanup_preview_and_revert(
         doc = _slp._normalize_existing_state(raw, pstatus)
         candidates = set(doc.get("owned_keys") or ()) | set(doc.get("pending_add_keys") or ())
 
-        if candidates:
+        if candidates or _undo_blocked_by_damage(facade, raw, pstatus):
             rev = revert_policy(
                 facade,
                 snapshot_dir=snap,
@@ -895,4 +926,4 @@ def cli_main(facade=None, argv: Optional[Sequence[str]] = None) -> int:
     removed_n = len(res.get("removed_keys") or ())
     why = f": {res['reason']}" if res.get("reason") else ""
     print(f"[Token Optimizer] skill-listing: {res['state']} (removed {removed_n} TO-owned){why}")
-    return 0
+    return 1 if res["state"] == _slp.STATE_QUARANTINED else 0

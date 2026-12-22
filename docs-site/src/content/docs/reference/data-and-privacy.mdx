@@ -32,14 +32,15 @@ Paths shown as `~/.claude/token-optimizer/` are legacy script-install paths. Plu
 ![Local measurement flow; optional collector and host actions are separate](/images/session-database-flow.svg)
 
 
-On macOS and Linux, every store is created with restrictive permissions: directories `0o700` (owner only), files `0o600` (owner read/write only). On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
+On macOS and Linux, the stores that hold text, file paths or tool output from your sessions are files only you can read (`0o600`). Small bookkeeping files and the shared parent folders get your system's default permissions. On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
 
 | Store | Contents | Path | Retention |
 |---|---|---|---|
-| Session metrics database | Per-session aggregates: token counts, model usage, cost estimates, session UUIDs, JSONL paths | `<plugin-data>/data/trends.db` | `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default unlimited) |
+| Session metrics database | Per-session aggregates: token counts, model usage, cost estimates, session UUIDs, JSONL paths, session topics (up to 120 characters, credential-redacted) | `<plugin-data>/data/trends.db` | `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` (default unlimited) |
+| Report cache | Parsed results per transcript: counts, costs, times, names, session topics and the start of the most expensive prompts (up to 300 characters), credential-redacted | `<plugin-data>/data/report-inputs.db` | No time limit; replaced when a transcript changes, removed by `purge` |
 | Per-session file cache | File-read records, content hashes, token estimates, cached content up to 50KB per file (credential-redacted) | `<plugin-data>/data/session-store/<id>.db` | `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (default 48, 1 to 720); expired files are removed by `measure.py read-cache-clear` |
-| Checkpoints | Truncated conversation context, extracted decisions, error snippets, todos | `~/.claude/token-optimizer/checkpoints/` | `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` (default 7), newest `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` per session (default 5), at most `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` in total (default 400) |
-| Tool archives | Tool output at or above 4,096 characters, credential-redacted and capped at 5,242,880 characters | `<plugin-data>/data/tool-archive/<id>/` | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` (default 24) |
+| Checkpoints | Truncated conversation context, extracted decisions, error snippets, commands run, todos (credential-redacted) | `~/.claude/token-optimizer/checkpoints/` | `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` (default 7), newest `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` per session (default 5), at most `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` in total (default 400); the newest one of each session is kept past these limits until `purge` |
+| Tool archives | Tool output at or above 4,096 characters, credential-redacted and capped at 5,242,880 characters | `<plugin-data>/data/tool-archive/<id>/` | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` (default 168, 7 days); sooner when all sessions together pass 1,000 files or 100 MiB |
 | Quality cache | Per-session quality-score snapshots | `~/.claude/token-optimizer/quality-cache-*.json` | `TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS` (default 7) |
 | Config | Feature flags, consent status, pricing tier, timestamps | `~/.claude/token-optimizer/config.json` | Persistent; inspect the purge list |
 | Checkpoint event log | Checkpoint telemetry events | `~/.claude/token-optimizer/checkpoint-events.jsonl` | Rotated at 1000 entries |
@@ -48,11 +49,11 @@ On macOS and Linux, every store is created with restrictive permissions: directo
 | Daemon token | 32-byte random secret for dashboard POST auth | `<plugin-data>/data/daemon-token` | Persistent (0600) |
 | Daemon logs | Dashboard server stdout/stderr | `<plugin-data>/data/logs/` | Persistent; inspect the purge list |
 
-The history database holds JSONL file paths, which embed your local username as a path component. Checkpoints hold truncated conversation snippets (up to 300 characters of the last user and assistant messages, error snippets up to 150 characters) that may contain anything you typed into the coding assistant.
+The history database holds JSONL file paths, which embed your local username as a path component. Checkpoints hold truncated conversation snippets (your last message up to 4,000 characters, the assistant's last message up to 500 characters, error snippets up to 150 characters) that may contain anything you typed into the coding assistant.
 
 ## Credential handling
 
-Token Optimizer scans for 34 built-in credential pattern entries (AWS keys, API tokens, GitHub PATs, database URIs, JWTs, PEM keys, and more) and replaces each with `[CREDENTIAL REDACTED: <type>]` before writing to the session store and tool archive. Redaction is one-way and permanent in stored content.
+Token Optimizer scans for 35 credential patterns (AWS keys, API tokens, GitHub PATs, database URIs, JWTs, PEM keys, and more) and replaces each with `[CREDENTIAL REDACTED: <type>]` before writing to the per-session file cache, tool archives, checkpoints, session topics and the prompt excerpts on the dashboard. File names and paths are stored as they are. Redaction is one-way and permanent in stored content.
 
 Two deliberate tradeoffs follow from this:
 

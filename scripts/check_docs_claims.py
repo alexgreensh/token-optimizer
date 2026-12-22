@@ -118,6 +118,20 @@ def count_fixture_categories() -> int:
     return len(cats)
 
 
+def count_credential_patterns() -> int:
+    """Built-in redaction rules, asked of the module that applies them."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_claims_credentials", SCRIPTS / "credential_patterns.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    return len(module._CREDENTIAL_SPECS)
+
+
 # --------------------------------------------------------------------------
 # Claims. (key, human label, truth fn, regexes that state it in prose)
 # Add a row here when a doc starts quoting a new number.
@@ -169,6 +183,11 @@ CLAIMS = [
         r"(\d+)\+?\s+fixture categories",
         r"across\s+(\d+)\s+categories",
     ]),
+    # On 2026-12-23 three pages said 23, 28 and 34 for the same list.
+    ("credentials", "built-in credential patterns", count_credential_patterns, [
+        r"(\d+)\+?\s+(?:built-in\s+)?credential patterns?\b",
+        r"using\s+(\d+)\s+pattern types",
+    ]),
 ]
 
 
@@ -181,15 +200,20 @@ CLAIMS = [
 # printing a success message that read as full verification.
 # --------------------------------------------------------------------------
 
+def _number(text: str) -> float:
+    """"4,000" in prose and 4_000 in source are the same number."""
+    return float(text.replace(",", "").replace("_", ""))
+
+
 def _source_value(relpath: str, pattern: str, what: str) -> float:
     if relpath == _MEASURE:
         src = _measure_source()
         where = "measure.py + _measure/*.py (+ mirror copies)"
-        values = {float(v) for v in re.findall(pattern, src)}
+        values = {_number(v) for v in re.findall(pattern, src)}
     else:
         src = (REPO / relpath).read_text(encoding="utf-8")
         where = relpath
-        values = {float(v) for v in re.findall(pattern, src)}
+        values = {_number(v) for v in re.findall(pattern, src)}
     if not values:
         raise RuntimeError(f"ground truth for {what} not found in {where} "
                            f"(pattern {pattern!r})")
@@ -219,6 +243,10 @@ def _measure_source() -> str:
         for path in sorted((base / "_measure").glob("*.py")):
             parts.append(path.read_text(encoding="utf-8"))
     return "\n".join(parts)
+_CONTINUITY = "skills/token-optimizer/scripts/_measure/continuity.py"
+_STATE = "skills/token-optimizer/scripts/checkpoint_state.py"
+_DIRECTION = "skills/token-optimizer/scripts/_measure/checkpoint_direction.py"
+_RETENTION = "skills/token-optimizer/scripts/archive_retention.py"
 _ARCHIVER = "skills/token-optimizer/scripts/archive_result.py"
 _REGISTRY = "skills/token-optimizer/scripts/detectors/registry.py"
 _FLEET = "skills/fleet-auditor/scripts/fleet.py"
@@ -284,6 +312,55 @@ THRESHOLDS = [
      (_MEASURE, r'_int_env\("TOKEN_OPTIMIZER_FRESH_NUDGE_MIN_FILL", (\d+)\)'), [
         r"TOKEN_OPTIMIZER_FRESH_NUDGE_MIN_FILL` \| `(\d+)`",
         r"Fresh nudge minimum fill \| `(\d+)`",
+    ]),
+    # What a privacy page says is kept of a conversation (2026-12-23: three
+    # pages said 300 characters while checkpoints kept 4,000).
+    ("checkpoint_user_chars", "characters kept of the last user message",
+     (_CONTINUITY, r'"last_user": last_user_msg\[:(\d+)\]'), [
+        r"(?:your last message|last user message) \(?up to ([\d,]+) characters",
+        r"up to ([\d,]+) char(?:acter)?s of (?:the )?last user",
+    ]),
+    ("checkpoint_assistant_chars", "characters kept of the last assistant message",
+     (_CONTINUITY, r'"last_assistant": last_assistant_msg\[:(\d+)\]'), [
+        r"assistant(?:'s last)? message \(?up to ([\d,]+) characters",
+    ]),
+    ("checkpoint_objective_chars", "characters kept of the message that started the task",
+     (_STATE, r"\nOBJECTIVE_MAX_CHARS = ([\d_]+)"), [
+        r"started the task \(up to ([\d,]+) characters",
+    ]),
+    ("checkpoint_newest_chars", "characters kept of the newest message",
+     (_DIRECTION, r"\n_NEWEST_CHARS, _OLDER_CHARS = ([\d_]+), [\d_]+"), [
+        r"the newest up to ([\d,]+) characters",
+    ]),
+    ("checkpoint_older_chars", "characters kept of older messages",
+     (_DIRECTION, r"\n_NEWEST_CHARS, _OLDER_CHARS = [\d_]+, ([\d_]+)"), [
+        r"older ones up to ([\d,]+)",
+    ]),
+    ("checkpoint_max", "checkpoints kept in total",
+     (_MEASURE, r'_int_env\("TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX", (\d+)\)'), [
+        r"TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` (?:in total )?\(default:? (\d+)",
+        r"(\d+) checkpoints in total",
+        r"max (\d+) files",
+    ]),
+    ("checkpoint_per_session", "checkpoints kept per session",
+     (_MEASURE, r'_int_env\("TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION", (\d+)\)'), [
+        r"newest (\d+) per session",
+    ]),
+    ("prompt_excerpt_chars", "characters kept of an expensive prompt",
+     (_MEASURE, r"def _redacted_excerpt\(text, limit=(\d+)\)"), [
+        r"expensive prompts,? \(?up to (\d+) characters",
+        r"the start \(up to (\d+) characters",
+        r"prompt excerpts \(up to (\d+) characters",
+    ]),
+    ("archive_env_default_h", "archive retention default (hours)",
+     (_RETENTION, r"\nRETENTION_HOURS_DEFAULT = (\d+)"), [
+        r"TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` \| (\d+) \|",
+        r"TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` \(default (\d+)",
+        r"manual cleanup \(default (\d+)\)",
+    ]),
+    ("archive_max_files", "archived files kept in total",
+     (_RETENTION, r"\nRETENTION_MAX_FILES_DEFAULT = (\d+)"), [
+        r"([\d,]+) files (?:/|or|and) 100 MiB",
     ]),
 ]
 
@@ -391,7 +468,7 @@ def check() -> tuple[list[str], dict[str, int]]:
 
             for pat in patterns:
                 for m in re.finditer(pat, text):
-                    stated = float(m.group(1))
+                    stated = _number(m.group(1))
                     stats["threshold_claims"] += 1
                     line = text[:m.start()].count("\n") + 1
                     where = f"{rel}:{line}"

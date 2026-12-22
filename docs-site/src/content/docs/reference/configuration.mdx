@@ -85,9 +85,9 @@ The read cache operates in one of four modes, selected with `TOKEN_OPTIMIZER_REA
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` | 7 | Days to keep checkpoints before cleanup |
+| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS` | 7 | Days to keep checkpoints before cleanup. The newest checkpoint of each session is kept whatever its age |
 | `TOKEN_OPTIMIZER_CHECKPOINT_PER_SESSION` | 5 | Newest checkpoints each session keeps, plus its newest of each trigger, so a busy session never removes another session's checkpoints |
-| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` | 400 | Disk ceiling across all sessions; under it, each session's newest checkpoint goes last. OpenCode reads it as the number of past sessions to scan for restore (default 50 there) |
+| `TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_MAX` | 400 | Ceiling across all sessions; the oldest extra checkpoints go first, and each session's newest one stays even past it. OpenCode reads it as the number of past sessions to scan for restore (default 50 there) |
 | `TOKEN_OPTIMIZER_CHECKPOINT_TELEMETRY` | off | Set to `1` to enable the `checkpoint-stats` telemetry summary |
 | `TOKEN_OPTIMIZER_PROGRESSIVE_CHECKPOINTS` | enabled | Set to `0`, `false`, `no`, or `off` to disable progressive checkpoint capture at the 20/35/50/65/80% fill bands |
 | `TOKEN_OPTIMIZER_CHECKPOINT_FILES` | 10 | Maximum active/recent files retained in extracted checkpoint state |
@@ -168,7 +168,7 @@ Dashboard ports are fixed per runtime: 24842 (Claude Code), 24843 (Codex), 24844
 | Variable | Default | Effect |
 |---|---|---|
 | `TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS` | unlimited | Days to keep rows in the history database |
-| `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` | 24 | Hours to keep archived tool results |
+| `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS` | 168 | Longest time in hours to keep archived tool results; they go sooner past 1,000 files or 100 MiB |
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_FILES` | 1000 | Maximum files across tool archives; oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES` | 104857600 | Maximum aggregate tool-archive bytes (100 MiB); oldest sessions are removed first |
 | `TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS` | 7 | Days to keep quality-cache snapshots; `0` means unlimited |

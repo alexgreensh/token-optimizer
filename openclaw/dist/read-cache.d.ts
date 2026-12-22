@@ -12,7 +12,7 @@
  * Security:
  *   - Path canonicalization via path.resolve()
  *   - 0o600 permissions on cache files
- *   - mtime re-verification on every cache hit
+ *   - Confirmed delivery and byte identity on every cache hit
  *   - Binary file skip
  *   - .contextignore support (hard block)
  */
@@ -81,6 +81,9 @@ export interface ToolEventData {
     toolInput: ReadToolInput;
     agentId: string;
     sessionId: string;
+    toolCallId?: string;
+    result?: unknown;
+    error?: unknown;
 }
 /**
  * Resolve read-cache mode (warn/block) with the same two-layer rule as
@@ -89,6 +92,7 @@ export interface ToolEventData {
  * silently ignored and defaulted to "warn".
  */
 export declare function resolveReadCacheMode(): string;
+export declare function handleReadAfter(event: ToolEventData): void;
 export declare function handleReadBefore(event: ToolEventData): {
     block: boolean;
     message: string;

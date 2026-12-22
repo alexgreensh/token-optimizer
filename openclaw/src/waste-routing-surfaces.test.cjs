@@ -17,7 +17,7 @@ test('public audit and generateDashboard exclude both routing values from subtot
     './pricing': {resetPricingCache:()=>{}},
     './waste-detectors': {runAllDetectors:()=>[...routing,concrete],detectUnusedSkills:()=>[]},
     './dashboard': {buildDashboardData:(_r, report)=>{captured=report; return {};},writeDashboard:()=>'/virtual/dashboard.html',buildAgentCostBreakdown:()=>[]},
-    './context-audit': {auditContext:()=>({skills:[]}),getSkillUsageHistory:()=>({})},
+    './context-audit': {auditContext:()=>({skills:[]}),getSkillUsageCoverage:()=>({usageMap:{},hasSufficientHistory:false})},
     './quality': {scoreQuality:()=>null}, './coach': {generateCoachData:()=>null},
     './savings': {computeRealizedSavings:()=>null},
   };

@@ -110,6 +110,9 @@ def _held(conn):
     return _decode_held(row[0]) if row else {}
 
 
+_COST_SCAN = "costs"
+
+
 def _decrease(previous, current, old_version, version, pending, held_since, today, recount):
     """Return the hold date and any correction that releases the lower value."""
     if current >= previous - 0.005:
@@ -254,10 +257,15 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
     day, held_since = today.isoformat(), None
     estimate, rolling = monthly
     pending = pending or all_in.get("remeasuring") or all_in.get("routing_pending")
+    # A row closed after a full read of Token Optimizer's own cost carries the
+    # scan version. The first full read may lower the balance once.
+    old_scan, full_scan = "", _COST_SCAN if all_in.get("costs_counted") and not pending else ""
     debit, missing_sources = _overall_evidence(
         facade, conn, since, now.timestamp(), current, prior[1] if prior else current)
     if prior:
         old_day, previous, old_since, old_version, first, old_estimate, old_rolling = prior
+        if old_version and "/" in old_version:
+            old_version, old_scan = old_version.split("/", 1)
         estimate = old_estimate if estimate is None else estimate
         rolling = old_rolling if rolling is None else rolling
         # A wall-clock rollback must not make a later close unreachable.
@@ -274,11 +282,13 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
         elif missing_sources or any(day >= since for day in missing):
             # Aging out of the source window is not evidence for a restatement.
             current = max(previous, current)
-            version = old_version
+            version, full_scan = old_version, ""
         else:
             held_since, correction = _decrease(
                 previous, current, old_version, version, pending, first, today,
                 "A recount could not reproduce the earlier since-install savings total.")
+            if held_since and full_scan and full_scan != old_scan:
+                held_since, correction = None, ("costs_counted", "Token Optimizer's own cost is now counted in every session.")
             if correction:
                 _write_correction(conn, "overall", day, stamp, previous, current, correction)
             else:
@@ -287,7 +297,8 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
                     version = old_version
     conn.execute("""INSERT OR REPLACE INTO overall_day_close
         (day, usd, since, pricing_version, held_since, estimated_usd, last_30d_usd)
-        VALUES (?, ?, ?, ?, ?, ?, ?)""", (day, current, since, version, held_since, estimate, rolling))
+        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (day, current, since, "/".join(filter(None, (version, full_scan or old_scan))) or None, held_since, estimate, rolling))
 
 
 def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None)):

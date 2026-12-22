@@ -289,9 +289,10 @@ function savingsStoryHtml(data, extras) {
     // While an upgrade re-reads older sessions the totals are partial: say so
     // on each number it affects, with how many sessions are left.
     var aiP = ((s.since_install || {}).all_in) || {};
-    var soFar30 = cp.remeasuring === true || mr.evidence === 'pending';
+    var costsLeft = as.costs_pending === true, upgrading = cp.remeasuring === true || mr.evidence === 'pending' || (aiP.remeasuring === true && aiP.costs_pending !== true) || aiP.routing_pending === true;
+    var soFar30 = cp.remeasuring === true || mr.evidence === 'pending' || costsLeft;
     var soFarAll = aiP.remeasuring === true || aiP.routing_pending === true;
-    var left = Math.max(num(cp.remeasuring_sessions), num(aiP.remeasuring_sessions), num(aiP.routing_pending_sessions), mr.evidence === 'pending' ? num(mr.pending_sessions) : 0);
+    var left = Math.max(num(cp.remeasuring_sessions), num(aiP.remeasuring_sessions), num(aiP.routing_pending_sessions), num(as.costs_pending_sessions), mr.evidence === 'pending' ? num(mr.pending_sessions) : 0);
     var soFar = function(on) { return on ? ', so far' : ''; };
     // Hover cards on the three hero numbers: what the number is made of and
     // what to do about it. Opens on hover and focus, toggles on tap.
@@ -338,14 +339,14 @@ function savingsStoryHtml(data, extras) {
     out += '<div class="card st-hero">' +
       '<h2 class="st-h">' + (bigTotal < 0 || (SIh && SIh.all < 0) ? 'Net change at API rates' : 'What Token Optimizer saved') + (capacity && s.capacity_gain.kind === 'before_after' ? ', and how your capacity changed' : '') + '</h2>' +
       '<div class="st-mega__row st-mega__row--hero' + (capacity && totalTok > 0 && (overall || oldSince) ? ' st-mega__row--quad' : '') + '">' +
-        (overall ? savingsOverallAmount(overall) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
+        (overall ? savingsOverallAmount(overall, soFar(soFarAll)) + rolling : (has(mr.routing_enabled) ? oldSince + rolling : rolling + oldSince)) +
         (totalTok !== 0 ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--tok st-tip" aria-describedby="st-tip-tokens">' + tok(totalTok) + '</button>' +
           tipCard('st-tip-tokens', tok(totalTok) + (totalTok < 0 ? ' net token savings' : (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context'), tipTokLines) +
-          '<span class="st-mega__unit">' + tokenLabel + savingsN(days, 'day') + soFar(cp.remeasuring === true) + '</span></div>' : '') +
+          '<span class="st-mega__unit">' + tokenLabel + savingsN(days, 'day') + soFar(cp.remeasuring === true || costsLeft) + '</span></div>' : '') +
         capacity +
       '</div>' +
       (capacity ? savingsCapacityNote(s.capacity_gain) : '') +
-      (soFar30 || soFarAll ? '<p class="st-lead st-progress">Updating your history after an upgrade' + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. These totals are in progress and will change when it finishes.</p>' : '') +
+      (soFar30 || soFarAll ? '<p class="st-lead st-progress">' + (upgrading ? 'Updating your history after an upgrade' : 'Still counting what Token Optimizer itself added to your sessions') + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. ' + (upgrading ? 'These totals are in progress and will change when it finishes.' : 'These totals can still go down.') + '</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
   }
@@ -413,13 +414,13 @@ function savingsCapacityNote(cg) {
       (cg.itemized_pct > 0 ? ' Token Optimizer itemizes +' + Math.round(cg.itemized_pct) + '% on its own (measured, estimated and routing).' : '') + '</p>' + savingsOtherUnits(cg.other_units);
 }
 
-function savingsOverallAmount(overall) {
+function savingsOverallAmount(overall, soFar) {
   var f = savingsStoryFmt();
   var change = overall.last_correction;
   var note = change ? savingsReason(change).replace(/\.$/, '') + ' (' +
     f.day(change.date) + ', ' + (change.delta_usd > 0 ? '+' : '') + savingsCents(change.delta_usd) + ').' : '';
   return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' +
-    f.usd(overall.usd) + '</span><span class="st-mega__unit">' + (overall.usd < 0 ? 'net change' : 'saved') + ' since you installed</span>' +
+    f.usd(overall.usd) + '</span><span class="st-mega__unit">' + (overall.usd < 0 ? 'net change' : 'saved') + ' since you installed' + (soFar || '') + '</span>' +
     (note ? '<p class="st-sub">' + esc(note) + '</p>' : '') +
     (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
 }

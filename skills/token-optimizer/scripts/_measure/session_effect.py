@@ -178,10 +178,13 @@ def _ensure_cache(conn):
         return False
 
 
-def _evidence(conn, paths, budget_s):
-    """{path: scan or None}. Cached per (size, mtime, scanner version); new or
-    changed transcripts are scanned until the budget runs out, the rest are
-    left out (the caller reports them as unknown, never as not_ran)."""
+def _evidence(conn, paths, budget_s, left=None):
+    """{path: scan or None}. Cached per (size, mtime, scanner version). New
+    transcripts are scanned first, then changed ones, until the budget runs
+    out. After that a changed one keeps its last scan; a new one is left out
+    (the caller reports it as unknown, never as not_ran) and lands in ``left``.
+    A transcript that grows while it is scanned counts as done."""
+    left = set() if left is None else left
     cached = {}
     writable = _ensure_cache(conn)
     if writable:
@@ -191,7 +194,7 @@ def _evidence(conn, paths, budget_s):
                 cached[row[0]] = row[1:]
         except Exception:
             cached = {}
-    out, pending = {}, []
+    out, pending, last = {}, [], {}
     deadline = time.monotonic() + budget_s if budget_s is not None else None
     for path in paths:
         try:
@@ -199,24 +202,37 @@ def _evidence(conn, paths, budget_s):
         except (OSError, TypeError, ValueError):
             continue
         row = cached.get(path)
-        if row and row[0] == st.st_size and row[1] == st.st_mtime and row[2] == SCANNER_VERSION and not transcript_stream.needs_resume(path):
+        if row and row[2] == SCANNER_VERSION:
             try:
-                out[path] = {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5],
-                             'days': json.loads(row[6] or '{}')}
-                continue
+                last[path] = {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5],
+                              'days': json.loads(row[6] or '{}')}
             except ValueError:
                 pass
+        if path in last and row[0] == st.st_size and row[1] == st.st_mtime and not transcript_stream.needs_resume(path):
+            out[path] = last[path]
+            continue
         pending.append((path, st))
+    pending.sort(key=lambda item: item[0] in last)
     from . import report_work
-    for path, st in pending:
+    for i, (path, st) in enumerate(pending):
         report_work.checkpoint()
         if deadline is not None and time.monotonic() > deadline:
+            for path, _ in pending[i:]:
+                if path in last:
+                    out[path] = last[path]
+                else:
+                    left.add(path)
             break
         scan = scan_transcript(path)
         if scan is None:
             continue
         out[path] = scan
-        if writable and not transcript_stream.needs_resume(path):
+        if transcript_stream.needs_resume(path):
+            # An unfinished last line or a skipped record never completes: only
+            # a whole pass still to come is work left.
+            if st.st_size - transcript_stream.status(path)['indexed_bytes'] > transcript_stream.LINE_BYTES:
+                left.add(path)
+        elif writable:
             try:
                 after = os.stat(path)
                 if (after.st_ino, after.st_size, after.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
@@ -337,7 +353,8 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         cur['path'] = cur['path'] or path
     window = {su: v for su, v in sessions.items()
               if not v['side'] and (v['traffic'] > 0 or su in saved)}
-    evidence = _evidence(conn, [v['path'] for v in window.values() if v['path']], scan_budget_s)
+    left = set()  # their cost is not in the totals yet, whatever class the session has
+    evidence = _evidence(conn, [v['path'] for v in window.values() if v['path']], scan_budget_s, left)
 
     def overhead(path):
         ev = evidence.get(path) or {}
@@ -504,6 +521,7 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             'expand_usd': round(oh['expand_tokens'] * one_rate + oh['expand_reread_tokens'] * rr_rate, 6),
             'restore_tokens_not_netted': oh['restore_tokens'],
             'sessions_scanned': oh['sessions_scanned'], 'tier': 'estimated',
+            'pending_sessions': sum(1 for v in window.values() if v['path'] in left),
             'basis': 'hook additionalContext starting with "[Token Optimizer", priced at the counted '
                      "ledger's average one-shot and reread rates or observed model cards",
         },

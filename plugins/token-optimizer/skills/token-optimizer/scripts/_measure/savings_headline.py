@@ -124,7 +124,7 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
             "usd_30d": usd_30d,
             "usd_week": usd_week,
             "tokens_30d": tokens_30d,
-            "display": None if action.get("pricing_complete") is False and usd_30d >= 0 else
+            "display": None if (action.get("pricing_complete") is False or action.get("costs_pending")) and usd_30d >= 0 else
                        _display(usd_30d, usd_week, tokens_30d, url),
         }
     except Exception:

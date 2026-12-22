@@ -82,6 +82,15 @@ def rules_left_out(recent, cached, kept):
     return bool((keys(recent) | keys(cached)) - keys(kept))
 
 
+def merge_rules(task, cached):
+    """Carry the last save's rules into ``task`` and note when some did not fit."""
+    recent, older = task.get('user_constraints'), cached.get('user_constraints')
+    kept = task['user_constraints'] = merge_constraints(recent, older)
+    task['user_constraints_left_out'] = bool(
+        task.get('user_constraints_left_out') or cached.get('user_constraints_left_out')
+        or rules_left_out(recent, older, kept))
+
+
 def rollout_tail(path, count, max_line, max_size, fallback):
     """Read a bounded suffix when it contains enough valid Codex records.
 

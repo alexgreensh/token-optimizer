@@ -581,10 +581,9 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
     con_lines = ["## User Constraints"] + [
         f"- {c.get('text', '')}" for c in constraints
         if isinstance(c, dict) and c.get("text")]
-    if len(con_lines) > 1 and ts_task.get("user_constraints_left_out"):
-        con_lines.append("- … older rules from this session are not listed here (omitted for size). "
-                         "Look them up in the transcript before assuming none applies.")
     if len(con_lines) > 1:
+        if ts_task.get("user_constraints_left_out"):
+            con_lines.append(_measure_facade.checkpoint_state.LEFT_OUT_NOTE)
         # Hard tier: no per-section cap — a stated constraint is never
         # expendable, however many the user gave.
         sections.append(_measure_facade._checkpoint_section("User Constraints", con_lines, "hard", None))
@@ -700,8 +699,7 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
         ec_lines = ["## Error Context"]
         for err, fix in state["error_context"]:
             ec_lines.append(f"- Error: {err[:150]}")
-            tried = fix.startswith(_measure_facade.checkpoint_state.FixLog.UNCONFIRMED)
-            ec_lines.append(f"  {fix[:150].capitalize()}" if tried else f"  Fix: {fix[:150]}")
+            ec_lines.append(_measure_facade.checkpoint_state.FixLog.line(fix[:150]))
         sections.append(_measure_facade._checkpoint_section("Error Context", ec_lines, "optional", None, cut=60))
     if state["agent_state"]:
         ag_lines = ["## Agent State"] + [
@@ -836,11 +834,7 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
     _sid = _measure_facade.sanitize_session_id(session_id or filepath.stem)
     _cached = checkpoint_direction.previous_state(_measure_facade.CHECKPOINT_DIR, _sid, cwd)
     _task = state.get("task_state") or {}
-    _recent, _older = _task.get("user_constraints"), _cached.get("user_constraints")
-    _task["user_constraints"] = checkpoint_direction.merge_constraints(_recent, _older)
-    _task["user_constraints_left_out"] = bool(
-        _task.get("user_constraints_left_out") or _cached.get("user_constraints_left_out")
-        or checkpoint_direction.rules_left_out(_recent, _older, _task["user_constraints"]))
+    checkpoint_direction.merge_rules(_task, _cached)
     if not _task.get("current_direction"):
         _task["current_direction"] = _cached.get("current_direction") or []
 
@@ -2838,14 +2832,13 @@ def _continuity_prompt_hint(prompt_text=None, session_id=None, cwd=None, max_age
         return ""
     sid_safe = _measure_facade.sanitize_session_id(str(session_id)) if session_id else None
     named = _measure_facade._extract_session_id_from_prompt(text) or context_delivery.names_other_session(text)
-    # "continue with the next one" in a working session means that session. Read
-    # as a resume, it pushed in another session and credited that one's context.
-    resume = bool(named or (_measure_facade._resume_intent(text)
-                            and not context_delivery.has_own_work(_measure_facade, session_id)))
+    cue = bool(named or _measure_facade._resume_intent(text))
+    own = cue and not named and context_delivery.has_own_work(_measure_facade, session_id)
+    resume = cue and not own  # "continue with the next one" in a working session means that session.
     if not resume and (not sid_safe or sid_safe == "unknown"):
         return ""  # No durable key for unsolicited hints.
-    if not context_delivery.consume_hint_window(_measure_facade, session_id, resume=resume):
-        return ""
+    if not context_delivery.consume_hint_window(_measure_facade, session_id, resume=resume) or own:
+        return ""  # own: resume wording would lift another session's topic score.
     checkpoints = _measure_facade.list_checkpoints(max_age_minutes=max_age_minutes)
     if not checkpoints:
         return ""

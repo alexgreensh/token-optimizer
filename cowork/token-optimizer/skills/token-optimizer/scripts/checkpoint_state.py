@@ -169,6 +169,10 @@ def pick_requirements(todos: list[tuple[str, str]], limit: int) -> tuple[list[tu
     return (unfinished + finished)[:limit], max(0, len(unfinished) - limit)
 
 
+LEFT_OUT_NOTE = ("- … older rules from this session are not listed here (omitted for size). "
+                 "Look them up in the transcript before assuming none applies.")
+
+
 class FixLog:
     """Pair an error with the fix that followed, and say whether it worked."""
 
@@ -199,6 +203,11 @@ class FixLog:
             worked = p["worked"] if p["worked"] is not None else bool(self._WORKED.search(p["fix"]))
             rows.append((p["error"], p["fix"] if worked else self.UNCONFIRMED + p["fix"]))
         return rows
+
+    @classmethod
+    def line(cls, fix):
+        """One restore line. An unconfirmed attempt is never called a fix."""
+        return f"  {fix.capitalize()}" if fix.startswith(cls.UNCONFIRMED) else f"  Fix: {fix}"
 
 
 class AgentLog:

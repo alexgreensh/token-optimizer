@@ -429,6 +429,21 @@ def session_start_tick(f=None, force=False):
         return None
 
 
+def audit_end_tick(f=None):
+    """Session end: book what an audit in the last day changed, before a later hand edit blurs it."""
+    f = f or _compat.facade()
+    try:
+        last = last_history_epoch(f.SNAPSHOT_DIR)
+        if last is None:
+            return None
+        with os.scandir(os.path.join(str(f.CLAUDE_DIR), "_backups")) as entries:
+            fresh = any(e.name.startswith("token-optimizer-") and e.is_dir(follow_symlinks=False)
+                        and max(last, time.time() - trim_truth.COPY_WINDOW_S) < e.stat().st_mtime for e in entries)
+        return session_start_tick(f, force=True) if fresh else None
+    except OSError:
+        return None
+
+
 def record_skill_action(action, name, path, f=None):
     """Called by the skill archive/restore action at the moment it succeeds."""
     f = f or _compat.facade()

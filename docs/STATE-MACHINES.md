@@ -742,8 +742,9 @@ the host really delivered.
 
 ## 20h. Skill-list policy (`skill_listing_apply.py`)
 
-Marks unused skills `"name-only"` under `skillOverrides` in the user's settings.json. Runs at most
-once a day after a session, or when the user asks. `ALLOWED_TRANSITIONS` is the full table.
+Marks unused skills `"name-only"` under `skillOverrides` in the user's settings.json. **Off by
+default:** with names only, Claude picked the right skill 23 and 20 times out of 40, against 39 and
+40 with the full list. Once the user asks for it, it runs at most once a day after a session. `ALLOWED_TRANSITIONS` is the full table.
 
 **Policy:** `absent -> applying -> (applied | idle) -> reverting -> (reverted | opted_out | quarantined)`
 
@@ -754,10 +755,11 @@ once a day after a session, or when the user asks. `ALLOWED_TRANSITIONS` is the 
 | applying | settings unchanged since they were read | replace the file | applied, or idle when we own nothing |
 | applying | settings changed meanwhile, or the write was refused | leave the file | back to applied or idle |
 | applying | process died | the next run compares plan and file, then finishes | applied or idle |
+| any | not asked for (no `opt_in.json`, variable not `1`), automatic | what an earlier version applied is removed; otherwise nothing is written | opted_out, or absent |
 | applied, applying | user asks, opts out, or uninstalls | remove only our own `"name-only"` entries | reverting, then the target |
 | reverting | process died | finished before anything else may apply | the stored target |
 | reverted, opted_out, quarantined | automatic run | nothing | same |
-| reverted, opted_out, quarantined | user asks to apply | opt-out file removed, normal apply | applying |
+| reverted, opted_out, quarantined | user asks to apply | opt-out file removed, `opt_in.json` written, normal apply | applying |
 
 **Invariants:** the plan is on disk before settings.json changes, under the settings lock and the
 policy lock; no backup, no write; an entry the user wrote or changed is never touched or removed;
@@ -787,6 +789,7 @@ checks them again, once per history.
 |---|---|---|
 | COUNTED | followed nudge whose compaction the transcript marks `auto` | VOID |
 | COUNTED | setup row for a session that started at or after its trim closed | VOID |
+| COUNTED | setup row of a session proven to run in another folder (`shop-old`, not `shop/old`) | VOID |
 | COUNTED | transcript gone, trigger not recorded, or session start unknown | COUNTED, reported as unchecked |
 | VOID | `undo()` | RESTORED: counted again, and no later pass voids it |
 
@@ -921,6 +924,9 @@ loaded it, for as long as it stays out.
 **Invariants:** records are only appended; the state is worked out from all of them; a session
 that starts on or after the close earns nothing; the first snapshot of an install is never
 taken again; growth elsewhere never reduces a trim.
+
+---
+
 ## 20q. Duplicate-rule offers (`prefix_instruction_levers.py` + `instruction_audit.py`)
 
 A paragraph that stands in two always-loaded instruction files is paid for twice. The lower

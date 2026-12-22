@@ -279,6 +279,8 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
         except Exception:
             pass
         if not _lean and lever_materialize.parse_flush_args(args).get("trigger", "").lower() == "end":
+            from . import structural_ledger
+            structural_ledger.audit_end_tick(_measure_facade)
             try:
                 import skill_listing_policy as _slp
                 _slp.maybe_daily_apply(_measure_facade)

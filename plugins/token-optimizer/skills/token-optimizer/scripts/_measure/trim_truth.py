@@ -6,7 +6,8 @@ questions a ledger row cannot answer about itself:
   audit_copy      does an audit backup show the text as it was right before the
                   file was changed? A file with the same name is not proof.
   booked_tokens   did an approved change already book this shrink?
-  settle          has the person put back what we removed? Then close the row.
+  settle          has the person put back what we removed, or deleted the file? Then close the row.
+  runs_below      did sessions of this project run inside the folder we changed?
   servers_seen    which MCP servers did this session really load?
   listed_tokens   what did a skill cost in the listing? Hidden ones cost nothing.
 """
@@ -179,6 +180,48 @@ def _server_change_undone(facade, trim):
     return _dict(entry).get("alwaysLoad") is True  # deferred, then loaded up front again
 
 
+_FOLDERS = {}     # (home, project key) -> real folders
+
+
+def _first_cwd(transcript):
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as stream:
+            for _, line in zip(range(40), stream):
+                if '"cwd"' in line:
+                    try:
+                        cwd = json.loads(line).get("cwd")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(cwd, str) and cwd:
+                        return cwd
+    except OSError:
+        pass
+    return None
+
+
+def project_folders(project, home):
+    """The real folders behind a project key. "/shop/x" and "/shop-x" share the key "-shop-x"."""
+    from . import _compat, structural_ledger as ledger
+    if (home, project) not in _FOLDERS:
+        listed = _dict(_json_object(Path(home) / ".claude.json").get("projects"))
+        found = {p for p in listed if ledger.encode_project(p) == project}
+        if not found:
+            folder = Path(_compat.facade().CLAUDE_DIR) / "projects" / project
+            cwds = (_first_cwd(p) for p in sorted(folder.glob("*.jsonl"))[:20])
+            found = {c for c in cwds if c and ledger.encode_project(c) == project}
+        _FOLDERS[(home, project)] = frozenset(found)
+    return _FOLDERS[(home, project)]
+
+
+def runs_below(key, project, home):
+    """Is every folder this project key can stand for inside the folder `key` names? None when unknown."""
+    from . import structural_ledger as ledger
+    folders = project_folders(project, str(home))
+    return None if not folders else all(
+        key in {ledger.encode_project(d) for path in (Path(f), Path(os.path.realpath(f))) for d in (path, *path.parents)}
+        for f in folders)
+
+
 def _changed_at(path, trim):
     """Latest moment this change can have happened: the file was last written then."""
     from . import structural_ledger as ledger
@@ -245,7 +288,13 @@ def settle(facade, data_dir=None):
         if trim["source"] != "apply_safe":
             continue
         if trim["component"] == "claude_md_dedupe":
-            back = trim["id"] in targets and _text_is_back(targets[trim["id"]])
+            target = Path(targets[trim["id"]]["path"]) if trim["id"] in targets else None
+            if target is not None and not os.path.lexists(target) and target.parent.is_dir():
+                # The person deleted the whole file. Its folder was last changed then, or later.
+                ledger.close_trim(data_dir, trim["id"], _iso(_changed_at(target.parent, trim)), "file no longer loads")
+                closed.append(trim["id"])
+                continue
+            back = target is not None and _text_is_back(targets[trim["id"]])
             where = targets[trim["id"]]["path"] if back else None
         else:
             back = trim["component"] == "mcp_tools" and _server_change_undone(facade, trim)

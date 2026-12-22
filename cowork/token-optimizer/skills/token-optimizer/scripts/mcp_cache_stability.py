@@ -765,15 +765,18 @@ def plan_stabilize_items(
 
 def record_mcp_cache_saving(
     db_path: Path, *, session_id: str, tokens_saved: int, cost_saved_usd: float,
-    tier: str, detail: str, model: str = "", dedup_key: str = "",
+    tier: str, detail: str, model: str = "", dedup_key: str = "", loss: bool = False,
 ) -> dict[str, Any]:
-    """Idempotently record a measured or estimated MCP cache-stability saving in trends.db."""
+    """Idempotently record a measured or estimated MCP cache-stability saving in trends.db.
+    `loss` books both amounts as negative."""
     if tier not in ("measured", "estimated"):
         return {"recorded": False, "reason": "invalid_tier", "changes": 0}
     if (not session_id or not isinstance(tokens_saved, int) or isinstance(tokens_saved, bool) or tokens_saved <= 0
             or not isinstance(cost_saved_usd, (int, float)) or isinstance(cost_saved_usd, bool)
             or not math.isfinite(cost_saved_usd) or cost_saved_usd < 0.0):
         return {"recorded": False, "reason": "invalid_input", "changes": 0}
+    if loss:
+        tokens_saved, cost_saved_usd = -tokens_saved, -cost_saved_usd
     event_type = MCP_MEASURED_EVENT_TYPE if tier == "measured" else CACHE_ESTIMATED_EVENT_TYPE
     try:
         path = Path(db_path)
@@ -852,14 +855,10 @@ def book_post_apply_savings(
         key=lambda s: (float(s["first_ts"] or 0.0), s["session_id"]),
     )
     pricer = _facade_price_fn(facade)
-    earliest = min(a["applied_ts"] for a in active_apps)
-    pre_w = sorted(int(s["first_cw"]) for s in snaps if s.get("first_ts") is not None and float(s["first_ts"]) < earliest and int(s.get("first_cw") or 0) > 0)
-    cap = pre_w[len(pre_w) // 2] if pre_w else 0
-
     booked = idemp = tot_tok = 0
     tot_usd = 0.0
     last_by_key: dict[tuple[str, bool], dict[str, Any]] = {}
-    warm_before: dict[tuple[tuple[str, bool], str], list[int]] = {}
+    before: dict[tuple[tuple[str, bool], str], list[int]] = {}     # [reused, whole prefix] with the server on
     for cur in snaps:
         key = (str(cur["model"]), bool(cur["is_subagent"]))
         prev, ts = last_by_key.get(key), cur.get("first_ts")
@@ -868,26 +867,31 @@ def book_post_apply_savings(
                 both = set(cur.get("all_mcp_servers") or ()) | set(prev.get("all_mcp_servers") or ())
                 for a in active_apps:
                     if float(ts) < a["applied_ts"] and a["server"] in both:
-                        warm_before.setdefault((key, a["server"]), []).append(int(cur.get("first_cr") or 0))
+                        seen = before.setdefault((key, a["server"]), [0, 0])
+                        seen[0] += int(cur.get("first_cr") or 0)
+                        seen[1] += int(cur.get("first_cr") or 0) + int(cur.get("first_cw") or 0)
             gap = float(ts) - float(prev["last_ts"])
-            if 0.0 <= gap <= TTL_1H_SECONDS and int(cur.get("first_cr") or 0) > 0:
+            if 0.0 <= gap <= TTL_1H_SECONDS:
                 matched = [
                     a for a in active_apps
                     if float(ts) > a["applied_ts"]
                     and a["server"] not in (cur.get("all_mcp_servers") or ())
                     and a["server"] not in (prev.get("all_mcp_servers") or ())
-                    and (key, a["server"]) in warm_before
+                    and before.get((key, a["server"]), (0, 0))[1] > 0
                 ]
-                # Only what follow-on starts reuse beyond what they reused with the server on.
-                usual = max((sum(w) // len(w) for w in (warm_before[(key, a["server"])] for a in matched)), default=0)
-                reused = int(cur["first_cr"]) - usual
-                reused = min(reused, cap) if cap > 0 else reused
-                if matched and reused > 0:
-                    usd = pricer(str(cur["model"]), reused, reused, 0)
+                # What this start reused beyond the usual share with the server on. That share has cold
+                # starts in it, so a cold or weaker start now counts as a loss.
+                usual = max((r / whole for r, whole in (before[(key, a["server"])] for a in matched)), default=0.0)
+                hit = int(cur.get("first_cr") or 0)
+                reused = round(hit - usual * (hit + int(cur.get("first_cw") or 0)))
+                if matched and reused != 0:
+                    size, loss = abs(reused), reused < 0
+                    usd = pricer(str(cur["model"]), size, size, 0) * (-1 if loss else 1)
                     srvs = ",".join(sorted({a["server"] for a in matched})[:3])
                     res = record_mcp_cache_saving(
-                        target_db, session_id=str(cur["session_id"]), tokens_saved=reused,
-                        cost_saved_usd=usd, tier="measured", detail=f"Stabilized MCP set ({srvs}) warm cache hit",
+                        target_db, session_id=str(cur["session_id"]), tokens_saved=size, loss=loss,
+                        cost_saved_usd=abs(usd), tier="measured",
+                        detail=f"Stabilized MCP set ({srvs}) " + ("less reuse than before" if loss else "warm cache hit"),
                         model=str(cur["model"]), dedup_key=f"mcp_stab:{matched[0]['receipt_id'][:12]}:{cur['session_id']}",
                     )
                     if res.get("recorded"):
@@ -904,7 +908,7 @@ def print_savings_lines(summary: Mapping[str, Any], est_cents: Mapping[str, int]
     meas = (summary.get("by_category") or {}).get(MCP_MEASURED_EVENT_TYPE)
     if meas and int(meas.get("events") or 0) > 0:
         ev = int(meas["events"])
-        print(f"  + MCP cache reuse (stabilized): ~${float(meas.get('cost_saved_usd') or 0.0):.2f} ({ev:,} {'warm hit' if ev == 1 else 'warm hits'}, {int(meas.get('tokens_saved') or 0):,} tokens) [measured]")
+        print(f"  + MCP cache reuse (stabilized): ~${float(meas.get('cost_saved_usd') or 0.0):.2f} ({ev:,} {'follow-on start' if ev == 1 else 'follow-on starts'}, {int(meas.get('tokens_saved') or 0):,} tokens) [measured]")
     est = summary.get("cache_prefix_stabilized_estimated") or {}
     if est and int(est.get("events") or 0) > 0:
         ev = int(est["events"])

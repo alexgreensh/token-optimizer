@@ -357,15 +357,17 @@ def test_one_approved_dedupe_is_booked_once(shop):
     assert [t["source"] for t in rows] == ["apply_safe"]
 
 
-@pytest.mark.parametrize("put_back", [False, True])
-def test_a_paragraph_put_back_by_hand_stops_earning(shop, put_back):
+@pytest.mark.parametrize("then", ["kept", "put_back", "deleted"])
+def test_a_paragraph_put_back_or_a_deleted_file_stops_earning(shop, then):
     shop.run("collect", "--quiet")
     shop.run("ensure-health")
     shop.days_pass(1)
     shop.dedupe()
-    if put_back:
+    if then == "put_back":
         shop.md.write_text(FULL, encoding="utf-8")
+    elif then == "deleted":
+        shop.md.unlink()
     shop.run("ensure-health")
     shop.days_pass(10)
     shop.session(0.03)
-    assert bool(shop.credited()) is not put_back
+    assert bool(shop.credited()) is (then == "kept")

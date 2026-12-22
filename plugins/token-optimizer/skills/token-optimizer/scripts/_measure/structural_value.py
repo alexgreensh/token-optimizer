@@ -24,7 +24,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo
+from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo, trim_truth
 
 
 def _hash63(text):
@@ -75,7 +75,7 @@ def scope_matches(scope, project, home):
         return project == scope[len("project:"):]
     if scope.startswith("tree:"):
         key = scope[len("tree:"):]
-        return project == key or project.startswith(key + "-")
+        return project == key or (project.startswith(key + "-") and trim_truth.runs_below(key, project, home) is True)
     return False
 
 

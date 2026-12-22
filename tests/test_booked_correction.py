@@ -239,3 +239,25 @@ def test_a_broken_history_never_breaks_the_summary(measure, monkeypatch):  # noq
         broken.setattr(booked_correction, "_nudges", lambda conn: 1 / 0)
         assert nudge_usd(measure) == 2.0                  # not corrected yet, and not marked as done
     assert nudge_usd(measure) == 0
+
+
+def test_a_row_booked_for_a_folder_with_a_similar_name_is_voided(measure, tmp_path):  # noqa: F811
+    from _measure import trim_truth
+    getattr(trim_truth, "_FOLDERS", {}).clear()
+    shop, folders = tmp_path / "shop", {1: "shop/api", 2: "shop-old", 3: "shop-gone"}
+    trim = structural_ledger.make_trim("claude_md_dedupe", "CLAUDE.md", "tree:" + structural_ledger.encode_project(shop),
+                                       1500, 30, at(9).isoformat(), "apply_safe", evidence="b")
+    assert structural_ledger.record_trim(measure.SNAPSHOT_DIR, trim)
+    (Path(measure.HOME) / ".claude.json").write_text(
+        json.dumps({"projects": {str(tmp_path / f): {} for n, f in folders.items() if n != 3}}), encoding="utf-8")
+    measure._init_trends_db().close()
+    rows = {}
+    for n, folder in folders.items():
+        with db(measure) as conn:
+            conn.execute("INSERT INTO session_log (jsonl_path,date,project,session_uuid,api_calls) VALUES (?,?,?,?,5)",
+                         ("/t/%d.jsonl" % n, at(5).strftime("%Y-%m-%d"), structural_ledger.encode_project(tmp_path / folder), sid(n)))
+        rows[n] = book(measure, "unused_setup_trim", n, 5, 1470, 0.5, json.dumps({"trim_id": trim["id"]}))
+    booked_correction.run_once(measure)
+    with db(measure) as conn:
+        assert conn.execute("SELECT event_id, reason FROM savings_voids").fetchall() == [
+            (rows[2], "the session ran in another folder")]        # not 3: nobody knows where it ran

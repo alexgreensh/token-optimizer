@@ -6,7 +6,8 @@ upgrade. It re-checks two kinds of rows:
   followed nudges   Claude Code compacted the session by itself, so nobody
                     followed the nudge
   setup trims       the change was never proven ours, the file stopped loading,
-                    or the person put the thing back
+                    the person put the thing back, or the session ran in a folder
+                    whose name only starts the same
 
 Nothing is deleted. A row that fails gets an entry in savings_voids with the
 reason and the amount, and the counted views leave it out. A trim gets a dated
@@ -144,21 +145,27 @@ def _settle_trims(facade, conn, done, deadline):
 
 
 def _trim_rows(facade, conn):
-    """Booked rows of a closed trim, for sessions that started at or after the close."""
-    from . import structural_ledger as ledger, structural_value
-    closed = {t["id"]: t for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"]}
+    """Booked rows of a closed trim, for sessions that started at or after the close, and rows of sessions in another folder."""
+    from . import structural_ledger as ledger, structural_value, trim_truth
+    trims = {t["id"]: t for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"] or t["scope"].startswith("tree:")}
     rows = conn.execute("SELECT id, session_uuid, detail FROM savings_events "
-                        "WHERE event_type='unused_setup_trim'").fetchall() if closed else []
+                        "WHERE event_type='unused_setup_trim'").fetchall() if trims else []
     bad, unchecked = [], 0
     sessions = structural_value.load_sessions(conn) if rows else {}
     for event_id, sid, detail in rows:
         try:
-            trim = closed.get(json.loads(detail or "{}").get("trim_id"))
+            trim = trims.get(json.loads(detail or "{}").get("trim_id"))
         except (ValueError, AttributeError):
             trim = None
         if trim is None:
             continue
-        start = (sessions.get(structural_value._hash63(sid)) or (None, None, None))[1]
+        project, start, _foreign = sessions.get(structural_value._hash63(sid)) or ("", None, None)
+        key = trim["scope"][len("tree:"):] if trim["scope"].startswith("tree:") else None
+        if key and project.startswith(key + "-") and trim_truth.runs_below(key, project, str(facade.HOME)) is False:
+            bad.append((event_id, "the session ran in another folder"))
+            continue
+        if not trim["closed_at"]:
+            continue
         if trim["closed_epoch"] <= trim["ts_epoch"] or (start is not None and start >= trim["closed_epoch"]):
             bad.append((event_id, "setup change: " + str(trim["close_reason"])))
         unchecked += start is None and trim["closed_epoch"] > trim["ts_epoch"]

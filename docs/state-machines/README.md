@@ -11,7 +11,7 @@ Any flag combination or on-disk shape outside a machine's named states is a bug.
 All 17 defects found during mapping are resolved and tracked in [DEFECTS.md](DEFECTS.md)
 with permanent passing regression tests.
 
-## 1. Inventory (25 State Machines)
+## 1. Inventory (26 State Machines)
 
 | # | Name | Owner Module(s) | File Path Pattern(s) | Writers | Readers | Hooks Touching It | Doc & Tests |
 |---|---|---|---|---|---|---|---|
@@ -40,6 +40,7 @@ with permanent passing regression tests.
 | 23 | `report-work` | `_measure/report_work.py` | `<snap>/report-work.lock`, `<snap>/report-inputs.db` (+ `-wal`, `-shm`), `trends.db` (`report_sources`, `report_metrics`), `<dir>/.DO-NOT-DELETE` | `report_work.single_flight`, `Pass.connect`, `cached`, `session_versions`, `remember`, `prune` | `report_work.guarded`, `cached`, `indexed`, `metric_candidates`, `pending_migrations` | Indirectly via `SessionStart`/`Stop`/`SessionEnd` (`explicit_hook()` defers heavy scans) & CLI/daemon report passes | [report-work.md](report-work.md), `test_state_machine_report_work.py` |
 | 24 | `next-actions` | `_measure/next_actions.py`, `_measure/apply_safe.py` | `<snap>/next_report.json`, `next_apply_plan.json`, `next_declined.json`, `next_action.json`, `next_action_history.json`, `next_refresh.lock`, `next_refresh_pid.json`, `apply_safe_receipts.jsonl` | `next_actions._refresh`, `main` (`decline`/`restore`), `on_savings_refresh`, `_start_refresh`, `apply_safe` | `next_actions._foreground_report`, `status_action`, `_result`, `status_bar_refresh` | `SessionEnd` savings refresh (`on_savings_refresh`), status bar (`status_action`), CLI `next` / `apply-safe` | [next-actions.md](next-actions.md), `test_state_machine_next_actions.py` |
 | 25 | `codemap-index` | `codemap_hint.py`, `codemap_index.py`, `codemap.py` | `<snap>/codemap/<hash>.db` (+ `-wal`, `-shm`), `<hash>.building`, `hint-<sha256>`, `.legacy-cleanup-timestamp` | `codemap_index.open_synced`, `_discard_index_file`, `codemap_hint.warm_index`, `session_text`, `cleanup_old_indexes_daily` | `codemap_hint.warm_index`, `hint_text`, `session_text`, `codemap_index.CodeIndex`, `read_cache._codemap` | `SessionStart`, `SubagentStart`, `PreToolUse:Read` (re-read outline), `SessionEnd` (daily cleanup) | [codemap-index.md](codemap-index.md), `test_state_machine_codemap_index.py` |
+| 26 | `hook-worker` | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `<cache>/token-optimizer/hook-worker/w<hash>` (socket), `.lock`, `.try`, `off` | `hook_client.pl` (`.try`), `hook_worker.serve` | `hook_client.pl`, `hook_worker._supervise` | Every command in `hooks/hooks.json` (macOS, Linux) | [hook-worker.md](hook-worker.md)<br>`tests/test_hook_worker.py`, `tests/test_hook_worker_parity.py` |
 
 ## 2. Cross-Machine Dependency Map
 
@@ -85,6 +86,7 @@ flowchart LR
     CM["codemap-index"] --> RC
     CM --> TC
 
+    CCG --> HW["hook-worker"]
     IP --> BX["bridge-codex"]
     IP --> BC
     IP --> BA["bridge-antigravity"]

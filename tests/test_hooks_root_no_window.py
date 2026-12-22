@@ -496,7 +496,13 @@ def test_hooks_json_routes_every_command_through_the_launcher():
             f"hook command bypasses python-launcher.sh: {cmd[:90]}"
         )
         head = cmd.split("python-launcher.sh", 1)[0]
+        # The warm worker's client comes first, but never on Windows, and it is
+        # handed the plugin's own script names, which are not interpreters.
+        client, found, _ = head.partition(" && exec /usr/bin/perl ")
+        assert found and "${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}" in client, cmd[:200]
         for tok in head.replace('"', " ").split():
+            if tok.startswith(("hooks/", "skills/")):
+                continue
             assert not tok.endswith(("python", "python.exe", "python3", "py", "py.exe")), (
                 f"hook command invokes an interpreter directly before the "
                 f"launcher: {tok!r} in {cmd[:90]}"

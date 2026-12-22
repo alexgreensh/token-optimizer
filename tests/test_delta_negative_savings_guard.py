@@ -230,7 +230,7 @@ def test_edit_invalidate_refreshes_not_deletes(tmp_path):
     invalidate_payload = {
         "hookEventName": "PostToolUse",
         "tool_name": "Edit",
-        "tool_input": {"file_path": str(f)},
+        "tool_input": {"file_path": str(f), "old_string": "return 1", "new_string": "return 2"},
         "session_id": SESSION_S,
         "agent_id": SESSION_S,
     }
@@ -285,7 +285,8 @@ def test_edit_then_external_change_serves_delta(tmp_path):
     invalidate_payload = {
         "hookEventName": "PostToolUse",
         "tool_name": "Edit",
-        "tool_input": {"file_path": str(f)},
+        "tool_input": {"file_path": str(f), "old_string": "line 50\n",
+                       "new_string": "line 50 edited by agent\n"},
         "session_id": SESSION_S,
         "agent_id": SESSION_S,
     }

@@ -127,8 +127,8 @@ def test_reachability_all_named_states_and_escape_hatch(tmp_path, monkeypatch):
 
     # 5. INVALIDATED by PostToolUse:Edit -> sets edit_refresh baseline; subsequent disk change serves delta_read, then retry allows
     read_cache.handle_invalidate({
-        "session_id": sid, "tool_name": "Edit",
-        "tool_input": {"file_path": str(target)},
+        "session_id": sid, "tool_name": "Write",
+        "tool_input": {"file_path": str(target), "content": target.read_text(encoding="utf-8")},
     }, quiet=True)
     # Modify file content on disk so mtime/size differ -> delta diff served
     target.write_text(target.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")

@@ -81,6 +81,7 @@ REQUIRED_FILES = (
     "skills/token-optimizer/scripts/session_activity.py",
     "skills/token-optimizer/scripts/spawn_utils.py",
     "skills/token-optimizer/scripts/structure_map.py",
+    "skills/token-optimizer/scripts/js_ts_strip.py",
     "skills/token-optimizer/scripts/utf8_io.py",
 )
 

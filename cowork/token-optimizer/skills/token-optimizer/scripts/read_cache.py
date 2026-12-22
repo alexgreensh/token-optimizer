@@ -1035,7 +1035,8 @@ def _first_read_compress(
         result = summarize_code_file(file_path, content=content, file_size_bytes=size)
         if not result.eligible:
             return False
-        orig_tokens = int(result.file_tokens_est or estimate_tokens(content))
+        from read_evidence import HOST_READ_TOKENS
+        orig_tokens = min(HOST_READ_TOKENS, int(result.file_tokens_est or estimate_tokens(content)))
         skel_tokens = int(result.replacement_tokens_est or 0)
         if orig_tokens <= 0:
             return False
@@ -1373,12 +1374,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         reason = f"Blocked by .contextignore: {safe_path(Path(file_path).name)}"
         # Ignore rules are access policy even in observational modes.
         _emit_pretool_response("deny", reason)
+        import read_evidence
         ignore_tokens_est = 0
         if not offset and not limit and mode not in {"warn", "shadow"}:
-            try:
-                ignore_tokens_est = estimate_file_tokens(file_path, size_bytes=os.stat(file_path).st_size)
-            except OSError:
-                pass
+            ignore_tokens_est = read_evidence.avoidable_file_tokens(file_path)
         ignore_net = max(0, ignore_tokens_est - estimate_tokens(reason))
         _log_decision(
             "block",
@@ -1405,6 +1404,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             ignore_net,
             session_id,
             safe_path(Path(file_path).name),
+            receipt=read_evidence.once("contextignore", session_id, file_path),
         )
         if not quiet:
             print(f"[Read Cache] Blocked by .contextignore: {safe_path(file_path)}", file=sys.stderr)
@@ -1468,15 +1468,16 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         funnel.row["exit_reason"] = "store_unavailable"
         return
 
-    def reset():
-        _pcr_reread_snapshot(session_id, store, hook_input.get("transcript_path"))
+    def reset(compacted=True):
+        if compacted:
+            _pcr_reread_snapshot(session_id, store, hook_input.get("transcript_path"))
         if hook_input.get("agent_id"):
             store.clear_file_entries()
         else:
             mark_context_reset(session_id, wait=False)
             store.reset_context_state()
         if not quiet:
-            print(f"[Read Cache] Compaction detected for {session_id}", file=sys.stderr)
+            print(f"[Read Cache] {'Compaction' if compacted else 'Rewind'} detected for {session_id}", file=sys.stderr)
 
     if _scan_for_compaction(store, hook_input.get("transcript_path"), reset=reset) is None:
         return
@@ -1486,6 +1487,13 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         return
     try:
         entry = store.get_file_entry(file_path)
+        if entry:
+            from read_evidence import rewound
+            if rewound(hook_input.get("transcript_path"), entry.get("last_tool_use_id")):
+                reset(compacted=False)
+                reset_epoch, entry = snapshot_reset_epoch(store), None
+                if reset_epoch == "unavailable":
+                    return
     except Exception:
         return
     funnel.state(entry is not None)
@@ -1890,43 +1898,34 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
         return  # never read before; first-read path will cache it
 
     try:
-        # Read the file content and stat the same open file, so the stored
-        # metadata describes the bytes that were actually cached.
+        # The next diff is taken against what the model holds: its last full
+        # copy plus this edit. Anything else on disk (a formatter ran first, the
+        # file outgrew the cache) drops the baseline, so the next Read is whole.
         new_fc = None
         new_hash = None
-        if _is_v5_delta_enabled():
-            cached = store.get_cached_content(file_path)
-            if cached:
+        cached = store.get_cached_content(file_path) if _is_v5_delta_enabled() else None
+        if cached:
+            try:
+                from delta_diff import is_delta_eligible, content_hash, MAX_CONTENT_CACHE_BYTES
+                from read_evidence import edit_explains
+                fc, stat = _read_text_with_stat(file_path)
+                if (is_delta_eligible(file_path) and edit_explains(hook_input, cached.get("content"), fc)
+                        and len(fc.encode("utf-8", errors="replace")) <= MAX_CONTENT_CACHE_BYTES):
+                    # Hash the same bytes that are persisted.
+                    new_fc = _redact_for_storage(fc)
+                    new_hash = content_hash(new_fc) if new_fc is not None else None
+            except OSError:
+                # File vanished between the first stat and the read. Purge.
                 try:
-                    from delta_diff import is_delta_eligible, content_hash, MAX_CONTENT_CACHE_BYTES
-                    if is_delta_eligible(file_path):
-                        fc, stat = _read_text_with_stat(file_path)
-                        if len(fc.encode("utf-8", errors="replace")) <= MAX_CONTENT_CACHE_BYTES:
-                            safe_fc = _redact_for_storage(fc)
-                            if safe_fc is not None:
-                                # Hash the SAME bytes that are persisted so a later
-                                # delta diff is consistent (redacted old vs new).
-                                new_hash = content_hash(safe_fc)
-                                new_fc = safe_fc
-                        else:
-                            # File grew too large to cache; drop cached content
-                            # but keep the metadata entry (mtime/size still
-                            # useful for structure-map hits on unchanged re-reads).
-                            existing["content_hash"] = None
-                            store.delete_cached_content(file_path)
-                    else:
-                        existing["content_hash"] = None
-                        store.delete_cached_content(file_path)
-                except OSError:
-                    # File vanished between the first stat and the read. Purge.
-                    try:
-                        store.delete_file_entry(file_path)
-                        store.delete_cached_content(file_path)
-                    except Exception:
-                        pass
-                    return
+                    store.delete_file_entry(file_path)
+                    store.delete_cached_content(file_path)
                 except Exception:
                     pass
+                return
+            except Exception:
+                pass
+            if new_fc is None:
+                store.delete_cached_content(file_path)
 
         existing["mtime_ns"] = stat.st_mtime_ns
         existing["size_bytes"] = stat.st_size

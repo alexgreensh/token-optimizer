@@ -55,6 +55,12 @@ def content_hash(text):
     return hashlib.sha256(text).hexdigest()
 
 
+def _lines(text):
+    """Split on newlines only, so every line but the last ends in one."""
+    *whole, last = text.split("\n")
+    return [line + "\n" for line in whole] + ([last] if last else [])
+
+
 def compute_delta(old_content, new_content, filename="file"):
     """Compute a compact unified diff between old and new content.
 
@@ -69,8 +75,8 @@ def compute_delta(old_content, new_content, filename="file"):
     if old_content == new_content:
         return None, None
 
-    old_lines = old_content.splitlines(keepends=True)
-    new_lines = new_content.splitlines(keepends=True)
+    old_lines = _lines(old_content)
+    new_lines = _lines(new_content)
 
     # O(n^2) guard: skip difflib for large files
     if len(old_lines) > MAX_DELTA_LINES or len(new_lines) > MAX_DELTA_LINES:
@@ -93,7 +99,8 @@ def compute_delta(old_content, new_content, filename="file"):
 
     # Build compact output
     header = f"{filename}: {added + removed} lines changed (+{added}/-{removed})"
-    diff_body = "".join(diff_lines)
+    diff_body = "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in diff_lines)
     delta_text = f"{header}\n{diff_body}"
 
     # Hard cap

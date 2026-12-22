@@ -625,6 +625,12 @@ def _text_of(content: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
+def _edit_text(args: dict, *keys: str) -> dict:
+    """The edit's own text. Without it the read cache cannot tell the model's
+    edit from a formatter's, and serves the whole file on the next read."""
+    return {key: args[key] for key in keys if isinstance(args.get(key), (str, bool))}
+
+
 def hermes_tool_to_claude(name: str, args: Any) -> list[tuple[str, dict]]:
     """Map one Hermes tool call to Claude Code (name, input) pairs.
 
@@ -647,11 +653,12 @@ def hermes_tool_to_claude(name: str, args: Any) -> list[tuple[str, dict]]:
             inp["limit"] = limit
         return [("Read", inp)]
     if name == "write_file":
-        return [("Write", {"file_path": str(args.get("path") or "")})]
+        return [("Write", {"file_path": str(args.get("path") or ""), **_edit_text(args, "content")})]
     if name == "patch":
         path = args.get("path")
         if isinstance(path, str) and path:
-            return [("Edit", {"file_path": path})]
+            return [("Edit", {"file_path": path,
+                              **_edit_text(args, "old_string", "new_string", "replace_all")})]
         body = args.get("patch")
         if isinstance(body, str):
             return [("Edit", {"file_path": p}) for p in _PATCH_FILE_RE.findall(body)]

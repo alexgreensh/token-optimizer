@@ -916,8 +916,10 @@ def try_big_noncode_read(
             return False
 
         # This is a substitution. Only a real full result can retire its debit.
-        net_saved = result["orig_tokens"] - result["preview_tokens"]
-        if net_saved <= 0 or emit_fn is None:
+        from read_evidence import HOST_READ_BYTES, avoidable_tokens
+        avoided = avoidable_tokens(size, result["orig_tokens"])
+        net_saved = max(0, avoided - result["preview_tokens"])
+        if emit_fn is None or (not net_saved and size <= HOST_READ_BYTES):
             return False
         entry["ranges_seen"] = []
         entry["pending_read"] = ""
@@ -976,7 +978,7 @@ def try_big_noncode_read(
             try:
                 name = safe_path(Path(file_path).name)
                 log_savings_fn(FEATURE_NAME, net_saved, session_id, f"{name}:{kind}:archive={key}",
-                               compression=(result["orig_tokens"], result["preview_tokens"], f"Read:{kind}:{name}"))
+                               compression=(avoided, result["preview_tokens"], f"Read:{kind}:{name}"))
             except Exception:
                 pass
 

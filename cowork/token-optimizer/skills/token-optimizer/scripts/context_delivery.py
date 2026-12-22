@@ -438,6 +438,49 @@ def consume_hint_window(m, session_id, *, resume=False, transcript_path=None):
     return True
 
 
+# Wording that can only mean another session. Every other cue ("continue with
+# the next one", "where we left off") means this session once it has its own work.
+_OTHER_SESSION = re.compile(
+    r"(?<!\w)(?:(?:last|previous|prior|earlier) session|last time we|yesterday we|"
+    r"[úu]ltima sess[ãa]o|sess[ãa]o anterior|da [úu]ltima vez|ontem a gente)(?!\w)", re.IGNORECASE)
+# Host records that exist only after the session has done something. Quoted
+# copies inside message text have escaped quotes, so they cannot match.
+_WORK_RECORD = re.compile(
+    rb'"(?:tool_use|function_call|custom_tool_call|compact_boundary|microcompact_boundary|'
+    rb'context_compacted|compacted)"|"isCompactSummary"\s*:\s*true')
+
+
+def names_other_session(text):
+    return bool(_OTHER_SESSION.search(str(text or "")))
+
+
+def has_own_work(m, session_id, transcript_path=None):
+    """True when this session already has work that "continue" would refer to.
+
+    Unknown counts as False, so a request in a fresh session still resumes.
+    """
+    safe_sid = _safe_sid(m, session_id)
+    window = _hint_window_limit(m)
+    if safe_sid:
+        state, _, seen = _read_hint_window(_hint_window_path(m, safe_sid))
+        if state == "ok" and seen >= window:
+            return True
+    payload = vars(m).get("hook_input")
+    tpath = transcript_path or (payload.get("transcript_path") if isinstance(payload, dict) else None)
+    confined = m._confine_transcript_path(tpath) if tpath else None
+    if confined is None:
+        return False
+    try:
+        size = confined.stat().st_size
+        with confined.open("rb") as fh:
+            fh.seek(max(0, size - _TRANSCRIPT_TAIL_BYTES))
+            if _WORK_RECORD.search(fh.read(_TRANSCRIPT_TAIL_BYTES)):
+                return True
+    except OSError:
+        return False
+    return _transcript_user_turns_since_compact(m, confined) > window
+
+
 def reopen_hint_window(m, session_id):
     """Re-open the unsolicited hint window after /clear or compaction.
 
@@ -510,7 +553,7 @@ def external_work_paths(m, sidecar, cwd):
 
 
 def restore_scope(m, sidecar, cwd, session_id):
-    """Return eligibility and external reads to withhold from this exact-session save."""
+    """Return eligibility and external paths to withhold from this exact-session save."""
     if sidecar.get("session_id", session_id) != session_id:
         return False, ()
     if cwd is None:
@@ -519,13 +562,13 @@ def restore_scope(m, sidecar, cwd, session_id):
         return not sidecar.get("project_cwd") and not any(work_paths(sidecar)), ()
     if not project_directory(m, cwd) or not m._checkpoint_in_project(sidecar, cwd):
         return False, ()
-    # A legacy save with no owner needs unanimous path evidence. Foreign
-    # writes still make the ownership of free-form work ambiguous.
-    external = set()
-    for key, path in external_work_paths(m, sidecar, cwd):
-        if key != "recent_reads" or not sidecar.get("project_cwd"):
-            return False, ()
-        external.add(path)
+    # A save that names this project as its owner stays usable when the session
+    # also wrote outside it (a plan in ~/.claude/plans). Rejecting it restored
+    # nothing, or an older save's finished task. A legacy save with no owner
+    # still needs unanimous path evidence.
+    external = {path for _, path in external_work_paths(m, sidecar, cwd)}
+    if external and not sidecar.get("project_cwd"):
+        return False, ()
     return True, sorted(external, key=len, reverse=True)
 
 

@@ -31,8 +31,7 @@ Invariants:
   - Credit is at the cache-read price only, at 3 characters per token, until the
     next compaction; after one, the short text must be on record again.
   - A whole text handed over is charged at the cache-write price, then on every
-    later request, at 2.4 characters per token, plus one whole extra request: the
-    model may find it needs a second tool only after reading it. One the receipt calls handed
+    later request, at 2.4 characters per token. One the receipt calls handed
     over but the record does not show earns nothing at all.
   - A server whose tools sit in front counts as used: its text is never cut.
   - TOKEN_OPTIMIZER_LISTING_TRIM=0 stops both; a policy that does nothing is
@@ -243,10 +242,6 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
                    float(card.get("cache_write") or fresh * lever_savings._MULT_WRITE_5M))
         gone = sum(cuts.values())
         cost = returned * r_read + new * r_write
-        if new:
-            # The model may load a second tool only once it has read the whole text: one more request.
-            cost += (prompt * r_read + tool_loading.DETOUR_INPUT_TOKENS * r_write
-                     + tool_loading.DETOUR_OUTPUT_TOKENS * float(card.get("output") or 5 * fresh))
         returned += new
         credit += gone * r_read
         charge += cost

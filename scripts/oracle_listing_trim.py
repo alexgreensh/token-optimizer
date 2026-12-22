@@ -6,8 +6,7 @@ The parsing, prices and positions are oracle_tool_prefix's; this file only decid
 what is shortened, from sessions that started EARLIER, and what that gives back.
 
   mcp     a server's instructions become their opening plus one pointer line; the
-          whole text arrives once, with the first of its tools that is loaded, and is
-          charged with one extra request
+          whole text arrives once, with the first of its tools that is loaded
   agents  NOT SHIPPED, kept so the reason can be checked. An agent type's line keeps its
           first sentence and tool list; its first run is held once to hand over the rest,
           which costs one more request and the call written twice
@@ -117,9 +116,6 @@ def replay(session, past, known, rule, ratio, warm):
             if calls:
                 first = min(calls)
                 back = base.block_units(requests, first, end, requests[first]["total"], 1.0) / ratio * len(block)
-                # One more request: the model may load a second tool only once it has read the text.
-                back += (base.READ * requests[first]["total"] + requests[first]["wr"] * base.DETOUR_INPUT_TOKENS
-                         + base.OUT * base.DETOUR_OUTPUT_TOKENS)
                 out["mcp"] -= back
                 out["back"] += back
                 out["late"] += 1

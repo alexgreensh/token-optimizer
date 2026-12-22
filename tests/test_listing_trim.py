@@ -134,17 +134,6 @@ def test_a_text_handed_over_is_charged_and_can_lose(facade, conn, tmp_path):
     assert out["inserted"] == 1 and out["cost_saved_usd"] < 0
 
 
-def test_a_handover_is_charged_one_whole_extra_request(facade, conn, tmp_path):
-    """Two sessions alike but for the size of the prompt: the bigger one pays more for its extra request."""
-    lost = []
-    for sid, cr in (("sess-one", 20000), ("sess-two", 120000)):
-        receipt(facade, sid, given=True)
-        lost.append(count(facade, conn, tmp_path, [announce(), *turns(2, cr=cr), handed(), *turns(2, 2, cr=cr)], sid)["cost_saved_usd"])
-    card = lever_savings._card_for(facade, "claude-sonnet-4-6", lever_savings._tier_data(facade), 20510,
-                                   as_of=lever_savings._utc_naive(NOW.isoformat()))
-    assert lost[0] - lost[1] == pytest.approx(100000 * card["cache_read"] / 1e6, abs=2e-6)
-
-
 def test_a_text_handed_over_off_the_record_saves_nothing(facade, conn, tmp_path):
     receipt(facade, "sess-one", given=True)
     assert count(facade, conn, tmp_path, [announce(), *turns(10)])["inserted"] == 0

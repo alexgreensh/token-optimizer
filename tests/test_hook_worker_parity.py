@@ -201,7 +201,7 @@ def _plugin(base, plant=()):
 def _start_worker(home, base):
     """Start it from a config folder that is not part of the comparison."""
     aside = base / "aside"
-    aside.mkdir(exist_ok=True)
+    shutil.copytree(home.home / ".claude/token-optimizer", aside / "token-optimizer", dirs_exist_ok=True)
     subprocess.run(["/bin/sh", "-c", HOOKS["CwdChanged"][0]["hooks"][0]["command"]], cwd="/",
                    env={**home.env, "CLAUDE_CONFIG_DIR": str(aside)}, input=b"{}", capture_output=True)
     end = time.monotonic() + 90
@@ -234,19 +234,16 @@ def _play(tmp_path, workers):
 
 
 @pytest.mark.parametrize("worker", [False, True])
-def test_session_end_starts_its_background_job(tmp_path, worker):
-    """The job itself is a separate ordinary process on both paths. The hook's
-    part is starting it, detached, so that it outlives the hook."""
+def test_session_end_hands_over_its_background_job(tmp_path, worker):
+    """The job runs in a separate ordinary process later on both paths. The
+    hook's part is leaving it in the durable queue before it returns."""
     home = Home(tmp_path, worker, record=False)
     try:
         if worker:
             _start_worker(home, tmp_path)
         assert all(code == 0 and not err for code, _, err in home.fire("SessionEnd", "other", dict(reason="other"), 1))
-        done = home.home / ".claude/_backups/token-optimizer/.last-session-end-refresh"
-        end = time.monotonic() + 60
-        while time.monotonic() < end and not done.exists():
-            time.sleep(0.1)
-        assert done.exists()
+        queue = home.home / ".claude/_backups/token-optimizer/session-store/.bg-queue"
+        assert len(list(queue.glob("flush-end-*.pending"))) == 1
     finally:
         home.stop()
 

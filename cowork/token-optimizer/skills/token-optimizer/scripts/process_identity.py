@@ -86,6 +86,10 @@ def process_start(pid):
 
 def process_parent(pid):
     """Read the kernel's parent PID without starting ps in a Stop hook."""
+    # A hook run by the warm worker stands in for the host's own child process.
+    adopted = getattr(sys, "_token_optimizer_adopted_parent", None)
+    if adopted is not None and adopted[0] == pid:
+        return adopted[1]
     try:
         if sys.platform.startswith("linux"):
             with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as fh:

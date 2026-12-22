@@ -27631,6 +27631,7 @@
     "keepwarm_budget",
     "install_spend",
     "consent_inherited",
+    "booked_rows",
     "lever_savings",
     "lever_materialize",
     "shared_prefix_savings",

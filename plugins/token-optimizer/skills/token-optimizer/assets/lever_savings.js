@@ -38,7 +38,7 @@ function leverMethodNotesHtml(s, num, centsFn, countN) {
   if (num((s.postcompact_restore_savings || {}).events)) {
     var p = s.postcompact_restore_savings;
     var tier = p.tier === 'measured' ? 'measured' : 'estimated';
-    out += '<p>Lean post-compact restore: ' + centsFn(p.cost_saved_usd) + ' (' + countN(p.events, 'restore') + ', ' + esc(tier) + ').</p>';
+    out += '<p>Lean post-compact restore: ' + centsFn(p.cost_saved_usd) + ' (' + countN(p.events, 'restore') + ', ' + esc(tier) + '). Compared with a longer note that was never sent, so it is not in the total.</p>';
   }
   if (num((s.postcompact_reread_savings || {}).events)) {
     var pr = s.postcompact_reread_savings;
@@ -114,6 +114,7 @@ function leverSavingsHtml(data) {
       subParts.push('cohort TTL ' + fmtUsd(cohUsd) + (cohUsd < 0 ? ' net loss' : '') + ' [estimated]');
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
+    if (key === 'postcompact_restore') subParts.push('against a longer note, not in the total');
     if (Array.isArray(item.tools) && item.tools.length) subParts.push('waiting behind ToolSearch: ' + item.tools.join(', '));
     if (item.guides) {
       subParts.push('last session: ' + item.guides + (item.guides === 1 ? ' MCP server' : ' MCP servers'));

@@ -531,7 +531,7 @@ def format_pilot_line(entry: Mapping[str, Any]) -> str:
         usd = float(entry["cost_saved_usd"])
         tier = str(entry.get("tier") or "estimated")
         loss = " net loss" if usd < 0 else ""
-        return f"{label}: {_format_usd(usd)}{loss} [{tier}]"
+        return f"{label}: {_format_usd(usd)}{loss} [{tier}], not in the total"
     return f"{label}: {NOT_MEASURED}"
 
 

@@ -9,7 +9,7 @@ import pytest
 
 from test_keepwarm_arm_dedup import m, REPO  # noqa: F401
 from test_keepwarm_auto import ready_install, decide, MODEL, SID, TOKENS, IDLE  # noqa: F401
-from _measure import keepwarm_auto as auto, keepwarm_safety as safety
+from _measure import keepwarm_auto as auto, keepwarm_budget as budget, keepwarm_safety as safety
 
 CHOICES = {
     'set on': (lambda f: auto.main(f, ['set', 'on']), True),
@@ -47,8 +47,9 @@ def test_newest_choice_wins(m, state, first, second):
     if second == 'plan undo' and CHOICES[first][1]:
         expected = (True, True)  # an old receipt, and a newer marked yes
     if first == second == 'plan undo':
-        # With no plan yes to undo, undo does nothing: an earlier saved yes still covers headless only.
-        expected = (state == 'enabled', False)
+        # With no plan yes to undo, undo does nothing: an earlier saved yes still counts.
+        # The owner's decision for 5.13.89: an older yes covers open sessions too.
+        expected = (state == 'enabled',) * 2
     assert paths(facade) == expected
 
 
@@ -185,7 +186,8 @@ def test_choice_landing_after_the_reservation_cancels_the_ping(m, monkeypatch, a
 def test_existing_yes_survives_the_upgrade(m):
     facade, _ = m
     start(facade, 'enabled')
-    assert paths(facade) == (True, False)
+    # The owner's decision for 5.13.89: an older yes covers open sessions too.
+    assert paths(facade) == (True, True)
 
 
 @pytest.mark.parametrize('args,expected', [(('keepwarm-disable',), 'declined'), (('keepwarm-decide', 'set', 'off'), None)])
@@ -239,15 +241,36 @@ def test_a_repository_never_supplies_a_yes(repo, key, value):
     assert facade._read_config_flag('v5_quality_nudges', None) is False
     assert facade.keepwarm_consent() == 'unasked'
     assert paths(facade) == (False, False)
-    assert safety.headless_disabled(facade) == 'notice-needed'
+    assert safety.headless_disabled(facade) == 'in-session-only'
+    assert budget.default_blocked(facade) == 'notice-needed'
+
+
+@pytest.mark.parametrize('older_yes', [False, True])
+@pytest.mark.parametrize('key,value', [
+    ('v5_keepwarm', True), ('keepwarm_auto', True), ('keepwarm_consent', 'enabled'),
+    ('v5_keepwarm_auto', True), ('v5_keepwarm_consent', 'enabled')])
+def test_a_repository_yes_never_beats_the_users_own_no(repo, key, value, older_yes):
+    facade, commit, _ = repo
+    facade._write_config_flag('keepwarm_notice_usd', 3.0)
+    assert auto._enabled(facade)  # the notice was seen, so without the no it would ping
+    facade._write_config_flag('keepwarm_auto', False)
+    if older_yes:
+        facade._write_config_flag('keepwarm_consent', 'enabled')
+    commit({key: value, 'v5_quality_nudges': False})
+    assert facade._read_config_flag('v5_quality_nudges', None) is False
+    assert facade.keepwarm_consent() == ('enabled' if older_yes else 'unasked')
+    assert auto.said_yes(facade) is older_yes
+    assert paths(facade) == (False, False)
 
 
 def test_a_repository_off_still_counts(repo):
     facade, commit, _ = repo
+    facade._write_config_flag('keepwarm_notice_usd', 3.0)
+    assert auto._enabled(facade)  # the notice was seen: only the repository's no is left to stop it
     commit({'v5_keepwarm': False})
     assert facade.keepwarm_consent() == 'declined'
     assert paths(facade) == (False, False)
-    assert safety.headless_disabled(facade) == 'consent-declined'
+    assert budget.default_blocked(facade) is None
 
 
 @pytest.mark.parametrize('name', ['settings.json', 'settings.local.json'])

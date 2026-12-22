@@ -57,6 +57,12 @@ test('the policy is read at the first start event, not waited for at session.sta
   expect(await s.describe('Workflow')).toBe(true)
 })
 
+test('an experiment with a control group runs: every tool stays where Claude Code put it', async ($, on) => {
+  const s = await begin($, on, { raw: policy(['Workflow']), env: { TOKEN_OPTIMIZER_HOLDOUT: '0.1' } })
+  expect(await s.describe('Workflow')).toBe(false)
+  expect(await s.list()).toBe(LIST)
+})
+
 test('a second session.start in one process adds no second set of hooks', async ($, on) => {
   const s = await begin($, on, { raw: policy(['Workflow'], undefined, true) })
   await $.session.start(TERMINAL)

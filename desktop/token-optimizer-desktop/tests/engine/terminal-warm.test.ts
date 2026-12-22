@@ -46,6 +46,15 @@ test('a paused terminal session is warmed once, five minutes before its cache dr
   expect(w.forks).toBe(1)
 })
 
+test('an experiment with a control group runs: no automatic warm-up', async ($, on) => {
+  const w = world(on, { env: { TOKEN_OPTIMIZER_HOLDOUT: '0.1' } })
+  await $.session.start(TERMINAL)
+  await turn($, w)
+  await pass(w, 180)
+  expect(asked(w).length).toBe(0)
+  expect(w.forks).toBe(0)
+})
+
 test('nothing is asked or sent before the first turn, on another surface, or without a person', async ($, on) => {
   const w = world(on)
   await $.session.start(TERMINAL)

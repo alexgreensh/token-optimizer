@@ -3,6 +3,7 @@
 // one the next request reads, so an automatic warm-up would write everything again.
 import type { EngineInterface } from 'claude-code'
 import { attempt } from './data.ts'
+import { isTrial } from './host.ts'
 
 /** The transcript as it is on disk now. measure.py books no warm-up without it, and refuses one that changed since. */
 export type OnDisk = { transcript_path: string; byte_size: number; transcript_mtime: number }
@@ -13,9 +14,9 @@ async function current($: EngineInterface): Promise<string | null> {
   return attempt(() => $.session.model(), null)
 }
 
-/** The session started or its main turn ended: this is the model a warm-up would keep warm. */
+/** The session started or its main turn ended: this is the model a warm-up would keep warm; none during an experiment. */
 export async function noteWarmModel($: EngineInterface): Promise<void> {
-  atTurnEnd = await current($)
+  atTurnEnd = (await isTrial($)) ? null : await current($)
 }
 
 /** False after a switch, and when Claude Code cannot name the model. */

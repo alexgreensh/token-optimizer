@@ -39,6 +39,8 @@ The JSON includes individual pairs, unpaired attempts, counts, time, spend per s
 
 The pause applies to future hooks for this user and runtime. `mcp` targets only the named tool. `bash` covers Bash and PowerShell events, `read` covers Read events, and `all` covers all dispatched hooks. Feature trials enable only the selected hook group on treatment. Static instructions, installed settings and independently scheduled processes are outside the switch.
 
+The Claude Code mod (status bar, tool and skill lists, shared prefix, prompt guesses, automatic keep-warm) does not ask which group a session is in. While `TOKEN_OPTIMIZER_HOLDOUT` or a paired job is set, it changes nothing by itself in either group, so a comparison measures the hooks alone. The bar and the buttons you press keep working.
+
 If the dispatcher cannot read the pause ledger when a pause may be active, it skips optimization for that event. The original tool call proceeds unchanged.
 
 To re-enable a paused feature, use `python3 "$MEASURE" pilot-report --restore TRIAL_ID` with the 12-character ID from `--pairs`. This keeps the trial evidence.

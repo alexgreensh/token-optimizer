@@ -64,6 +64,12 @@ test('the off switch keeps every guess', async ($, on) => {
   expect((await offer($)).isShown).toBe(true)
 })
 
+test('an experiment with a control group runs: every guess is made', async ($, on) => {
+  const b = box(PAUSE_AFTER, { env: { TOKEN_OPTIMIZER_HOLDOUT: '0.1' } })
+  world(on, b)
+  expect((await offer($)).isShown).toBe(true)
+})
+
 test('a person who turned the guesses on by name keeps them', async ($, on) => {
   const b = box(PAUSE_AFTER, { setting: true })
   world(on, b)

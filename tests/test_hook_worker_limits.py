@@ -32,8 +32,9 @@ def test_a_worker_that_never_reads_costs_a_moment_at_every_request_size(rig, siz
 
 
 def test_a_worker_that_reads_slowly_does_not_stretch_the_limit(rig):  # noqa: F811
-    """There is never a silence of 100 ms, so only a limit on the whole ends it.
-    (Linux calls a socket writable only once most of its buffer is free.)"""
+    """Two rules end it, and either is enough here: the limit on the whole, and
+    the one on a silence. (A socket counts as writable only once a good part of
+    its buffer is free, so a slow reader looks silent to select().)"""
     held = []
 
     def behave(conn):

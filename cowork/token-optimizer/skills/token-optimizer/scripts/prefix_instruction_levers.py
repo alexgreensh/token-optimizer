@@ -4,7 +4,8 @@ Extends Token Optimizer's existing apply-safe preview/token/lock/backup/receipt/
 flow with two zero-quality-loss prefix-shrinking actions:
   1. `dedupe_instructions:<slug>`: removes exact-duplicate paragraphs from a lower-
      precedence instruction file when an identical copy is already loaded in a
-     higher-precedence canonical file.
+     higher-precedence canonical file. When the file is shared through git and the
+     other copy is not, the offer says who loses the rule and is not preselected.
   2. `trim_skill_listing:<name>`: adds `disable-model-invocation: true` to a
      never-used, listed SKILL.md frontmatter so it drops out of the always-loaded
      skill listing while remaining manually callable via `/<name>`.
@@ -25,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from typing import Any
 
@@ -135,6 +137,53 @@ def _old_enough(path: Path, days: int = 30) -> bool:
         return False
 
 
+def _git_share(path: Path) -> tuple[str, str] | None:
+    """(repository, "tracked" or "new") when others get this file through git, else None.
+
+    A repository git cannot answer for counts as shared: better one warning too many.
+    """
+    folder = Path(os.path.realpath(path.parent))
+    repo = next((d for d in (folder, *folder.parents) if (d / ".git").exists()), None)
+    if repo is None:
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for state, flags in (("tracked", ["--cached"]), ("new", ["--others", "--exclude-standard"])):
+        try:
+            out = subprocess.run(
+                ["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", str(folder), "ls-files", *flags, "--", path.name],
+                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return "", "tracked"
+        if out.returncode != 0:
+            return "", "tracked"
+        if out.stdout.strip():
+            return str(repo), state
+    return None
+
+
+def _pick_copies(path: Path, holders: dict[str, list[tuple[str, str]]]) -> tuple[dict[str, tuple[str, str]], bool, bool]:
+    """({paragraph: the copy that stays}, is the file shared, do others lose the paragraphs).
+
+    In a shared file, paragraphs whose other copy travels with the same repository are
+    offered alone; the rest are offered only when there are none of those.
+    """
+    first = {ph: found[0] for ph, found in holders.items()}
+    share = _git_share(path)
+    if share is None:
+        return first, False, False
+    shares: dict[str, tuple[str, str] | None] = {}
+    kept: dict[str, tuple[str, str]] = {}
+    for ph, found in holders.items():
+        for copy in found:
+            if copy[0] not in shares:
+                shares[copy[0]] = _git_share(Path(copy[0]))
+            other = shares[copy[0]]
+            if other and other[0] and other[0] == share[0] and (other[1] == "tracked" or share[1] == "new"):
+                kept[ph] = copy
+                break
+    return (kept, True, False) if kept else (first, True, True)
+
+
 def plan_dedupe_items(
     facade,
     scope: dict[str, Any],
@@ -158,9 +207,10 @@ def plan_dedupe_items(
         pf = per_file_dups.get(entry["path"])
         if not pf or not pf["hashes"]:
             continue
+        copies, shared, others_lose = _pick_copies(fpath, pf["holders"])
         canonical_pairs: list[list[str]] = []
         canonical_ok = True
-        for cpath_str, csha in sorted(pf["canonical_sources"].items()):
+        for cpath_str, csha in sorted(set(copies.values())):
             if not ia.is_regular_non_symlink(Path(cpath_str)):
                 canonical_ok = False
                 break
@@ -168,7 +218,7 @@ def plan_dedupe_items(
         if not canonical_ok or not canonical_pairs:
             continue
 
-        new_text, removed_cnt = ia.remove_duplicate_paragraphs(entry["text"], pf["hashes"], facade=facade)
+        new_text, removed_cnt = ia.remove_duplicate_paragraphs(entry["text"], set(copies), facade=facade)
         if removed_cnt <= 0 or new_text == entry["text"]:
             continue
         saved_tok = max(
@@ -181,17 +231,29 @@ def plan_dedupe_items(
         ups = prefix_cost.expected_units_per_session(facade, activity, saved_tok)
         home_str = str(getattr(facade, "HOME", ""))
         display = entry["path"].replace(home_str, "~") if home_str else entry["path"]
-        basis = (
-            f"{removed_cnt} exact-duplicate paragraph{'s' if removed_cnt != 1 else ''} already loaded in "
-            f"higher-precedence instruction layer(s); saves ~{saved_tok} tokens/request (zero loss)"
-        )
+        label = f"Remove {removed_cnt} exact-duplicate paragraph(s) from {display}"
+        if others_lose:
+            where = ", ".join(c[0].replace(home_str, "~") if home_str else c[0] for c in canonical_pairs)
+            label += " (shared through git: other people lose them)"
+            basis = (
+                f"This file is shared through git, and the only other copy is not in that repository ({where}). "
+                "Once you commit this, teammates, CI and cloud sessions no longer get these rules. "
+                f"Your own sessions still do, and save ~{saved_tok} tokens/request"
+            )
+        else:
+            basis = (
+                f"{removed_cnt} exact-duplicate paragraph{'s' if removed_cnt != 1 else ''} already loaded in "
+                f"higher-precedence instruction layer(s); saves ~{saved_tok} tokens/request (zero loss)"
+            )
+            if shared:
+                basis += "; this file is shared through git, and the copy that stays is in the same repository"
         if ups is not None:
             basis += f", ~{ups:.1f} units/session"
 
         items.append({
             "id": "dedupe_instructions:" + _slug_for_path(entry["path"]),
             "kind": "dedupe_instructions",
-            "label": f"Remove {removed_cnt} exact-duplicate paragraph(s) from {display}",
+            "label": label,
             "tokens_per_request": saved_tok,
             "expected_units_per_session": ups,
             "net_usd_month": None,
@@ -202,11 +264,12 @@ def plan_dedupe_items(
                 sha256=entry["sha256"],
                 identity=_file_identity(fpath),
                 canonical_files=canonical_pairs,
-                paragraph_hashes=sorted(pf["hashes"]),
+                paragraph_hashes=sorted(copies),
+                shared_through_git=shared,
             ),
             "basis": basis,
             "undo": "measure.py apply-safe --undo <receipt_id>",
-            "default_selected": True,
+            "default_selected": not others_lose,
         })
     return items
 

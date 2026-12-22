@@ -79,7 +79,7 @@ printf '\n' >&2
 "${TO_CMD[@]}" apply-safe --json
 ```
 
-Stop on failure or an empty selection. Show the runtime, profile, project, exact source and selected changes. Identify user settings that affect other projects. Mark unpriced items. Wait for an explicit yes to this exact list.
+Stop on failure or an empty selection. Show the runtime, profile, project, exact source and selected changes. Identify user settings that affect other projects. Mark unpriced items. An item with `default_selected` false is not part of a plain approval: read its `basis` to the user word for word, and apply it only if they choose it by name (`--only`). Wait for an explicit yes to this exact list.
 
 Use the same environment and directory. Run the saved prefix followed by `apply-safe --yes --token '<token>'`. For a subset, preview with `--only 'id,id'` and repeat that option on approval. Any change requires a new preview and consent.
 

@@ -17,6 +17,7 @@ Compatible with Python 3.9 (stdlib only).
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 from pathlib import Path
@@ -32,7 +33,8 @@ MUTABLE_LAYERS = frozenset({
     "project", "project_local", "project_rules",
 })
 
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _HRULE_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$")
 _DISABLE_MODEL_INV_RE = re.compile(
     r"^(disable-model-invocation\s*:\s*)([^\n#]*)(.*)$",
@@ -95,8 +97,45 @@ def _is_protected_block(norm: str, est_tokens: int) -> bool:
     return False
 
 
+def _outside_comments(line: str, in_comment: bool) -> tuple[str, bool]:
+    """(what the model still sees of this line, is a comment open after it)."""
+    seen: list[str] = []
+    rest = line
+    while rest:
+        if in_comment:
+            _, closed, rest = rest.partition("-->")
+            if not closed:
+                break
+            in_comment = False
+            continue
+        # A marker quoted as `code` opens nothing.
+        start = _CODE_SPAN_RE.sub(lambda m: "x" * len(m.group(0)), rest).find("<!--")
+        if start < 0:
+            seen.append(rest)
+            break
+        seen.append(rest[:start])
+        rest, in_comment = rest[start + 4:], True
+    return "".join(seen), in_comment
+
+
+def _next_fence(line: str, fence: str | None) -> str | None:
+    """The code fence that is open after this line."""
+    m = _FENCE_RE.match(line.rstrip("\r\n"))
+    if not m:
+        return fence
+    marker, info = m.group(1), m.group(2)
+    if fence is None:
+        return None if marker[0] == "`" and "`" in info else marker
+    closes = marker[0] == fence[0] and len(marker) >= len(fence) and not info.strip()
+    return None if closes else fence
+
+
 def split_markdown_blocks(text: str, facade=None) -> list[dict[str, Any]]:
-    """Split markdown into logical blocks preserving frontmatter, fences, and line spans."""
+    """Split markdown into logical blocks preserving frontmatter, fences, and line spans.
+
+    Claude Code strips HTML comments before the model reads the file, so a block in
+    (or partly in) a comment is protected: it is no live copy, and it is left alone.
+    """
     clean = text[1:] if text.startswith("\ufeff") else text
     lines = clean.splitlines(keepends=True)
     n = len(lines)
@@ -117,38 +156,32 @@ def split_markdown_blocks(text: str, facade=None) -> list[dict[str, Any]]:
             idx = end_fm + 1
 
     in_fence: str | None = None
+    in_comment = False
     cur_start: int | None = None
     cur_lines: list[str] = []
+    cur_seen: list[str] = []
+    cut_by_comment = False
 
     def _flush(end_idx: int) -> None:
-        nonlocal cur_start
+        nonlocal cur_start, cut_by_comment
         if cur_start is None or not cur_lines:
             return
         raw = "".join(cur_lines)
         norm = _normalize_para(raw)
         tok = estimate_tokens_text(facade, norm)
+        hidden = cut_by_comment or in_comment or len("".join(cur_seen).strip()) < MIN_DUP_CHARS
         blocks.append({
             "start_line": cur_start + 1, "end_line": end_idx, "raw": raw,
             "norm": norm, "hash": sha256_text(norm), "tokens": tok,
-            "protected": _is_protected_block(norm, tok), "blank": False,
+            "protected": hidden or _is_protected_block(norm, tok), "blank": False,
         })
         cur_start = None
+        cut_by_comment = False
         cur_lines.clear()
+        cur_seen.clear()
 
     while idx < n:
         line = lines[idx]
-        fm = _FENCE_RE.match(line)
-        if fm:
-            marker = fm.group(1)[0]
-            if in_fence is None:
-                in_fence = marker
-                if cur_start is None:
-                    cur_start = idx
-            elif in_fence == marker:
-                in_fence = None
-            cur_lines.append(line)
-            idx += 1
-            continue
         if in_fence is None and not line.strip():
             _flush(idx)
             blank_start = idx
@@ -162,7 +195,16 @@ def split_markdown_blocks(text: str, facade=None) -> list[dict[str, Any]]:
             continue
         if cur_start is None:
             cur_start = idx
+            cut_by_comment = in_comment
         cur_lines.append(line)
+        was_fence = in_fence
+        if not in_comment:
+            in_fence = _next_fence(line, in_fence)
+        if was_fence or in_fence:
+            cur_seen.append(line)
+        else:
+            seen, in_comment = _outside_comments(line, in_comment)
+            cur_seen.append(seen)
         idx += 1
     _flush(n)
     return blocks
@@ -290,6 +332,26 @@ def _resolve_memory_md(facade) -> Path | None:
     return next((c for c in candidates if c.is_file()), None)
 
 
+def _expand_braces(glob: str) -> list[str]:
+    """"a/{b,c}" -> ["a/b", "a/c"]; fnmatch has no braces."""
+    m = re.search(r"\{([^{}]*)\}", glob)
+    if not m or glob.count("{") > 4:
+        return [glob]
+    return [one for part in m.group(1).split(",") for one in _expand_braces(glob[:m.start()] + part + glob[m.end():])]
+
+
+def _excluded_paths(facade) -> list[str]:
+    """claudeMdExcludes globs from every settings file: Claude Code never loads these."""
+    globs: list[str] = []
+    try:
+        for path in facade._settings_env_paths():
+            value = (facade._load_settings_file(path) or {}).get("claudeMdExcludes")
+            globs += [g for g in value if isinstance(g, str)] if isinstance(value, list) else []
+    except Exception:
+        pass
+    return [one for g in globs for one in _expand_braces(g)]
+
+
 def collect_instruction_layers(facade, cwd: Path | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect all always-loaded instruction layers in canonical precedence order, plus path-scoped rules."""
     from _measure import project_md_walk  # noqa: PLC0415
@@ -301,6 +363,7 @@ def collect_instruction_layers(facade, cwd: Path | None = None) -> tuple[list[di
     always_loaded: list[dict[str, Any]] = []
     path_scoped_rules: list[dict[str, Any]] = []
     import_sources: list[tuple[Path, str]] = []
+    excluded = _excluded_paths(facade)
 
     def _is_home_dir(p: Path) -> bool:
         if homes:
@@ -317,7 +380,7 @@ def collect_instruction_layers(facade, cwd: Path | None = None) -> tuple[list[di
             real = path.resolve()
         except OSError:
             real = path
-        if real in seen_real:
+        if real in seen_real or any(fnmatch.fnmatch(str(p), g) for g in excluded for p in (path, real)):
             return
         loaded = read_text_and_bytes(path)
         if loaded is None:
@@ -392,12 +455,13 @@ def find_cross_layer_duplicates(layer_files: list[dict[str, Any]], facade=None) 
     canonical_by_hash: dict[str, dict[str, Any]] = {}
     groups_by_hash: dict[str, dict[str, Any]] = {}
     per_file_dups: dict[str, dict[str, Any]] = {}
+    holders: dict[str, list[tuple[str, str]]] = {}
 
     for entry in layer_files:
         fpath = entry["path"]
         per_file_dups[fpath] = {
             "duplicate_paragraphs": 0, "duplicate_tokens": 0,
-            "hashes": set(), "canonical_sources": {},
+            "hashes": set(), "canonical_sources": {}, "holders": {},
         }
         seen_local: set[str] = set()
         for blk in split_markdown_blocks(entry["text"], facade=facade):
@@ -407,6 +471,7 @@ def find_cross_layer_duplicates(layer_files: list[dict[str, Any]], facade=None) 
             if ph in seen_local:
                 continue
             seen_local.add(ph)
+            earlier = holders.setdefault(ph, [])
             canon = canonical_by_hash.get(ph)
             if canon is None:
                 canonical_by_hash[ph] = {
@@ -430,6 +495,8 @@ def find_cross_layer_duplicates(layer_files: list[dict[str, Any]], facade=None) 
                 pf["duplicate_tokens"] += blk["tokens"]
                 pf["hashes"].add(ph)
                 pf["canonical_sources"][canon["path"]] = canon["sha256"]
+                pf["holders"][ph] = list(earlier)
+            earlier.append((fpath, entry["sha256"]))
 
     groups = sorted(
         groups_by_hash.values(),

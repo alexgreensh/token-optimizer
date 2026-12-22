@@ -10,6 +10,24 @@ _RULE = re.compile(r"(?:\b(?:never|always|must|don['’]t|do not|only|cap)\b|^no
 _PING = re.compile(r"^(?:ok(?:ay)?|yes|yep|no|nope|thanks|thank you|continue|proceed|go on|remove|status(?:\s+(?:plz|please))?|/\S+)[.!?\s]*$", re.I)
 
 
+MAX_RULES = 16
+_RULE_CHARS = 2400  # the restore prints about 4,000 characters in all
+_NEWEST_CHARS, _OLDER_CHARS = 1500, 400
+
+
+def _excerpt(text, limit):
+    """Keep both ends of a long message: the last sentence is often the ask."""
+    if len(text) <= limit:
+        return text
+    tail = limit // 3
+    return text[:limit - tail].rstrip() + ' … [cut] … ' + text[-tail:].lstrip()
+
+
+def _rules_full(rules):
+    return len(rules) >= MAX_RULES or (
+        len(rules) >= 8 and sum(len(r['text']) for r in rules) >= _RULE_CHARS)
+
+
 def has_question(text):
     """Use native substring search for ASCII. Preserve Unicode case matching."""
     if not text.isascii():
@@ -49,11 +67,19 @@ def merge_constraints(recent, cached):
             continue
         key = ' '.join(item['text'].lower().split())
         if key and key not in seen:
+            if _rules_full(result):
+                break
             seen.add(key)
             result.append(item)
-            if len(result) == 8:
-                break
     return list(reversed(result))
+
+
+def rules_left_out(recent, cached, kept):
+    """True when an older rule did not fit, so the restore can say so."""
+    def keys(items):
+        return {' '.join(i['text'].lower().split()) for i in items or []
+                if isinstance(i, dict) and isinstance(i.get('text'), str) and i['text'].strip()}
+    return bool((keys(recent) | keys(cached)) - keys(kept))
 
 
 def rollout_tail(path, count, max_line, max_size, fallback):
@@ -97,7 +123,8 @@ def reuse_redaction(redact):
 
 
 def scan(path, user_text, redact, checkpoint_state, max_line):
-    recent, constraints, seen = [], [], set()
+    """Return (older rules left out, recent direction, rules)."""
+    recent, constraints, seen, left_out = [], [], set(), False
     previous = previous_line = None
     try:
         for line in _reverse_lines(path):
@@ -120,12 +147,12 @@ def scan(path, user_text, redact, checkpoint_state, max_line):
             previous_line = line if len(line) <= BLOCK_BYTES else None
             ident = record.get('uuid')
             if len(recent) < 3 and not _PING.fullmatch(text) and len(text.split(None, 1)) >= 2:
-                recent.append({'text': text[:400], 'source': {'kind': 'user_message', 'id': ident}})
+                recent.append({'text': _excerpt(text, _OLDER_CHARS if recent else _NEWEST_CHARS), 'source': {'kind': 'user_message', 'id': ident}})
             # Newest first. Identical text can only repeat already-seen rules.
             # Keep every direction and its source above, even on a repeat.
-            if len(recent) == 3 and len(constraints) == 8:
+            if len(recent) == 3 and left_out:
                 break
-            if text == previous or len(constraints) == 8:
+            if text == previous or left_out:
                 continue
             previous = text
             for sentence in reversed(checkpoint_state._sentences(text)):
@@ -135,14 +162,15 @@ def scan(path, user_text, redact, checkpoint_state, max_line):
                 start = max(0, cue.start() - 60) if cue.end() > 300 else 0
                 excerpt = checkpoint_state._clip(('… ' if start else '') + sentence[start:], 300)
                 key = checkpoint_state._norm(excerpt)
-                if key not in seen and len(constraints) < 8:
+                if key not in seen:
+                    if _rules_full(constraints):
+                        left_out = True
+                        break
                     seen.add(key)
                     constraints.append({'text': excerpt, 'source': {'kind': 'user_message', 'id': ident}})
-            if len(recent) == 3 and len(constraints) == 8:
-                break
     except OSError:
         pass
-    return None, list(reversed(recent)), merge_constraints(list(reversed(constraints)), [])
+    return left_out, list(reversed(recent)), list(reversed(constraints))
 
 
 def previous_state(directory, session_id, cwd=None):

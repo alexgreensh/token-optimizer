@@ -134,11 +134,13 @@ _ENGINE_SCRIPTS = (
     "context_delivery.py",
     "delta_diff.py",
     "read_delivery.py",
+    "read_evidence.py",
     "read_savings.py",
     "reset_epoch.py",
     "runtime_env.py",
     "spawn_utils.py",
     "structure_map.py",
+    "js_ts_strip.py",
 )
 
 # Plain-text locator file written into the plugin dir: one line, the absolute

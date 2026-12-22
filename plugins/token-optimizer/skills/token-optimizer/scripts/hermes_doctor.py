@@ -113,12 +113,12 @@ REQUIRED_ENGINE_SCRIPTS = (
     "token_estimate.py",
     "context_delivery.py",
     "delta_diff.py",
-    "read_delivery.py",
+    "read_delivery.py", "read_evidence.py",
     "read_savings.py",
     "reset_epoch.py",
     "runtime_env.py",
     "spawn_utils.py",
-    "structure_map.py",
+    "structure_map.py", "js_ts_strip.py",
 )
 
 # Copied into the plugin dir by hermes_install; a copy older than the checkout

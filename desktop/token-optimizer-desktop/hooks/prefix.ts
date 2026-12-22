@@ -5,14 +5,14 @@
 import type { EngineInterface, On } from 'claude-code'
 import {
   LISTINGS, SECTION_ID,
-  hasRefs, listingText, onCompaction, onRow, refsForSession, refsForSetup, sectionText, setupKey, shapeBook, takesPart, textsOf, withSession, withSetup,
+  hasRefs, listingText, onCompaction, onCompose, onRow, refsForSession, refsForSetup, sectionText, setupKey, shapeBook, takesPart, textsOf, withSession, withSetup,
   type Book, type Listing, type Thread,
 } from '../src/prefix.ts'
 import { switchedOff } from '../src/switches.ts'
 import { editStored } from './host.ts'
 
 const BOOK = 'shared-prefix'
-/** Below this much hook time left, answer plainly rather than risk a section the engine did not take. */
+/** Below this much hook time left, a first section is not risked: the engine may not take it. */
 const MIN_BUDGET_MS = 250
 
 let thread: Thread | null = null
@@ -41,7 +41,7 @@ export async function primeSharedPrefix($: EngineInterface): Promise<void> {
 }
 
 async function decide($: EngineInterface, id: string, model: string, tools: readonly string[]): Promise<Thread> {
-  const plain: Thread = { id, key: '', shared: null, round: 'start', seen: {} }
+  const plain: Thread = { id, key: '', shared: null, round: 'start', isSent: false, seen: {} }
   try {
     if (id === '' || !takesPart(model)) return plain
     const [facts, commands] = await Promise.all([primed?.id === id ? primed.facts : readFacts($), $.command.list()])
@@ -50,7 +50,8 @@ async function decide($: EngineInterface, id: string, model: string, tools: read
     const key = setupKey({ model, cwd, tools, commands })
     const refs = isFresh ? refsForSetup(book, key) : refsForSession(book, id)
     const texts = hasRefs(refs) ? textsOf(book, refs) : null
-    const base = { ...plain, key, round: isFresh ? ('start' as const) : null }
+    // A resumed conversation may hold rows an earlier process emptied: its section counts as sent.
+    const base = { ...plain, key, round: isFresh ? ('start' as const) : null, isSent: !isFresh }
     if (texts === null) return base
     // Nobody waits for this note: a resume that does not find it stays plain, and
     // the engine still sends the prompt it recorded, section included.
@@ -77,12 +78,12 @@ export function registerSharedPrefix(on: On): void {
 
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    const mine = await threadFor($, e.model, e.tools).catch(() => null)
-    if (mine === null || mine.shared === null) return composed
-    if (next.budget.ms > 0 && next.budget.remainingMs < MIN_BUDGET_MS) {
-      thread = { ...mine, shared: null }
-      return composed
-    }
+    const found = await threadFor($, e.model, e.tools).catch(() => null)
+    if (found === null) return composed
+    // Two composes can wait for one decision: the later one goes on from what the first one left.
+    const mine = onCompose(thread?.id === found.id ? thread : found, next.budget.ms > 0 && next.budget.remainingMs < MIN_BUDGET_MS)
+    thread = mine
+    if (mine.shared === null) return composed
     return { sections: [...composed.sections, { id: SECTION_ID, text: sectionText(mine.shared), scope: 'session' as const }] }
   })
 

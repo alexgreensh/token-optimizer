@@ -658,13 +658,16 @@ parse or write leaves Claude Code's own behaviour.
 The skill, agent and MCP listings ride in the system prompt, where the next session can
 read them from the cache.
 
-**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`, both final
+**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`. PLAIN is final, SHARED too once
+the section went out.
 
 | From | Guard | Next |
 |---|---|---|
 | UNDECIDED | first compose of an empty conversation whose setup was seen before | SHARED |
 | UNDECIDED | first compose of a resumed conversation recorded as SHARED, all its texts still held | SHARED |
 | UNDECIDED | anything else: unseen setup, switch off, damaged store, any error | PLAIN |
+| SHARED, section not sent yet | under 250 ms of hook time left | PLAIN |
+| SHARED, section sent, or conversation resumed | any amount of hook time left | SHARED, the section goes out again |
 
 **Saving, per session:** `NONE -> RECORDED`, always `[estimated]`, one row per first request
 
@@ -675,7 +678,7 @@ read them from the cache.
 | system prompt written, or unclear | credited nothing |
 | a listing went out whole although the section held an older copy | charged, so the row can be negative |
 
-**Invariants:** a listing row is left out only when its text equals the section's, character
+**Invariants:** a listing row is left out only after the section went out, and only when its text equals the section's, character
 for character; subagent rows are never touched; one conversation always sends the same section.
 **For every meter that reads listings:** in a SHARED conversation the transcript's `skill_listing`
 row says "(no content)", and the text is in the `prompt_snapshot` row that follows. Read the

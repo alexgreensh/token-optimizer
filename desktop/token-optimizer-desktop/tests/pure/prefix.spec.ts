@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   LISTINGS, MAX_SESSIONS, MAX_SETUPS, MAX_TEXT, SECTION_HEAD,
-  emptyBook, hashText, listingText, onCompaction, onRow, refsForSession, refsForSetup, sectionText, setupKey, shapeBook, takesPart, textsOf, withSession, withSetup,
+  emptyBook, hashText, listingText, onCompaction, onCompose, onRow, refsForSession, refsForSetup, sectionText, setupKey, shapeBook, takesPart, textsOf, withSession, withSetup,
   type Thread,
 } from '../../src/prefix.ts'
 
@@ -10,7 +10,7 @@ const A = 'Available agent types:\n- alpha: does alpha'
 const M = 'Server one: use it well'
 const K = 'Skills:\n- demo: a demo skill'
 const all = { agent_listing_delta: A, mcp_instructions_delta: M, skill_listing: K }
-const fresh = (over: Partial<Thread> = {}): Thread => ({ id: 's', key: 'k', shared: all, round: 'start', seen: {}, ...over })
+const fresh = (over: Partial<Thread> = {}): Thread => ({ id: 's', key: 'k', shared: all, round: 'start', isSent: true, seen: {}, ...over })
 const setup = { model: 'claude-opus-5-5', cwd: '/w', tools: ['Read', 'Bash'], commands: [{ name: 'demo', description: 'd' }] }
 
 test('the section is the same bytes whatever order the texts were learned in', () => {
@@ -119,4 +119,66 @@ test('a damaged book is empty, and a changed text is not trusted', () => {
   assert.equal(textsOf(b, { skill_listing: 'missing' }), null)
   assert.deepEqual(shapeBook(JSON.parse(JSON.stringify(b))), b)
   assert.deepEqual(shapeBook({ ...b, setups: [{ key: 'k', refs: { __proto__: 'x', skill_listing: 'constructor' } }] }).setups[0]!.refs, {})
+})
+
+test('a section that went out goes out every time, however late the hook is (I3)', () => {
+  const first = fresh({ isSent: false })
+  assert.equal(onCompose(first, true).shared, null)
+  const sent = onCompose(first, false)
+  assert.equal(sent.isSent, true)
+  assert.equal(onCompose(sent, true), sent)
+  assert.equal(onCompose(onCompaction(sent), true).shared, sent.shared)
+})
+
+test('no row is emptied before the section went out (I1)', () => {
+  assert.deepEqual(onRow(fresh({ isSent: false }), 'mcp_instructions_delta', M).answer, { do: 'keep' })
+  assert.deepEqual(onRow(fresh({ isSent: false }), 'skill_listing', all.skill_listing!).answer, { do: 'keep' })
+})
+
+/** One process with the real hooks over a made-up engine: `left` is the hook time a compose has. */
+async function process(id: string, rows: number, store: Map<string, { value: unknown; version: number }>) {
+  const path = '../../hooks/prefix.ts'
+  const { registerSharedPrefix } = await import(path)
+  const hooks: { compose?: Function; attachment?: Function } = {}
+  registerSharedPrefix((event: string, a: unknown, b?: unknown) => {
+    if (event === 'prompt.compose') hooks.compose = a as Function
+    else if ((a as { door: string }).door === 'attachment') hooks.attachment = b as Function
+  })
+  const $ = {
+    session: { id: async () => id, cwd: async () => '/w', messages: async () => Array.from({ length: rows }, () => ({})) },
+    env: { get: async () => undefined },
+    command: { list: async () => [{ name: 'demo', description: 'd', source: 'user' }] },
+    store: {
+      get: async (key: string, how?: { isVersioned?: boolean }) =>
+        how?.isVersioned ? { value: store.get(key)?.value, version: store.get(key)?.version ?? 0 } : store.get(key)?.value,
+      set: async (key: string, value: unknown) => { store.set(key, { value, version: (store.get(key)?.version ?? 0) + 1 }); return { isSet: true } },
+    },
+  }
+  return {
+    compose: async (left: number): Promise<boolean> => {
+      const next = Object.assign(async () => ({ sections: [] as { id: string }[] }), { budget: { ms: 10_000, remainingMs: left } })
+      return (await hooks.compose!($, { model: 'claude-opus-5-6', tools: ['Bash'] }, next)).sections.length === 1
+    },
+    /** Whether the row went out with its words. */
+    row: async (text: string): Promise<boolean> => {
+      const e = { message: { name: 'skill_listing', content: [{ type: 'text', text: `<system-reminder>\n${text}\n</system-reminder>` }] } }
+      return (await hooks.attachment!($, e, async (x: typeof e) => x)).message.content.length === 1
+    },
+  }
+}
+
+test('the skill list is always in the section or in its row, also when a later hook has no time left', async () => {
+  const store = new Map<string, { value: unknown; version: number }>()
+  const settle = () => new Promise(done => setTimeout(done, 30))
+  const learn = await process('one', 0, store)
+  assert.deepEqual([await learn.compose(9000), await learn.row('Skills')], [false, true])
+  await settle()
+  const late = await process('late', 0, store)
+  assert.deepEqual([await late.compose(100), await late.row('Skills'), await late.compose(9000)], [false, true, false])
+  const two = await process('two', 0, store)
+  assert.deepEqual([await two.compose(9000), await two.row('Skills')], [true, false])
+  assert.deepEqual([await two.compose(100), await two.compose(9000)], [true, true])
+  await settle()
+  const resumed = await process('two', 5, store)
+  assert.deepEqual([await resumed.compose(100), await resumed.compose(9000)], [true, true])
 })

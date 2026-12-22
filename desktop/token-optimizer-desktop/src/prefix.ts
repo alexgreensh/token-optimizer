@@ -17,12 +17,17 @@
 //                        recorded as SHARED, all its texts still held.
 //   UNDECIDED -> PLAIN   anything else: unseen setup, unknown resumed
 //                        conversation, switch off, damaged store, any error.
-//   SHARED and PLAIN are final for the session id; a clear brings a new id.
+//   SHARED -> PLAIN      hardly any hook time left, and the section never went out.
+//   Once the section went out, SHARED is final for the session id, and so is
+//   PLAIN; a clear brings a new id.
 // INVARIANTS
 //   I1 a listing row is left out only in SHARED, only for the main conversation,
-//      and only when its text equals the section's text character for character.
+//      only when its text equals the section's text character for character, and
+//      only after the section went out.
 //   I2 a subagent's rows are never touched: its prompt does not carry the section.
 //   I3 one conversation always composes the same section, so its cache holds.
+//      Once sent it is sent every time, however late the hook is: rows may
+//      already be empty, and the section is then the only place with their text.
 //   I4 only models that already receive these rows under the `system` role take
 //      part, so nothing gains authority by moving.
 //   I5 a listing the section carries but this session never announced is taken
@@ -191,6 +196,8 @@ export interface Thread {
    * that round teaches the book nothing, and the MCP listing goes out whole.
    */
   round: 'start' | 'compaction' | null
+  /** The section went out, here or before a resume (I3). */
+  isSent: boolean
   seen: Partial<Record<Listing, string>>
 }
 
@@ -211,14 +218,20 @@ const LAST: Listing = 'skill_listing'
 export function onRow(thread: Thread, name: Listing, text: string | null): RowStep {
   if (thread.round === null) return { thread, answer: { do: 'keep' }, learned: null }
   const seen = text === null ? thread.seen : { ...thread.seen, [name]: text }
-  const same = text !== null && thread.shared !== null && thread.shared[name] === text
+  const same = text !== null && thread.isSent && thread.shared !== null && thread.shared[name] === text
   if (name !== LAST) return { thread: { ...thread, seen }, answer: { do: same ? 'drop' : 'keep' }, learned: null }
-  const stale = thread.shared === null ? [] : LISTINGS.filter(n => n !== LAST && thread.shared![n] !== undefined && seen[n] === undefined)
+  const stale = thread.shared === null || !thread.isSent ? [] : LISTINGS.filter(n => n !== LAST && thread.shared![n] !== undefined && seen[n] === undefined)
   const closed: Thread = { ...thread, seen: {}, round: null }
   const learned = thread.round === 'start' ? seen : null
   if (stale.length === 0 || text === null) return { thread: closed, answer: { do: same ? 'drop' : 'keep' }, learned }
   const back = `The listing of ${stale.map(n => LABEL[n]).join(' and ')} under "Session listings" does not apply in this session.`
   return { thread: closed, answer: { do: 'say', text: same ? back : `${text ?? ''}\n\n${back}` }, learned }
+}
+
+/** One system prompt of the main conversation. `isLate`: hardly any hook time left, so the engine may not wait for the answer. */
+export function onCompose(thread: Thread, isLate: boolean): Thread {
+  if (thread.shared === null || thread.isSent) return thread
+  return isLate ? { ...thread, shared: null } : { ...thread, isSent: true }
 }
 
 export const onCompaction = (thread: Thread): Thread => ({ ...thread, seen: {}, round: 'compaction' })

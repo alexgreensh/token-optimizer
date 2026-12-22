@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         if not is_code(rel) or allowed(rel, globs):
             continue
         new = lines_at(root, head, rel)
-        if new is None:
+        if new is None or new <= a.max:     # small now: no need to ask git what it was
             continue
         msg = verdict(rel, new, lines_at(root, base, rel), a.max)
         if msg:

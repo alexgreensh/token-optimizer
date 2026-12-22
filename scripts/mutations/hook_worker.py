@@ -104,4 +104,9 @@ MUTATIONS = [
      [LIMITS + "test_the_least_recently_used_worker_leaves_when_there_are_too_many"],
      WORKER,
      [("IN_USE_S and _leaves_room(name):", "IN_USE_S and False:")]),
+
+    ("hook worker: a missing launcher is reported as a hook error",
+     [LIMITS + "test_a_launcher_that_is_gone_is_not_an_error"],
+     CLIENT,
+     [('    exit 0 unless -r "$root/hooks/python-launcher.sh";\n', "")]),
 ]

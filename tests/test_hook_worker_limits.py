@@ -157,3 +157,13 @@ def test_no_worker_starts_while_enough_others_are_in_use(rig):  # noqa: F811
         stamp.unlink()
     rig.fire()
     _wait(lambda: len(rig.sockets()) == 5, what="a worker of our own")
+
+
+def test_a_launcher_that_is_gone_is_not_an_error(rig):  # noqa: F811
+    """An update replaces the file while the client is already running."""
+    client = rig.root / "hooks/hook_client.pl"
+    client.write_text(client.read_text().replace("my ($root, $cwd, @hook) = @ARGV;\n",
+                      "my ($root, $cwd, @hook) = @ARGV;\nunlink \"$root/hooks/python-launcher.sh\";\n"))
+    code, out, err = rig.fire()
+    assert not (rig.root / "hooks/python-launcher.sh").exists()
+    assert (code, out, err) == (0, b"", b"")

@@ -26,6 +26,8 @@ my $mac = $^O eq 'darwin';
 my $WAIT = 0.1;    # longest silence accepted before committing, seconds
 
 sub launcher {
+    # Bash ends 127 on a missing file, which the host shows as a hook error.
+    exit 0 unless -r "$root/hooks/python-launcher.sh";
     $SIG{PIPE} = $pipe;    # an ignored signal would survive exec
     for my $b (qw(bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash)) {
         exec {$b} $b, "$root/hooks/python-launcher.sh", "$root/hooks/run.py", @_;

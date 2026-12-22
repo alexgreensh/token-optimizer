@@ -226,6 +226,19 @@ def test_a_shorter_list_is_credited_up_to_what_both_records_say(facade, conn, tm
         assert row[2]["shorter_list_usd"] == row[0] == pytest.approx(2 * credited / 2.4 * 0.30 / 1e6, abs=1e-6)
 
 
+@pytest.mark.parametrize("sent, credited", [("mcp__mail__{read,send}", True), ("mcp__mail__read\nmcp__mail__send", False)])
+def test_a_shorter_list_needs_the_text_that_was_sent(sent, credited):
+    row = listed(rendered=[{"type": "text", "text": sent}])
+    cut = tool_loading.list_cut(["mcp__mail__read", "mcp__mail__send"], row["rendered"])
+    assert cut == (len("mcp__mail__read\nmcp__mail__send") - len(sent) if credited else 0)
+
+
+def test_a_list_another_plugin_put_back_is_not_credited(facade, conn, tmp_path):
+    receipt(facade, "s1", [], CUT)
+    path = write(tmp_path, "s1", [shape(CORE), listed(rendered=["\n".join(NAMES)]), reply("m0", NOW, cr=30_000)])
+    assert count(facade, conn, path, seen_before=False)[1] is None
+
+
 def test_a_list_sent_again_after_a_compaction_is_credited_again(facade, conn, tmp_path):
     receipt(facade, "s1", [], CUT)
     path = write(tmp_path, "s1", [shape(CORE), listed(), reply("m0", NOW, cr=30_000), listed(), reply("m1", NOW, cr=5_000)])

@@ -10,10 +10,10 @@ const LIST = 'The following deferred tools are now available via ToolSearch. To 
 const ENGINE = { kind: 'engine' } as const
 const TERMINAL = { ...START, surface: 'terminal' } as const
 
-type Setup = { raw?: string; env?: Record<string, string>; pool?: string[] }
+type Setup = { raw?: string; env?: Record<string, string>; pool?: string[]; early?: boolean }
 
 /** A session with `raw` as its policy file; what the module writes lands in `wrote`. */
-async function begin($: Engine, on: On, { raw, env, pool = ['Bash', 'Workflow', 'Agent', 'WebSearch'] }: Setup) {
+async function begin($: Engine, on: On, { raw, env, early, pool = ['Bash', 'Workflow', 'Agent', 'WebSearch'] }: Setup) {
   const wrote: { path: string; data: string }[] = []
   const w: World = stub(on, { env })
   if (raw !== undefined) w.files[POLICY] = [5, raw]
@@ -24,6 +24,11 @@ async function begin($: Engine, on: On, { raw, env, pool = ['Bash', 'Workflow', 
   on('tool.describe', (_, e) => ({ description: e.description, isDeferred: e.isDeferred }))
   on('tool.list', () => ({ value: pool.map(name => ({ name, description: `${name} does it.`, mcp: false })) as never }))
   on('prompt.attachment', (_, e) => ({ text: e.text }))
+  if (early) {
+    await $.classic.SessionStart({ source: 'startup', transcript_path: '/t/sess-1.jsonl', session_id: 'sess-1' } as never)
+    await w.clock.settle()
+    delete w.files[POLICY]
+  }
   await $.session.start(TERMINAL)
   await w.clock.settle()
   const describe = async (tool: string, isDeferred = false) =>
@@ -44,6 +49,12 @@ test('a policy moves its tools behind ToolSearch in a terminal, names them at on
   const last = s.wrote[s.wrote.length - 1]!
   expect(last.path).toBe(`${LEGACY_DIR}/tool-loading-receipts/sess-1.json`)
   expect(JSON.parse(last.data).tools).toEqual([{ name: 'Workflow', description_chars: 'Workflow does it.'.length }])
+})
+
+test('the policy is read at the first start event, not waited for at session.start', async ($, on) => {
+  // The file is gone by session.start: only a read begun at classic.SessionStart can have it.
+  const s = await begin($, on, { raw: policy(['Workflow']), early: true })
+  expect(await s.describe('Workflow')).toBe(true)
 })
 
 test('a second session.start in one process adds no second set of hooks', async ($, on) => {

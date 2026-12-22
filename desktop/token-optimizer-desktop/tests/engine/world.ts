@@ -107,6 +107,8 @@ export type Status = {
 
 export type World = {
   sessionId: string
+  /** What `$.session.info()` names; undefined: the session's own file, null: an older Claude Code without the call. */
+  transcriptPath?: string | null
   /** The model `/model` shows. */
   model?: string
   /** Environment variables beside HOME. */
@@ -239,6 +241,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
       ],
       [`${SCRIPTS}/measure.py`]: [1, '#'],
       [RUNNER]: [1, '#'],
+      '/work/sess-1.jsonl': [1_700_000_000_123, '{"synthetic":true}\n'],
       [`${LEGACY_DIR}/quality-cache-sess-1.json`]: [1, quality(88, 0)],
     },
     status: { savings: SAVED, savings_state: 'fresh', savings_reason: null, requestAgoS: 30, cache_lifetime: '1h' },
@@ -310,6 +313,10 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('classic.SessionStart', () => ({ additionalContext: ['Recovered notes', '[Token Optimizer] Cross-session checkpoint (abcd1234): /p.md. Not your session\'s work.'] }))
   on('session.id', () => ({ value: w.sessionId }))
+  on('session.info', () => {
+    if (w.transcriptPath === null) throw new Error('an older Claude Code')
+    return { value: { transcriptPath: w.transcriptPath ?? `/work/${w.sessionId}.jsonl` } as never }
+  })
   on('session.model', () => ({ value: w.model ?? 'claude-opus-5-6' }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: w.cwd }))
@@ -413,7 +420,14 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
       return ok('  Opened: http://localhost:24842/token-optimizer\n')
     }
     if (argv.includes('keepwarm-decide')) return w.decide === undefined ? ok('', 1) : ok(`${w.decide}\n`)
-    if (argv.includes('mod-action') && JSON.parse(e.init?.stdin ?? '{}').action === 'warm-prepare') w.beforeWarmPrepare?.()
+    if (argv.includes('mod-action') && JSON.parse(e.init?.stdin ?? '{}').action === 'warm-prepare') {
+      w.beforeWarmPrepare?.()
+      // As strict as measure.py (mod_action_booking): it books nothing without these, however well the timer works.
+      const { session_id, action_id, timestamp, transcript_path, byte_size, transcript_mtime, auto, context_tokens } = JSON.parse(e.init?.stdin ?? '{}')
+      const file = w.files[transcript_path]
+      if (!session_id || !String(transcript_path).endsWith(`/${session_id}.jsonl`) || !action_id || !(timestamp > 0) || !file || byte_size !== file[1].length || transcript_mtime !== file[0] / 1000
+          || (auto && !Number.isInteger(context_tokens))) return ok('{"ok":false,"reason":"receipt-unavailable"}\n', 1)
+    }
     if (argv.includes('mod-action')) return w.modActionFail ? ok('{"ok":false}\n', 1) : ok('{"ok":true}\n')
     if (argv.includes('resume-lean')) return ok(w.lean ? `${w.lean}\n` : '', w.lean ? 0 : 1)
     return ok('', 1)

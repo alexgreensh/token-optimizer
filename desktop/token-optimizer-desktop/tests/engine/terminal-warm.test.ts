@@ -4,6 +4,7 @@ import { START, stub, test, type World } from './world.ts'
 
 const TERMINAL = { ...START, surface: 'terminal' } as const
 const MIN = 60_000
+const TRANSCRIPT = '/work/sess-1.jsonl'
 
 /** A terminal session whose last request ended as the turn did, and a command line that says yes. */
 function world(on: On, patch: Parameters<typeof stub>[1] = {}): World {
@@ -36,6 +37,7 @@ test('a paused terminal session is warmed once, five minutes before its cache dr
   expect(booked(w).map(e => e.action)).toEqual(['warm-prepare', 'warm'])
   expect(booked(w).every(e => e.auto === true && e.action_id === booked(w)[0].action_id)).toBe(true)
   expect(booked(w)[1].proof).toBe(true)
+  expect(booked(w)[0]).toMatchObject({ transcript_path: TRANSCRIPT, byte_size: 19, transcript_mtime: 1_700_000_000.123 })
   const argv = asked(w)[0]!.argv
   expect(argv[argv.indexOf('--model') + 1]).toBe('claude-opus-5-6')
   expect(argv[argv.indexOf('--context-tokens') + 1]).toBe('620000')
@@ -158,4 +160,21 @@ test('a warm-up that never answers keeps its reservation as spent and stops this
   await turn($, w)
   await pass(w, 60)
   expect(booked(w).map(e => e.action)).toEqual(['warm-prepare', 'warm-unproved'])
+})
+
+test('the transcript: from the start event on an older Claude Code, and nothing is sent without one', async ($, on) => {
+  const w = world(on, { transcriptPath: null })
+  await $.session.start(TERMINAL)
+  await turn($, w)
+  await pass(w, 57)
+  expect(asked(w).length).toBe(1)
+  expect(booked(w).length).toBe(0)
+  expect(w.forks).toBe(0)
+
+  await $.classic.SessionStart({ source: 'startup', session_id: 'sess-1', transcript_path: TRANSCRIPT } as never)
+  w.status = { ...w.status, requestAgoS: -57 * 60 }
+  await turn($, w)
+  await pass(w, 57)
+  expect(booked(w).map(e => e.action)).toEqual(['warm-prepare', 'warm'])
+  expect(w.forks).toBe(1)
 })

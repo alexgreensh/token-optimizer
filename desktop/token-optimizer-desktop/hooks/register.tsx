@@ -50,7 +50,7 @@ import { dataIo, LIMITS_KEY, toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { registerSkills } from './skills.ts'
 import { armTerminalWarm, dropTerminalWarm, startTerminalWarm } from './terminal-warm.ts'
-import { isWarmModel, noteWarmModel } from './warm-model.ts'
+import { isWarmModel, noteWarmModel, transcriptOnDisk } from './warm-model.ts'
 import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, planDefault, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
@@ -648,11 +648,9 @@ async function runWarm($: EngineInterface, known: number | null, gen: number, au
   try {
     const session = await attempt(() => read($, sessionAtom), null)
     const sid = cleanId(await attempt(() => $.session.id(), ''))
-    const path = transcriptFor(sid)
-    const stat = path ? await attempt(() => $.fs.stat(path), null) : null
+    const onDisk = await transcriptOnDisk($, transcriptFor(sid))
     const at = await $.clock.now()
-    const snapshot = { action_id: `${sid}-${at}-${Math.random().toString(36).slice(2)}`, session_id: sid,
-      transcript_path: path, byte_size: stat?.size, transcript_mtime: stat ? stat.mtimeMs / 1000 : null }
+    const snapshot = { action_id: `${sid}-${at}-${Math.random().toString(36).slice(2)}`, session_id: sid, ...onDisk }
     const contextTokens = known || session?.contextTokens || 0
     if (auto && !await autoStillIdle($, auto, gen, true)) return
     const io = dataIo($)
@@ -1038,7 +1036,7 @@ export const register: Register = on => {
     if (e.isInteractive) void settleSkipped($, dataIo($))
     try { startListingTrim($, on) } catch { /* An older Claude Code: its own listings stand. */ }
     const result = await next(e)
-    startTerminalWarm(e)
+    startTerminalWarm(e, transcriptFor)
     void noteWarmModel($)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     // After the band is live: a wait before that would drop a turn ending meanwhile.

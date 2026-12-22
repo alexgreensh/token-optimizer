@@ -407,7 +407,9 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         if ((five_hour_pct is not None and five_hour_pct >= 80)
                 or (week_pct is not None and week_pct >= 90)):
             return stop('limits')
-        if (five_hour_pct is None or week_pct is None) and facade.keepwarm_billing_mode(env=env) != 'api':
+        # Claude Code reports only the windows an account has: some have no five-hour one.
+        no_reading = five_hour_pct is None and week_pct is None
+        if no_reading and facade.keepwarm_billing_mode(env=env) != 'api':
             return stop('meters-unknown')
         if not math.isfinite(idle_seconds) or idle_seconds < 0:
             return out
@@ -473,7 +475,7 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         except (KeyError, ValueError, TypeError):
             return stop('accounting-unavailable')
         # Only a proven subscription with fresh meters pays no dollars. Everyone else must afford a miss.
-        dollars = (five_hour_pct is None or week_pct is None
+        dollars = (no_reading
                    or keepwarm_budget.bills_dollars(facade, facade.os.environ if env is None else env, cwd))
         out['dollars'] = bool(dollars)
         try:

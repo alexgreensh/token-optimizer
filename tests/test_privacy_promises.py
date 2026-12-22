@@ -158,3 +158,24 @@ def test_expand_says_that_secrets_were_removed(tmp_path, window):
     assert "Secrets are removed from saved copies: 1 place reads" in out.stderr
     # Control: nothing removed, nothing said.
     assert "Secrets are removed" not in _expand(tmp_path, "a\nb\nc\n", *window).stderr
+
+
+def test_the_short_restore_names_the_file_with_the_details(tmp_path):
+    class Facade:
+        SNAPSHOT_DIR = tmp_path
+        hook_input = None
+        _read_config_flag = staticmethod(lambda *_: None)
+
+    saved = tmp_path / "s1-20261220-100000.md"
+    saved.with_suffix(".json").write_text("{}", encoding="utf-8")
+    checks = "## Checks Run\n" + "\n".join(f"- pytest part {i}: passed" for i in range(4))
+
+    def restore(body):
+        return pcr.apply_in_compact_restore(Facade, body=body, pinned="", merged_body="", session_id=None,
+                                            checkpoint_path=saved)[0]
+
+    text = restore(checks)
+    assert "sidecar" in text
+    assert str(saved.with_suffix(".json")) in text.splitlines()[0]
+    # Control: nothing left out, no path to pay for.
+    assert "sidecar" not in restore("## Key Decisions\n- Use sqlite").lower()

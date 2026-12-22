@@ -269,9 +269,9 @@ def test_an_unfinished_cost_scan_marks_the_total(measure):
     from _measure import savings_headline, savings_story
 
     def total(effect):
-        return measure._action_savings_components({"session_effect": effect}, {"available": True, "reread_usd": 23})
+        return measure._action_savings_components({"session_effect": effect}, {"available": True, "reread_usd": 101})
     half = total({"available": True, "overhead": {"usd": 1.0, "pending_sessions": 2}})
-    assert (half["costs_pending"], half["costs_counted"], half["total_usd"]) == (True, False, 22)
+    assert (half["costs_pending"], half["costs_counted"], half["total_usd"]) == (True, False, 100)
     assert savings_story.so_far(half) == (
         ", so far\n  i  Still counting what Token Optimizer itself added (2 sessions left). This total can go down.")
     assert savings_headline.build({"action_savings": half})["display"] is None

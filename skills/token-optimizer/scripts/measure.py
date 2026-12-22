@@ -1245,7 +1245,7 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # the settings reference:
 #   precedence: env CLAUDE_CODE_AUTO_COMPACT_WINDOW > per-model
 #   modelSettings[<canonical id>].autoCompactWindow (written by /autocompact)
-#   > top-level autoCompactWindow > default (~967K on 1M-native models, the
+#   > top-level autoCompactWindow > default (~367K on 1M-native models, the
 #   model limit on 200K models). Explicit values clamp to 100000..1000000 and
 #   cap at the model's own window. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is then the
 #   percentage of the window already used when compaction runs -- lower values
@@ -1260,8 +1260,9 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # ---------------------------------------------------------------------------
 _COMPACT_WINDOW_MIN = 100_000
 _COMPACT_WINDOW_MAX = 1_000_000
-# Native 1M models compact at ~967K by default (docs: "approximately 967K").
-_COMPACT_WINDOW_1M_DEFAULT = 967_000
+# Native 1M models compact at about 367K by default since Claude Code 2.1.334
+# (docs: "On auto at 400K, compaction runs at about 367K tokens"). It was 967K before.
+_COMPACT_WINDOW_1M_DEFAULT = 367_000
 
 
 # Host parse of CLAUDE_CODE_AUTO_COMPACT_WINDOW (Claude Code 2.1.296 Dd/FOo/GFe):

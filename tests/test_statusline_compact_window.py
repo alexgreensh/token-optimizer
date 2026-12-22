@@ -128,10 +128,17 @@ def test_window_above_model_window_is_not_a_reduction(tmp_path):
 
 
 def test_pct_override_scales_the_window(tmp_path):
-    out, _ = _run(tmp_path, _payload(tokens=250_000),
+    out, _ = _run(tmp_path, _payload(tokens=100_000),
                   env_extra={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"})
-    # 50% of the ~967K default = 483.5K -> 250K / 483.5K = 52%
-    assert _pct_shown(out) == 52
+    # 50% of the ~367K default = 183.5K -> 100K / 183.5K = 54%
+    assert _pct_shown(out) == 54
+
+
+def test_pct_override_on_an_older_claude_code_uses_the_old_default(tmp_path):
+    payload = _payload(tokens=250_000)
+    payload["version"] = "2.1.333"
+    out, _ = _run(tmp_path, payload, env_extra={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"})
+    assert _pct_shown(out) == 52  # 50% of 967K
 
 
 def test_pct_override_cannot_raise(tmp_path):
@@ -242,10 +249,10 @@ def test_family_alias_still_applies_when_no_exact_key(tmp_path):
 
 
 def test_pct_override_accepts_a_float(tmp_path):
-    out, _ = _run(tmp_path, _payload(tokens=250_000),
+    out, _ = _run(tmp_path, _payload(tokens=150_000),
                   env_extra={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50.5"})
-    # 50.5% of 967K = 488,335 -> 250K / 488,335 = 51%
-    assert _pct_shown(out) == 51
+    # 50.5% of 367K = 185,335 -> 150K / 185,335 = 81%
+    assert _pct_shown(out) == 81
 
 
 @pytest.mark.parametrize("env,settings", [

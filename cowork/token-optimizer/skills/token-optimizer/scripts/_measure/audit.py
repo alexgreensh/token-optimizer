@@ -2073,6 +2073,8 @@ def _compact_window_env():
                 out[var] = val
     except Exception:
         pass
+    if _measure_facade.os.environ.get("AI_AGENT"):
+        out["AI_AGENT"] = _measure_facade.os.environ["AI_AGENT"]  # names the Claude Code version
     return out
 
 
@@ -2100,7 +2102,7 @@ def _resolve_compact_window(model, env=None, settings=None):
     if _measure_facade.detect_runtime() == "codex":
         # Codex: the Claude table and Claude's autocompact settings do not
         # apply. A GPT id fell through to the Claude 1M default, so a 475K
-        # model reported a 967K compaction point (issue #276). Use Codex's
+        # model reported a Claude compaction point (issue #276). Use Codex's
         # own catalog window, then the runtime's detected window.
         window = None
         try:
@@ -2129,10 +2131,13 @@ def _resolve_compact_window(model, env=None, settings=None):
         except Exception:
             model_window = 1_000_000
 
-    default_tokens = (_measure_facade._COMPACT_WINDOW_1M_DEFAULT if model_window >= 1_000_000
-                      else model_window)
+    # Before Claude Code 2.1.334 the default was 967K. An unknown version counts as current.
+    host = _measure_facade.re.search(r"claude-code[_-](\d+)[.-](\d+)[.-](\d+)", str(env.get("AI_AGENT") or ""))
+    old_host = bool(host) and tuple(map(int, host.groups())) < (2, 1, 334)
+    default_tokens = ((967_000 if old_host else _measure_facade._COMPACT_WINDOW_1M_DEFAULT)
+                      if model_window >= 1_000_000 else model_window)
     default_source = (
-        "default (~967K for 1M-native models)" if model_window >= 1_000_000
+        f"default (~{default_tokens // 1000}K for 1M-native models)" if model_window >= 1_000_000
         else f"default (model window {model_window})"
     )
 
@@ -2489,7 +2494,7 @@ def _estimate_messages_until_compact(ctx_window, overhead, avg_msg_tokens=None, 
     """Estimate how many messages fit before auto-compact fires.
 
     Uses the resolved effective compact window (env > /autocompact >
-    autoCompactWindow > ~967K-on-1M / model-limit default), not a fixed
+    autoCompactWindow > ~367K-on-1M / model-limit default), not a fixed
     fraction of the model window.
     """
     _measure_facade = _compat.facade()
@@ -5540,12 +5545,12 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
 
     # Build result
     overhead_pct = (totals["estimated_total"] / context_window * 100) if context_window else 0
-    # Room ends where auto-compact fires: the window minus the ~33K buffer by
-    # default, or the user's own compact window when they set a smaller one.
+    # Room ends where auto-compact fires: the window minus the ~33K buffer, or
+    # the compact window (the user's own, or the default) when that is smaller.
     compact_ceiling = context_window - 33000
     try:
         _cw = _measure_facade._resolve_compact_window(None)
-        if _cw.get("user_override") and 0 < _cw["tokens"] < compact_ceiling:
+        if 0 < _cw["tokens"] < compact_ceiling:
             compact_ceiling = _cw["tokens"]
     except Exception:
         pass

@@ -1936,7 +1936,7 @@ class SessionHistoryBloat(BaseDetector):
             recommendation = "Use /compact at phase boundaries and install Codex compact prompt guidance plus balanced hooks."
             fix_snippet = _with_measure_cli("TOKEN_OPTIMIZER_RUNTIME=codex python3 measure.py codex-install --project .")
         else:
-            recommendation = ("Compact earlier than the auto-compact line (about 967K tokens on 1M models unless you set /autocompact): run /compact when the conversation is long or changes topic. "
+            recommendation = ("Compact earlier than the auto-compact line (about 367K tokens on 1M models unless you set /autocompact): run /compact when the conversation is long or changes topic. "
                               "Set up Smart Compaction for automatic protection.")
             fix_snippet = _with_measure_cli("# Install Smart Compaction:\npython3 measure.py setup-smart-compact")
 

@@ -125,6 +125,12 @@ def _automatic_boundaries(path):
     return found
 
 
+# Receipts from before Claude Code 2.1.334 name its old default as the window that
+# was replaced. Today it compacts at the new default by itself: a window at or above
+# that changes nothing, and a smaller one is measured against the new default.
+OLD_DEFAULT_WINDOW = 967000
+
+
 def _applications(facade):
     from . import apply_safe
     rows = apply_safe._receipts(facade)
@@ -143,6 +149,10 @@ def _applications(facade):
             try:
                 start = datetime.fromisoformat(item.get('applied_at') or receipt['ts']).astimezone(timezone.utc).replace(tzinfo=None)
                 window, previous = int(item['after']), int(item['previous_window'])
+                if previous == OLD_DEFAULT_WINDOW:
+                    previous = facade._COMPACT_WINDOW_1M_DEFAULT
+                    if window >= previous:
+                        continue
                 setting = item.get('setting') or {}
                 setting_model = setting.get('model')
                 model = item.get('main_model')
@@ -299,7 +309,9 @@ def _median_compaction_cost(facade):
 
 # Token Optimizer's recommended compact window for 1M-context models: past
 # about 300K tokens every turn re-reads a long history for little extra recall.
-RECOMMENDED_WINDOW = 300000
+# Claude Code's own default since 2.1.334, so only a larger window gets the offer.
+# A 300K window earns nothing on top of it: more sessions lose than win.
+RECOMMENDED_WINDOW = 400000
 _SUMMARY_TOKENS = 20000
 
 
@@ -329,7 +341,7 @@ def recommend(facade):
         if current <= RECOMMENDED_WINDOW:
             return None
         peaks = [max(t['context'] for t in turns) for turns, _ in sessions]
-        if sum(peak >= 300000 for peak in peaks) < 20:
+        if sum(peak >= RECOMMENDED_WINDOW for peak in peaks) < 20:
             return None
         target = RECOMMENDED_WINDOW
         gross = 0.0
@@ -383,7 +395,7 @@ def plan_item(facade, advice=None):
     if not advice or advice.get('blocked'):
         return None
     return dict(advice, id='autocompact_window', kind='autocompact_window',
-                label='Compact at 300K (recommended)' + (' for ' + advice['model'] if advice['per_model'] else ''),
+                label='Compact at 400K (recommended)' + (' for ' + advice['model'] if advice['per_model'] else ''),
                 tokens_per_request=0, basis=advice['text'], default_selected=True,
                 undo='measure.py apply-safe --undo <receipt_id>')
 

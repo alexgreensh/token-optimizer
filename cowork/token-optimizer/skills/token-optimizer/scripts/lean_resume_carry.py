@@ -208,6 +208,8 @@ def _resolver(m):
             # The session itself proves a larger window than the model table knows.
             out = dict(out, model_window=1_000_000,
                        tokens=out["tokens"] if out.get("user_override") else m._COMPACT_WINDOW_1M_DEFAULT)
+        if not out.get("user_override") and int(out.get("model_window") or 0) >= 1_000_000 and largest > int(out.get("tokens") or 0):
+            out = dict(out, tokens=967_000)  # it grew past the default: /autocompact 1m, or a Claude Code before 2.1.334
         return out
     return resolve
 

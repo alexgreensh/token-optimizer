@@ -864,6 +864,24 @@ def _resolve_cli_paths(facade=None) -> tuple[Path, Optional[Path], Optional[Path
     return snap, cfg, settings, "subscription", runtime
 
 
+def cli_cohort_purge_unapplied(argv: Sequence[str], facade) -> int:
+    """CLI handler for `measure.py cohort-purge-unapplied`. Unknown options delete nothing."""
+    parser = argparse.ArgumentParser(prog="measure.py cohort-purge-unapplied", allow_abbrev=False)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--quiet", action="store_true")
+    opts = parser.parse_args(list(argv))
+    conn = facade._init_trends_db()
+    try:
+        res = purge_unapplied_cohort_credits(conn)
+    finally:
+        conn.close()
+    if opts.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    elif not opts.quiet:
+        print(f"Purged {res['deleted']} unapplied TTL credit row(s); remaining unapplied: {res['remaining_unapplied']}.")
+    return 0
+
+
 def cli_cohort_env(argv: Sequence[str], facade=None) -> int:
     """CLI handler for `measure.py cohort-env` (env emission for schedulers/runners)."""
     parser = argparse.ArgumentParser(prog="measure.py cohort-env", allow_abbrev=False)

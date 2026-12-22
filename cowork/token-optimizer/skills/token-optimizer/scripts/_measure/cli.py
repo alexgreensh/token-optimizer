@@ -2179,16 +2179,7 @@ def main():
         _measure_facade.sys.exit(_ctl.cli_cohort_env(_measure_facade.args[1:], facade=_measure_facade))
     elif _measure_facade.args[0] == "cohort-purge-unapplied":
         import cache_ttl_launch as _ctl
-        _conn = _measure_facade._init_trends_db()
-        try:
-            _res = _ctl.purge_unapplied_cohort_credits(_conn)
-        finally:
-            _conn.close()
-        if "--json" in _measure_facade.args:
-            print(_measure_facade.json.dumps(_res, indent=2, sort_keys=True))
-        else:
-            print(f"Purged {_res['deleted']} unapplied TTL credit row(s); remaining unapplied: {_res['remaining_unapplied']}.")
-        _measure_facade.sys.exit(0)
+        _measure_facade.sys.exit(_ctl.cli_cohort_purge_unapplied(_measure_facade.args[1:], facade=_measure_facade))
     elif _measure_facade.args[0] == "recommendations":
         _measure_facade._recs_cli(_measure_facade.args)
     elif _measure_facade.args[0] == "ensure-health":

@@ -1,10 +1,15 @@
 """Integration-review regressions for the cache-lifetime lever.
 
-KNOWN-BAD CONTROL: every test here fails on aab816e1 and passes after the fix.
+KNOWN-BAD CONTROL: every defect here has a test that failed before its fix.
 Synthetic fixtures only.
 """
 from __future__ import annotations
 
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -47,3 +52,28 @@ def test_no_launch_is_claimed_where_five_minutes_is_already_the_default(tmp_path
     )
     assert res["applied"] is False and res["env_updates"] == {}
     assert launch.verify_session_launch_applied(snap, "api-session") is None
+
+
+@pytest.mark.parametrize("extra,left", [(["--help"], 1), (["--hepl"], 1), ([], 0), (["--json"], 0)])
+def test_asking_the_purge_command_for_help_deletes_nothing(tmp_path: Path, extra, left):
+    """The real command in an empty home: only a well-formed purge may delete rows."""
+    (tmp_path / ".claude").mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TOKEN_OPTIMIZER", "CODEX"))}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    script = Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts/measure.py"
+
+    def run(*args):
+        return subprocess.run([sys.executable, str(script), "cohort-purge-unapplied", *args], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+
+    assert run().returncode == 0  # creates the database
+    db, = (tmp_path / ".claude").rglob("trends.db")
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, detail)"
+                     " VALUES (?, 'cache_ttl_policy_estimated', 10, 0.1, ?)",
+                     (datetime.now().isoformat(), '{"sub_lever": "main_5m"}'))
+        conn.commit()
+    done = run(*extra)
+    with closing(sqlite3.connect(db)) as conn:
+        kept = conn.execute("SELECT COUNT(*) FROM savings_events").fetchone()[0]
+    assert kept == left, done.stdout + done.stderr

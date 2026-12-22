@@ -58,6 +58,11 @@ MUTATIONS = [
      CLIENT,
      [("my $pythons = pythons();", "my $pythons = '';")]),
 
+    ("hook worker: a starting worker compiles beside a running compile",
+     [T + "test_a_starting_worker_never_compiles_beside_a_running_compile"],
+     WORKER,
+     [("            module_runner._measure_bytecode_ready(scripts, COMPILE_WAIT_S)\n", "            pass\n")]),
+
     ("hook worker: a request with other start settings is served anyway",
      [T + "test_a_setting_only_a_new_process_can_take_on_is_never_served_by_the_wrong_worker[%s]" % n for n in ("python", "app")],
      CLIENT,

@@ -373,6 +373,8 @@
 "tests/test_hook_speed_paths.py": 0.35,
 "tests/test_hook_timeout_bounds.py": 0.01,
 "tests/test_hook_wire_contract.py": 76.16,
+"tests/test_hook_worker.py": 40.68,
+"tests/test_hook_worker_parity.py": 31.46,
 "tests/test_hooks_root_no_window.py": 0.62,
 "tests/test_host_safety_guard.py": 0.1,
 "tests/test_hot_path_process_budget.py": 4.86,

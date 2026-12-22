@@ -432,6 +432,23 @@ def test_the_users_choice_of_python_is_respected(rig, kind):
     assert rig.runs()[-1]["worker"] is False
 
 
+def test_a_starting_worker_never_compiles_beside_a_running_compile(rig, tmp_path):
+    """A cold machine compiles measure.py once. Whoever holds the lock does it."""
+    env = {"PYTHONPYCACHEPREFIX": str(tmp_path / "pyc")}
+    scripts = (rig.root / "skills/token-optimizer/scripts").resolve()
+    cache = tmp_path / "pyc" / scripts.relative_to("/")
+    cache.mkdir(parents=True)
+    lock = cache / ".token-optimizer-compile.lock"
+    lock.write_text("1 0\n")
+    rig.fire(env=env)
+    _wait(rig.workers, what="the worker process")
+    time.sleep(3)
+    assert lock.exists() and not list(cache.glob("measure.*.pyc")) and not rig.sockets()
+    lock.unlink()
+    _wait(rig.sockets, what="the worker, once it may compile")
+    assert list(cache.glob("measure.*.pyc")) and not lock.exists()
+
+
 # --- who may be served, and by whom ---------------------------------------- #
 
 @pytest.mark.parametrize("harm", ["open_to_group", "symlink"])

@@ -44,6 +44,7 @@ CHECK_S = 15.0
 HEADER_WAIT_S = 1.0
 MAX_HEADER = 4 * 1024 * 1024
 MAX_LEARNED = 500
+COMPILE_WAIT_S = 180.0
 # A different value changes how the interpreter itself starts, which a running
 # worker cannot redo. The last one names the macOS app whose privacy permissions
 # a process has. A request that differs goes the ordinary way.
@@ -164,6 +165,14 @@ def _warm(root):
     os.environ["CLAUDE_PLUGIN_ROOT"] = root
     from importlib.machinery import SourceFileLoader
 
+    # Queue for the one compile of measure.py a cold machine does, like a hook.
+    try:
+        import module_runner
+
+        if not os.environ.get(module_runner._COLD_COMPILE_WAIT_ENV, "").strip().startswith("-"):
+            module_runner._measure_bytecode_ready(scripts, COMPILE_WAIT_S)
+    except Exception:
+        pass
     for name in ("module_runner", "posttooluse_runner", "sessionstart_runner",
                  "userpromptsubmit_runner", "stop_runner", "precompact_runner"):
         path = os.path.join(hooks, name + ".py")

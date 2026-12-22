@@ -64,6 +64,7 @@ stateDiagram-v2
 
 ## Worker Lifetime
 - **Start**: the first hook that finds no worker runs the ordinary way and starts one in the background, through the same launcher and interpreter choice.
+- **Warm**: before loading anything heavy it queues at the compile gate in `module_runner.py`, up to 180 s, so a cold machine still compiles `measure.py` once. Hooks take the ordinary path meanwhile.
 - **Ready**: three idle children. The parent forks a replacement when one takes a request, up to 16 busy.
 - **Stop**: 30 minutes without a request (90 s if fewer than three ever came), SIGTERM, a replaced Python, or its socket, folder or plugin version disappearing (checked every 15 s). Running hooks finish.
 

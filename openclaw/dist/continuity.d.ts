@@ -72,20 +72,6 @@ export interface ContinuityCandidate {
     content: string;
     tieBonus?: number;
 }
-/**
- * Find the best cross-session checkpoint for the given prompt text.
- *
- * Algorithm (mirrors measure.py:_continuity_prompt_hint()):
- *   1. Enumerate all checkpoints up to MAX_CANDIDATES, newest-first.
- *   2. SKIP checkpoints whose session directory name contains the current
- *      session's sanitized ID (same-session restore is handled by
- *      after_compaction, not continuity injection).
- *   3. Score each candidate with checkpointTopicScore().
- *   4. Filter to those clearing RELEVANCE_THRESHOLD.
- *   5. Return the highest-scored, most recent candidate.
- *
- * Returns null if nothing clears the threshold.
- */
 export declare function findBestContinuityCheckpoint(promptText: string, currentSessionId: string, cwd?: string, maxAgeDays?: number): ContinuityCandidate | null;
 /**
  * Build the injection string for a matched prior-session checkpoint.

@@ -664,13 +664,16 @@ parse or write leaves Claude Code's own behaviour.
 The skill, agent and MCP listings ride in the system prompt, where the next session can
 read them from the cache.
 
-**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`, both final
+**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`. PLAIN is final, SHARED too once
+the section went out.
 
 | From | Guard | Next |
 |---|---|---|
 | UNDECIDED | first compose of an empty conversation whose setup was seen before | SHARED |
 | UNDECIDED | first compose of a resumed conversation recorded as SHARED, all its texts still held | SHARED |
 | UNDECIDED | anything else: unseen setup, switch off, damaged store, any error | PLAIN |
+| SHARED, section not sent yet | under 250 ms of hook time left | PLAIN |
+| SHARED, section sent, or conversation resumed | any amount of hook time left | SHARED, the section goes out again |
 
 **Saving, per session:** `NONE -> RECORDED`, always `[estimated]`, one row per first request
 
@@ -681,7 +684,7 @@ read them from the cache.
 | system prompt written, or unclear | credited nothing |
 | a listing went out whole although the section held an older copy | charged, so the row can be negative |
 
-**Invariants:** a listing row is left out only when its text equals the section's, character
+**Invariants:** a listing row is left out only after the section went out, and only when its text equals the section's, character
 for character; subagent rows are never touched; one conversation always sends the same section.
 **For every meter that reads listings:** in a SHARED conversation the transcript's `skill_listing`
 row says "(no content)", and the text is in the `prompt_snapshot` row that follows. Read the
@@ -891,6 +894,43 @@ text from the newest receipts and writes none); a subagent's listing or an agent
 **Invariants:** every line the policy does not name goes through untouched; any failure to read,
 parse or write leaves Claude Code's own text.
 **Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. Texts shortened before it was set still arrive.
+
+---
+
+## 20t. Shorter skills after a compaction (`_measure/skill_bodies.py` + `desktop/.../skill-bodies.ts`)
+
+After a compaction Claude Code sends every skill used so far once more. An older long one goes
+out with its opening, headings and rule lines, and the path of the file that holds the rest.
+No skill file is ever changed.
+
+**Skill, in one process:** `WHOLE -> SHORT -> REOPENED`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | 6,000 characters or more, not the skill used last (or it came back before), not on the keep list, its file still holds the same text, and the cut is 3,000 characters or more | SHORT |
+| WHOLE | any of those fails, or no policy file younger than 45 days | stays WHOLE |
+| SHORT | Claude reads the file, shows it in the shell or calls the skill | REOPENED: whole after every later compaction |
+
+**Skill, across sessions:** `OPEN -> WHOLE` when a finished session opened it again; `WHOLE -> OPEN`
+after 30 days without another one.
+
+**Feature, per person:** `OFF -> ON` only by the switch. While on, `ON -> PAUSED` when at least 5 sessions were booked in the last 30 days and
+together they lost money; `PAUSED -> ON` once those sessions are older than 30 days.
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or Claude Code's own record shows another length, other skills or no note | stays NONE |
+| both halves agree | RECORDED once; every skill opened again is charged with its text and one more request |
+
+**Invalid:** a skill missing from the list or under another name; SHORT without the path of a file
+that was just compared; anything cut in a subagent; a policy file holding text.
+**Invariants:** the same input gives the same output within a process; a list that does not read
+as expected goes out untouched; any failure to read or parse leaves Claude Code's own text.
+**Switch:** off by default; `TOKEN_OPTIMIZER_SKILL_BODIES=1` turns it on from the next session. Off
+means no policy file is written and the module leaves every list alone; what was shortened before
+is still counted, losses included.
 
 ---
 
@@ -1293,7 +1333,7 @@ for approval before any public issue is filed.
 | LeaseLock | `tests/test_leaselock_acquire_free_retry.py`, `tests/test_reclaim_sweep_serialization.py`, `tests/test_concurrency_perf_hardening.py` |
 | Sweeper | `tests/test_reclaim_sweep_serialization.py` |
 | Flush/backfill | `tests/test_stuck_session_compact_restore_budget.py`, `tests/test_sessionend_fossil_reconcile.py` |
-| Consent gate | `tests/test_consent_gate_race_window.py` |
+| Consent gate | `tests/test_consent_gate_race_window.py`, `tests/test_consent_fast_route.py` |
 | Keep-warm arm dedup (K1) | `tests/test_keepwarm_arm_dedup.py` |
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |

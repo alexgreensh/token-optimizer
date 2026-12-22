@@ -21,6 +21,7 @@ export interface DeltaResult {
     bytes: number;
     /** True when LCS bailed out and we produced a fallback marker instead. */
     fallback: boolean;
+    truncated?: boolean;
 }
 /**
  * Compute a minimal diff between the old cached content and the new content.

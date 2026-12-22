@@ -1,5 +1,7 @@
-"""Hold the Stop flush singleton until release or process exit."""
+"""Hold the Stop flush singleton until release or process exit, within one time limit."""
 import os
+import sys
+import threading
 import time
 import uuid
 
@@ -96,3 +98,35 @@ def acquire(facade, max_age_seconds):
 def release(handle):
     if handle is not None:
         handle.close()
+
+
+def _step(thread):
+    """The function the flush was in. Reads only code names, never values."""
+    frame, step = sys._current_frames().get(thread), None
+    while frame is not None:
+        code = frame.f_code
+        if code.co_name in ("_run_session_end_flush_worker", "run_flush_worker"):
+            break
+        if not code.co_filename.endswith(("_compat.py", "report_work.py")):
+            step = code.co_name
+        frame = frame.f_back
+    return (step or "start")[:80]
+
+
+def limit(facade, seconds, args):
+    """A worker's deadline. The watchdog ends the process without unwinding, so
+    this is the only place that can say where it stopped and pass on the pause."""
+    thread = threading.get_ident()
+
+    def stopped():
+        facade._record_hook_status(
+            "stop_flush", "timed out in %s: refresh hit its %gs time budget and resumes next turn"
+            % (_step(thread), seconds))
+        if "--keepwarm-parent-pid" in args:
+            from . import keepwarm_safety
+            keepwarm_safety.pass_on_watch(facade, args[args.index("--session-id") + 1])
+
+    deadline = facade._install_hook_budget(seconds)
+    if deadline is not None:
+        deadline.report = stopped
+    return deadline

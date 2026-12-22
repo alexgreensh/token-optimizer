@@ -59,6 +59,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const session_sources_1 = require("./session-sources");
 const pricing_1 = require("./pricing");
+const context_audit_1 = require("./context-audit");
 const HOME = process.env.HOME ?? process.env.USERPROFILE ?? "";
 const OPENCLAW_DIRS = [
     path.join(HOME, ".openclaw"),
@@ -425,17 +426,13 @@ function parseSessionLines(lines, sessionId, sourcePath, agentName, openclawDir)
                         previous.model = modelId;
                 }
             }
-            // Extract tool usage
             const msgContent = msg?.content;
             if (Array.isArray(msgContent)) {
                 for (const block of msgContent) {
-                    if (typeof block === "object" &&
-                        block !== null &&
-                        block.type === "tool_use") {
-                        const name = block.name;
-                        if (typeof name === "string")
-                            toolsUsed.add(name);
-                    }
+                    if (typeof block !== "object" || block === null || block.type !== "tool_use")
+                        continue;
+                    for (const tok of (0, context_audit_1.extractSkillTokensFromToolBlock)(block))
+                        toolsUsed.add(tok);
                 }
             }
         }

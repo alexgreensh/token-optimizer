@@ -43,7 +43,7 @@ RUNNER = Path("/root/.cache/token-optimizer-cloud/token-optimizer-cloud-run.sh")
 
 def _independent_args(command: str) -> list:
     """Runner args parsed a second, different way (shlex) for the parity check."""
-    tokens = shlex.split(command.split("; done;")[0].split("; exec ", 1)[1])
+    tokens = shlex.split(command.rsplit('; exec "$b" ', 1)[1].split("; done;")[0])
     i = next(n for n, t in enumerate(tokens) if t.endswith("/hooks/run.py"))
     return tokens[i + 1:]
 

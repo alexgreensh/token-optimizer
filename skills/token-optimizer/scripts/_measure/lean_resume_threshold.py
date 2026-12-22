@@ -47,7 +47,7 @@ def _resolved(largest, model, resolve, key):
                 return int(value)
         except Exception:
             pass
-    return 967000 if largest > 200000 else 167000
+    return (967000 if largest > 367000 else 367000) if largest > 200000 else 167000
 
 
 def threshold(path, prompt_tokens, resolve=None):

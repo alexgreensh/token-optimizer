@@ -669,14 +669,13 @@ def test_archive_result_post_prune_serves_full_result(monkeypatch, tmp_path):
     )
 
     # Disable SessionStore (no DB in test).
-    monkeypatch.setattr(ar, "SessionStore", None)
+    monkeypatch.setitem(sys.modules, "session_store", None)
 
     # Ensure the cleanup rate-limit marker is old so cleanup runs.
     cleanup_marker.touch()
     os.utime(cleanup_marker, (0, 0))
 
     # Capture stdout.
-    import sys
     from io import StringIO
 
     captured = StringIO()
@@ -823,7 +822,7 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     monkeypatch.setattr(
         ar, "read_stdin_hook_input", lambda _max_bytes: hook_input
     )
-    monkeypatch.setattr(ar, "SessionStore", None)
+    monkeypatch.setitem(sys.modules, "session_store", None)
 
     # Ensure cleanup runs.
     cleanup_marker = snapshot_dir / ".archive-cleanup.last"
@@ -831,7 +830,6 @@ def test_archive_result_emits_pointer_when_entry_survives(monkeypatch, tmp_path)
     cleanup_marker.touch()
     os.utime(cleanup_marker, (0, 0))
 
-    import sys
     from io import StringIO
 
     captured = StringIO()

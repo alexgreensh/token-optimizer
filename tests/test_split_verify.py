@@ -157,7 +157,7 @@ def test_configured_hooks_reads_the_real_canonical_config():
     argvs = [h['argv'] for h in hooks]
     assert ['hooks/sessionstart_runner.py'] in argvs
     assert ['hooks/posttooluse_runner.py'] in argvs
-    assert ['skills/token-optimizer/scripts/measure.py', 'compact-capture', '--trigger', 'auto', '--quiet'] in argvs
+    assert ['skills/token-optimizer/scripts/measure.py', 'compact-capture', '--trigger', 'auto', '--ordering-generation', '--quiet'] in argvs
     assert any(h['async'] for h in hooks)
 
 

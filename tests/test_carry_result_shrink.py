@@ -635,3 +635,48 @@ def test_allowance_trap_small_search_and_non_search_explicit_limit_controls(monk
     _run_hook_inproc(monkeypatch, tmp_path, "sed -n '1,80p' src/x.py", _make_source_file(80), session_id=sid, tool_use_id="tu_gen2")
     g2 = json.loads(idx_file.read_text(encoding="utf-8"))["gen"]
     assert g2 > g1 >= 1
+
+
+def _rows(*rows) -> str:
+    return "".join(json.dumps(r) + "\n" for r in rows)
+
+
+def test_reread_after_rewind_stays_whole(monkeypatch, tmp_path):
+    """/rewind drops the turn that showed the lines, so nothing was "already shown earlier"."""
+    transcript = tmp_path / "session.jsonl"
+    start = _rows(
+        {"type": "user", "uuid": "u1", "parentUuid": None, "message": {"role": "user", "content": "hi"}},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant", "content": []}},
+        {"type": "user", "uuid": "u2", "parentUuid": "a1", "message": {"role": "user", "content": "look"}})
+    shown = _rows(
+        {"type": "assistant", "uuid": "a2", "parentUuid": "u2", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {}}]}},
+        {"type": "user", "uuid": "r2", "parentUuid": "a2", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": "..."}]}})
+    prompt = {"type": "user", "uuid": "u3", "message": {"role": "user", "content": "again"}}
+    raw, cmd = _make_source_file(160), "sed -n '1,160p' src/worker.py"
+
+    def reread(sid, parent):
+        transcript.write_text(start, encoding="utf-8")
+        run = lambda call: _run_hook_inproc(monkeypatch, tmp_path, cmd, raw, session_id=sid,  # noqa: E731
+                                            transcript_path=str(transcript), tool_use_id=call)
+        assert run("tu_1") is None
+        transcript.write_text(start + shown + _rows(dict(prompt, parentUuid=parent)), encoding="utf-8")
+        return run("tu_2")
+
+    assert reread("cccccccc-1111-2222-3333-444444444444", "a1") is None  # rewound to before the read
+    assert "lines omitted" in reread("dddddddd-1111-2222-3333-444444444444", "r2")  # control: still held
+
+
+def test_second_install_firing_on_the_same_call_leaves_the_first_read_whole(monkeypatch, tmp_path):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text('{"type":"session_meta"}\n', encoding="utf-8")
+    raw, cmd = _make_source_file(160), "sed -n '1,160p' src/worker.py"
+
+    def run(call):
+        monkeypatch.setattr(crs, "_own_calls", set(), raising=False)  # each install is its own process
+        return _run_hook_inproc(monkeypatch, tmp_path, cmd, raw, transcript_path=str(transcript), tool_use_id=call)
+
+    assert run("tu_1") is None
+    assert run("tu_1") is None
+    assert "lines omitted" in run("tu_2")  # a real second read still shrinks

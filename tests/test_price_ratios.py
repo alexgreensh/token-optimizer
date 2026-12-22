@@ -189,3 +189,17 @@ def test_no_new_module_carries_its_own_read_ratio():
     own = {p.name for p in SCRIPTS.rglob("*.py")
            if re.search(r"^_?MULT_READ\b.*=\s*0\.", p.read_text(encoding="utf-8", errors="replace"), re.M)}
     assert own <= fallback_for_a_card
+
+
+def test_the_cache_break_finding_speaks_in_dollars(monkeypatch):
+    """The wasted figure is in millionths of a dollar. It was printed as "780,000 reference units"."""
+    from detectors import cache_instability
+    monkeypatch.delenv("FORCE_PROMPT_CACHING_5M", raising=False)
+    model = "claude-opus-5-6"
+    big, = cache_instability._scan_runtime_cache_breaks([turn(model, 0, write=100_000), turn(model, 5, write=100_000)])
+    assert "(~$0.78 wasted)" in big["evidence"]
+    small, = cache_instability._scan_runtime_cache_breaks(
+        [turn("claude-haiku-5-5", 0, write=5_000), turn("claude-haiku-5-5", 5, write=5_000)])
+    assert "(under $0.01 wasted)" in small["evidence"]
+    assert "reference units" not in big["evidence"] + small["evidence"]
+    assert "0.1x" not in big["suggestion"]  # a read is 0.05x here

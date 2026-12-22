@@ -4,6 +4,7 @@ import json
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+import pytest
 from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'
@@ -31,7 +32,7 @@ def test_apply_and_undo_hold_lock_across_read_and_write():
         return True
     facade = SimpleNamespace(_settings_lock=lock, _read_settings_for_write=read,
                              _write_settings_atomic_locked=write)
-    receipt = autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 300000})
+    receipt = autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 400000})
     assert receipt['ok']
     assert autocompact_advice.undo_item(facade, receipt)
     assert state['settings'] == {'autoCompactWindow': 800000, 'other': 1}
@@ -42,11 +43,11 @@ def test_apply_uses_per_model_setting_and_preserves_other_values():
     writes = []
     facade = SimpleNamespace(_settings_lock=lambda **kw: nullcontext(True), _read_settings_for_write=lambda: (copy.deepcopy(original), True),
                              _write_settings_atomic_locked=lambda data, **kw: (writes.append(copy.deepcopy(data)) or True))
-    result = autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 300000})
+    result = autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 400000})
     assert result['ok']
     assert result['before'] == 700000
     assert writes[0]['autoCompactWindow'] == 800000
-    assert writes[0]['modelSettings']['model-full']['autoCompactWindow'] == 300000
+    assert writes[0]['modelSettings']['model-full']['autoCompactWindow'] == 400000
     assert 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' not in str(writes[0])
 
 
@@ -54,7 +55,7 @@ def test_unreadable_settings_are_never_written():
     writes = []
     facade = SimpleNamespace(_settings_lock=lambda **kw: nullcontext(True), _read_settings_for_write=lambda: ({}, False),
                              _write_settings_atomic_locked=lambda data, **kw: writes.append(data))
-    assert not autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 300000})['ok']
+    assert not autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': 400000})['ok']
     assert not writes
 
 
@@ -80,10 +81,19 @@ def test_environment_override_blocks_recommendation(monkeypatch):
     assert autocompact_advice.recommend(object())['blocked'] == 'env'
 
 
-def test_recommends_the_official_300k_window(monkeypatch):
+def test_recommends_the_400k_window(monkeypatch):
     for peaks in ([250000] * 80 + [600000] * 20, [400000] * 75 + [600000] * 25, [600000] * 20):
         facade = _fixture(monkeypatch, peaks)
-        assert autocompact_advice.recommend(facade)['target'] == 300000
+        assert autocompact_advice.recommend(facade)['target'] == 400000
+
+
+def test_the_default_window_gets_no_offer(monkeypatch):
+    """Claude Code compacts at about 367K by itself; a smaller window than that saves nothing."""
+    facade = _fixture(monkeypatch, [600000] * 40)
+    facade.effective_compact_window = lambda *args, **kwargs: (367000, 'default (~367K for 1M-native models)')
+    assert autocompact_advice.recommend(facade) is None
+    facade.effective_compact_window = lambda *args, **kwargs: (1000000, 'autoCompactWindow=1000000')
+    assert autocompact_advice.recommend(facade)['target'] == 400000
 
 
 def test_missing_compaction_history_is_priced_not_dropped(monkeypatch):
@@ -94,14 +104,14 @@ def test_missing_compaction_history_is_priced_not_dropped(monkeypatch):
     monkeypatch.setattr(autocompact_advice, '_median_compaction_cost', lambda _: None)
     monkeypatch.setattr(autocompact_advice.limit_units, '_resolve_card', lambda *a, **kw: {'cache_read': 1, 'cache_write_1h': 0, 'output': 5})
     result = autocompact_advice.recommend(facade)
-    # 20 extra compactions, each (300K * 1 + 20K * 5) / 1M = $0.40.
-    assert round(result['own_cost_usd_month'], 2) == 8
-    assert round(result['net_usd_month'], 2) == 6
+    # 20 extra compactions, each (400K * 1 + 20K * 5) / 1M = $0.50.
+    assert round(result['own_cost_usd_month'], 2) == 10
+    assert round(result['net_usd_month'], 2) == 2
 
 
-def test_apply_refuses_any_window_but_300k():
+def test_apply_refuses_any_window_but_400k():
     facade = SimpleNamespace(_settings_lock=lambda **kw: nullcontext(True))
-    for target in (250000, 400000, 450000, 500000):
+    for target in (250000, 300000, 450000, 500000):
         assert not autocompact_advice.apply_item(facade, {'model': 'model-full', 'target': target})['ok']
 
 
@@ -126,9 +136,9 @@ def test_recommendation_subtracts_compaction_cost(monkeypatch):
     monkeypatch.setattr(autocompact_advice, '_median_compaction_cost', lambda _: .2)
     monkeypatch.setattr(autocompact_advice.limit_units, '_resolve_card', lambda *a, **kw: {'cache_read': 1, 'cache_write_1h': 0})
     result = autocompact_advice.recommend(facade)
-    assert round(result['gross_usd_month'], 2) == 14
+    assert round(result['gross_usd_month'], 2) == 12
     assert round(result['own_cost_usd_month'], 2) == 4
-    assert round(result['net_usd_month'], 2) == 10
+    assert round(result['net_usd_month'], 2) == 8
     monkeypatch.setattr(autocompact_advice, '_median_compaction_cost', lambda _: 1)
     assert autocompact_advice.recommend(facade) is None
 
@@ -184,6 +194,25 @@ def test_compaction_at_previous_window_is_not_credited(monkeypatch):
     from datetime import datetime
     event = {'stamp': datetime(2026, 1, 1), 'before': 450000, 'after': 50000, 'window': 450000, 'previous_window': 450000}
     assert autocompact_advice.estimate_compaction(object(), event, {}, [], 10) is None
+
+
+@pytest.mark.parametrize("before,after,booked", [
+    (967000, 400000, []),                    # Claude Code compacts there by itself today
+    (967000, 300000, [(300000, 367000)]),    # smaller than today's default, measured against it
+    (1000000, 400000, [(400000, 1000000)]),  # the person had chosen 1M
+])
+def test_old_receipts_are_measured_against_todays_default(monkeypatch, before, after, booked):
+    from _measure import apply_safe
+    for name in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
+        monkeypatch.delenv(name, raising=False)
+    item = {"id": "i", "kind": "autocompact_window", "ok": True, "after": after, "previous_window": before,
+            "applied_at": "2026-11-01T10:00:00", "setting": {}, "main_model": "model-full"}
+    monkeypatch.setattr(apply_safe, "_receipts", lambda _: [
+        {"status": "complete", "receipt_id": "r", "ts": "2026-11-01T10:00:00", "items": [item]}])
+    facade = SimpleNamespace(_COMPACT_WINDOW_1M_DEFAULT=367000,
+                             _read_settings_json=lambda: ({"autoCompactWindow": after}, None))
+    got = autocompact_advice._applications(facade)
+    assert [(a["window"], a["previous_window"]) for a in got] == booked
 
 
 def test_manual_receipt_prevents_auto_booking(monkeypatch):

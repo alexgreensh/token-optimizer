@@ -177,7 +177,7 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
         _measure_facade._record_hook_status("stop_flush", "skipped: another refresh was already running")
         return
     _lean = _measure_facade._remote_lean_profile()
-    old_budget = _measure_facade._install_hook_budget(budget_seconds)
+    from . import session_flush_lock; old_budget = session_flush_lock.limit(_measure_facade, budget_seconds, args)
     _flush_result = "error: stopped early"
     try:
         try:
@@ -3939,8 +3939,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
 
     If user already has a foreign statusLine configured, shows integration
     instructions instead of replacing it — unless force=True, which is used
-    by the SessionStart clobber-recovery path (presence of our cache hook
-    is strong evidence the user had our full quality bar previously).
+    by the SessionStart clobber-recovery path, for a status line that was
+    ours at an earlier session start.
 
     quiet=True suppresses all user-facing output (the foreign-status-line
     advisory and install chatter) while preserving every side-effect. Used by
@@ -4099,9 +4099,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
         existing_sl = settings.get("statusLine", {})
         if not force and (existing_sl.get("command") or existing_sl.get("url")):
             # User has their own status line - don't replace (unless force=True,
-            # used by ensure-health clobber recovery when our cache hook is
-            # still present, which is strong evidence the foreign statusLine
-            # is a clobber rather than an intentional choice).
+            # used by ensure-health clobber recovery when an earlier session
+            # start saw our own status line there).
             try:
                 _rt_seg = _measure_facade.RUNTIME_DIR.relative_to(_measure_facade.HOME).as_posix()
                 _rt_base = f"os.homedir(), '{_rt_seg}'"
@@ -4977,8 +4976,8 @@ def run_ensure_health():
     # Auto-regenerate daemon script when it's outdated (e.g. after plugin update).
     # The daemon is a generated file outside the plugin, so it doesn't update
     # automatically. Staleness marker (v5.4.6+): the generated script embeds the
-    # version that created it. Any mismatch against the current running version
-    # triggers a regen + restart. This is version-bound, not capability-bound,
+    # version that created it. An older one triggers a regen + restart; a newer
+    # install's script is left alone. This is version-bound, not capability-bound,
     # so every future version bump propagates the daemon refresh automatically.
     #
     # Path-aware write (v5.4.7+): users who ran setup-daemon BEFORE the plugin-data
@@ -4987,7 +4986,7 @@ def run_ensure_health():
     # Users who set it up AFTER point at the plugin-data SNAPSHOT_DIR. We write
     # to BOTH locations so whichever one the service manager expects gets served.
     try:
-        current_marker = f'TOKEN_OPTIMIZER_DAEMON_VERSION = "{_measure_facade.TOKEN_OPTIMIZER_VERSION}"'
+        from . import dashboard_restart
         legacy_dir = _measure_facade.RUNTIME_DIR / "_backups" / "token-optimizer"
         candidate_paths = set() if (_measure_facade._daemon_snapshot_sandboxed() or _lean) else {
             _measure_facade.SNAPSHOT_DIR / "dashboard-server.py", legacy_dir / "dashboard-server.py"}
@@ -4998,15 +4997,8 @@ def run_ensure_health():
         # rewrites and bootout+bootstrap, which the install/repair paths now guard
         # with _write_file_if_changed + _launchagent_loaded. So this block keeps its
         # original version-marker staleness check (daemon stays version-current).
-        needs_refresh = False
-        for p in candidate_paths:
-            if p.exists():
-                try:
-                    if current_marker not in p.read_text(encoding="utf-8", errors="replace"):
-                        needs_refresh = True
-                        break
-                except OSError:
-                    continue
+        # An older session never writes over a newer install's script.
+        needs_refresh = dashboard_restart.refresh_due(_measure_facade, candidate_paths)
         if needs_refresh:
             # v5.4.19 (a follow-up fix): serialise concurrent ensure-health updates so
             # two Claude sessions starting simultaneously don't both write the
@@ -5463,13 +5455,20 @@ def run_ensure_health():
                         # the legacy standalone hook, else this re-adds the
                         # legacy hook every SessionStart.
                         has_cache_hook = _measure_facade._quality_cache_hook_present(hooks)
+                        # Restore only a line we saw installed. Our hook alone proves nothing:
+                        # the first session start adds it next to the person's own line.
+                        _sl_seen = _measure_facade.QUALITY_CACHE_DIR / "statusline-was-ours"
+                        if statusline_is_ours and not _sl_seen.exists():
+                            _sl_seen.parent.mkdir(parents=True, exist_ok=True)
+                            _sl_seen.touch(mode=0o600)
                         if has_statusline and not statusline_is_ours and has_cache_hook:
-                            print(
-                                "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
-                                "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
-                                file=_measure_facade.sys.stderr,
-                            )
-                            _measure_facade.setup_quality_bar(force=True, quiet=True)
+                            if _sl_seen.exists():
+                                print(
+                                    "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
+                                    "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
+                                    file=_measure_facade.sys.stderr,
+                                )
+                                _measure_facade.setup_quality_bar(force=True, quiet=True)
                         elif not has_statusline or (has_statusline and not has_cache_hook):
                             _measure_facade.setup_quality_bar(quiet=True)
         except Exception as _e:

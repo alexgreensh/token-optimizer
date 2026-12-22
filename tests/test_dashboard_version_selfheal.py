@@ -158,7 +158,7 @@ def test_ensure_health_daemon_update_runs_after_html_heal(m):
     regen blew the budget."""
     src = _split_inspect_source(m.run_ensure_health)
     heal_at = src.index("_spawn_detached_dashboard_selfheal(force=True, hook_timeout=False)")
-    daemon_at = src.index('TOKEN_OPTIMIZER_DAEMON_VERSION = "')
+    daemon_at = src.index("dashboard_restart.refresh_due(")
     assert heal_at < daemon_at, "HTML heal must precede the daemon-script update"
     # And the daemon update actually regenerates the script when the marker drifts.
     assert "_generate_daemon_script()" in src

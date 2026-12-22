@@ -104,6 +104,13 @@ async function fire(name, event, ctx) {
   return results;
 }
 
+// A read counts as cached only after the host reports that its full text was delivered.
+function delivered(target) {
+  const text = fs.readFileSync(target, "utf8");
+  return fire("after_tool_call",
+    { toolName: "read", params: { path: target }, result: { content: [{ type: "text", text }] } }, CTX);
+}
+
 const CTX = { agentId: "main", sessionId: "sess-1", sessionKey: "agent:main:sess-1" };
 
 test("every registered hook exists in the OpenClaw typed hook catalog", () => {
@@ -119,6 +126,10 @@ test("lowercase `read` with `path` engages the read cache and blocks the redunda
   const first = await fire("before_tool_call", { toolName: "read", params: { path: target } }, CTX);
   assert.ok(!first.some((r) => r && r.block), "first read must pass");
 
+  const unconfirmed = await fire("before_tool_call", { toolName: "read", params: { path: target } }, CTX);
+  assert.ok(!unconfirmed.some((r) => r && r.block), "a read never seen delivered must not be blocked");
+  await delivered(target);
+
   const second = await fire("before_tool_call", { toolName: "read", params: { path: target } }, CTX);
   assert.ok(
     second.some((r) => r && r.block === true),
@@ -131,6 +142,9 @@ test("lowercase `write` with `path` invalidates the cached read", async () => {
   const target = path.join(home, "note2.txt");
   fs.writeFileSync(target, "v1 ".repeat(50));
   await fire("before_tool_call", { toolName: "read", params: { path: target } }, CTX);
+  await delivered(target);
+  const cached = await fire("before_tool_call", { toolName: "read", params: { path: target } }, CTX);
+  assert.ok(cached.some((r) => r && r.block === true), "the read is cached before the write");
 
   fs.writeFileSync(target, "v2 ".repeat(50));
   await fire("after_tool_call", { toolName: "write", params: { path: target } }, CTX);

@@ -280,7 +280,7 @@ function _parseCompactWindow(v) {
 // > top-level autoCompactWindow. Explicit values clamp to 100000..1000000 and
 // cap at the model window; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (1-99, may be a float) then scales it
 // down (it can never raise it). Returns the window in tokens ONLY when a real
-// user override shrank it below the model window (the tuned ~967K default is
+// user override shrank it below the model window (the tuned ~367K default is
 // not an override of the host's own number); otherwise null.
 // Bedrock inference-profile ids are dot/colon-qualified
 // ("us.anthropic.claude-haiku-4-5", "bedrock:claude-sonnet-4-5"): a leading
@@ -295,7 +295,7 @@ function _canonModelId(model) {
   if (m && !m.startsWith('claude-')) m = 'claude-' + m;
   return m;
 }
-function _reducedCompactWindow(modelId, modelWindow, settings) {
+function _reducedCompactWindow(modelId, modelWindow, settings, version) {
   try {
     if (!(modelWindow > 0)) return null;
     const envBlock = (settings && typeof settings.env === 'object' && settings.env) || {};
@@ -346,7 +346,10 @@ function _reducedCompactWindow(modelId, modelWindow, settings) {
     // The host reads the percentage with parseFloat ("50.5" and "50%" count).
     const pct = parseFloat(String(envVal('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') ?? '').trim());
     if (Number.isFinite(pct) && pct >= 1 && pct < 100) {
-      tokens = Math.floor((tokens === null ? Math.min(modelWindow, 967000) : tokens) * pct / 100);
+      // Before Claude Code 2.1.334 the default was 967K.
+      const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
+      const old = v && (v[1] * 1e6 + v[2] * 1e3 + Number(v[3])) < 2001334;
+      tokens = Math.floor((tokens === null ? Math.min(modelWindow, old ? 967000 : 367000) : tokens) * pct / 100);
     }
     return tokens !== null && tokens < modelWindow ? tokens : null;
   } catch (e) {
@@ -477,7 +480,7 @@ process.stdin.on('end', () => {
       const sp = path.join(CLAUDE_HOME, 'settings.json');
       if (fs.existsSync(sp)) settingsForWindow = JSON.parse(fs.readFileSync(sp, 'utf8'));
       const reduced = modelWindow
-        ? _reducedCompactWindow(data.model && data.model.id, modelWindow, settingsForWindow)
+        ? _reducedCompactWindow(data.model && data.model.id, modelWindow, settingsForWindow, data.version)
         : null;
       if (reduced && liveTokens !== null && liveTokens >= 0) {
         used = Math.max(0, Math.min(100, Math.round(liveTokens / reduced * 100)));

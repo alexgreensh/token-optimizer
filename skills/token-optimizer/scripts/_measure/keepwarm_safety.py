@@ -757,6 +757,7 @@ def desktop_headless_main(facade, args):
 
 
 HOOK_PARENT_PID_ENV = 'TOKEN_OPTIMIZER_HOOK_PARENT_PID'
+WORKER_SECONDS = 120
 
 
 def _stop_parent(facade, pid, expected):
@@ -841,6 +842,9 @@ def run_flush_worker(facade, args):
     """Arm before the refresh throttle and watch after releasing the flush lock."""
     record = None
     retry = []
+    # Covers the waits around the flush too. The flush keeps its own, shorter limit.
+    from . import session_flush_lock
+    whole = session_flush_lock.limit(facade, WORKER_SECONDS, args)
     shape = os.environ.pop('TOKEN_OPTIMIZER_END_PAYLOAD_SHAPE', None)  # session_end.PAYLOAD_SHAPE_ENV
     if shape:
         facade._record_hook_status('stop_payload', shape)
@@ -859,18 +863,46 @@ def run_flush_worker(facade, args):
                 )
     except Exception:
         pass
-    facade._run_session_end_flush_worker(args)
-    if retry:
-        try:
-            record = keepwarm_rearm.retry_due_stop(facade, *retry[0])
-        except (OSError, ValueError):
-            pass  # The scheduler still owns the staged copy.
-    if (record and not facade._daemon_snapshot_sandboxed() and record['ttl_kind'] == '1h'
-            and headless_disabled(facade) in (None, 'headless-busy') and facade._is_priced_model(record['model'])):
+    try:
+        facade._run_session_end_flush_worker(args)
+        if retry:
+            try:
+                record = keepwarm_rearm.retry_due_stop(facade, *retry[0])
+            except (OSError, ValueError):
+                pass  # The scheduler still owns the staged copy.
+        may_watch = _may_watch(facade, record)
+    finally:
+        facade._clear_hook_budget(whole)  # watch_terminal has its own limit and never stops inside a ping.
+    if may_watch:
         try:
             watch_armed_terminal(facade, record['session_id'])
         except OSError:
             pass
+
+
+def _may_watch(facade, record):
+    return bool(record and not facade._daemon_snapshot_sandboxed() and record.get('ttl_kind') == '1h'
+                and headless_disabled(facade) in (None, 'headless-busy') and facade._is_priced_model(record.get('model')))
+
+
+def pass_on_watch(facade, sid):
+    """Start one successor for a pause this process may no longer watch."""
+    if _may_watch(facade, keepwarm_rearm.latest_terminal_arms(facade).get(sid)):
+        devnull = facade.subprocess.DEVNULL
+        if facade.spawn_detached([facade._detached_python_exe(), str(Path(facade.__file__).resolve()),
+                                  'keepwarm-decide', 'watch', sid],
+                                 stdin=devnull, stdout=devnull, stderr=devnull, close_fds=True) is None:
+            facade._log_spawn_failure('keep-warm watch successor spawn failed')
+
+
+def continue_watch(facade, sid):
+    """The successor. Losing the lock means a newer Stop already watches."""
+    if facade._keepwarm_valid_arg(sid) and _may_watch(facade, keepwarm_rearm.latest_terminal_arms(facade).get(sid)):
+        try:
+            watch_armed_terminal(facade, sid)
+        except OSError:
+            pass
+    return 0
 
 
 def watch_armed_terminal(facade, sid):

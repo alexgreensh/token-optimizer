@@ -335,7 +335,7 @@ def _shipped_session_end_runner(installed):
 
 
 @pytest.mark.parametrize("mutate", [lambda c: c.replace("hooks/stop_runner.py", "hooks/not_stop_runner.py"),
-                                    lambda c: c.replace("stop_runner.py;", "stop_runner.py.backup;")],
+                                    lambda c: c.replace("hooks/stop_runner.py", "hooks/stop_runner.py.backup")],
                          ids=["renamed", "backup-suffix"])
 @pytest.mark.parametrize("recorded", [False, True], ids=["unproven", "ledger-proven"])
 def test_hook_labels_never_count_a_mutated_shipped_runner(m, hp, installed, mutate, recorded):

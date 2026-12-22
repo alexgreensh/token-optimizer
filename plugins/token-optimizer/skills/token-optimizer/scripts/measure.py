@@ -1245,7 +1245,7 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # the settings reference:
 #   precedence: env CLAUDE_CODE_AUTO_COMPACT_WINDOW > per-model
 #   modelSettings[<canonical id>].autoCompactWindow (written by /autocompact)
-#   > top-level autoCompactWindow > default (~967K on 1M-native models, the
+#   > top-level autoCompactWindow > default (~367K on 1M-native models, the
 #   model limit on 200K models). Explicit values clamp to 100000..1000000 and
 #   cap at the model's own window. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is then the
 #   percentage of the window already used when compaction runs -- lower values
@@ -1260,8 +1260,9 @@ _context_window_for_model_str = _measure_compat.bind(_measure_providers['audit']
 # ---------------------------------------------------------------------------
 _COMPACT_WINDOW_MIN = 100_000
 _COMPACT_WINDOW_MAX = 1_000_000
-# Native 1M models compact at ~967K by default (docs: "approximately 967K").
-_COMPACT_WINDOW_1M_DEFAULT = 967_000
+# Native 1M models compact at about 367K by default since Claude Code 2.1.334
+# (docs: "On auto at 400K, compaction runs at about 367K tokens"). It was 967K before.
+_COMPACT_WINDOW_1M_DEFAULT = 367_000
 
 
 # Host parse of CLAUDE_CODE_AUTO_COMPACT_WINDOW (Claude Code 2.1.296 Dd/FOo/GFe):
@@ -6755,7 +6756,7 @@ _LEGACY_SAVINGS_LABELS = {
     # was answered from the archive instead of re-running the tool.
     "tool_archive_refetch_block": "Re-fetches answered from archive",
     # keepwarm: cache rewrites avoided by keeping the prompt cache warm.
-    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "tool_schema_deferral": "Tools loaded on demand", "listing_trim": "Shorter MCP and agent guides", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]", "postcompact_restore_lean": "Lean post-compact restore", "postcompact_reread_guided": "Post-compact re-read guide [est]",
+    "keepwarm": "Cache kept warm", "cache_prefix_stabilized": "Cache prefix stabilized [est]", "mcp_cache_reuse_measured": "MCP cache reuse (stabilized)", "tool_schema_deferral": "Tools loaded on demand", "listing_trim": "Shorter MCP and agent guides", "skill_bodies": "Shorter skills after a compaction", "task_boundary_restart": "Task-boundary clean restarts [est]", "attachment_waste_reduction": "Attachment waste avoided [est]", "postcompact_restore_lean": "Lean post-compact restore", "postcompact_reread_guided": "Post-compact re-read guide [est]",
 }
 
 # v5 Active Compression categories — stored in compression_events and
@@ -6891,7 +6892,7 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
      "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
-     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "tool_schema_deferral", "listing_trim", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal", "postcompact_restore_lean", "postcompact_reread_guided"})
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "tool_schema_deferral", "listing_trim", "skill_bodies", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal", "postcompact_restore_lean", "postcompact_reread_guided"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))

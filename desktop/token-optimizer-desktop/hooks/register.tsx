@@ -48,7 +48,7 @@ import {
 } from '../src/actions.ts'
 import { dataIo, LIMITS_KEY, toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
-import { registerSkillHold } from './skill-hold.ts'
+import { registerSkills } from './skills.ts'
 import { armTerminalWarm, dropTerminalWarm, startTerminalWarm } from './terminal-warm.ts'
 import { isWarmModel, noteWarmModel } from './warm-model.ts'
 import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
@@ -1031,7 +1031,7 @@ export const register: Register = on => {
   enabled = animate = hoverCards = savingsChip = true
   registerSharedPrefix(on)
   registerSuggestionPause(on)
-  registerSkillHold(on)
+  registerSkills(on)
   on('session.start', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     void primeSharedPrefix($)

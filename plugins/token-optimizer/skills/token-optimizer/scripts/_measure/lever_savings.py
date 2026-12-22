@@ -31,13 +31,15 @@ Levers:
      never uses them (see `suggestion_savings`).
   8. `listing_trim` (measured): opening sentences in place of whole instructions for
      hardly used MCP servers; recorded by `_measure/listing_trim.py`.
+  9. `skill_bodies` (measured): long skills come back shorter after a compaction;
+     recorded by `_measure/skill_bodies.py`.
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
   - UNOBSERVED / APPLIED_PENDING_SESSIONS: no row in `savings_events`; UI shows
     "not measured yet" (never 0, never fabricated).
-  - RECORDED: one immutable row per unique key via `INSERT OR IGNORE` on the
-    partial unique index (`idx_savings_events_backfill_key` / `pause_key`).
+  - RECORDED: one row per unique key (`idx_savings_events_backfill_key` / `pause_key`).
+    A session counted while open is brought up to date by its fuller count (`booked_rows`).
   - SUPERSEDED_OR_UNDONE: structural trims closed on undo stop accruing in
     later sessions while preserving prior realized rows.
 
@@ -56,7 +58,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import carry_netting, shared_prefix_savings, skill_listing_savings, structural_ledger, structural_value, suggestion_savings
+from . import booked_rows, carry_netting, shared_prefix_savings, skill_listing_savings, structural_ledger, structural_value, suggestion_savings
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -71,6 +73,7 @@ EVENT_CACHE_BREAK = "cache_break_avoided_estimated"
 EVENT_KEEPWARM = "keepwarm_estimated"
 EVENT_TOOL_LOADING = "tool_schema_deferral"
 EVENT_LISTING_TRIM = "listing_trim"
+EVENT_SKILL_BODIES = "skill_bodies"
 EVENT_SKILL_LISTING_OBSERVED = skill_listing_savings.EVENT_OBSERVED
 EVENT_SKILL_LISTING_ESTIMATED = skill_listing_savings.EVENT_ESTIMATED
 EVENT_SKILL_LISTING_REVERSAL = skill_listing_savings.EVENT_REVERSAL
@@ -85,15 +88,17 @@ POPPED_EVENT_TYPES = (
     EVENT_SHARED_PREFIX, EVENT_SUGGESTION,
     EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
 )
-# tool_schema_deferral and listing_trim are counted nowhere else, so they stay in the measured total.
-LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING, EVENT_LISTING_TRIM)
+# tool_schema_deferral, listing_trim and skill_bodies are counted nowhere else, so they stay in the measured total.
+LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING, EVENT_LISTING_TRIM, EVENT_SKILL_BODIES)
 CORE_LEVER_ORDER = ("carry_result_shrink", "tool_loading", "listing_trim", "unused_setup", "cache_write_policy", "keepwarm")
-LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy",)
-MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim", "skill_listing_policy")
+LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy", "skill_bodies")
+SHOWN_ONCE_BOOKED = ("skill_bodies",)  # only long sessions with long skills ever have this line
+MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim", "skill_bodies", "skill_listing_policy")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "tool_loading": "Tools loaded on demand",
     "listing_trim": "Shorter MCP guides",
+    "skill_bodies": "Shorter skills after a compaction",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
@@ -105,6 +110,7 @@ PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "tool_loading": "Tools on demand",
     "listing_trim": "Shorter MCP guides",
+    "skill_bodies": "Shorter re-sent skills",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
@@ -233,20 +239,12 @@ def _insert_event_idempotent(
     detail: dict[str, Any], model: Optional[str], idempotency_key: str,
     unjoinable: int = 0, origin: str = ORIGIN,
 ) -> int:
-    """Insert one savings_events row idempotently. Returns 1 if inserted, 0 if replay."""
-    if not idempotency_key:
-        raise ValueError("idempotency_key is required")
+    """Returns 1 for a new row, 0 for a replay or an open session's fuller count (`booked_rows`)."""
     ensure_schema(conn)
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO savings_events "
-        "(timestamp, event_type, tokens_saved, cost_saved_usd, session_id, "
-        "session_uuid, detail, model, unjoinable, origin, backfill_key) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (timestamp, event_type, int(tokens_saved), round(float(cost_saved_usd), 6),
-         session_id, session_uuid, json.dumps(detail, sort_keys=True, separators=(",", ":")),
-         model or "unknown", int(unjoinable), origin, idempotency_key),
-    )
-    return int(cur.rowcount or 0)
+    return int(booked_rows.INSERTED == booked_rows.book(
+        conn, timestamp=timestamp, event_type=event_type, tokens_saved=tokens_saved,
+        cost_saved_usd=cost_saved_usd, session_id=session_id, session_uuid=session_uuid,
+        detail=detail, model=model, idempotency_key=idempotency_key, unjoinable=unjoinable, origin=origin))
 
 
 # ------------------------------------------------------------------ Lever 1
@@ -587,6 +585,7 @@ def record_cache_policy_session(
                 "saved_usd": round(ttl_res["saved_usd"], 6), "premium_usd": round(ttl_res["premium_usd"], 6),
                 "read_5_60_tokens": ttl_res["read_5_60_tokens"], "write_1h_tokens": ttl_res["write_1h_tokens"],
                 "write_5m_tokens": ttl_res["write_5m_tokens"], "reference_units": round(ttl_res["net_ref_units"], 4),
+                "requests": len(turns),
             }
             if policy_kind == "cohort_5m" and launch_receipt is not None:
                 det.update(
@@ -639,7 +638,7 @@ def record_cache_policy_session(
                         "tier": "estimated", "lever": "cache_write_policy", "sub_lever": "avoidable_cache_breaks",
                         "baseline_id": base_id, "baseline_rebuilt_tokens": round(base_rebuilt, 2),
                         "actual_rebuilt_tokens": int(actual_rebuilt),
-                        "actual_break_events": int(br.get("break_events") or 0),
+                        "actual_break_events": int(br.get("break_events") or 0), "requests": len(turns),
                         "reference_units": round(br_ref_u, 4),
                     },
                 )
@@ -920,7 +919,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
 
     c1, c2, c3a, c3b = agg[EVENT_CARRY_SHRINK], agg[EVENT_UNUSED_SETUP], agg[EVENT_CACHE_TTL], agg[EVENT_CACHE_BREAK]
     c3_ev, c5 = c3a["events"] + c3b["events"], agg[EVENT_TOOL_LOADING]
-    c6 = agg[EVENT_LISTING_TRIM]
+    c6, c8 = agg[EVENT_LISTING_TRIM], agg[EVENT_SKILL_BODIES]
     kw = keepwarm_pool if isinstance(keepwarm_pool, Mapping) else None
     kw_ev = int((kw or {}).get("events") or 0)
     kw_extra: dict[str, Any] = {}
@@ -949,6 +948,10 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             "listing_trim", tier="measured", events=c6["events"], tokens_saved=c6["tokens"],
             cost_saved_usd=c6["usd"] if c6["events"] > 0 else None,
             extra={"guides": c6["guides"]} if c6.get("guides") else None,
+        ),
+        "skill_bodies": _lever_entry(
+            "skill_bodies", tier="measured", events=c8["events"], tokens_saved=c8["tokens"],
+            cost_saved_usd=c8["usd"] if c8["events"] > 0 else None,
         ),
         "unused_setup": _lever_entry(
             "unused_setup", tier="measured" if (c2["tiers"] == {"measured"}) else "estimated",
@@ -1027,7 +1030,7 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]], *, include_optiona
                 if item.get(extra_key) is not None:
                     entry[extra_key] = item[extra_key]
             out.append(entry)
-        else:
+        elif key not in SHOWN_ONCE_BOOKED:
             out.append({
                 "key": key, "label": LEVER_LABELS[key], "pilot_label": PILOT_LABELS[key],
                 "tier": default_tier, "status": "not_measured", "events": 0,

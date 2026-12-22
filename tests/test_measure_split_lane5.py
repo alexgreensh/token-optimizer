@@ -207,15 +207,15 @@ def test_pure_audit_results_equal_the_unsplit_values(m):
 
 
 def test_compact_window_resolution_equals_the_unsplit_values(m):
-    default = {'tokens': 967000, 'source': 'default (~967K for 1M-native models)', 'user_override': False,
-               'model_window': 1000000, 'default_tokens': 967000}
+    default = {'tokens': 367000, 'source': 'default (~367K for 1M-native models)', 'user_override': False,
+               'model_window': 1000000, 'default_tokens': 367000}
     assert m._resolve_compact_window('claude-opus-5-5', env={}, settings={}) == default
     assert m._resolve_compact_window('claude-opus-5-5', env={'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '300000'},
                                      settings={}) == {**default, 'tokens': 300000, 'user_override': True,
                                                       'source': 'env CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000'}
     assert m._resolve_compact_window('claude-opus-5-5', env={}, settings={'autoCompactWindow': 400000}) == {
         **default, 'tokens': 400000, 'user_override': True, 'source': 'autoCompactWindow=400000'}
-    assert m.effective_compact_window('claude-opus-5-5', env={}, settings={}) == (967000, default['source'])
+    assert m.effective_compact_window('claude-opus-5-5', env={}, settings={}) == (367000, default['source'])
 
 
 def test_sanitize_label_rejection_still_exits(m, capsys):
@@ -238,7 +238,7 @@ def test_same_domain_calls_follow_a_patched_sibling_and_revert(m, monkeypatch):
         assert m.effective_compact_window('claude-opus-5-5') == (1, 'window-sentinel')
         assert window.call_count == 1
     assert m._estimate_quality_from_fill(0.5, model='claude-opus-5-5') == 88
-    assert m.effective_compact_window('claude-opus-5-5', env={}, settings={})[0] == 967000
+    assert m.effective_compact_window('claude-opus-5-5', env={}, settings={})[0] == 367000
 
 
 def test_codex_config_helpers_read_the_patched_reader(m, monkeypatch):

@@ -27,7 +27,7 @@ def _make_facade(snap: Path):
         _status_bar_dir=lambda: snap / "status-bar",
         _get_merged_savings=lambda days=30: {
             "period_days": 30,
-            "output_waste": {"cost_saved_usd": 12.0},
+            "stale_reads_reclaimable": {"cost_usd": 12.0},
             "stale_reads_reclaimable": {"cost_usd": 8.0},
             "model_routing": {"potential_cost_usd": 15.0},
         },
@@ -57,22 +57,22 @@ def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     assert complete2 is True and report2["has_plan_items"] is True
 
     # 3. ACTION_DECLINED -> idempotent replay -> ACTION_RESTORED -> idempotent replay
-    assert next_actions.main(facade, ["decline", "writes"]) == 0
-    assert "writes" in json.loads((snap / "next_declined.json").read_text(encoding="utf-8"))
+    assert next_actions.main(facade, ["decline", "stale_reads"]) == 0
+    assert "stale_reads" in json.loads((snap / "next_declined.json").read_text(encoding="utf-8"))
     # Idempotent decline replay
-    assert next_actions.main(facade, ["decline", "writes"]) == 0
+    assert next_actions.main(facade, ["decline", "stale_reads"]) == 0
     res_declined = next_actions._result(facade, report2, show_all=True)
-    assert any(h["id"] == "writes" and h["why"] == "declined" for h in res_declined["hidden"])
+    assert any(h["id"] == "stale_reads" and h["why"] == "declined" for h in res_declined["hidden"])
 
-    assert next_actions.main(facade, ["restore", "writes"]) == 0
-    assert "writes" not in json.loads((snap / "next_declined.json").read_text(encoding="utf-8"))
+    assert next_actions.main(facade, ["restore", "stale_reads"]) == 0
+    assert "stale_reads" not in json.loads((snap / "next_declined.json").read_text(encoding="utf-8"))
     # Idempotent restore replay
-    assert next_actions.main(facade, ["restore", "writes"]) == 0
+    assert next_actions.main(facade, ["restore", "stale_reads"]) == 0
 
     # 4. STATUS_BADGE_ACTIVE -> EXPIRED_7D -> REARMED_2X
     t0 = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(next_actions, "_now", lambda: t0)
-    summary = {"period_days": 30, "output_waste": {"cost_saved_usd": 12.0}}
+    summary = {"period_days": 30, "stale_reads_reclaimable": {"cost_usd": 12.0}}
     next_actions.on_savings_refresh(facade, summary)
     badge = next_actions.status_action(facade, "sess_1")
     assert badge is not None and badge["id"] == "apply_safe"
@@ -112,11 +112,11 @@ def test_invalid_transitions_and_crash_atomic_write(tmp_path, monkeypatch):
 
     # Simulated crash before os.replace preserves prior file intact and cleans temp file
     target = snap / "next_declined.json"
-    next_actions._write(target, {"writes": "2026-06-01"})
+    next_actions._write(target, {"stale_reads": "2026-06-01"})
     monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("simulated crash")))
     with pytest.raises(OSError, match="simulated crash"):
         next_actions._write(target, {"routing": "2026-06-02"})
-    assert json.loads(target.read_text(encoding="utf-8")) == {"writes": "2026-06-01"}
+    assert json.loads(target.read_text(encoding="utf-8")) == {"stale_reads": "2026-06-01"}
     leftovers = [p.name for p in snap.iterdir() if p.name.startswith(".next_declined.json")]
     assert leftovers == []
 
@@ -154,7 +154,7 @@ def test_defect_d17_concurrent_declines_lose_update(tmp_path, monkeypatch):
 
     monkeypatch.setattr(next_actions, "_read", sync_read)
 
-    t1 = threading.Thread(target=next_actions.main, args=(facade, ["decline", "writes"]))
+    t1 = threading.Thread(target=next_actions.main, args=(facade, ["decline", "stale_reads"]))
     t2 = threading.Thread(target=next_actions.main, args=(facade, ["decline", "routing"]))
     t1.start()
     t2.start()
@@ -162,4 +162,4 @@ def test_defect_d17_concurrent_declines_lose_update(tmp_path, monkeypatch):
     t2.join(timeout=5)
 
     declined = json.loads((snap / "next_declined.json").read_text(encoding="utf-8"))
-    assert "writes" in declined and "routing" in declined, f"Lost concurrent decline: {declined}"
+    assert "stale_reads" in declined and "routing" in declined, f"Lost concurrent decline: {declined}"

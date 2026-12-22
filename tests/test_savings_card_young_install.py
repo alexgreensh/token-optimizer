@@ -15,7 +15,7 @@ Three defects under test:
    mcp_cap_estimated is DISJOINT from uncaptured_runtime (_get_savings_summary
    pops mcp_cap out of the totals before _estimate_uncaptured_runtime derives
    its per-session proxy from them), and avoided-search is hint_followed XOR
-   retrieval_serve, never both. cache_drop / output_waste stay excluded
+   retrieval_serve, never both. cache_drop stays excluded
    (opportunity, not realized).
 
 3. Billing-mode transparency: both dashboard payload builders must carry
@@ -163,7 +163,6 @@ def _full_fixture(hint_events):
         "retrieval_serve": {"cost_saved_usd": 64.0, "served_sessions": 2},
         # Opportunity tier: must NEVER enter the estimated sum.
         "cache_drop": {"cost_saved_usd": 999.0},
-        "output_waste": {"cost_saved_usd": 999.0},
     }
 
 

@@ -3275,53 +3275,6 @@ def _sum_tool_calls(days=None):
     return out
 
 
-def _estimate_output_waste(days=None):
-    """Estimate avoidable OUTPUT from full-file Writes that could have been Edits.
-
-    Output is the priciest token class ($25/MTok on Opus, 5x input). A full-file
-    Write re-emits the entire file; a targeted Edit emits only the changed lines.
-    We estimate avoidable output as a conservative share of Write calls times a
-    typical per-rewrite output delta, priced at the OUTPUT rate. This is a
-    coaching OPPORTUNITY (use Edit over Write), never a forced output cap, which
-    would risk truncating real work. OPPORTUNITY tier (avoidable output you COULD
-    save by using Edit over Write); not a realized saving, never summed into the
-    realized total. Never raises.
-
-    Returns {writes, edits, avoidable_writes, tokens_saved, cost_saved_usd, evidence}.
-    """
-    _measure_facade = _compat.facade()
-    zero = {"writes": 0, "edits": 0, "avoidable_writes": 0, "tokens_saved": 0,
-            "cost_saved_usd": 0.0, "evidence": "opportunity"}
-    try:
-        tools = _measure_facade._sum_tool_calls(days=days)
-        writes = int(tools.get("Write", 0) or 0)
-        edits = int(tools.get("Edit", 0) or 0)
-        if writes <= 0:
-            return {**zero, "edits": edits}
-        avoidable = int(writes * _measure_facade._AVOIDABLE_WRITE_FRACTION)
-        if avoidable <= 0:
-            return {**zero, "writes": writes, "edits": edits}
-        tokens_saved = avoidable * _measure_facade._AVOIDABLE_WRITE_OUTPUT_TOKENS
-        # Output rate for the active model (output is ~5x input).
-        try:
-            model = _measure_facade._resolve_session_model()
-            basis = {"price_basis": dated_cards.UNKNOWN_DAY_BASIS} if dated_cards.steps(_measure_facade, model) else {}
-            output_rate = _measure_facade._get_model_cost(model, 0, 1_000_000, as_of=dated_cards.pricing_day(_measure_facade, model, None))
-        except Exception:
-            output_rate, basis = 25.0, {}
-        return {
-            **basis,
-            "writes": writes,
-            "edits": edits,
-            "avoidable_writes": avoidable,
-            "tokens_saved": tokens_saved,
-            "cost_saved_usd": round(tokens_saved * output_rate / 1_000_000, 4),
-            "evidence": "opportunity",
-        }
-    except Exception:
-        return zero
-
-
 def _estimate_cache_drop_savings(days=None):
     """Cache rebuilds after idle gaps (the 'coffee-break reload'), in dollars.
 
@@ -6144,7 +6097,6 @@ def _get_merged_savings(days=None, since=None):
     model_routing["baseline_provenance"] = baseline_provenance.routing(_measure_facade, model_routing)
     if routing_credit.window_net(model_routing) is not None:
         model_routing["realized_cost_usd"] = savings_story.routing_value(model_routing)
-    output_waste = _measure_facade._estimate_output_waste(days=days)
     import large_transcripts
     cache_drop = {**_measure_facade._estimate_cache_drop_savings(days=days), **large_transcripts.count(_measure_facade.CLAUDE_DIR, days)}
     before_after = _measure_facade._estimate_before_after_savings(days=days, since=since, estimated_pools={
@@ -6213,7 +6165,6 @@ def _get_merged_savings(days=None, since=None):
         "uncaptured_runtime": uncaptured,
         "behavioral_estimate": behavioral,
         "model_routing": model_routing,
-        "output_waste": output_waste,
         "cache_drop": cache_drop,
         # B4 flagship: contamination-exit avoided-rework (estimated tier, cohort-
         # grounded, sample size + confidence shown). Never summed into realized.
@@ -6843,7 +6794,7 @@ def savings_report(days=None, as_json=None):
               f"({savings_story.n(behavioral.get('loop_events'), 'loop')} caught, repeated ~{behavioral.get('prevented_iterations', 0)}x "
               f"before catch; avoided continuation estimated at one more span) [estimated]")
 
-    # cache_drop + output_waste are OPPORTUNITY (avoidable waste TO does not yet
+    # cache_drop is OPPORTUNITY (avoidable waste TO does not yet
     # prevent), shown in the COULD SAVE block below, never in the estimated total.
 
     # Estimated tier — checkpoint restores (avoided working-set re-reads; the
@@ -6927,22 +6878,17 @@ def savings_report(days=None, as_json=None):
     # of the models that ran (cache write minus the cache read it would have been).
     cd_tokens = int(cache_drop.get("est_drops", 0) or 0) * int(cache_drop.get("prefix_tokens", 0) or 0)
     cd_cost = float(cache_drop.get("cost_saved_usd", 0.0) or 0.0)
-    output_waste = summary.get("output_waste") or {}
-    ow_cost = float(output_waste.get("cost_saved_usd", 0.0) or 0.0)
-    if pot_cost > 0 or routing_potential > 0 or recl_cost > 0 or cd_tokens > 0 or ow_cost > 0:
+    if pot_cost > 0 or routing_potential > 0 or recl_cost > 0 or cd_tokens > 0:
         print()
         print(f"  {'-' * 58}")
         print("  COULD SAVE (opportunity — act to realize, not counted above):")
         # Round once so the printed items add up to the printed sum.
-        concrete_items = [c for c in (pot_cost, ow_cost, recl_cost) if c > 0]
+        concrete_items = [c for c in (pot_cost, recl_cost) if c > 0]
         item_cents, items_total_cents = _measure_facade._allocate_cents([_mo(c) for c in concrete_items])
         item_text = iter(_measure_facade._format_cents(c) for c in item_cents)
         if pot_cost > 0:
             print(f"    ~${next(item_text)}{per} structural: prune {savings_story.n(potential.get('unused_skills'), 'unused skill')} "
                   f"(~{potential.get('recoverable_tokens', 0):,} tokens), compounds every session.")
-        if ow_cost > 0:
-            print(f"    ~${next(item_text)}{per} output: {output_waste.get('avoidable_writes', 0):,} of "
-                  f"{savings_story.n(output_waste.get('writes'), 'full-file Write')} could be {'a targeted Edit' if output_waste.get('avoidable_writes') == 1 else 'targeted Edits'}.")
         if recl_cost > 0:
             print(f"    ~${next(item_text)}{per} reclaimable: {savings_story.n(reclaimable.get('tokens'), 'token')} of stale "
                   f"re-reads across {savings_story.n(reclaimable.get('sessions'), 'session')} — avoid re-reading or use .contextignore.")

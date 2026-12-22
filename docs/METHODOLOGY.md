@@ -298,7 +298,7 @@ so the page carries one capacity figure, the since-install one.
 
 | Figure | What it is | Rule |
 |---|---|---|
-| Could save | Full-file writes that could be edits, stale re-reads | Opportunity, never added |
+| Could save | Stale re-reads | Opportunity, never added |
 | Cache drops | Sessions idle past the cache window that re-wrote the prefix | Opportunity, never added |
 | Routing what-if | If about 20% of Opus work ran on the current Sonnet: fresh input and output only (`_ROUTABLE_OPUS_FRACTION`) | Assumption, never added |
 | Your transformation | Cost per unit of work now vs the old way. Both arms are priced at the same current reference card per model family (`like_for_like`), so generation/vendor price drift cannot count while real family routing still can. Its removed-token and estimated-volume add-backs reprice at section 3.2's standardized baseline-to-actual ratio (`_routing_mix_reprice_ratio`), the same factor the Savings surfaces publish, computed over the same window (days or since-reset) as the dollars it multiplies; pending or unavailable routing reprices neutrally and the card discloses the neutral basis (`compression_reprice_basis`). Within ±5% it reads "no measurable change" (`_TRANSFORMATION_FLAT_BAND`) | Cross-check, never the headline |
@@ -759,7 +759,6 @@ figures printed by `next` is part of a savings total.
 | Apply safe savings | Safe plan's net total | Firm |
 | Trim the skill list | Available skill listing budget | Firm |
 | Start fresh after a cold pause | Cold-session pool | Upper bound |
-| Use targeted edits | Output waste opportunity | Upper bound |
 | Avoid stale re-reads | Reclaimable stale-read opportunity | Upper bound |
 | Review routing | Routing opportunity | Upper bound |
 

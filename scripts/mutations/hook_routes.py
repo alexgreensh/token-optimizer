@@ -51,7 +51,7 @@ MUTATIONS = [
     ("quality resume: what a stopped scan had read is thrown away",
      [RESUME + "test_a_stopped_scan_is_not_lost"],
      SLOT,
-     [("        store()\n        raise\n", "        raise\n")]),
+     [("        store(handle)\n        raise\n", "        raise\n")]),
 
     ("quality score: every large result walks the session from its first message",
      [RESUME + "test_unused_results_are_found_without_walking_the_whole_session"],

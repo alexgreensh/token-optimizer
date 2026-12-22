@@ -106,13 +106,13 @@ def beside(cache_path):
         _ACTIVE.slot = previous
 
 
-def keep_partial(records, store):
+def keep_partial(records, store, handle):
     """Pass ``records`` on. When a hook's time bound (#378) stops the scan, store
     what was read first, so the next refresh goes on from there."""
     try:
         yield from records
     except quality_checkpoint.ScanBudgetExceeded:
-        store()
+        store(handle)
         raise
 
 

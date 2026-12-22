@@ -566,7 +566,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                     parsed_offset = checkpoint["offset"]
                     window_offset = parsed_offset
             for line_offset, line, record in quality_resume.keep_partial(
-                    quality_checkpoint.records(f, transcript_stream.LINE_BYTES), lambda: _store_scan(f)):
+                    quality_checkpoint.records(f, transcript_stream.LINE_BYTES), _store_scan, f):
                 rec_type = record.get("type")
                 ts = record.get("timestamp", "")
                 if rec_type == "tool_result" and not record.get("isSidechain"):

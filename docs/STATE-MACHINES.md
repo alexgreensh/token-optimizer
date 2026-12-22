@@ -44,6 +44,9 @@ Inventoried in full (states, invariants, transitions below):
 | 18 | Usage accounting | `_measure/sessions.py` | trends.db request map, rebuild flags |
 | 19 | Facade initialization | `_measure/_compat.py`, `measure.py` | `sys.modules['measure']`, provider bindings |
 | 20 | Desktop cache clock | `desktop/token-optimizer-desktop/src/clock.ts` | in-memory `ClockState` |
+| 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
+| 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
+| 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -558,6 +561,72 @@ working, warming, lapsed}`; `reduceClock(state, event, now?)` is pure.
 
 ---
 
+## 20b. Shared session listings (`desktop/.../prefix.ts`)
+
+The skill, agent and MCP listings ride in the system prompt, where the next session can
+read them from the cache.
+
+**Conversation, keyed by session id:** `UNDECIDED -> (SHARED | PLAIN)`, both final
+
+| From | Guard | Next |
+|---|---|---|
+| UNDECIDED | first compose of an empty conversation whose setup was seen before | SHARED |
+| UNDECIDED | first compose of a resumed conversation recorded as SHARED, all its texts still held | SHARED |
+| UNDECIDED | anything else: unseen setup, switch off, damaged store, any error | PLAIN |
+
+**Saving, per session:** `NONE -> RECORDED`, always `[estimated]`, one row per first request
+
+| First request | Effect |
+|---|---|
+| no section in the prompt | stays NONE |
+| system prompt read from the cache | credited: write price minus read price |
+| system prompt written, or unclear | credited nothing |
+| a listing went out whole although the section held an older copy | charged, so the row can be negative |
+
+**Invariants:** a listing row is left out only when its text equals the section's, character
+for character; subagent rows are never touched; one conversation always sends the same section.
+**Kill switch:** `TOKEN_OPTIMIZER_SHARED_PREFIX=0`.
+
+---
+
+## 20c. Prompt-guess pause (`desktop/.../suggestions.ts`)
+
+**Person:** `LEARNING <-> PAUSED`
+
+| From | Guard | Next |
+|---|---|---|
+| LEARNING | 40 guesses in a row on show while the person typed their own prompt | PAUSED |
+| PAUSED | every 20th offer | stays PAUSED, that guess is made |
+| any | a guess was used, or nearly so | LEARNING, count back to 0 |
+
+**Skipped guess:** `OWED -> BOOKED`, always `[estimated]`. The module forgets a skip only after
+the meter answers ok; one row per session and moment, so a repeated receipt adds nothing.
+
+**Invariants:** unanswered sessions are not evidence; a pause always probes; the store is
+edited by compare and swap; a damaged book reads as LEARNING at 0.
+**Kill switch:** `TOKEN_OPTIMIZER_SUGGESTION_PAUSE=0`.
+
+---
+
+## 20d. Skill-list hold (`desktop/.../skill-hold.ts`)
+
+Claude Code refills the room that name-only skills free. The hold cuts that regrown text back.
+
+**Person:** `EMPTY -> LEARNED`
+
+| From | Guard | Next |
+|---|---|---|
+| EMPTY | a listing arrives while no name-only entry of ours is in force | LEARNED: size and fingerprint per skill |
+| LEARNED | such a listing, at least as long, or any full one after 14 days | LEARNED again |
+
+**Invariants:** a sent entry is the host's own text or, byte for byte, what the book saw; a
+skill used lately is never cut; cutting twice changes nothing; a changed list size, a
+rewritten description or a damaged book leaves the host's text alone. It books nothing
+itself: the skill-list meter reads the shorter text Claude Code recorded.
+**Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`.
+
+---
+
 ## 21. Invalid states and transitions — findings
 
 Status legend: **confirmed** (executable evidence attached, reachable in the shipped host),
@@ -755,5 +824,8 @@ for approval before any public issue is filed.
 | Keep-warm arm dedup (K1) | `tests/test_keepwarm_arm_dedup.py` |
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |
+| Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
+| Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
+| Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
 
 New regression tests added by this workstream are listed here as they land.

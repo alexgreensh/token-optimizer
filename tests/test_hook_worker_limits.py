@@ -145,7 +145,6 @@ def test_after_the_rest_one_hook_tries_again(rig):  # noqa: F811
 
 def test_a_worker_that_is_well_is_used_again(rig):  # noqa: F811
     """A busy worker also misses the limit. It must not be left out for minutes."""
-    rig.edit("hooks/hook_worker.py", "CHECK_S = 15.0", "CHECK_S = 0.5")
     pid = rig.warm()
     group = os.getpgid(pid)
     assert group != os.getpgid(0)

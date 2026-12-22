@@ -16,6 +16,7 @@ import os
 import time
 from typing import Any, Optional
 
+from _measure import session_store_spool
 from path_privacy import safe_path
 
 
@@ -220,15 +221,27 @@ class ResetEpochMixin:
         outline-served -- silent context loss (U2). The check and the insert
         run in one IMMEDIATE transaction so the reset cannot slip between them.
         ``None`` keeps the legacy unconditional write.
+
+        ``entry["_refresh_content"]`` is the file after an edit. Its cached copy is
+        replaced in the same commit, and also when the row itself is dropped.
+        Edit records of the current firing join the commit too.
         """
         conn = self._connect()
+        refresh_content = entry.pop("_refresh_content", None)
+
+        def dropped():
+            conn.rollback()
+            if refresh_content is not None and not cleared:
+                self.upsert_cached_content(file_path, refresh_content, entry["content_hash"])
+            return False
+
         if expected_reset_epoch is None:
             self._sync_marker_reset()
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
             return True
         try:
-            self.apply_deferred_resets(guarded_write=True)
+            cleared = self.apply_deferred_resets(guarded_write=True)
             conn.execute("BEGIN IMMEDIATE")
             self._sync_marker_reset(conn)
             row = conn.execute(
@@ -248,11 +261,9 @@ class ResetEpochMixin:
                 current = int(row[0]) if row and row[0] is not None else 0
                 expected = int(expected_reset_epoch)
             except (TypeError, ValueError):
-                conn.rollback()
-                return False
+                return dropped()
             if current != expected:
-                conn.rollback()
-                return False
+                return dropped()
             # The epoch alone cannot distinguish two decisions in one context.
             # None expects absence. A fresh revision also detects delete/reinsert.
             if "revision" in entry or "_expected_pending" in entry:
@@ -262,8 +273,7 @@ class ResetEpochMixin:
                 if (("revision" in entry and entry["revision"] != (previous[0] if previous else None))
                         or ("_expected_pending" in entry and
                             (not previous or previous[1] != entry["_expected_pending"]))):
-                    conn.rollback()
-                    return False
+                    return dropped()
             if delta_content is not None:
                 # Reserve the new baseline and uncovered ledger row together.
                 # This leaves the other existing transaction for confirmation.
@@ -273,8 +283,18 @@ class ResetEpochMixin:
                 if not cached or cached.get("content_hash") != digest:
                     conn.rollback()
                     return False
+            if refresh_content is not None:
+                self.upsert_cached_content(file_path, refresh_content, entry["content_hash"], commit=False)
+                # Over the size cap nothing was stored. Drop the old copy, or a
+                # later delta would be made against the file before the edit.
+                cached = self.get_cached_content(file_path)
+                if not cached or cached.get("content_hash") != entry["content_hash"]:
+                    entry["content_hash"] = None
+                    conn.execute("DELETE FROM cached_content WHERE file_path = ?", (file_path,))
             self._insert_file_entry(conn, file_path, entry)
+            events = session_store_spool.apply_firing(self, conn)
             conn.commit()
+            session_store_spool.settle_firing(events)
             # A clear that lost to BEGIN IMMEDIATE can publish a marker while
             # we hold the writer. Check after releasing it, including resets
             # already drained by another connection.

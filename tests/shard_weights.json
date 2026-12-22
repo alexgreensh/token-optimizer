@@ -298,6 +298,7 @@
 "tests/test_duplicate_asset_sync.py": 0.02,
 "tests/test_duplicate_script_sync.py": 0.07,
 "tests/test_durable_bg_queue.py": 0.45,
+"tests/test_edit_one_commit.py": 30.0,
 "tests/test_effective_compact_window.py": 2.4,
 "tests/test_emit_safety_gate.py": 0.17,
 "tests/test_ensure_health_daemon_revive_first.py": 0.11,

@@ -243,11 +243,15 @@ def test_the_default_is_off_in_a_cloud_session(fresh, monkeypatch):
 # 4: an existing answer is unchanged.
 
 @pytest.mark.parametrize('seen', [False, True])
-def test_an_existing_yes_needs_no_notice_and_keeps_its_scope(fresh, seen):
+def test_an_existing_yes_of_either_kind_needs_no_notice(fresh, seen):
     if seen:
         told(fresh.f)
+    # The older yes covered only the resumed-copy ping, which is off now. It covers the open session.
     fresh.f._keepwarm_set_consent('enabled')
-    assert paths(fresh.f) == (False, True)
+    assert paths(fresh.f) == (True, True)
+    fresh.f._write_config_flag('keepwarm_headless', None)
+    assert paths(fresh.f) == (True, False)
+    fresh.f._write_config_flag('keepwarm_headless', True)
     fresh.f._write_config_flag('v5_keepwarm', None)
     fresh.f._write_config_flag('keepwarm_auto', True)
     assert paths(fresh.f) == (True, True)

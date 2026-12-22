@@ -425,6 +425,18 @@ def _cwd_outside_real_home(monkeypatch):
         monkeypatch.chdir(workdir)
 
 
+@pytest.fixture()
+def aged_by_mtime(monkeypatch):
+    """Let os.utime() age a synthetic file.
+
+    The product dates a file by its inode change time too, which no program can
+    set, so a file made by a test is always "new". Only tests about something
+    other than age use this; tests/test_instruction_reach.py uses real dates.
+    """
+    from _measure import instruction_reach
+    monkeypatch.setattr(instruction_reach, "changed_at", lambda st: st.st_mtime)
+
+
 @pytest.fixture(autouse=True)
 def _real_home_guard(request):
     """Fail any test that touches the developer's REAL home directory.

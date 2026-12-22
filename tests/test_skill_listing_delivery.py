@@ -28,6 +28,8 @@ if str(SCRIPTS) not in sys.path:
 import skill_listing_policy as slp  # noqa: E402
 from _measure import lever_materialize, lever_savings, poc_commands, skill_listing_savings  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()

@@ -130,9 +130,13 @@ def _plugins(facade, data):
 _SCRIPT_EXTS = frozenset({'.md', '.py', '.sh', '.bash', '.zsh', '.js', '.ts', '.mjs', '.cjs', '.json'})
 
 
-def dependencies(facade, data):
-    """Index instructions, hooks, scripts, and project memories. Exclude a skill's own definition."""
-    from . import project_md_walk
+def dependencies(facade, data, *, strict=False):
+    """Index instructions, hooks, scripts, and project memories. Exclude a skill's own definition.
+
+    Covers every project this profile knows, because what a caller removes is
+    global. ``strict`` raises when an existing file cannot be read.
+    """
+    from . import instruction_reach, project_md_walk
     documents = {}
     if isinstance(data, dict) and data.get('hooks'):
         documents.setdefault(None, []).append(json.dumps(data['hooks'], ensure_ascii=False))
@@ -173,13 +177,20 @@ def dependencies(facade, data):
             if mem_dir.is_dir():
                 for path in mem_dir.glob('*.md'):
                     files.append((None, path))
+    seen = set()
     for owner, path in files:
-        if path.is_file():
-            try:
-                if path.stat().st_size <= 512 * 1024:
-                    documents.setdefault(owner, []).append(path.read_text(encoding='utf-8', errors='replace'))
-            except OSError:
-                continue
+        try:
+            if path.is_file() and path.stat().st_size <= 512 * 1024:
+                text = path.read_text(encoding='utf-8', errors='replace')
+                documents.setdefault(owner, []).append(text)
+                if path.name.startswith('CLAUDE'):
+                    documents.setdefault(None, []).extend(instruction_reach.imported_text(path, text, seen))
+        except OSError:
+            if strict:
+                raise
+    skip = [h for h in (home, facade.CLAUDE_DIR) if h]
+    documents.setdefault(None, []).extend(
+        instruction_reach.other_project_text(facade, strict=strict, skip=skip))
     return {owner: '\n'.join(texts) for owner, texts in documents.items()}
 
 

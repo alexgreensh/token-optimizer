@@ -21,6 +21,8 @@ import measure  # noqa: E402
 import prefix_instruction_levers as pil  # noqa: E402
 from _measure import apply_safe, change_list, cold_guard, keepwarm_auto, poc_commands, subscription_audits  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 _DUP_PARA_1 = (
     "Always verify command exit codes and read back every mutated file before reporting completion. "
     "Never claim a test passed without inspecting actual stdout and exit status from the test runner."

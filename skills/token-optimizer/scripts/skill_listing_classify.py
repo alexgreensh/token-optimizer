@@ -200,6 +200,7 @@ def detect_ambiguous_names(
 
 
 def _skill_age_ok(skill_dir: Path, skill_md: Path, *, now: datetime, window_days: int) -> bool:
+    from _measure import instruction_reach  # noqa: PLC0415
     cutoff_ts = (now - timedelta(days=window_days)).timestamp()
     try:
         st_dir = skill_dir.lstat()
@@ -208,7 +209,7 @@ def _skill_age_ok(skill_dir: Path, skill_md: Path, *, now: datetime, window_days
             return False
         if stat.S_ISLNK(st_md.st_mode) or not stat.S_ISREG(st_md.st_mode):
             return False
-        return st_dir.st_mtime <= cutoff_ts and st_md.st_mtime <= cutoff_ts
+        return max(instruction_reach.changed_at(st_dir), instruction_reach.changed_at(st_md)) <= cutoff_ts
     except OSError:
         return False
 
@@ -218,7 +219,7 @@ def classify_skills(
     components: Mapping[str, Any],
     coverage: Mapping[str, Any],
     used_dirs: Set[str],
-    docs: Mapping[Any, str],
+    docs: Optional[Mapping[Any, str]],
     skills_root: Path,
     runtime: str = "claude",
     settings_data: Optional[Mapping[str, Any]] = None,
@@ -339,9 +340,11 @@ def classify_skills(
             keep_reasons.append("already_hidden")
         if _FRONTMATTER_BOOL_PROTECT_RE.search(fm_text):
             keep_reasons.append("frontmatter_protected")
+        if docs is None:
+            keep_reasons.append("references_unchecked")
         if (
-            referenced_check(docs, name)
-            or (effective_name != name and referenced_check(docs, effective_name))
+            referenced_check(docs or {}, name)
+            or (effective_name != name and referenced_check(docs or {}, effective_name))
             or referenced_check(mcp_blob, name)
             or (effective_name != name and referenced_check(mcp_blob, effective_name))
         ):
@@ -563,9 +566,9 @@ def classify_from_facade(
             settings_data = sdata
 
     try:
-        docs = targets.dependencies(facade, settings_data)
+        docs = targets.dependencies(facade, settings_data, strict=True)
     except Exception:
-        docs = {}
+        docs = None  # could not look: classify_skills keeps every description
     # Scrub TO's own applied `skillOverrides` entries from `settings.json`'s raw
     # dependency text so TO's own entries never falsely trigger `referenced_in_instructions`
     # on Day 2+, while preserving genuine references in hooks/permissions/user overrides.

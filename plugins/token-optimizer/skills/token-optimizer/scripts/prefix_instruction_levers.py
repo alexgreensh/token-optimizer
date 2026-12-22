@@ -128,8 +128,9 @@ def _slug_for_path(path_str: str) -> str:
 
 
 def _old_enough(path: Path, days: int = 30) -> bool:
+    from _measure import instruction_reach  # noqa: PLC0415
     try:
-        return path.lstat().st_mtime <= (datetime.now() - timedelta(days=days)).timestamp()
+        return instruction_reach.changed_at(path.lstat()) <= (datetime.now() - timedelta(days=days)).timestamp()
     except OSError:
         return False
 

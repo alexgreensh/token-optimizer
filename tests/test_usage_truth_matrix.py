@@ -37,6 +37,8 @@ from _measure import (  # noqa: E402
     transcript_product,
 )
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 def _write_jsonl(path: Path, records: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)

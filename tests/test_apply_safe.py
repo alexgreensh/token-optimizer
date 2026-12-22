@@ -12,6 +12,8 @@ sys.path.insert(0, str(SCRIPTS))
 import measure
 from _measure import config_cache, dashboard, structural_ledger, apply_safe
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 def test_apply_receipts_append_without_fchmod(tmp_path, monkeypatch):
     facade = SimpleNamespace(SNAPSHOT_DIR=tmp_path)

@@ -50,8 +50,9 @@ def _load_mcp_stability():
 
 
 def _old_enough(path):
+    from . import instruction_reach
     try:
-        return path.lstat().st_mtime <= (datetime.now() - timedelta(days=30)).timestamp()
+        return instruction_reach.changed_at(path.lstat()) <= (datetime.now() - timedelta(days=30)).timestamp()
     except OSError:
         return False
 

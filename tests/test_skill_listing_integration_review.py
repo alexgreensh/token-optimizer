@@ -12,6 +12,8 @@ import pytest
 
 from tests.test_skill_listing_delivery import _make_env, slp, skill_listing_savings as ledger
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 RAW = '{\n  "theme": "dark",\n  "skillOverrides": {\n    "user-pinned-workflow": "on"\n  }\n}\n'
 OWNED = ("legacy-invoice-formatter", "quarterly-chart-renderer")
 DESC = "Turns quarterly financial workbooks into formatted executive charts and presentation summaries for the board."

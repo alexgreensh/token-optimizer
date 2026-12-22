@@ -17,6 +17,8 @@ sys.path.insert(0, str(SCRIPTS))
 import measure
 from _measure import apply_safe, cleanup_targets as targets, session_cleanup
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 @pytest.mark.parametrize('key', ['runtime', 'profile', 'project', 'path', 'sha256', 'identity'])
 def test_approval_binds_target(key):

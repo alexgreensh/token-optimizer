@@ -26,7 +26,7 @@ Levers:
   5. `tool_loading` (measured): schemas of hardly used built-in tools kept behind
      ToolSearch, net of every cost; recorded by `_measure/tool_loading.py`.
   6. `listing_trim` (measured): opening sentences in place of whole instructions for
-     hardly used MCP servers and agent types; recorded by `_measure/listing_trim.py`.
+     hardly used MCP servers; recorded by `_measure/listing_trim.py`.
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -79,7 +79,7 @@ MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "listing_trim")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "tool_loading": "Tools loaded on demand",
-    "listing_trim": "Shorter MCP and agent guides",
+    "listing_trim": "Shorter MCP guides",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
@@ -87,7 +87,7 @@ LEVER_LABELS = {
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "tool_loading": "Tools on demand",
-    "listing_trim": "Shorter guides",
+    "listing_trim": "Shorter MCP guides",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
@@ -853,7 +853,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                             if et == EVENT_TOOL_LOADING:
                                 bucket["tools"] = [str(t) for t in parsed.get("tools") or ()]
                             elif et == EVENT_LISTING_TRIM:
-                                bucket["guides"] = [len(parsed.get(k) or ()) for k in ("servers", "agents")]
+                                bucket["guides"] = len(parsed.get("servers") or ())
                     except ValueError:
                         pass
         except sqlite3.Error:

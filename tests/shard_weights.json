@@ -741,6 +741,7 @@
 "tests/test_tool_call_thresholds_lazy.py": 0.57,
 "tests/test_tool_loading.py": 3.5,
 "tests/test_listing_trim.py": 3.5,
+"tests/test_oracle_listing_trim.py": 3.0,
 "tests/test_tool_search_diagnostic.py": 1.2,
 "tests/test_transcript_backfill.py": 0.79,
 "tests/test_transcript_finder_gate.py": 0.04,

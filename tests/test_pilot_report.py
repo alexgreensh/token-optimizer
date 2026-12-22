@@ -278,7 +278,7 @@ def test_worst_case_report_collapses_lower_priority_lines_to_keep_every_lever():
     assert lines[-6:] == [
         "Tool-result shrink: not measured yet",
         "Tools on demand: not measured yet",
-        "Shorter guides: not measured yet",
+        "Shorter MCP guides: not measured yet",
         "Unused-setup trims: not measured yet",
         "Cache-write & breaks: not measured yet",
         "Keep-warm: not measured yet",

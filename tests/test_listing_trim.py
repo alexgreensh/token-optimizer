@@ -1,4 +1,4 @@
-"""Hardly used MCP servers and agent types are announced short, decided and counted per person.
+"""Hardly used MCP servers are announced short, decided and counted per person.
 
 Synthetic transcripts only. Every "saves" test has a control beside it that differs in one
 fact (no receipt, no short text on record, a text handed over off the record) and must not save.
@@ -42,10 +42,10 @@ def conn(facade):
     connection.close()
 
 
-def announce(text=SHORT, names=("garden",), types=(), kind="mcp_instructions_delta"):
+def announce(text=SHORT, names=("garden",)):
     return {"type": "attachment", "timestamp": NOW.isoformat(),
             "rendered": [{"content": f"<system-reminder>\n{text}\n</system-reminder>"}],
-            "attachment": {"type": kind, "addedNames": list(names), "addedBlocks": [], "addedTypes": list(types)}}
+            "attachment": {"type": "mcp_instructions_delta", "addedNames": list(names), "addedBlocks": []}}
 
 
 def handed(text=BACK):
@@ -53,12 +53,12 @@ def handed(text=BACK):
 
 
 def receipt(facade, sid, given=False, **over):
-    item = {"kind": "server", "key": "garden", "name": "garden", "chars": len(FULL), "short": SHORT, **over}
+    item = {"key": "garden", "name": "garden", "chars": len(FULL), "short": SHORT, **over}
     folder = Path(facade.QUALITY_CACHE_DIR) / listing_trim.RECEIPT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{sid}.json").write_text(json.dumps({
         "v": 1, "session": sid, "policy": "abc123def456", "at": 1, "items": [item],
-        "given": [f"{item['kind']}:{item['key']}"] if given else []}), encoding="utf-8")
+        "given": [item["key"]] if given else []}), encoding="utf-8")
 
 
 def turns(count, start=0, cr=20000, **kw):
@@ -134,6 +134,17 @@ def test_a_text_handed_over_is_charged_and_can_lose(facade, conn, tmp_path):
     assert out["inserted"] == 1 and out["cost_saved_usd"] < 0
 
 
+def test_a_handover_is_charged_one_whole_extra_request(facade, conn, tmp_path):
+    """Two sessions alike but for the size of the prompt: the bigger one pays more for its extra request."""
+    lost = []
+    for sid, cr in (("sess-one", 20000), ("sess-two", 120000)):
+        receipt(facade, sid, given=True)
+        lost.append(count(facade, conn, tmp_path, [announce(), *turns(2, cr=cr), handed(), *turns(2, 2, cr=cr)], sid)["cost_saved_usd"])
+    card = lever_savings._card_for(facade, "claude-sonnet-4-6", lever_savings._tier_data(facade), 20510,
+                                   as_of=lever_savings._utc_naive(NOW.isoformat()))
+    assert lost[0] - lost[1] == pytest.approx(100000 * card["cache_read"] / 1e6, abs=2e-6)
+
+
 def test_a_text_handed_over_off_the_record_saves_nothing(facade, conn, tmp_path):
     receipt(facade, "sess-one", given=True)
     assert count(facade, conn, tmp_path, [announce(), *turns(10)])["inserted"] == 0
@@ -162,7 +173,7 @@ def test_a_broken_transcript_costs_only_this_lever(facade, conn, tmp_path, monke
 def history(tmp_path, count=12, used=0):
     for i in range(count):
         calls = [("mcp__garden__plant", {})] if i < used else []
-        write(tmp_path, f"sess-h{i:02}", [announce(names=["garden", "kitchen"]), announce("x", (), ("web",), "agent_listing_delta"),
+        write(tmp_path, f"sess-h{i:02}", [announce(names=["garden", "kitchen"]),
                                           reply("m0", NOW, calls=[*calls, ("mcp__kitchen__cook", {})])])
 
 
@@ -170,7 +181,7 @@ def test_the_policy_names_what_was_offered_and_never_used(facade, conn, tmp_path
     history(tmp_path)
     out = listing_trim.refresh_policy(facade, conn, deadline=float("inf"))
     data = json.loads((Path(facade.QUALITY_CACHE_DIR) / "listing-trim.json").read_text())
-    assert (out["servers"], out["agents"], data["known"]) == (["garden"], ["web"], ["garden", "kitchen"])
+    assert (out["servers"], data["known"]) == (["garden"], ["garden", "kitchen"])
 
 
 def test_a_used_server_is_left_alone(facade, conn, tmp_path):
@@ -188,7 +199,7 @@ def test_switched_off_writes_a_policy_that_does_nothing(facade, conn, tmp_path, 
     monkeypatch.setenv(listing_trim.SWITCH, "off")
     listing_trim.refresh_policy(facade, conn)
     data = json.loads(path.read_text())
-    assert data["servers"] == data["agents"] == data["known"] == []
+    assert data["servers"] == data["known"] == []
 
 
 def test_the_queue_counts_a_session_and_then_writes_the_policy(facade, conn, tmp_path):
@@ -204,7 +215,7 @@ def test_the_queue_counts_a_session_and_then_writes_the_policy(facade, conn, tmp
         summary = lever_savings.summarize(facade, fresh, "2000-01-01", reconcile=False)["listing_trim"]
     finally:
         fresh.close()
-    assert summary["tier"] == "measured" and summary["cost_saved_usd"] > 0 and summary["guides"] == [1, 0]
+    assert summary["tier"] == "measured" and summary["cost_saved_usd"] > 0 and summary["guides"] == 1
     assert (Path(facade.QUALITY_CACHE_DIR) / "listing-trim.json").exists()
 
 
@@ -226,8 +237,8 @@ def test_the_module_reads_this_policy_and_this_module_reads_its_receipt(facade, 
       import { emptyTrim, onListing, onUse, parseTrimPolicy, trimReceipt, wanted } from %s
       import { readFileSync } from 'node:fs'
       const policy = parseTrimPolicy(readFileSync(%s, 'utf8'), Date.now() / 1000)
-      const cut = onListing(emptyTrim('sess-one'), 'server', '# MCP Server Instructions\\n\\n' + %s, policy)
-      const used = onUse(cut.trim, wanted('mcp__garden__plant', {}, {}))
+      const cut = onListing(emptyTrim('sess-one'), '# MCP Server Instructions\\n\\n' + %s, policy)
+      const used = onUse(cut.trim, wanted('mcp__garden__plant', {}))
       console.log(JSON.stringify([cut.text, trimReceipt(cut.trim, policy.id, 1), used.texts, trimReceipt(used.trim, policy.id, 1)]))
     """ % (json.dumps((MODULE / "src" / "listing-trim.ts").as_uri()), json.dumps(str(folder / "listing-trim.json")), json.dumps(FULL))
     done = subprocess.run(["node", "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],

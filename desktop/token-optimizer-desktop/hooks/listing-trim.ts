@@ -59,18 +59,28 @@ function save($: EngineInterface, { policy, dir }: Home): Promise<void> {
   return turn
 }
 
+/** The whole texts this use calls for; from now on they count as given. */
+async function owed($: EngineInterface, want: string[]): Promise<string[]> {
+  if ((await current($)) === null) return []
+  const step = onUse(trim!, want)
+  if (step.trim === trim) return []
+  trim = step.trim
+  if (step.texts.length) void homeOf($).then(place => save($, place)).catch(() => undefined)
+  return step.texts
+}
+
 /** Called from session.start, not at load: a Claude Code without these events keeps the rest of the module. */
 export function registerListingTrim(on: On): void {
   if (isRegistered) return
   isRegistered = true
 
-  on('prompt.attachment', { type: ['mcp_instructions_delta', 'agent_listing_delta'] }, async ($, e, next) => {
+  on('prompt.attachment', { type: 'mcp_instructions_delta' }, async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
     const text = await attempt(async () => {
       const place = await homeOf($)
       if (place.policy === null || (await current($)) === null) return e.text
       const before = trim!
-      const step = onListing(before, e.type === 'mcp_instructions_delta' ? 'server' : 'agent', e.text, place.policy)
+      const step = onListing(before, e.text, place.policy)
       if (step.text === e.text) return e.text
       trim = step.trim
       // Not sent short until the whole text is on disk: a resumed session must be able to give it back.
@@ -80,17 +90,10 @@ export function registerListingTrim(on: On): void {
     return next({ ...e, text })
   })
 
-  on('tool.call', { tool: ['ToolSearch', 'Agent', /^mcp__/] }, async ($, e, next) => {
+  on('tool.call', { tool: ['ToolSearch', /^mcp__/] }, async ($, e, next) => {
     const answer = await next(e)
     if (e.agentId !== undefined || answer.deny !== undefined) return answer
-    const texts = await attempt(async () => {
-      if ((await current($)) === null) return []
-      const step = onUse(trim!, wanted(String(e.tool), (e as { input?: unknown }).input, answer.result))
-      if (step.trim === trim) return []
-      trim = step.trim
-      if (step.texts.length) void homeOf($).then(place => save($, place)).catch(() => undefined)
-      return step.texts
-    }, [])
+    const texts = await attempt(() => owed($, wanted(e.tool, answer.result)), [])
     return texts.length ? { ...answer, context: [...(answer.context ?? []), texts.join('\n\n')] } : answer
   })
 }

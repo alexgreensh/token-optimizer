@@ -926,7 +926,7 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
                                 "events": 5, "tokens_saved": 80_000, "cost_saved_usd": 1.40},
         "tool_loading": {"key": "tool_loading", "label": "Tools loaded on demand", "pilot_label": "Tools on demand",
                          "tier": "measured", "status": "ok", "events": 4, "tokens_saved": 60_000, "cost_saved_usd": 0.90},
-        "listing_trim": {"key": "listing_trim", "label": "Shorter MCP and agent guides", "pilot_label": "Shorter guides",
+        "listing_trim": {"key": "listing_trim", "label": "Shorter MCP guides", "pilot_label": "Shorter MCP guides",
                          "tier": "measured", "status": "ok", "events": 4, "tokens_saved": 9_000, "cost_saved_usd": 0.12},
         "unused_setup": {"key": "unused_setup", "label": "Unused-setup trims", "pilot_label": "Unused-setup trims",
                          "tier": "estimated", "status": "ok", "events": 2, "tokens_saved": 20_000, "cost_saved_usd": 0.65},
@@ -970,7 +970,7 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
     assert lines[-6:] == [
         "Tool-result shrink: $1.40 [measured]",
         "Tools on demand: $0.90 [measured]",
-        "Shorter guides: $0.12 [measured]",
+        "Shorter MCP guides: $0.12 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
         "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",

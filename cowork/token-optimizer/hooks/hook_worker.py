@@ -41,6 +41,11 @@ IDLE_EXIT_S = 1800.0
 PROVEN_AFTER = 3
 UNPROVEN_EXIT_S = 90.0
 CHECK_S = 15.0
+# Workers in one folder. A version manager's stand-in gives every project its
+# own worker, so without this each project visited holds four processes for half
+# an hour. The least recently used one leaves, but not while it is in use.
+MAX_WORKERS = 4
+IN_USE_S = 60.0
 HEADER_WAIT_S = 1.0
 MAX_HEADER = 4 * 1024 * 1024
 MAX_LEARNED = 500
@@ -522,6 +527,29 @@ def _safe_dir(folder):
     return (st.st_mode & 0o170000) == 0o040000 and st.st_uid == os.getuid() and not st.st_mode & 0o077
 
 
+def _crowded(name, since):
+    """Whether MAX_WORKERS others were used after ``since`` (time_ns). A
+    worker's socket carries the time of its last firing. Names are relative:
+    the caller works in the folder."""
+    used = 0
+    for entry in os.scandir("."):
+        if entry.name == name or len(entry.name) != 9 or entry.name[0] != "w":
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        used += (st.st_mode & 0o170000) == 0o140000 and st.st_mtime_ns > since
+    return used >= MAX_WORKERS
+
+
+def _leaves_room(name):
+    try:
+        return _crowded(name, os.stat(name).st_mtime_ns)
+    except OSError:
+        return False
+
+
 def _short_route():
     """Whether the launcher started us through fast_dispatch.py. It decides by
     the settings and the Python that every hook of this worker shares, so it
@@ -551,6 +579,9 @@ def serve(folder, name):
     start_env = {k: v for k, v in seen.items() if k in named}
     added = {k: v for k, v in seen.items() if k not in named}
     _detach()
+    os.chdir(folder)
+    if _crowded(name, time.time_ns() - int(IN_USE_S * 1e9)):
+        return 0
     lock = _claim(folder, name)
     if lock is None:
         return 0
@@ -570,7 +601,6 @@ def serve(folder, name):
     if threading.active_count() != 1:
         return 0  # forking with a live thread is not safe
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    os.chdir(folder)
     temp = "%s.%d" % (name, os.getpid())
     listener.bind(temp)
     listener.listen(64)
@@ -580,7 +610,7 @@ def serve(folder, name):
     address = os.path.join(folder, name)
     mine = _file_id(address)
     try:
-        _supervise(listener, state, lock, lambda: _file_id(address) == mine)
+        _supervise(listener, state, lock, lambda: _file_id(address) == mine, name)
     finally:
         # A successor may already own the name. Remove only our own socket.
         if _file_id(address) == mine:
@@ -596,7 +626,7 @@ def serve(folder, name):
     return 0
 
 
-def _supervise(listener, state, lock, reachable):
+def _supervise(listener, state, lock, reachable, name):
     notify_r, notify_w = os.pipe()
     life_r, life_w = os.pipe()
     # Python resumes select() after a signal, so signals also write to a pipe.
@@ -613,7 +643,7 @@ def _supervise(listener, state, lock, reachable):
     gc.freeze()
     children, idle = set(), set()
     served = 0
-    last = time.monotonic()
+    last = marked = time.monotonic()
 
     def spawn():
         pid = os.fork()
@@ -645,6 +675,12 @@ def _supervise(listener, state, lock, reachable):
             served += sum(kind == b"A" for kind, pid in news)
             if any(kind == b"S" for kind, pid in news):
                 break
+            if last - marked > 1 and reachable():
+                marked = last
+                try:
+                    os.utime(name)  # the time of last use, for the others
+                except OSError:
+                    pass
         while children:
             try:
                 pid, _ = os.waitpid(-1, os.WNOHANG)
@@ -660,3 +696,10 @@ def _supervise(listener, state, lock, reachable):
             break
         if not ready and not (reachable() and os.path.isfile(state["entry"])):
             break  # our home, socket or plugin version is gone
+        if not ready:
+            try:
+                os.unlink(name + ".slow")  # we are awake: hooks may come back
+            except OSError:
+                pass
+        if not ready and time.monotonic() - last > IN_USE_S and _leaves_room(name):
+            break

@@ -12,7 +12,7 @@ const body = (name: string) => `Base directory for this skill: ${DIR}/${name}\n\
 const list = (...names: string[]) => `The following skills were invoked EARLIER in this session (before).\n\n${names.map(name => `### Skill: ${name}\nPath: userSettings:${name}\n\n${body(name)}`).join('\n\n---\n\n')}`
 const DISK = { [POLICY]: RAW, ...Object.fromEntries(['a', 'b', 'kept'].map(name => [`${DIR}/${name}/SKILL.md`, `---\nname: ${name}\n---\n\n${body(name)}`])) }
 
-async function begin($: Engine, on: On, { files = DISK, env, isDiskFull = false }: { files?: Record<string, string>; env?: Record<string, string>; isDiskFull?: boolean } = {}) {
+async function begin($: Engine, on: On, { files = DISK, env = { TOKEN_OPTIMIZER_SKILL_BODIES: '1' }, isDiskFull = false }: { files?: Record<string, string>; env?: Record<string, string>; isDiskFull?: boolean } = {}) {
   const w: World = stub(on, { env })
   for (const [path, raw] of Object.entries(files)) w.files[path] = [5, raw]
   on('fs.write', (_, e) => {
@@ -61,7 +61,7 @@ test('without a policy nothing is cut', async ($, on) => {
   expect(await s.send(list('a', 'b'))).toBe(list('a', 'b'))
 })
 test('switched off', async ($, on) => {
-  const s = await begin($, on, { env: { TOKEN_OPTIMIZER_SKILL_BODIES: '0' } })
+  const s = await begin($, on, { env: {} })
   expect(await s.send(list('a', 'b'))).toBe(list('a', 'b'))
 })
 test('a receipt that cannot be written does not hold up the text', async ($, on) => {

@@ -33,14 +33,14 @@ const HOST = 'The following skills were invoked EARLIER in this session'
 const SECTION = /^### Skill: ([^\n]{1,200})\nPath: ([^\n]{1,400})\n\n/gm
 const SEPARATOR = '\n\n---\n\n'
 const RULE = /\b(?:never|always|must|do not|don['’]t|required?|important|mandatory|forbidden|only (?:if|when|after)|ask (?:first|before)|stop)\b/i
-const OFF = new Set(['0', 'false', 'off', 'no'])
+const ON = new Set(['1', 'true', 'on', 'yes'])
 
 export interface Section { name: string; from: number; to: number; body: string }
 export interface Short { name: string; gone: number; left: number }
 export interface Sent { text: string; short: Short[] }
 
-/** On unless switched off. */
-export const switchedOn = (value: string | undefined): boolean => !OFF.has((value ?? '').trim().toLowerCase())
+/** Off unless the person switches it on: Claude opens a needed skill again, and for a typical session that costs what the cut saves. */
+export const switchedOn = (value: string | undefined): boolean => ON.has((value ?? '').trim().toLowerCase())
 
 // Characters as Python counts them, so that both sides agree on an emoji.
 const size = (text: string): number => [...text].length

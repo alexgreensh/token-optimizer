@@ -110,6 +110,6 @@ test('a receipt reads back, and only for its own session', () => {
 })
 
 test('the switch', () => {
-  for (const on of [undefined, '', '1', 'yes']) assert.equal(switchedOn(on), true)
-  for (const off of ['0', 'false', ' OFF ', 'no']) assert.equal(switchedOn(off), false)
+  for (const on of ['1', 'true', ' ON ', 'yes']) assert.equal(switchedOn(on), true)
+  for (const off of [undefined, '', '0', 'false', 'off', 'maybe']) assert.equal(switchedOn(off), false)
 })

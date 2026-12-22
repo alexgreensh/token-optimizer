@@ -27,7 +27,7 @@ COMPACTED = {"type": "system", "subtype": "compact_boundary", "timestamp": NOW.i
 @pytest.fixture()
 def facade(measure, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(measure, "QUALITY_CACHE_DIR", tmp_path / ".claude" / "token-optimizer")
-    monkeypatch.delenv(skill_bodies.SWITCH, raising=False)
+    monkeypatch.setenv(skill_bodies.SWITCH, '1')
     return measure
 
 
@@ -183,6 +183,15 @@ def test_a_skill_opened_again_stays_whole_for_thirty_days(facade, conn, tmp_path
     assert policy(facade) == {"v": 1, "built_at": int(T + 60), "whole": ["tide-table"], "off": False}
     assert skill_bodies.refresh_policy(facade, conn, now=T + 29 * DAY)["whole"] == ["tide-table"]
     assert skill_bodies.refresh_policy(facade, conn, now=T + 31 * DAY)["whole"] == []
+
+
+@pytest.mark.parametrize('value', [None, '', '0', 'off', 'maybe'])
+def test_nothing_is_written_until_the_person_switches_it_on(facade, conn, monkeypatch, value):
+    monkeypatch.delenv(skill_bodies.SWITCH) if value is None else monkeypatch.setenv(skill_bodies.SWITCH, value)
+    assert skill_bodies.refresh_policy(facade, conn, now=T)['state'] == 'OFF'
+    assert not (Path(facade.QUALITY_CACHE_DIR) / skill_bodies.POLICY_FILE).exists()
+    monkeypatch.setenv(skill_bodies.SWITCH, '1')
+    assert skill_bodies.refresh_policy(facade, conn, now=T)['state'] == 'FRESH'
 
 
 def test_the_file_is_left_alone_while_fresh_and_when_switched_off(facade, conn, monkeypatch):

@@ -10,8 +10,9 @@ State machine of one skill, across sessions:
   OPEN  -> WHOLE  Claude opened it again after it came back short
   WHOLE -> OPEN   30 days later without another such session
 State machine of the whole feature, per person:
-  ON  -> OFF  at least 5 sessions booked in the last 30 days and together they lost money
-  OFF -> ON   once those sessions are older than 30 days
+  OFF -> ON      only by the switch
+  ON  -> PAUSED  at least 5 sessions booked in the last 30 days and together they lost money
+  PAUSED -> ON   once those sessions are older than 30 days
 State machine of one session's saving:
   NONE -> RECORDED  once, under a stable key, positive or negative; needs both the module's
                     receipt and the same shortened text in Claude Code's own record
@@ -22,7 +23,8 @@ Invariants:
      shortens nothing, so a machine where nobody counts is a machine where nothing is cut.
   4. Any failure to read a transcript costs only this lever.
 
-Kill switch: TOKEN_OPTIMIZER_SKILL_BODIES=0 (also false, off, no).
+Off by default. Switch: TOKEN_OPTIMIZER_SKILL_BODIES=1 (also true, on, yes). What a session already
+shortened is still counted after it is switched off.
 """
 
 from __future__ import annotations
@@ -56,9 +58,9 @@ _SHORT = re.compile(r"^### Skill: ([^\n]{1,200})\nPath: [^\n]{1,400}\n\n\[Shorte
 _WRAP = ("<system-reminder>\n", "\n</system-reminder>")
 
 
-def switched_off(env: Optional[Mapping[str, str]] = None) -> bool:
+def switched_on(env: Optional[Mapping[str, str]] = None) -> bool:
     value = (os.environ if env is None else env).get(SWITCH, "")
-    return value.strip().lower() in ("0", "false", "off", "no")
+    return value.strip().lower() in ("1", "true", "on", "yes")
 
 
 def bare(name: str) -> str:
@@ -289,7 +291,7 @@ def refresh_policy(facade, conn: sqlite3.Connection, *, now: Optional[float] = N
     folder = Path(facade.QUALITY_CACHE_DIR)
     path = folder / POLICY_FILE
     current = _read_policy(path)
-    if switched_off():
+    if not switched_on():
         return {"state": "OFF", "whole": current.get("whole") or []}  # the module reads the switch itself
     ensure_schema(conn)
     conn.commit()

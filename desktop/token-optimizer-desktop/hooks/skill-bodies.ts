@@ -1,7 +1,7 @@
 // The engine side of ../src/skill-bodies.ts, which holds the states, the invariants and every
 // decision: long skills come back shorter after a compaction. The main conversation only.
 //
-// Off with TOKEN_OPTIMIZER_SKILL_BODIES=0 (also false, off, no).
+// Off by default. On with TOKEN_OPTIMIZER_SKILL_BODIES=1 (also true, on, yes).
 import type { EngineInterface, On } from 'claude-code'
 import { POLICY_FILE, RECEIPT_DIR, candidates, freshMemory, noteCall, parsePolicy, parseReceipt, receipt, row, sameText, shortenAll, switchedOn, type Memory, type Row } from '../src/skill-bodies.ts'
 import { newestPolicy } from '../src/tool-loading.ts'

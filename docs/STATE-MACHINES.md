@@ -872,8 +872,8 @@ No skill file is ever changed.
 **Skill, across sessions:** `OPEN -> WHOLE` when a finished session opened it again; `WHOLE -> OPEN`
 after 30 days without another one.
 
-**Feature, per person:** `ON -> OFF` when at least 5 sessions were booked in the last 30 days and
-together they lost money; `OFF -> ON` once those sessions are older than 30 days.
+**Feature, per person:** `OFF -> ON` only by the switch. While on, `ON -> PAUSED` when at least 5 sessions were booked in the last 30 days and
+together they lost money; `PAUSED -> ON` once those sessions are older than 30 days.
 
 **Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
 
@@ -886,7 +886,9 @@ together they lost money; `OFF -> ON` once those sessions are older than 30 days
 that was just compared; anything cut in a subagent; a policy file holding text.
 **Invariants:** the same input gives the same output within a process; a list that does not read
 as expected goes out untouched; any failure to read or parse leaves Claude Code's own text.
-**Kill switch:** `TOKEN_OPTIMIZER_SKILL_BODIES=0`, from the next session.
+**Switch:** off by default; `TOKEN_OPTIMIZER_SKILL_BODIES=1` turns it on from the next session. Off
+means no policy file is written and the module leaves every list alone; what was shortened before
+is still counted, losses included.
 
 ---
 

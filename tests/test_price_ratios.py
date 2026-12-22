@@ -16,6 +16,12 @@ READS = [("claude-opus-5", 0.1), ("claude-opus-5-5", 0.05), ("claude-opus-5-6", 
 HOUR = 3600.0
 
 
+def dollars(model, prompt):
+    """Input price per million tokens. Haiku 5.5 is five times dearer above 100,000 tokens of prompt."""
+    return {"claude-opus-5": 5.0, "claude-opus-5-5": 4.0, "claude-opus-5-6": 4.0, "claude-sonnet-5-6": 2.0,
+            "claude-fable-5-2": 8.0, "claude-haiku-5-5": 0.5 if prompt > 100_000 else 0.1}[model]
+
+
 def turn(model, at, read=0, write=0, **more):
     return dict({"model": model, "timestamp": "2026-12-01T%02d:%02d:00Z" % (at // 60, at % 60), "cache_read": read,
                  "cache_creation": write, "cache_creation_1h": write, "input_tokens": 10}, **more)
@@ -25,7 +31,7 @@ def turn(model, at, read=0, write=0, **more):
 
 @pytest.mark.parametrize("model, price, read", [
     ("claude-opus-5-6", 4.0, 0.2), ("claude-sonnet-5-6", 2.0, 0.1), ("claude-fable-5-2", 8.0, 0.2),
-    ("claude-opus-5", 5.0, 0.5), ("claude-haiku-5-5", 0.1, 0.01)])
+    ("claude-opus-5", 5.0, 0.5), ("claude-haiku-5-5", 0.5, 0.05)])
 def test_a_ping_and_the_reload_it_spares_use_the_models_own_card(m, model, price, read):  # noqa: F811
     from _measure import savings_story
     facade, _ = m
@@ -44,11 +50,13 @@ def test_ledger_and_savings_rows_keep_the_family_label(m):  # noqa: F811
 def test_a_cache_break_and_a_ping_are_priced_per_model(model, read):
     import cache_ttl_policy as policy
     broken = policy.detect_runtime_cache_breaks([turn(model, 0, write=100_000), turn(model, 5, write=100_000)])
-    assert broken["wasted_reference_units"] == pytest.approx(100_000 * (2 - read))
+    assert broken["wasted_reference_units"] == pytest.approx(
+        100_000 * (2 - read) * dollars(model, 100_010))
     cold = policy._aggregate_session_metrics(
         [{"turns": [turn(model, 0, write=200_000), turn(model, 90, write=200_000)]}], is_subagent_filter=False)
-    assert cold["cold_rebuild_gt_60m_units"] == pytest.approx(200_000 * (2 - read))
-    assert cold["cold_gt_60m_ping_units"] == pytest.approx(200_000 * read + 1000 + 64 * 5)
+    price = dollars(model, 200_010)
+    assert cold["cold_rebuild_gt_60m_units"] == pytest.approx(200_000 * (2 - read) * price)
+    assert cold["cold_gt_60m_ping_units"] == pytest.approx((200_000 * read + 1000 + 64 * 5) * price)
 
 
 @pytest.mark.parametrize("model, five_minutes_wins", [("claude-opus-5", True), ("claude-opus-5-6", False)])
@@ -70,7 +78,62 @@ def test_a_cohort_remembers_the_price_of_its_reads(tmp_path, model, read):
         tmp_path, session_id="s", segment_index=0, cohort="bounded_automated_job", chosen_ttl="5m", segment_end_ts=0.0,
         discounted_writes=100_000, extra_lost_reads=50_000, at_risk_context=0, paused_5_60=True, model=model, now=2 * HOUR)
     entry = cohorts.load_state(tmp_path)[0]["cohorts"]["bounded_automated_job"]
-    assert entry["mature_5m_net_units"] == pytest.approx(100_000 * 0.75 - 50_000 * (1.25 - read))
+    assert entry["mature_5m_net_units"] == pytest.approx(
+        (100_000 * 0.75 - 50_000 * (1.25 - read)) * dollars(model, 0))
+
+
+# Speed's example: 1M cheap writes saved on Haiku and 600K reads lost on Opus. In tokens that
+# looks like a win of 30,000. In money it is $0.075 won and $2.88 lost.
+MIXED = 1_000_000 * 0.75 * 0.1 - 600_000 * (1.25 - 0.05) * 4.0
+
+
+def test_a_cohort_of_mixed_models_is_added_up_in_money(tmp_path):
+    import cache_ttl_cohorts as cohorts
+    for sid, model, writes, lost in (("a", "claude-haiku-5-5", 1_000_000, 0), ("b", "claude-opus-5-6", 0, 600_000)):
+        cohorts.record_segment_observation(
+            tmp_path, session_id=sid, segment_index=0, cohort="bounded_automated_job", chosen_ttl="5m", segment_end_ts=0.0,
+            discounted_writes=writes, extra_lost_reads=lost, at_risk_context=0, paused_5_60=True, model=model, now=2 * HOUR)
+    entry = cohorts.load_state(tmp_path)[0]["cohorts"]["bounded_automated_job"]
+    assert entry["mature_5m_net_units"] == pytest.approx(MIXED) and MIXED < -2_800_000
+
+
+def test_the_lifetime_advice_adds_mixed_models_up_in_money():
+    import cache_ttl_policy as policy
+    cheap = [{"turns": [turn("claude-haiku-5-5", 0, write=50_000)]} for _ in range(20)]
+    dear = {"turns": [turn("claude-opus-5-6", 0, read=600_000, write=1), turn("claude-opus-5-6", 30, read=600_000)]}
+    metrics = policy._aggregate_session_metrics(cheap + [dear], is_subagent_filter=False)
+    controls = {"main_ttl": "1h", "main_source": "host_default", "runtime": "claude", "settings_state": "ok"}
+    assert policy._evaluate_main_lever(controls, metrics)[0]["net_5m_downgrade_units"] == pytest.approx(MIXED, abs=10)
+
+
+# ---------------------------------------------------------------- Haiku 5.5 has a second card above 100,000 tokens
+
+@pytest.mark.parametrize("prompt, price", [(99_000, 0.1), (100_000, 0.1), (101_000, 0.5)])
+def test_a_long_haiku_prompt_is_priced_at_its_own_card(m, prompt, price):  # noqa: F811
+    import cache_ttl_policy as policy
+    import mcp_cache_stability as mcs
+    import price_ratios
+    from _measure import keepwarm_economics, savings_story
+    haiku = "claude-haiku-5-5"
+    card = price_ratios.prices(haiku, prompt)
+    assert (card.fresh, card.read, card.write_1h) == pytest.approx((price, price / 10, price * 2))
+    assert keepwarm_economics.token_prices(m[0], haiku, prompt) == pytest.approx((price / 1e6, price / 1e7))
+    record = {"model": haiku, "prefix_proxy": prompt, "ttl_kind": "1h"}
+    assert savings_story.keepwarm_reload_value(m[0], record) == pytest.approx(prompt * price * 1.9 / 1e6)
+    assert mcs._default_price_usd(haiku, prompt, 0, 0) == pytest.approx(mcs._facade_price_fn(m[0])(haiku, prompt, 0, 0))
+    turns = [turn(haiku, 0, write=prompt - 10), turn(haiku, 5, write=prompt - 10)]
+    assert policy.detect_runtime_cache_breaks(turns)["wasted_reference_units"] == pytest.approx((prompt - 10) * price * 1.9)
+
+
+@pytest.mark.parametrize("prefix, price", [(98_000, 0.1), (101_000, 0.5)])
+def test_a_ping_counts_its_whole_prompt(m, prefix, price):  # noqa: F811
+    cost = m[0]._keepwarm_ping_cost_est(prefix, "claude-haiku-5-5")
+    assert cost == pytest.approx((prefix * 1.05 * price / 10 + 1000 * price) / 1e6)
+
+
+def test_a_model_with_one_card_costs_the_same_at_any_length():
+    import price_ratios
+    assert price_ratios.prices("claude-opus-5-6", 900_000) == price_ratios.prices("claude-opus-5-6", 1_000)
 
 
 @pytest.mark.parametrize("model", [r[0] for r in READS])

@@ -33,6 +33,16 @@ def price_key(facade, model):
     return key if key in table else 'sonnet'
 
 
+def token_prices(facade, model, prompt_tokens=0):
+    """(input, cache read) in dollars per token for a prompt of this size: long prompts can have a dearer card."""
+    key = price_key(facade, model)
+    if prompt_tokens > facade.ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD:
+        dearer = facade.PRICING_TIERS["anthropic"].get("claude_models_lc", {}).get(key)
+        if dearer:
+            return dearer["input"] / 1_000_000, dearer["cache_read"] / 1_000_000
+    return facade._KEEPWARM_INPUT_USD_PER_TOKEN[key], facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[key]
+
+
 def wilson_lower_bound(successes, trials, z=WILSON_Z_95):
     """One-sided Wilson lower confidence bound for a binomial proportion.
 

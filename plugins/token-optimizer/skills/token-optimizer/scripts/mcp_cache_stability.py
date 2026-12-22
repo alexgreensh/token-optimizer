@@ -150,7 +150,7 @@ def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> bool:
 def _default_price_usd(model: str, tokens: int, w1h: int, w5m: int) -> float:
     if tokens <= 0:
         return 0.0
-    card = price_ratios.card(model) or price_ratios.card("sonnet") or {}
+    card = price_ratios.card(model, tokens) or price_ratios.card("sonnet") or {}
     return tokens * _rewrite_units(model, w1h, w5m) * float(card.get("input") or 0.0) / 1_000_000.0
 
 

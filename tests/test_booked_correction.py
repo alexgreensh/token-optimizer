@@ -336,3 +336,18 @@ def test_long_outputs_go_on_where_the_time_ran_out(measure, monkeypatch):  # noq
     assert booked_correction.run_once(measure) == done     # nothing is looked at twice
     with db(measure) as conn:
         assert conn.execute("SELECT * FROM savings_voids").fetchall() == before
+
+
+@pytest.mark.parametrize("odd", [
+    {"input": "plain text"}, {"input": ["a"]}, {"input": None}, {"id": ["a"], "input": {"command": ["b"]}}])
+def test_one_odd_tool_call_does_not_stop_the_correction(measure, odd):  # noqa: F811
+    rows = {shortened_output(measure, n) for n in (1, 2)}
+    path = Path(measure.CLAUDE_DIR) / "projects" / "-w" / (sid(1) + ".jsonl")
+    call = {"type": "tool_use", "id": "toolu_odd", "name": "Bash", **odd}
+    answer = {"type": "tool_result", "tool_use_id": call["id"], "content": "x"}
+    with open(path, "a", encoding="utf-8") as stream:
+        for role, block in (("assistant", call), ("user", answer)):
+            stream.write(json.dumps({"type": role, "timestamp": at(3, 205).isoformat(), "version": "2.1.300",
+                                     "message": {"role": role, "content": [block]}}) + "\n")
+    assert booked_correction.run_once(measure)["done"] is True
+    assert set(voids(measure)) == rows

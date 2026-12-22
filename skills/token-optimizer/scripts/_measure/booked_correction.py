@@ -209,15 +209,16 @@ def _bash_calls(path):
             try:
                 row = json.loads(line)
                 stamp, content = _epoch(row["timestamp"]), row["message"]["content"]
-            except (ValueError, KeyError, TypeError, RecursionError):
+            except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
                 continue
             for block in content if isinstance(content, list) else ():
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "tool_use" and block.get("name") == "Bash":
-                    asked[block.get("id")] = stamp, str((block.get("input") or {}).get("command") or "")
-                elif block.get("type") == "tool_result" and block.get("tool_use_id") in asked:
-                    start, command = asked.pop(block["tool_use_id"])
+                    given = block.get("input")         # an odd shape is a call without a name: it proves nothing
+                    asked[str(block.get("id"))] = stamp, str(given.get("command") or "") if isinstance(given, dict) else ""
+                elif block.get("type") == "tool_result" and str(block.get("tool_use_id")) in asked:
+                    start, command = asked.pop(str(block["tool_use_id"]))
                     if _version(row.get("version")) >= PREVIEW_SINCE:
                         calls.append((start, stamp, " ".join(command.split())))
     return calls
@@ -267,7 +268,7 @@ def _long_outputs(facade, conn, done, deadline):
         for event_id, stamp, _, pattern in sessions[session]:
             try:
                 at = _epoch(stamp)
-            except ValueError:
+            except (ValueError, OverflowError):
                 continue
             head = " ".join(str(pattern).split())[:20]
             running = [c for c in calls if c[0] - 1 <= at <= c[1] + 3 and head in c[2]]

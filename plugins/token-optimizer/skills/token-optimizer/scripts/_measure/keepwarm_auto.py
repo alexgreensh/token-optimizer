@@ -813,6 +813,9 @@ def main(facade, args):
             print(f"Last 7 days: {result['pings_7d']} pings, {result['proof_failed_7d']} failed proofs.")
             net = result['net_usd_7d']
             print(f"Estimated net at API rates: ${net:.2f}." if net is not None else 'Estimated net is unavailable.')
+    elif len(args) == 2 and args[0] == 'watch':
+        from . import keepwarm_safety
+        return keepwarm_safety.continue_watch(facade, args[1])
     elif len(args) == 3 and args[0] == 'watch':
         from . import keepwarm_safety
         return keepwarm_safety.watch_terminal(facade, args[1], int(args[2]))

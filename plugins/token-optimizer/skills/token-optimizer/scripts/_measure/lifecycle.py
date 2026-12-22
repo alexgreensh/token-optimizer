@@ -177,7 +177,7 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
         _measure_facade._record_hook_status("stop_flush", "skipped: another refresh was already running")
         return
     _lean = _measure_facade._remote_lean_profile()
-    old_budget = _measure_facade._install_hook_budget(budget_seconds)
+    from . import session_flush_lock; old_budget = session_flush_lock.limit(_measure_facade, budget_seconds, args)
     _flush_result = "error: stopped early"
     try:
         try:

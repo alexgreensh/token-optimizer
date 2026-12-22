@@ -31,6 +31,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts import bench_replay as _replay
+    from scripts import oracle_attachments_catalog as _catalog
     from scripts import oracle_attachments_other_parts as _parts
     from scripts import oracle_savings_hunt_parts as _hunt
     from scripts import oracle_workload_billing as _billing
@@ -40,13 +41,14 @@ except ImportError:
     if str(_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS_DIR))
     import bench_replay as _replay
+    import oracle_attachments_catalog as _catalog
     import oracle_attachments_other_parts as _parts
     import oracle_savings_hunt_parts as _hunt
     import oracle_workload_billing as _billing
     import oracle_workload_format as _fmt
     import oracle_workload_session as _sess
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _ALL_META_STRINGS: set[str] = set()
 for _cls, (_src, _grp, _ctrl, _mech) in _parts.ATTACHMENT_CLASS_META.items():
@@ -87,9 +89,21 @@ ALLOWED_REPORT_STRINGS: frozenset[str] = frozenset(
         "hook_controllable_units", "hook_controllable_pct_of_bill",
         "config_or_rec_units", "config_or_rec_pct_of_bill",
         "top_controllable_attachment_class", "privacy_self_check", "passed",
+        "category", "reducible_policy", "byte_identical_resend_events",
+        "stale_reminder_events", "token_share_pct", "auto_reducible",
+        "auto_reducible_events", "auto_reducible_tokens", "auto_reducible_units",
+        "auto_reducible_pct_of_bill", "auto_reducible_summary",
+        "named_type_count", "unrecognized_type_count", "unknown_units",
+        "unknown_pct_of_bill", "unknown_savings_credit_units",
+        "total_auto_reducible_events", "total_auto_reducible_tokens",
+        "total_auto_reducible_units", "total_auto_reducible_pct_of_bill",
+        "byte_identical_resend_units", "exact_hash_repeat_only_units",
+        "stale_reminder_only_units", "reducible_types_ranked", "attachment_type",
+        "unreviewed_type_inventory", "unreviewed_zero_credit", "none",
     }
     | _ALL_META_STRINGS
     | set(_parts.KNOWN_ATTACHMENT_TYPES)
+    | set(_catalog.VALID_REDUCIBLE_POLICIES)
 )
 
 
@@ -99,6 +113,9 @@ def _pct(part: float, whole: float) -> float:
 
 def _parse_main_sessions(
     main_dir: Path,
+    *,
+    catalog: Optional[dict[str, tuple[str, str]]] = None,
+    capture_safe_unreviewed_names: bool = False,
 ) -> tuple[list[tuple[_parts.AttachmentDeepObserver, list[_parts.DeepRequestSnapshot], str, float]], int, list[Path]]:
     paths = list(_replay.exports(main_dir))
     if not paths:
@@ -115,7 +132,11 @@ def _parse_main_sessions(
             continue
         seen.add(rp)
         all_paths.append(p)
-        obs = _parts.AttachmentDeepObserver(p)
+        obs = _parts.AttachmentDeepObserver(
+            p,
+            catalog=catalog,
+            capture_safe_unreviewed_names=capture_safe_unreviewed_names,
+        )
         sess = _sess.parse_session(p, observer=obs)
         if not sess.calls and sess.counts["api_requests"] == 0:
             continue
@@ -170,8 +191,12 @@ def _empty_att_bucket(cls: str) -> dict[str, Any]:
 
 
 def _zero_loss_ceiling_for_class(cls: str, b: dict[str, Any]) -> float:
-    """Price conservative zero-quality-loss ceiling per attachment class."""
-    if cls == "non_context_telemetry":
+    """Price conservative zero-quality-loss ceiling per attachment class.
+
+    Invariant: `non_context_telemetry` and `other_attachment` (unreviewed/unknown
+    types) receive STRICTLY ZERO savings credit.
+    """
+    if cls in ("non_context_telemetry", "other_attachment"):
         return 0.0
     rep_u = float(b["repeat_total_units"])
     unused_u = float(b["unused_total_units"])
@@ -182,7 +207,7 @@ def _zero_loss_ceiling_for_class(cls: str, b: dict[str, Any]) -> float:
         # Exact repeats are 100% zero-loss; unused repeat snapshots never referenced in epoch are safe ceiling.
         return max(rep_u, round(unused_u * 0.5, 2))
     if cls in ("hook_additional_context_to", "hook_additional_context_other", "file_at_mention", "plan_mode",
-               "memory_and_instructions", "image_and_media", "other_attachment"):
+               "memory_and_instructions", "image_and_media"):
         # Strict exact-hash repeat floor guarantees zero quality loss.
         return rep_u
     # Deferred tools & skill listings: exact repeats only here (unused-setup ceiling is owned by oracle_prefix_carry).
@@ -192,9 +217,14 @@ def _zero_loss_ceiling_for_class(cls: str, b: dict[str, Any]) -> float:
 def _build_section_1(
     sessions: Sequence[tuple[_parts.AttachmentDeepObserver, list[_parts.DeepRequestSnapshot], str, float]],
     main_bill_units: float,
-) -> tuple[dict[str, Any], int]:
+    *,
+    include_unreviewed_names: bool = False,
+    forbidden_path_tokens: frozenset[str] = frozenset(),
+) -> tuple[dict[str, Any], int, set[str]]:
     by_class = {cls: _empty_att_bucket(cls) for cls in _parts.ATTACHMENT_CLASSES}
     by_raw_type: dict[str, dict[str, Any]] = {}
+    unreviewed_inv: dict[str, dict[str, Any]] = {}
+    emitted_unreviewed_names: set[str] = set()
     reconciled_by_class: Counter = Counter()
     hunt_att_reconciled_tok = 0
     total_cr = 0
@@ -203,6 +233,9 @@ def _build_section_1(
     tel_events = 0
     tel_raw_tok = 0
     unrec_hashes: set[str] = set()
+    auto_byte_u = 0.0
+    auto_exact_u = 0.0
+    auto_stale_u = 0.0
 
     for obs, usage_snaps, _rt, _ref_u in sessions:
         b64_prevented += obs.base64_inflation_prevented_tokens
@@ -237,20 +270,30 @@ def _build_section_1(
                 if ctok > 0:
                     reconciled_by_class[cls] += int(round(ctok * scale))
 
-        # Per-event arrival, carry, exact-hash repeat, and later-turn usage accounting.
+        # Per-event arrival, carry, exact-hash repeat, byte-resend, stale-reminder, and usage accounting.
         for att in obs.attachments:
             cls = att.att_class
             b = by_class[cls]
             rt = by_raw_type.setdefault(att.raw_type_key, {
+                "category": cls,
+                "reducible_policy": att.reducible_policy,
                 "events": 0,
                 "exact_hash_repeat_events": 0,
+                "byte_identical_resend_events": 0,
+                "stale_reminder_events": 0,
                 "used_in_later_turn_events": 0,
                 "unused_in_later_turn_events": 0,
                 "arrival_tokens": 0,
                 "carried_tokens": 0,
+                "token_share_pct": 0.0,
                 "total_units": 0.0,
                 "pct_of_bill": 0.0,
                 "repeat_total_units": 0.0,
+                "auto_reducible": False,
+                "auto_reducible_events": 0,
+                "auto_reducible_tokens": 0,
+                "auto_reducible_units": 0.0,
+                "auto_reducible_pct_of_bill": 0.0,
                 "raw_uncorrected_tokens": 0,
             })
 
@@ -264,8 +307,34 @@ def _build_section_1(
             rt["events"] += 1
             rt["raw_uncorrected_tokens"] += att.raw_uncorrected_tokens
 
+            if include_unreviewed_names and att.raw_type_key == "unrecognized_type":
+                sname = att.safe_unreviewed_type
+                if sname and sname not in forbidden_path_tokens:
+                    emitted_unreviewed_names.add(sname)
+                    uentry = unreviewed_inv.setdefault(sname, {
+                        "category": "unreviewed_zero_credit",
+                        "reducible_policy": _catalog.POLICY_UNKNOWN_ZERO_CREDIT,
+                        "events": 0,
+                        "arrival_tokens": 0,
+                        "carried_tokens": 0,
+                        "token_share_pct": 0.0,
+                        "total_units": 0.0,
+                        "pct_of_bill": 0.0,
+                        "auto_reducible": False,
+                        "auto_reducible_units": 0.0,
+                    })
+                    uentry["events"] += 1
+                    uentry["arrival_tokens"] += tok
+                    uentry["carried_tokens"] += carry_tok
+                    uentry["total_units"] += tot_u
+
             if tok <= 0:
                 continue
+
+            if att.is_byte_identical_resend:
+                rt["byte_identical_resend_events"] += 1
+            if att.is_stale_reminder:
+                rt["stale_reminder_events"] += 1
 
             if att.is_exact_repeat_in_epoch:
                 b["exact_hash_repeat_events"] += 1
@@ -278,6 +347,20 @@ def _build_section_1(
                 b["unique_content_events"] += 1
                 if att.is_cross_epoch_repeat:
                     b["cross_epoch_repeat_events"] += 1
+
+            # Strict zero-loss automatic reducibility (unknown types always have mechanism == "none").
+            mech = att.auto_reducible_mechanism
+            if mech != "none" and att.raw_type_key != "unrecognized_type":
+                rt["auto_reducible"] = True
+                rt["auto_reducible_events"] += 1
+                rt["auto_reducible_tokens"] += tok + carry_tok
+                rt["auto_reducible_units"] += tot_u
+                if mech == "byte_identical_resend":
+                    auto_byte_u += tot_u
+                elif mech == "exact_hash_repeat":
+                    auto_exact_u += tot_u
+                elif mech == "stale_reminder":
+                    auto_stale_u += tot_u
 
             b["arrival_tokens"] += tok
             b["carried_tokens"] += carry_tok
@@ -350,19 +433,63 @@ def _build_section_1(
         tot_unused_u += b["unused_total_units"]
         tot_zl_u += zl
 
-    for rt in by_raw_type.values():
+    tot_att_tokens = tot_arr_tok + tot_carry_tok
+    for rtype, rt in by_raw_type.items():
+        rt["token_share_pct"] = _pct(rt["arrival_tokens"] + rt["carried_tokens"], tot_att_tokens)
         rt["total_units"] = round(rt["total_units"], 2)
         rt["pct_of_bill"] = _pct(rt["total_units"], main_bill_units)
         rt["repeat_total_units"] = round(rt["repeat_total_units"], 2)
+        if rtype == "unrecognized_type":
+            rt["auto_reducible"] = False
+            rt["auto_reducible_events"] = 0
+            rt["auto_reducible_tokens"] = 0
+            rt["auto_reducible_units"] = 0.0
+            rt["auto_reducible_pct_of_bill"] = 0.0
+        else:
+            rt["auto_reducible_units"] = round(rt["auto_reducible_units"], 2)
+            rt["auto_reducible_pct_of_bill"] = _pct(rt["auto_reducible_units"], main_bill_units)
+
+    for uentry in unreviewed_inv.values():
+        uentry["token_share_pct"] = _pct(uentry["arrival_tokens"] + uentry["carried_tokens"], tot_att_tokens)
+        uentry["total_units"] = round(uentry["total_units"], 2)
+        uentry["pct_of_bill"] = _pct(uentry["total_units"], main_bill_units)
 
     sorted_raw = {
         k: by_raw_type[k]
         for k in sorted(by_raw_type, key=lambda n: (-by_raw_type[n]["total_units"], -by_raw_type[n]["events"], n))
     }
+    sorted_unrev = {
+        k: unreviewed_inv[k]
+        for k in sorted(unreviewed_inv, key=lambda n: (-unreviewed_inv[n]["total_units"], -unreviewed_inv[n]["events"], n))
+    }
+
+    reducible_ranked = [
+        {
+            "attachment_type": k,
+            "category": rt["category"],
+            "reducible_policy": rt["reducible_policy"],
+            "events": rt["events"],
+            "auto_reducible_events": rt["auto_reducible_events"],
+            "auto_reducible_tokens": rt["auto_reducible_tokens"],
+            "auto_reducible_units": rt["auto_reducible_units"],
+            "auto_reducible_pct_of_bill": rt["auto_reducible_pct_of_bill"],
+            "token_share_pct": rt["token_share_pct"],
+            "pct_of_bill": rt["pct_of_bill"],
+        }
+        for k, rt in sorted_raw.items()
+        if k != "unrecognized_type" and rt["auto_reducible_units"] > 0.0
+    ]
+    reducible_ranked.sort(key=lambda r: (-r["auto_reducible_units"], -r["auto_reducible_events"], r["attachment_type"]))
+
+    auto_tot_u = round(auto_byte_u + auto_exact_u + auto_stale_u, 2)
+    auto_tot_ev = sum(r["auto_reducible_events"] for r in reducible_ranked)
+    auto_tot_tok = sum(r["auto_reducible_tokens"] for r in reducible_ranked)
+    unk_row = sorted_raw.get("unrecognized_type")
+    unk_u = float(unk_row["total_units"]) if unk_row else 0.0
 
     non_empty_tot = tot_used + tot_unused
     hunt_att_u = round(hunt_att_reconciled_tok * _parts.MULT_READ, 2)
-    section_1 = {
+    section_1: dict[str, Any] = {
         "totals": {
             "events": tot_events,
             "unique_content_events": tot_unique,
@@ -394,6 +521,22 @@ def _build_section_1(
         },
         "by_class": by_class,
         "by_known_attachment_type": sorted_raw,
+        "auto_reducible_summary": {
+            "named_type_count": sum(1 for k in sorted_raw if k != "unrecognized_type"),
+            "unrecognized_type_count": len(unrec_hashes),
+            "unknown_units": round(unk_u, 2),
+            "unknown_pct_of_bill": _pct(unk_u, main_bill_units),
+            "unknown_savings_credit_units": 0.0,
+            "total_auto_reducible_events": auto_tot_ev,
+            "total_auto_reducible_tokens": auto_tot_tok,
+            "total_auto_reducible_units": auto_tot_u,
+            "total_auto_reducible_pct_of_bill": _pct(auto_tot_u, main_bill_units),
+            "byte_identical_resend_units": round(auto_byte_u, 2),
+            "exact_hash_repeat_only_units": round(auto_exact_u, 2),
+            "stale_reminder_only_units": round(auto_stale_u, 2),
+            "reconciliation_exact": abs(sum(r["auto_reducible_units"] for r in reducible_ranked) - auto_tot_u) < 0.05,
+            "reducible_types_ranked": reducible_ranked,
+        },
         "diagnostics": {
             "base64_inflation_prevented_tokens": b64_prevented,
             "telemetry_excluded_events": tel_events,
@@ -401,7 +544,9 @@ def _build_section_1(
             "distinct_unrecognized_type_count": len(unrec_hashes),
         },
     }
-    return section_1, total_cr
+    if include_unreviewed_names:
+        section_1["unreviewed_type_inventory"] = sorted_unrev
+    return section_1, total_cr, emitted_unreviewed_names
 
 
 def _build_section_2(
@@ -524,14 +669,34 @@ def _build_section_3(
     return ranked, summary
 
 
-def analyze_attachments_and_other(main_dir: Path) -> tuple[dict[str, Any], list[Path]]:
-    sessions, skipped_sub, all_paths = _parse_main_sessions(main_dir)
+def analyze_attachments_and_other(
+    main_dir: Path,
+    *,
+    allowlist_path: Optional[Path] = None,
+    name_all_types: bool = False,
+) -> tuple[dict[str, Any], list[Path]]:
+    catalog = _catalog.load_reviewed_allowlist(allowlist_path, frozenset(_parts.ATTACHMENT_CLASSES))
+    sessions, skipped_sub, all_paths = _parse_main_sessions(
+        main_dir,
+        catalog=catalog,
+        capture_safe_unreviewed_names=name_all_types,
+    )
     rt_counts: Counter = Counter()
     for _obs, _snaps, rt, _ref in sessions:
         rt_counts[rt] += 1
 
+    forbidden = frozenset(
+        part.lower()
+        for p in all_paths
+        for part in (p.stem, p.name, *(x.lower() for x in p.parts))
+    )
     main_bill = sum(ref for _obs, _snaps, _rt, ref in sessions)
-    s1, total_cr = _build_section_1(sessions, main_bill)
+    s1, total_cr, _emitted_unrev = _build_section_1(
+        sessions,
+        main_bill,
+        include_unreviewed_names=name_all_types,
+        forbidden_path_tokens=forbidden,
+    )
     s2 = _build_section_2(sessions, main_bill)
     ranked, ceiling = _build_section_3(s1, s2, main_bill)
 
@@ -608,13 +773,39 @@ def format_report(report: dict[str, Any]) -> str:
         "",
         "  By known attachment type (top non-zero):",
     ])
-    for rtype, rt in list(s1["by_known_attachment_type"].items())[:20]:
+    for rtype, rt in list(s1["by_known_attachment_type"].items())[:30]:
         lines.append(
             f"    {rtype:28} ev={rt['events']:5} rep={rt['exact_hash_repeat_events']:4} "
+            f"resend={rt['byte_identical_resend_events']:4} stale={rt['stale_reminder_events']:4} "
             f"used={rt['used_in_later_turn_events']:4} "
-            f"carried_tok={rt['carried_tokens']:11} units={rt['total_units']:11.2f} "
-            f"bill={rt['pct_of_bill']:5.2f}%"
+            f"tok_share={rt['token_share_pct']:5.2f}% carried_tok={rt['carried_tokens']:11} "
+            f"units={rt['total_units']:11.2f} bill={rt['pct_of_bill']:5.2f}% "
+            f"auto_red={rt['auto_reducible_units']:9.2f}({rt['auto_reducible_pct_of_bill']:5.2f}%)"
         )
+    ars = s1["auto_reducible_summary"]
+    lines.extend([
+        "",
+        f"  Auto-reducible named types: named={ars['named_type_count']}, "
+        f"unrecognized={ars['unrecognized_type_count']} "
+        f"(unknown_bill={ars['unknown_pct_of_bill']:.2f}%, unknown_credit=0.00), "
+        f"auto_events={ars['total_auto_reducible_events']}, "
+        f"auto_units={ars['total_auto_reducible_units']:.2f} ({ars['total_auto_reducible_pct_of_bill']:.2f}% of bill) "
+        f"[resend={ars['byte_identical_resend_units']:.2f}, repeat={ars['exact_hash_repeat_only_units']:.2f}, "
+        f"stale={ars['stale_reminder_only_units']:.2f}]",
+    ])
+    for rrow in ars["reducible_types_ranked"][:15]:
+        lines.append(
+            f"    [auto] {rrow['attachment_type']:26} pol={rrow['reducible_policy']:22} "
+            f"ev={rrow['auto_reducible_events']:4}/{rrow['events']:4} "
+            f"units={rrow['auto_reducible_units']:10.2f} ({rrow['auto_reducible_pct_of_bill']:5.2f}% of bill)"
+        )
+    if "unreviewed_type_inventory" in s1 and s1["unreviewed_type_inventory"]:
+        lines.append("  Unreviewed schema types (zero savings credit):")
+        for uname, urow in list(s1["unreviewed_type_inventory"].items())[:25]:
+            lines.append(
+                f"    [unrev] {uname:26} ev={urow['events']:5} tok_share={urow['token_share_pct']:5.2f}% "
+                f"units={urow['total_units']:11.2f} bill={urow['pct_of_bill']:5.2f}% credit=0.00"
+            )
 
     lines.extend([
         "",
@@ -663,16 +854,33 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("folder", type=Path, help="Approved exported main-session transcript directory.")
     parser.add_argument("--aggregates-only", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--allowlist", type=Path, default=None, help="Optional reviewed category allowlist JSON.")
+    parser.add_argument(
+        "--name-all-types",
+        action="store_true",
+        help="Emit safe lowercase schema names for unreviewed types (aggregates only, zero credit).",
+    )
     args = parser.parse_args(argv)
 
     try:
-        report, paths = analyze_attachments_and_other(args.folder)
+        report, paths = analyze_attachments_and_other(
+            args.folder,
+            allowlist_path=args.allowlist,
+            name_all_types=args.name_all_types,
+        )
+        extra_allowed: set[str] = set()
+        if args.allowlist is not None:
+            cat = _catalog.load_reviewed_allowlist(args.allowlist, frozenset(_parts.ATTACHMENT_CLASSES))
+            extra_allowed.update(cat.keys())
+        if args.name_all_types:
+            inv = report["section_1_attachments_breakdown"].get("unreviewed_type_inventory") or {}
+            extra_allowed.update(inv.keys())
         rendered = (json.dumps(report, indent=2, sort_keys=True) + "\n") if args.json else format_report(report)
         _fmt.privacy_self_check(
             rendered,
             report,
             paths,
-            allowed_strings=ALLOWED_REPORT_STRINGS,
+            allowed_strings=ALLOWED_REPORT_STRINGS | extra_allowed,
             check_short=True,
         )
     except _fmt.PrivacyCheckError:

@@ -1411,7 +1411,13 @@ def _get_savings_summary(days=None, since=None):
             # A1: one-time first-trim (compare). Reported separately, NEVER summed
             # into the realized total (structural_savings is the ongoing model).
             "one_time_setup": one_time, "keepwarm_estimated": _kw_pool, "autocompact_window_estimated": dict(popped['autocompact_window_estimated'], label=autocompact_advice.LABEL) if popped['autocompact_window_estimated'] else None, "mod_fresh_estimated": mod_fresh_booking.summary(_measure_facade, cutoff), "mod_compaction_actions": mod_compaction_booking.summary(_measure_facade, cutoff),
-            "cache_ttl_policy_estimated": popped["cache_ttl_policy_estimated"],
+            "cache_ttl_policy_estimated": (
+                {"events": _lever_summary["cache_write_policy"]["ttl_policy_events"],
+                 "tokens_saved": _lever_summary["cache_write_policy"]["ttl_policy_tokens"],
+                 "cost_saved_usd": _lever_summary["cache_write_policy"]["ttl_policy_usd"]}
+                if (_lever_summary.get("cache_write_policy") or {}).get("ttl_policy_events", 0) > 0
+                else None
+            ),
             "cache_prefix_stabilized_estimated": popped["cache_prefix_stabilized"],
             "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"],
             "lever_savings": _lever_summary,

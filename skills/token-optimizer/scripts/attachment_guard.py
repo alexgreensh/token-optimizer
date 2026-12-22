@@ -120,17 +120,20 @@ _RAW_TYPE_TO_CLASS: dict[str, str] = {
     "ide_at_mention": "file_ide_context", "ide_context": "file_ide_context",
     "file": "file_at_mention", "at_mention": "file_at_mention", "directory": "file_at_mention",
     "already_read_file": "file_at_mention", "pasted_text": "file_at_mention",
-    "todo": "todo_and_task", "todo_reminder": "todo_and_task", "todo_list": "todo_and_task",
+    "todo": "todo_and_task", "todo_reminder": "todo_and_task", "todo_reminder_delta": "todo_and_task",
+    "todo_list": "todo_and_task", "todo_nudge": "todo_and_task",
     "task_reminder": "todo_and_task", "task_status": "todo_and_task",
     "task_progress": "todo_and_task", "tasks": "todo_and_task",
     "nested_memory": "memory_and_instructions", "claude_md": "memory_and_instructions",
     "agents_md": "memory_and_instructions", "memory": "memory_and_instructions",
     "relevant_memories": "memory_and_instructions", "auto_memory": "memory_and_instructions",
-    "memory_reload": "memory_and_instructions",
+    "memory_reload": "memory_and_instructions", "output_style": "memory_and_instructions",
+    "system_reminder": "memory_and_instructions", "context_reminder": "memory_and_instructions",
     "hook_additional_context": "hook_additional_context_other",
     "async_hook_response": "hook_additional_context_other",
     "diagnostics": "diagnostics", "new_diagnostics": "diagnostics", "ide_diagnostics": "diagnostics",
-    "plan_mode": "plan_mode", "plan_mode_reentry": "plan_mode", "verify_plan_reminder": "plan_mode",
+    "plan_mode": "plan_mode", "plan_mode_reentry": "plan_mode", "plan_mode_reminder": "plan_mode",
+    "verify_plan_reminder": "plan_mode",
 }
 
 MIN_REPEAT_EVENTS = 3
@@ -770,6 +773,7 @@ def _record_savings_event_idempotent(
     att_class: str,
     model: Optional[str],
     origin: str = "local",
+    tier: str = "estimated",
 ) -> str:
     """Atomically claim receipt and insert one savings_events row with read-back verification."""
     trends_db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -793,11 +797,16 @@ def _record_savings_event_idempotent(
             conn.rollback()
             return "duplicate"
 
+        safe_tier = "observed" if tier == "observed" else "estimated"
+        detail_json = json.dumps(
+            {"tier": safe_tier, "att_class": att_class, "saved": int(tokens_saved)},
+            sort_keys=True, separators=(",", ":"),
+        )
         cur = conn.execute(
             "INSERT INTO savings_events (timestamp, event_type, tokens_saved, cost_saved_usd, session_id, session_uuid, detail, model, unjoinable, origin) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
             (now_iso, EVENT_TYPE, int(tokens_saved), float(cost_saved_usd), session_id,
-             session_id, f"attachment_guard:{att_class} saved={int(tokens_saved)}", model or "", origin),
+             session_id, detail_json, model or "", origin),
         )
         if cur.rowcount != 1 or not conn.execute("SELECT 1 FROM savings_events WHERE rowid = ?", (cur.lastrowid,)).fetchone():
             conn.rollback()
@@ -834,7 +843,7 @@ def _resolve_dedup_ledgers(sdir: Path, snapshot_dir: Path, trends_db: Path, orig
             status = _record_savings_event_idempotent(
                 trends_db, receipt_key=rkey, tokens_saved=tok, cost_saved_usd=usd,
                 session_id=sid, att_class=str(rec.get("att_class") or "hook_additional_context_to"),
-                model=rec.get("model"), origin=origin,
+                model=rec.get("model"), origin=origin, tier="observed",
             )
             if status == "inserted":
                 inserted += 1
@@ -918,7 +927,7 @@ def resolve(
                             trends_db,
                             receipt_key=f"att:{sid}:{marker.get('finding_key')}:{int(anchor_ts)}",
                             tokens_saved=tok_saved, cost_saved_usd=usd, session_id=sid,
-                            att_class=att_class, model=model, origin=origin,
+                            att_class=att_class, model=model, origin=origin, tier="estimated",
                         )
                         next_state, saved_tokens, saved_usd = STATE_RESOLVED_SAVED, tok_saved, usd
                         stats["resolved_saved"] += 1

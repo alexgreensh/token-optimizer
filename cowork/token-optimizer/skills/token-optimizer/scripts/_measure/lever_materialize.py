@@ -222,6 +222,12 @@ def enqueue_from_flush_args(facade, args: Sequence[str]) -> Optional[str]:
             sid = tp.stem
     if not sid and tp is None:
         return None
+    if sid:
+        try:
+            import cache_ttl_launch as _ctl
+            _ctl.bind_from_env(Path(facade.SNAPSHOT_DIR), session_id=sid, env=os.environ)
+        except Exception:
+            pass
     project = parsed.get("cwd", "")
     return enqueue_session(
         Path(facade.SNAPSHOT_DIR),
@@ -250,12 +256,22 @@ def _find_transcript_for_session(facade, session_uuid: str) -> Optional[Path]:
     return None
 
 
-def _resolve_ttl_action(facade, *, is_subagent: bool, session_start_epoch: Optional[float]) -> tuple[Optional[str], float]:
-    """Resolve active Lever 3 TTL policy action strictly from approved controls.
+def _resolve_ttl_action(
+    facade,
+    *,
+    is_subagent: bool,
+    session_start_epoch: Optional[float],
+    session_uuid: str = "",
+) -> tuple[Optional[str], float, Optional[str]]:
+    """Resolve active Lever 3 TTL policy action strictly from TO-applied proof.
 
-    Returns (ttl_policy_action_or_None, default_ttl_seconds). Never fabricates an
-    action when running on unchanged host defaults or unreadable settings.
+    Returns `(ttl_policy_action_or_None, default_ttl_seconds, cohort_or_None)`.
+    Credits `cohort_5m` ONLY when a verified TO launch receipt proves TO set
+    `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` for `session_uuid` in a bounded cohort,
+    and `subagent_1h` ONLY when TO's subagent-cache marker is `"set"`. Never
+    credits global or user-set main-session lifetimes.
     """
+    import cache_ttl_launch
     import cache_ttl_policy
 
     runtime = "claude"
@@ -280,11 +296,11 @@ def _resolve_ttl_action(facade, *, is_subagent: bool, session_start_epoch: Optio
         if controls.get("main_ttl") == "5m"
         else cache_ttl_policy.TTL_1H_SECONDS
     )
-    if controls.get("settings_state") != "ok":
-        return None, default_ttl_s
+    if runtime != "claude":
+        return None, default_ttl_s, None
     if is_subagent:
-        if controls.get("force_5m_active"):
-            return None, cache_ttl_policy.TTL_5M_SECONDS
+        if controls.get("settings_state") != "ok" or controls.get("force_5m_active"):
+            return None, cache_ttl_policy.TTL_5M_SECONDS, None
         marker = None
         try:
             marker = facade._subagent_cache_read_marker()
@@ -293,20 +309,14 @@ def _resolve_ttl_action(facade, *, is_subagent: bool, session_start_epoch: Optio
         if isinstance(marker, dict) and marker.get("state") == "set":
             set_ep = lever_savings._parse_iso_epoch(marker.get("set_at") or marker.get("applied_at"))
             if set_ep is None or session_start_epoch is None or session_start_epoch >= set_ep:
-                return "subagent_1h", cache_ttl_policy.TTL_1H_SECONDS
-        if (controls.get("subagent_ttl") == "1h"
-                and controls.get("subagent_source") in (
-                    "user_settings", "external_settings", "env:CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"
-                )):
-            return "subagent_1h", cache_ttl_policy.TTL_1H_SECONDS
-        return None, cache_ttl_policy.TTL_5M_SECONDS
+                return "subagent_1h", cache_ttl_policy.TTL_1H_SECONDS, None
+        return None, cache_ttl_policy.TTL_5M_SECONDS, None
 
-    if controls.get("main_source") != "host_default":
-        if controls.get("main_ttl") == "5m" and billing == "subscription":
-            return "main_5m", cache_ttl_policy.TTL_5M_SECONDS
-        if controls.get("main_ttl") == "1h" and billing != "subscription":
-            return "main_1h", cache_ttl_policy.TTL_1H_SECONDS
-    return None, default_ttl_s
+    if session_uuid:
+        rec = cache_ttl_launch.get_applied_launch_for_session(Path(facade.SNAPSHOT_DIR), session_uuid)
+        if rec is not None:
+            return "cohort_5m", cache_ttl_policy.TTL_5M_SECONDS, str(rec["cohort"])
+    return None, default_ttl_s, None
 
 
 def _cleanup_orphan_writing(entry) -> None:
@@ -420,8 +430,8 @@ def _materialize_job_in_tx(
             commit=False,
         )
 
-    ttl_action, default_ttl_s = _resolve_ttl_action(
-        facade, is_subagent=is_subagent, session_start_epoch=sess_start,
+    ttl_action, default_ttl_s, ttl_cohort = _resolve_ttl_action(
+        facade, is_subagent=is_subagent, session_start_epoch=sess_start, session_uuid=sid,
     )
     l3 = lever_savings.record_cache_policy_session(
         facade,
@@ -432,6 +442,7 @@ def _materialize_job_in_tx(
         subagent_1h_active=(ttl_action == "subagent_1h") if is_subagent else None,
         ttl_policy_action=ttl_action,
         default_ttl_seconds=default_ttl_s,
+        cohort=ttl_cohort,
         commit=False,
     )
 
@@ -453,8 +464,8 @@ def _materialize_job_in_tx(
                 if x is not None
             ]
             sub_start = min(sub_ts) if sub_ts else sess_start
-            sub_action, sub_ttl = _resolve_ttl_action(
-                facade, is_subagent=True, session_start_epoch=sub_start,
+            sub_action, sub_ttl, sub_cohort = _resolve_ttl_action(
+                facade, is_subagent=True, session_start_epoch=sub_start, session_uuid=f"{sid}:sub:{sp.stem}",
             )
             sub_res = lever_savings.record_cache_policy_session(
                 facade,
@@ -465,6 +476,7 @@ def _materialize_job_in_tx(
                 subagent_1h_active=(sub_action == "subagent_1h"),
                 ttl_policy_action=sub_action,
                 default_ttl_seconds=sub_ttl,
+                cohort=sub_cohort,
                 commit=False,
                 include_cache_break=False,
             )
@@ -476,6 +488,7 @@ def _materialize_job_in_tx(
         "skill_listing_inserted": int(l_skill.get("inserted") or 0),
         "invoked_shortened": list(l_skill.get("invoked_shortened") or ()),
         "subagent_inserted": sub_inserted,
+        "cohort_ttl_applied": bool(ttl_action == "cohort_5m" and int(l3.get("inserted") or 0) > 0),
     }
 
 
@@ -588,6 +601,15 @@ def drain_queue(
                     detail=detail,
                 )
                 conn.commit()
+                if state == STATE_APPLIED and detail.get("cohort_ttl_applied"):
+                    try:
+                        import cache_ttl_launch as _ctl
+                        _sid = str(job.get("session_uuid") or "")
+                        _rec = _ctl.get_applied_launch_for_session(snap, _sid)
+                        if _rec is not None:
+                            _ctl.mark_launch_credited(snap, launch_id=_rec["launch_id"], session_id=_sid)
+                    except Exception:
+                        pass
                 try:
                     pending.unlink()
                     _fsync_dir(qdir)

@@ -15,8 +15,8 @@ def _starts(tmp_path, *commands):
     config.mkdir()
     settings = config / "settings.json"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TOKEN_OPTIMIZER", "CLAUDE"))}
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), CLAUDE_CONFIG_DIR=str(config), CLAUDECODE="1",
-               TOKEN_OPTIMIZER_RUNTIME="claude", PYTHONDONTWRITEBYTECODE="1", TOKEN_OPTIMIZER_HOOK_BUDGET="0")
+    env.update({"HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "CLAUDE_CONFIG_DIR": str(config), "CLAUDECODE": "1",
+                "TOKEN_OPTIMIZER_RUNTIME": "claude", "PYTHONDONTWRITEBYTECODE": "1", "TOKEN_OPTIMIZER_HOOK_BUDGET": "0"})
     after = []
     for n, command in enumerate(commands):
         data = json.loads(settings.read_text()) if settings.exists() else {"model": "opus"}

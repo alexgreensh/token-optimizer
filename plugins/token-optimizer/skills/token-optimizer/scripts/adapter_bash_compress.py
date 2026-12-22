@@ -74,4 +74,4 @@ if __name__ == "__main__":
     os.environ["CLAUDE_SESSION_ID"] = sys.argv[2]
     del sys.argv[1:3]
     import bash_compress
-    bash_compress.main()
+    bash_compress.main(detach=True)

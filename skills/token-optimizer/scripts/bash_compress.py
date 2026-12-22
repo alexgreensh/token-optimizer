@@ -2207,7 +2207,42 @@ def _run_original(command_args):
     sys.exit(_shell_status(result.returncode))
 
 
-def main():
+def _book_saving(command_str, raw_output, compressed):
+    """Record savings to trends.db if compression was meaningful."""
+    orig_bytes = len(raw_output.encode("utf-8", errors="replace"))
+    comp_bytes = len(compressed.encode("utf-8", errors="replace"))
+    if comp_bytes < orig_bytes * 0.9:
+        _pattern = _detect_pattern(command_str)
+        _feature = _call_extra("feature_for_command", command_str, raw_output) or (
+            "bash_search_noise_fold" if (_pattern == "search_results" and "[Folded noisy matches:" in compressed)
+            else _COMPRESS_FEATURE_MAP.get(_pattern or "")
+        )
+        if _feature is None and _pattern is None:
+            _feature = "bash_generic"  # U4: unmatched-output coverage
+        if _feature:
+            from measure import _log_compression_event
+            # C-2: redact BEFORE truncating, so an inline secret (Bearer
+            # token, mysql -pPASSWORD) never reaches trends.db. No redactor,
+            # no row: storing the raw command would break the user's rules.
+            try:
+                from credential_patterns import redact_credentials as _redact
+                _safe_pattern = _redact(command_str)[:100]
+            except Exception:
+                _safe_pattern = None
+            if _safe_pattern is not None:
+                _log_compression_event(
+                    feature=_feature,
+                    original_text=raw_output[:_baseline_visible_chars(len(raw_output))],
+                    compressed_text=compressed,
+                    session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
+                    command_pattern=_safe_pattern,
+                    quality_preserved=True,
+                    verified=True,
+                    tier="measured",
+                )
+
+
+def main(detach=False):
     """Run a command through compression wrapper."""
     if len(sys.argv) < 2:
         print("Usage: bash_compress.py <command...>", file=sys.stderr)
@@ -2268,51 +2303,14 @@ def main():
             sys.exit(_shell_status(result.returncode))
         raw_output = stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
-        # Record savings to trends.db if compression was meaningful
-        try:
-            orig_bytes = len(raw_output.encode("utf-8", errors="replace"))
-            comp_bytes = len(compressed.encode("utf-8", errors="replace"))
-            if comp_bytes < orig_bytes * 0.9:
-                _pattern = _detect_pattern(command_str)
-                _feature = _call_extra("feature_for_command", command_str, raw_output) or (
-                    "bash_search_noise_fold" if (_pattern == "search_results" and "[Folded noisy matches:" in compressed)
-                    else _COMPRESS_FEATURE_MAP.get(_pattern or "")
-                )
-                if _feature is None and _pattern is None:
-                    _feature = "bash_generic"  # U4: unmatched-output coverage
-                if _feature:
-                    from measure import _log_compression_event
-                    # C-2: command_pattern is persisted to trends.db's
-                    # compression_events table. Redact BEFORE truncating so an
-                    # inline secret (Bearer token, mysql -pPASSWORD,
-                    # PGPASSWORD=... psql) never reaches disk in cleartext.
-                    # Mirrors the fix in bash_compress_hook._log_event. When the
-                    # redactor is unavailable or refuses (a broken custom
-                    # pattern file fails closed), skip the event entirely —
-                    # persisting the raw command would store what the configured
-                    # rules exist to keep off disk.
-                    try:
-                        from credential_patterns import redact_credentials as _redact
-                        _safe_pattern = _redact(command_str)[:100]
-                    except Exception:
-                        _safe_pattern = None
-                    if _safe_pattern is not None:
-                        _log_compression_event(
-                            feature=_feature,
-                            original_text=raw_output[:_baseline_visible_chars(len(raw_output))],
-                            compressed_text=compressed,
-                            session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
-                            command_pattern=_safe_pattern,
-                            quality_preserved=True,
-                            verified=True,
-                            tier="measured",
-                        )
-        except Exception:
-            pass
-
         # Buffer completely, then write
         sys.stdout.write(compressed)
         sys.stdout.flush()
+        try:
+            from wrapper_booking import book
+            book(lambda: _book_saving(command_str, raw_output, compressed), detach=detach)
+        except Exception:
+            pass  # a lost row never costs the user the output
         sys.exit(_shell_status(result.returncode))
 
     except Exception as e:
@@ -2322,4 +2320,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(detach=True)

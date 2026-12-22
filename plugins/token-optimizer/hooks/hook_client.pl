@@ -146,7 +146,7 @@ sub put {
         $end ||= $now + $WAIT;
         my $left = $end - $now;
         return if $left <= 0 || $left > 2 * $WAIT;    # over, or the clock was set back
-        ready($sock, 1, $left);
+        return unless ready($sock, 1, $left);
     }
     return 1;
 }

@@ -464,7 +464,8 @@ def _materialize_job_in_tx(
         )
         l_shared = shared_prefix_savings.record_from_transcript(facade, conn, session_uuid=sid, path=tp)
 
-    l5 = {"inserted": 0} if is_subagent else tool_loading.materialize(facade, conn, session_uuid=sid, transcript=tp)
+    l5 = {"inserted": 0} if is_subagent else tool_loading.materialize(
+        facade, conn, session_uuid=sid, transcript=tp, own_requests=[str(t.get("request_id")) for t in turns])
     l6 = {"inserted": 0} if is_subagent else listing_trim.materialize(facade, conn, session_uuid=sid, transcript=tp)
 
     ttl_action, default_ttl_s, ttl_cohort = _resolve_ttl_action(
@@ -483,7 +484,7 @@ def _materialize_job_in_tx(
         commit=False,
     )
 
-    sub_inserted = 0
+    sub_inserted = sub_tools = 0
     if not is_subagent and hasattr(facade, "_find_subagent_jsonl_files"):
         try:
             sub_paths = list(facade._find_subagent_jsonl_files(tp) or ())
@@ -518,6 +519,11 @@ def _materialize_job_in_tx(
                 include_cache_break=False,
             )
             sub_inserted += int(sub_res.get("inserted") or 0)
+            sub_id = f"{sid}:sub:{sp.stem}"
+            sub_tools += int(tool_loading.materialize_subagent(
+                facade, conn, parent_uuid=sid, session_uuid=sub_id, transcript=sp,
+                own_requests=[str(t.get("request_id")) for t in own_turns(facade, conn, sub_id, sub_turns)],
+            ).get("inserted") or 0)
 
     return STATE_APPLIED, {
         "lever2_inserted": int(l2.get("inserted") or 0),
@@ -526,7 +532,7 @@ def _materialize_job_in_tx(
         "skill_listing_inserted": int(l_skill.get("inserted") or 0),
         "invoked_shortened": list(l_skill.get("invoked_shortened") or ()),
         "subagent_inserted": sub_inserted,
-        "tool_loading_inserted": int(l5.get("inserted") or 0),
+        "tool_loading_inserted": int(l5.get("inserted") or 0) + sub_tools,
         "cohort_ttl_applied": bool(ttl_action == "cohort_5m" and int(l3.get("inserted") or 0) > 0),
         "listing_trim_inserted": int(l6.get("inserted") or 0),
     }

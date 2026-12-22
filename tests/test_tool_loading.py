@@ -6,6 +6,7 @@ fact (no receipt, schema still on the wire, cold prefix) and must not save.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -411,6 +412,82 @@ def test_the_saving_reaches_the_dashboard_line_the_total_and_the_pilot_line(faca
     assert empty["lever_savings"]["tool_loading"]["display_value"] == lever_savings.NOT_MEASURED
     lines = [lever_savings.format_pilot_line(x) for x in lever_savings.pilot_levers(summary)]
     assert [x for x in lines if x.startswith("Tools on demand: $") and x.endswith("[measured]")]
+
+
+# ------------------------------------------------------------------ subagents and forks
+
+def subagent(home, sid, name="agent-a1", *, waiting=("Workflow",), eager=("Read", "ToolSearch"), requests=30, ids="r"):
+    """A subagent's own transcript, as Claude Code writes it: replies on a side chain, a short tool list."""
+    path = Path(home) / ".claude" / "projects" / "-tmp-proj" / sid / "subagents" / f"{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [shape(eager, ["DeferredToolPlaceholder"])]
+    if waiting:
+        rows.append({"type": "attachment", "isSidechain": True, "attachment": {
+            "type": "deferred_tools_delta", "addedNames": list(waiting)}})
+    rows += [reply(f"{name}-{i}", NOW + timedelta(seconds=i), cr=20_000, isSidechain=True, requestId=f"{ids}{i}")
+             for i in range(requests)]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def rows_of(facade):
+    with contextlib.closing(facade._init_trends_db()) as db:
+        return {sid: (usd, json.loads(detail)) for sid, usd, detail in db.execute(
+            "SELECT session_uuid, cost_saved_usd, detail FROM savings_events WHERE event_type = ?", (tool_loading.EVENT,))}
+
+
+def test_a_subagent_is_counted_under_its_parents_receipt(facade, tmp_path):
+    receipt(facade, "s1", ["Workflow", "Artifact"])
+    path = warm_session(tmp_path, "s1")
+    subagent(tmp_path, "s1")
+    assert drain(facade, path)["applied"] == 1
+    rows = rows_of(facade)
+    assert set(rows) == {"s1", "s1:sub:agent-a1"}
+    usd, detail = rows["s1:sub:agent-a1"]
+    assert usd > 0 and detail["subagent"] and detail["tools"] == ["Workflow"] and detail["requests"] == 30
+    assert not rows["s1"][1]["subagent"]
+    with contextlib.closing(facade._init_trends_db()) as db:  # no evidence for the policy
+        assert [r[0] for r in db.execute("SELECT session_uuid FROM tool_loading_sessions WHERE session_uuid LIKE 's1%'")] == ["s1"]
+
+
+@pytest.mark.parametrize("told, waiting, eager", [
+    ([], ("Workflow",), ("Read", "ToolSearch")),                       # nothing was moved in this process
+    (["Workflow"], (), ("Read",)),                                     # this kind of agent never had the tool
+    (["Workflow"], ("WebFetch",), ("Read", "ToolSearch")),             # others wait, this one it never had
+    (["Workflow"], ("Workflow",), ("Read", "ToolSearch", "Workflow")),  # its schema was sent after all
+])
+def test_a_subagent_without_both_halves_earns_nothing(facade, tmp_path, told, waiting, eager):
+    if told:
+        receipt(facade, "s1", told)
+    path = warm_session(tmp_path, "s1")
+    subagent(tmp_path, "s1", waiting=waiting, eager=eager)
+    drain(facade, path)
+    assert "s1:sub:agent-a1" not in rows_of(facade)
+
+
+def test_requests_a_fork_copied_from_its_parent_are_counted_once(facade, tmp_path):
+    receipt(facade, "s1", ["Workflow"])
+    path = write(tmp_path, "s1", [shape(CORE, ["Workflow"])] + [
+        reply(f"m{i}", NOW + timedelta(seconds=i), cr=20_000, requestId=f"r{i}") for i in range(10)])
+    subagent(tmp_path, "s1", requests=30)  # its first ten request ids are the parent's
+    drain(facade, path)
+    rows = rows_of(facade)
+    assert (rows["s1"][1]["requests"], rows["s1:sub:agent-a1"][1]["requests"]) == (10, 20)
+    receipt(facade, "s2", ["Workflow"])    # and a main session forked from it, two requests longer
+    copy = write(tmp_path, "s2", [shape(CORE, ["Workflow"])] + [
+        reply(f"m{i}", NOW + timedelta(seconds=i), cr=20_000, requestId=f"{'r' if i < 10 else 'new'}{i}") for i in range(12)])
+    drain(facade, copy)
+    assert rows_of(facade)["s2"][1]["requests"] == 2
+
+
+def test_the_dashboard_keeps_naming_every_moved_tool_after_a_subagent(facade, tmp_path):
+    receipt(facade, "s1", ["ListAgents", "Workflow"])
+    path = warm_session(tmp_path, "s1", requests=40)
+    subagent(tmp_path, "s1")
+    drain(facade, path)
+    lever = facade._get_savings_summary(days=30)["lever_savings"]["tool_loading"]
+    assert lever["tools"] == ["ListAgents", "Workflow"]
+    assert lever["cost_saved_usd"] == pytest.approx(sum(usd for usd, _ in rows_of(facade).values()), abs=1e-3)
 
 
 @pytest.mark.parametrize("step, error", [("refresh_policy", sqlite3.OperationalError), ("record_session", TypeError)])

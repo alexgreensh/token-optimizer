@@ -37,6 +37,9 @@ Invariants:
   - Every doubt is charged to us: moved schemas are credited at the cache-read
     price only, a request that found our tool list cold pays for writing all of
     it, and each tool loaded later pays its whole round trip.
+  - A subagent is counted from its own transcript under its parent's receipt, and only for a
+    tool its own waiting list names: many subagents never had the tool at all. It is no
+    evidence for the policy, and a request copied from another transcript is not counted.
   - Tools the person put in front (MCP servers) are theirs and never moved.
   - TOKEN_OPTIMIZER_TOOL_LOADING=0 stops both; a policy that does nothing is written, so
     a session that starts without the variable stays on stock too.
@@ -151,12 +154,12 @@ def request_row(row: Mapping[str, Any], message: Mapping[str, Any], usage: Mappi
     }
 
 
-def read_session(path: Path) -> dict[str, Any]:
-    """What one main transcript shows: each request with the tool list it was sent, and the tools called.
+def read_session(path: Path, *, subagent: bool = False) -> dict[str, Any]:
+    """What one transcript shows: each request with the tool list it was sent, and the tools called.
 
     `front` is the first list's schemas ({name: [wire chars, description chars]}). Requests
     keep a reference to the list in force, so a session resumed under another policy is
-    counted per stretch.
+    counted per stretch. A subagent's own transcript marks its replies as a side chain.
     """
     front: dict[str, list[int]] = {}
     sent: Optional[dict[str, Any]] = None
@@ -165,6 +168,7 @@ def read_session(path: Path) -> dict[str, Any]:
     used: dict[str, int] = {}
     loads: list[tuple[int, str]] = []
     cuts: dict[int, int] = {}
+    waiting: set[str] = set()
     started = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -174,7 +178,7 @@ def read_session(path: Path) -> dict[str, Any]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(row, dict) or row.get("isSidechain"):
+            if not isinstance(row, dict) or (row.get("isSidechain") and not subagent):
                 continue
             if started is None:
                 started = lever_savings._parse_iso_epoch(row.get("timestamp"))
@@ -184,7 +188,7 @@ def read_session(path: Path) -> dict[str, Any]:
                 eager = {t["name"]: [_wire_chars(t), len(str(t.get("description") or ""))]
                          for t in tools if not t.get("defer_loading")}
                 # A side request (a title, a summary) carries few or no tools: not the session's list.
-                if len(eager) <= 3:
+                if len(eager) <= 3 and not subagent:
                     continue
                 system = [_wire_chars(part) for part in shape.get("system") or ()]
                 sent = {"eager": eager, "shared_chars": sum(system[:2])}
@@ -195,6 +199,7 @@ def read_session(path: Path) -> dict[str, Any]:
                 if item.get("type") == "deferred_tools_delta":
                     cut = list_cut(item.get("addedLines") or item.get("addedNames") or (), row.get("rendered"))
                     cuts[len(requests)] = cuts.get(len(requests), 0) + cut
+                    waiting.update(str(name) for name in item.get("addedNames") or ())
             elif row.get("type") == "assistant":
                 message = row.get("message") if isinstance(row.get("message"), dict) else {}
                 usage = message.get("usage")
@@ -205,7 +210,7 @@ def read_session(path: Path) -> dict[str, Any]:
                     seen[key] = len(requests)
                     requests.append({})
                 index = seen[key]
-                requests[index] = dict(request_row(row, message, usage), sent=sent)
+                requests[index] = dict(request_row(row, message, usage), sent=sent, request_id=row.get("requestId") or message.get("id"))
                 for block in message.get("content") or ():
                     if not isinstance(block, dict) or block.get("type") != "tool_use":
                         continue
@@ -216,7 +221,8 @@ def read_session(path: Path) -> dict[str, Any]:
                         loads.append((index, str(query or "")))
                     elif name:
                         loads.append((index, name))
-    return {"started": started, "front": front, "used": used, "requests": requests, "loads": loads, "cuts": cuts}
+    return {"started": started, "front": front, "used": used, "requests": requests, "loads": loads, "cuts": cuts,
+            "waiting": waiting, "subagent": subagent}
 
 
 def read_receipt(folder: Path, session_uuid: str) -> tuple[dict[str, int], int]:
@@ -354,6 +360,7 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
         idempotency_key=f"lever:tool_loading:{session_uuid}",
         detail={
             "tier": "measured", "lever": "tool_loading", "basis": "receipt_and_wire_record",
+            "subagent": bool(facts.get("subagent")),
             "tools": sorted(tools_seen), "tools_loaded_later": sorted(loaded), "requests": counted,
             "cold_requests": cold_requests, "tokens_per_request": int(sum(size[n] for n in tools_seen)),
             "credit_usd": round(credit / 1e6, 6), "shorter_list_usd": round(grouped / 1e6, 6),
@@ -367,7 +374,19 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
             "reference_units": round(units, 4)}
 
 
-def materialize(facade, conn: sqlite3.Connection, *, session_uuid: str, transcript: Path) -> dict[str, Any]:
+def _drop_copied(facts: Mapping[str, Any], own_requests: Optional[Iterable[str]]) -> None:
+    """A fork starts with a copy of its parent's requests: those are the parent's to count."""
+    if own_requests is None:
+        return
+    mine = set(own_requests)
+    for index, request in enumerate(facts["requests"]):
+        if request.get("request_id") and request["request_id"] not in mine:
+            request["sent"] = None
+            facts["cuts"].pop(index, None)
+
+
+def materialize(facade, conn: sqlite3.Connection, *, session_uuid: str, transcript: Path,
+                own_requests: Optional[Iterable[str]] = None) -> dict[str, Any]:
     """The lever queue's per-session step, inside its transaction.
 
     A transcript this module cannot make sense of costs only this lever: its own
@@ -380,11 +399,38 @@ def materialize(facade, conn: sqlite3.Connection, *, session_uuid: str, transcri
         facts = read_session(transcript)
         moved, cut = read_receipt(Path(facade.QUALITY_CACHE_DIR), session_uuid)
         remember(conn, session_uuid, facts, moved)
+        _drop_copied(facts, own_requests)
         out = record_session(facade, conn, session_uuid=session_uuid, facts=facts, moved=moved, cut=cut)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         conn.execute("ROLLBACK TO tool_loading")
         out = {"inserted": 0}
     conn.execute("RELEASE tool_loading")
+    return out
+
+
+def materialize_subagent(facade, conn: sqlite3.Connection, *, parent_uuid: str, session_uuid: str,
+                         transcript: Path, own_requests: Iterable[str]) -> dict[str, Any]:
+    """One subagent of a session, under the receipt its parent's process wrote.
+
+    Nothing is remembered for the policy, which speaks for main sessions.
+    """
+    none = {"inserted": 0}
+    if facade.detect_runtime() != "claude":
+        return none
+    moved, _ = read_receipt(Path(facade.QUALITY_CACHE_DIR), parent_uuid)
+    if not moved:
+        return none
+    conn.execute("SAVEPOINT tool_loading_subagent")
+    try:
+        ensure_schema(conn)
+        facts = read_session(transcript, subagent=True)
+        moved = {name: chars for name, chars in moved.items() if name in facts["waiting"]}
+        _drop_copied(facts, own_requests)
+        out = record_session(facade, conn, session_uuid=session_uuid, facts=facts, moved=moved)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        conn.execute("ROLLBACK TO tool_loading_subagent")
+        out = none
+    conn.execute("RELEASE tool_loading_subagent")
     return out
 
 

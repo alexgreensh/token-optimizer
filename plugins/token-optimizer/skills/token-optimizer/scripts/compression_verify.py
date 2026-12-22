@@ -96,9 +96,9 @@ def delivered_raw(text, original_chars, delivered_chars, delivered_hash):
     if _digest(text[:delivered_chars]) == delivered_hash:
         return False
     if text.startswith(HOST_STUB):
-        from bash_compress import _baseline_visible_chars
-        cut = _baseline_visible_chars(original_chars) < original_chars
-        return True if cut and _baseline_visible_chars(delivered_chars) >= delivered_chars else None
+        from bash_compress import CC_PERSISTED_OUTPUT_THRESHOLD_CHARS as limit
+        # A longer output reaches the hook cut to the limit exactly, and is stored here without its outer blanks.
+        return True if original_chars >= limit - 100 and delivered_chars <= limit else None
     return True if len(text) >= 0.9 * original_chars else None
 
 

@@ -4,6 +4,7 @@ import json
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+import pytest
 from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/scripts'
@@ -193,6 +194,25 @@ def test_compaction_at_previous_window_is_not_credited(monkeypatch):
     from datetime import datetime
     event = {'stamp': datetime(2026, 1, 1), 'before': 450000, 'after': 50000, 'window': 450000, 'previous_window': 450000}
     assert autocompact_advice.estimate_compaction(object(), event, {}, [], 10) is None
+
+
+@pytest.mark.parametrize("before,after,booked", [
+    (967000, 400000, []),                    # Claude Code compacts there by itself today
+    (967000, 300000, [(300000, 367000)]),    # smaller than today's default, measured against it
+    (1000000, 400000, [(400000, 1000000)]),  # the person had chosen 1M
+])
+def test_old_receipts_are_measured_against_todays_default(monkeypatch, before, after, booked):
+    from _measure import apply_safe
+    for name in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
+        monkeypatch.delenv(name, raising=False)
+    item = {"id": "i", "kind": "autocompact_window", "ok": True, "after": after, "previous_window": before,
+            "applied_at": "2026-11-01T10:00:00", "setting": {}, "main_model": "model-full"}
+    monkeypatch.setattr(apply_safe, "_receipts", lambda _: [
+        {"status": "complete", "receipt_id": "r", "ts": "2026-11-01T10:00:00", "items": [item]}])
+    facade = SimpleNamespace(_COMPACT_WINDOW_1M_DEFAULT=367000,
+                             _read_settings_json=lambda: ({"autoCompactWindow": after}, None))
+    got = autocompact_advice._applications(facade)
+    assert [(a["window"], a["previous_window"]) for a in got] == booked
 
 
 def test_manual_receipt_prevents_auto_booking(monkeypatch):

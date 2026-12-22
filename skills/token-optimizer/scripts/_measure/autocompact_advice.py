@@ -125,6 +125,12 @@ def _automatic_boundaries(path):
     return found
 
 
+# Receipts from before Claude Code 2.1.334 name its old default as the window that
+# was replaced. Today it compacts at the new default by itself: a window at or above
+# that changes nothing, and a smaller one is measured against the new default.
+OLD_DEFAULT_WINDOW = 967000
+
+
 def _applications(facade):
     from . import apply_safe
     rows = apply_safe._receipts(facade)
@@ -143,6 +149,10 @@ def _applications(facade):
             try:
                 start = datetime.fromisoformat(item.get('applied_at') or receipt['ts']).astimezone(timezone.utc).replace(tzinfo=None)
                 window, previous = int(item['after']), int(item['previous_window'])
+                if previous == OLD_DEFAULT_WINDOW:
+                    previous = facade._COMPACT_WINDOW_1M_DEFAULT
+                    if window >= previous:
+                        continue
                 setting = item.get('setting') or {}
                 setting_model = setting.get('model')
                 model = item.get('main_model')

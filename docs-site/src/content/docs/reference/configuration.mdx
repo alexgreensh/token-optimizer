@@ -386,7 +386,7 @@ These are the behavior-driving host settings covered by this audit, not an exhau
 | `GROK_HOME` | Grok's own home; prefer `TOKEN_OPTIMIZER_GROK_HOME` for a Token Optimizer-only override |
 | `MAX_MCP_OUTPUT_TOKENS` | Host output cap used for MCP cap-proximity estimates, not changed by the archiver |
 
-The effective compact window resolves host env, then per-model settings, then top-level settings, then the model's tuned default (about 967K for native 1M). The used-percent override is applied afterward. Context-size overrides and `CLAUDE_CODE_DISABLE_1M_CONTEXT` affect the model limit separately. This is not the generic config.json precedence below.
+The effective compact window resolves host env, then per-model settings, then top-level settings, then the model's tuned default (about 367K for native 1M, 967K before Claude Code 2.1.334). The used-percent override is applied afterward. Context-size overrides and `CLAUDE_CODE_DISABLE_1M_CONTEXT` affect the model limit separately. This is not the generic config.json precedence below.
 
 ## Precedence summary
 

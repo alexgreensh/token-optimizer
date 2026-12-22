@@ -1,0 +1,110 @@
+"""What PRIVACY.md promises about text a person typed, checked on real runs.
+
+Every key here is made up. Runs `measure.py` as a user does, in a private home.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import zlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
+sys.path[:0] = [str(SCRIPTS), str(REPO / "tests")]
+
+import _hook_harness as hh  # noqa: E402
+import postcompact_restore as pcr  # noqa: E402
+import test_skill_listing_delivery as delivery  # noqa: E402
+
+slp = delivery.slp
+KEY = "ghp_" + "MadeUpKeyForThisTest" + "0" * 16
+OLD_KEY = "ghp_" + "MadeUpKeyOfAnOldBuild" + "0" * 15
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+
+
+def _measure(home: Path, *args, cwd: Path):
+    env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "CLAUDE_PROJECT_DIR": str(cwd),
+           "TOKEN_OPTIMIZER_NO_PROC_SCAN": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), *args], env=env, cwd=cwd,
+                          capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture
+def session(tmp_path):
+    """A consented home with one recent session. Returns (home, project, set_prompt)."""
+    home = hh.consented_home(tmp_path)
+    project = tmp_path / "proj"
+    project.mkdir()
+    path = hh.transcript(project, home)
+
+    def set_prompt(text):
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows[0]["message"]["content"] = text
+        # The reports look at the last 30 days; the sample session is older.
+        start = datetime.now(timezone.utc) - timedelta(hours=2)
+        for i, row in enumerate(rows):
+            row["timestamp"] = (start + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    return home, project, set_prompt
+
+
+def _store(home: Path) -> Path:
+    return home / ".claude" / "_backups" / "token-optimizer"
+
+
+def _cached(home: Path) -> str:
+    db = sqlite3.connect(_store(home) / "report-inputs.db")
+    try:
+        out = []
+        for (value,) in db.execute("SELECT value FROM inputs"):
+            try:
+                value = zlib.decompress(value)
+            except (TypeError, zlib.error):
+                pass
+            out.append(value.decode() if isinstance(value, bytes) else value)
+        return "\n".join(out)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("before", ["please use ", "x" * 280 + " "], ids=["inside", "across-the-cut"])
+def test_a_key_typed_into_a_prompt_reaches_no_report(session, before):
+    home, project, set_prompt = session
+    set_prompt(f"{before}{KEY} for the importer")
+    assert _measure(home, "collect", "--quiet", cwd=project).returncode == 0
+    shown = _measure(home, "coach", "--json", cwd=project)
+    built = _measure(home, "dashboard", "--quiet", cwd=project)
+    assert shown.returncode == built.returncode == 0, shown.stderr + built.stderr
+    page = (_store(home) / "dashboard.html").read_text(encoding="utf-8")
+    start = KEY[:12]  # the cut at 300 leaves only a part of the key
+    for name, text in {"screen": shown.stdout, "page": page, "cache": _cached(home)}.items():
+        assert start not in text, name
+    # Control: the prompt itself is there, so the check looked at something.
+    assert before[:10] in _cached(home)
+
+
+def test_prompts_an_older_build_cached_as_typed_are_wiped(session):
+    home, project, set_prompt = session
+    set_prompt("please tidy up the importer")
+    _measure(home, "coach", "--json", cwd=project)
+    path = _store(home) / "report-inputs.db"
+    db = sqlite3.connect(path)
+    # Stored uncompressed so the file's raw bytes can be searched below.
+    db.execute("INSERT INTO inputs VALUES ('coach', x'01', 'old', ?)", (f'[{{"text":"{OLD_KEY}"}}]',))
+    db.commit()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    assert OLD_KEY.encode() in path.read_bytes()
+    _measure(home, "coach", "--json", cwd=project)
+    left = b"".join(p.read_bytes() for p in path.parent.glob("report-inputs.db*"))
+    assert OLD_KEY.encode() not in left

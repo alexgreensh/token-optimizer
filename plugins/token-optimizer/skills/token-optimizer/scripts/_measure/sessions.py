@@ -194,6 +194,21 @@ def _analyze_subagent_costs(session_jsonl_path, tier=None):
     return results
 
 
+def _redacted_excerpt(text, limit=300):
+    """What the dashboard and its cache may keep of a typed prompt.
+
+    Redact BEFORE cutting: a secret that straddles the cut is a prefix no
+    pattern recognises. Without the redactor nothing of the prompt is kept.
+    """
+    try:
+        from credential_patterns import redact_credentials
+        # Bounds the work on a huge paste. What this first cut splits lies
+        # 19,700 characters behind the end of the excerpt.
+        return redact_credentials(text[:20_000])[:limit]
+    except Exception:
+        return "[prompt text not kept]"
+
+
 def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
     """Extract user prompts paired with the cost of the subsequent assistant turn.
 
@@ -238,7 +253,7 @@ def _extract_costly_prompts(jsonl_path, tier=None, top_n=None):
                     text = _measure_facade._task_user_text(record)
                     if text and len(text) > 5:
                         pending_prompt = {
-                            "text": text[:300],
+                            "text": _redacted_excerpt(text),
                             "timestamp": record.get("timestamp"),
                         }
 

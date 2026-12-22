@@ -34,13 +34,18 @@ No data leaves the machine at any point in this flow.
 
 | Store | Contents | Retention | Path Pattern |
 |-------|----------|-----------|--------------|
-| trends.db (SQLite) | Per-session aggregates: token counts, model usage, cost estimates, session UUIDs | Configurable (`TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS`, default: unlimited) | `<plugin-data>/data/trends.db` |
+| trends.db (SQLite) | Per-session aggregates: token counts, model usage, cost estimates, session UUIDs, session topics (up to 120 characters, credential-redacted) | Configurable (`TOKEN_OPTIMIZER_TRENDS_RETENTION_DAYS`, default: unlimited) | `<plugin-data>/data/trends.db` |
+| Report cache (SQLite) | Parsed results per transcript: counts, costs, times, names, session topics and the start of the most expensive prompts (up to 300 characters), credential-redacted; transcript paths hashed | No time limit; replaced when a transcript changes, removed by purge | `<plugin-data>/data/report-inputs.db` |
+| Connector records (SQLite) | Connector and tool names, timestamps, sizes, hashed tool-call ids, hashed transcript paths; no text | Capped at 32 MB of records, oldest first | `<plugin-data>/data/connector-records-v1.db` |
 | Session stores (SQLite) | File read records, content hashes, cached file content (up to 50KB/file, credential-redacted), activity log | Expires after `TOKEN_OPTIMIZER_CACHE_RETENTION_HOURS` (default: 48, 1 to 720); expired stores are removed by `measure.py read-cache-clear` | `<plugin-data>/data/session-store/<id>.db` |
-| Checkpoints (markdown) | Truncated conversation context (up to 300 chars of last user/assistant message), extracted decisions, error snippets | Configurable (`TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS`, default: 7 days, max 50 files) | `~/.claude/token-optimizer/checkpoints/` |
-| Tool archives (JSON) | Credential-redacted tool output for retrieval | Configurable (`TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS`, default: 7 days); aggregate caps: 1,000 files / 100 MiB | `<plugin-data>/data/tool-archive/` |
+| Checkpoints (Markdown + JSON) | Credential-redacted conversation context: last user message (up to 4,000 characters), last assistant message (up to 500 characters), task start and recent messages, extracted decisions, error snippets, commands run, file paths | Configurable (`TOKEN_OPTIMIZER_CHECKPOINT_RETENTION_DAYS`, default: 7 days); the newest 5 per session plus the newest of each trigger, and 400 checkpoints in total. The newest checkpoint of each session is kept past these limits until purge | `~/.claude/token-optimizer/checkpoints/` |
+| Tool archives (JSON) | Credential-redacted tool output for retrieval | Configurable (`TOKEN_OPTIMIZER_ARCHIVE_RETENTION_HOURS`, default: up to 7 days); sooner past the aggregate caps of 1,000 files / 100 MiB | `<plugin-data>/data/tool-archive/` |
 | Quality cache (JSON) | Per-session quality score snapshots | Configurable (`TOKEN_OPTIMIZER_QUALITY_CACHE_RETENTION_DAYS`, default: 7 days) | `~/.claude/token-optimizer/quality-cache-*.json` |
 | Config (JSON) | Feature flags, consent status, pricing tier | Persistent until purge | `~/.claude/token-optimizer/config.json` |
-| Dashboard (HTML) | Generated visualization | Regenerated on demand | `<plugin-data>/data/dashboard.html` |
+| Savings policies and receipts (JSON) | Names of tools, connectors and skills, sizes, shortened skill and tool descriptions; no conversation text | Policies are replaced; receipts deleted after 60 days | `~/.claude/token-optimizer/{tool-loading,listing-trim,skill-bodies}.json` and `*-receipts/` |
+| Skill list policy (JSON, off by default) | Skill names, copies of `settings.json` made before a change | Persistent until cleanup or purge | `<plugin-data>/data/skill-listing-policy/` |
+| Dashboard restart log (JSON lines) | Times and reasons of dashboard restarts | At most 64 KB | `dashboard-restarts.jsonl` in the daemon's log folder |
+| Dashboard (HTML) | Generated visualization, including session topics and credential-redacted prompt excerpts (up to 300 characters) | Regenerated on demand | `<plugin-data>/data/dashboard.html` |
 | Hermes hook-delivery heartbeat (JSON) | Per-hook call counts and last-call times, Python version, 12-character hash of the Hermes home key (no path or user name) | Replaced on each write; removed by `hermes-install`, `--uninstall` and purge | `<hermes-home>/token-optimizer/hook-delivery.json` |
 | Antigravity adapter (JSON) | Consent flag (R20) + capped-context restore file, under `~/.gemini/token-optimizer/` | Persistent until purge | `~/.gemini/token-optimizer/` |
 | Antigravity plugin (payload) | Copied adapter modules + `hooks.json` + `plugin.json` | Removed by `antigravity-uninstall` | `~/.gemini/config/plugins/token-optimizer/` |
@@ -59,7 +64,7 @@ No data leaves the machine at any point in this flow.
 
 ### File Permissions
 
-All directories created with mode `0o700` (owner read/write/execute only). All files created with mode `0o600` (owner read/write only). Enforced at creation time via `os.makedirs(mode=0o700)` and `os.open(..., 0o600)` on macOS and Linux. On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
+On macOS and Linux, files that hold text, file paths or tool output from your sessions are mode `0o600` (owner read/write only), and the checkpoint and per-session archive folders are mode `0o700`. Small bookkeeping files (timers, counters, version marks) and the shared parent folders get the system's default permissions. On Windows, Python cannot apply these POSIX modes (`os.chmod` only toggles the read-only flag), so the stores inherit the access rules of your user profile folder, which by default grants access only to your account, Administrators, and SYSTEM.
 
 ### Dashboard API Security
 
@@ -94,13 +99,17 @@ First-run data collection requires acknowledgment. Hooks exit early (fail-open, 
 
 ## Credential Protection
 
-Token Optimizer scans for and redacts 23 credential patterns before writing content to disk:
+Token Optimizer scans for and redacts 35 credential patterns before writing content to disk:
 
-AWS keys (`AKIA...`), OpenAI/Anthropic keys (`sk-...`), GitHub PATs (all 5 prefix types + fine-grained), npm tokens, Slack tokens (bot/user/app), Stripe keys (live/restricted), HuggingFace tokens, Bearer headers, Google API keys, Google OAuth tokens, JWTs, PEM private key headers, database URIs with embedded passwords, HTTP basic auth URLs, and credentials passed as URL query/fragment parameters (`?token=`, `?api_key=`, `#access_token=`, and similar — value redacted, parameter name preserved).
+AWS access key ids and secret keys, OpenAI/Anthropic keys (`sk-...`), GitHub tokens (all 5 prefix types + fine-grained), GitLab tokens, npm tokens, Slack tokens (bot/user/app) and webhook URLs, Stripe keys (live/test/restricted), HuggingFace tokens, Bearer headers, Google API keys, Google OAuth tokens, JWTs, PEM private keys, database URIs with embedded passwords, database passwords in environment variables, HTTP basic auth and token URLs, passwords passed as command-line flags (MySQL and general, long and short), and credentials passed as URL query/fragment parameters (`?token=`, `?api_key=`, `#access_token=`, and similar; value redacted, parameter name preserved).
 
 Credentials are replaced with `[CREDENTIAL REDACTED: <type>]` in:
 - Read cache (session store SQLite)
 - Tool archives (JSON)
+- Checkpoints (Markdown and JSON; if redaction fails, no checkpoint is written)
+- Session topics and prompt excerpts (trends.db, report-inputs.db, dashboard)
+
+File names and paths are stored as they are, so a secret used as a file name is not redacted.
 
 Bash compression output preserves credential-containing lines verbatim (not redacted) to ensure compressed output doesn't mangle secrets that appear in command output.
 
@@ -181,13 +190,13 @@ Token Optimizer installs hooks into the host platform's `settings.json` via the 
 
 | Limitation | Mitigation |
 |-----------|------------|
-| No encryption at rest | Filesystem permissions (0o700/0o600). Use OS-level encryption for additional protection. |
+| No encryption at rest | Filesystem permissions (0o600 for stores with session content). Use OS-level encryption for additional protection. |
 | POSIX permission modes not applied on Windows | Stores inherit the user profile folder's access rules (your account, Administrators, SYSTEM by default). Use BitLocker for encryption at rest. |
 | No admin policy enforcement / MDM | Single-user local tool. Config is per-user, no org-wide lockdown. |
 | No structured audit log | Functional telemetry (checkpoint events, compression events) provides partial coverage. |
 | No TLS on dashboard | Loopback binding by default, so its traffic stays on the machine. With a LAN host set, it crosses your network unencrypted. |
 | settings.json is user-writable | Hook registrations have no integrity verification. A local attacker with filesystem access could modify hook configuration. |
-| Transcript preservation | Token Optimizer sets `cleanupPeriodDays=99999` in settings.json to preserve transcripts for trend analysis. This is intentional and documented. Users can override this setting. Transcripts are the host platform's data, not Token Optimizer's. |
+| Transcript preservation | Token Optimizer sets `cleanupPeriodDays=99999` once in settings.json to preserve transcripts for trend analysis. This is intentional and documented. You can change it, and if you remove it, it stays removed. Transcripts are the host platform's data, not Token Optimizer's. |
 
 ---
 

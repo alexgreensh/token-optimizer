@@ -79,6 +79,8 @@ _ENGINE_SCRIPTS = (
     "carry_result_shrink.py",
     "carry_block_shrink.py",
     "shell_noise.py",
+    "shown_lines.py",
+    "compression_verify.py",
     "prefix_defer.py",
     "tool_search_diagnostic.py",
     "instruction_audit.py",

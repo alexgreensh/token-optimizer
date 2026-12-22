@@ -50,8 +50,8 @@ def _archive_dir(tmp_path):
     return tmp_path / "snap" / "tool-archive" / SID
 
 
-def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5):
-    from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5, marked=True):
+    from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
@@ -60,6 +60,8 @@ def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds=5):
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
     entry = {"tool_name": tool_name, "tool_use_id": tool_use_id, "tokens_est": 5000,
              ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), "timestamp": ts}
+    if marked:
+        entry[AGENT_KEY] = ""  # delivered to the main conversation
     (d / "manifest.jsonl").write_text(json.dumps(dict(entry, tool_use_id=prior)) + "\n" + json.dumps(entry) + "\n")
 
 
@@ -192,6 +194,13 @@ def test_guard_still_denies_read_tool_repeats(tmp_path, tool_name):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, tool_name, args, "toolu_guard")
     assert _repeat(tmp_path, tool_name, args)
+
+
+def test_a_row_without_an_agent_mark_never_shortens_a_repeat(tmp_path):
+    """Rows saved before the mark existed may have gone to a subagent: send the full result."""
+    args = {"path": "/x"}
+    _seed_manifest(tmp_path, "mcp__fs__read_file", args, "toolu_old", marked=False)
+    assert not _repeat(tmp_path, "mcp__fs__read_file", args)
 
 
 # --- the real writer path: live-state tools get args_hash=None -------------------

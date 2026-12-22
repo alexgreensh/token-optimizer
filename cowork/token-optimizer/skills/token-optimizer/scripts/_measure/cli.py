@@ -2793,7 +2793,7 @@ def main():
         print("  python3 measure.py expand --search QUERY                  # Search archived results")
         print("  python3 measure.py expand --list                          # List all archived results")
         print("  python3 measure.py expand --list --session SID            # List archived results for session")
-        print("  python3 measure.py archive-cleanup                        # Clean archives older than 24h")
+        print("  python3 measure.py archive-cleanup                        # Clean archives older than 7 days")
         print("  python3 measure.py archive-cleanup SESSION_ID             # Clean specific session archive")
         print("  python3 measure.py purge                       # Dry-run: list all Token Optimizer data")
         print("  python3 measure.py purge --confirm             # Delete all Token Optimizer data (compliance/uninstall)")

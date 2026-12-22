@@ -134,6 +134,7 @@ def log_compression_event(
     original_tokens: int | None = None,
     compressed_tokens: int | None = None,
     idempotency_key: str | None = None,
+    delivery: tuple | None = None,
 ) -> None:
     """Write one compression_events row. Fail-open: never raises.
 
@@ -145,6 +146,9 @@ def log_compression_event(
     the caller already has accurate counts (e.g. the first-read shadow path holds
     the file's token estimate and the skeleton's `replacement_tokens_est`). This
     avoids re-encoding multi-megabyte content on the hot PreToolUse path.
+
+    `delivery` is ``(hook payload, raw output, text handed to the host)`` when the
+    saving depends on the host using that text (see compression_verify).
     """
     conn: sqlite3.Connection | None = None
     try:
@@ -232,7 +236,7 @@ def log_compression_event(
         if has_idem:
             values = values + (str(idempotency_key),)
         insert_verb = "INSERT OR IGNORE" if has_idem else "INSERT"
-        conn.execute(
+        event = conn.execute(
             insert_verb + " INTO compression_events "
             "(timestamp, session_id, session_uuid, feature, command_pattern, original_tokens, "
             "compressed_tokens, compression_ratio, quality_preserved, verified, detail, model, tier"
@@ -240,6 +244,9 @@ def log_compression_event(
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" + origin_mark + idem_mark + ")",
             values,
         )
+        if delivery and event.rowcount > 0:
+            import compression_verify
+            compression_verify.track(conn, event.lastrowid, *delivery)
         conn.commit()
         for suffix in ("", "-wal", "-shm"):
             _chmod_private(Path(str(TRENDS_DB) + suffix))

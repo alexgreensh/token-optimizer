@@ -612,6 +612,8 @@ def _ensure_counted_views(conn):
         statements[0] += " AND " + evidence
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
+        import compression_verify
+        statements[1] += compression_verify.view_filter(conn, "c")
         for statement in statements:
             conn.execute(statement)
         # Probe lazy view resolution so older schemas can fall back safely.

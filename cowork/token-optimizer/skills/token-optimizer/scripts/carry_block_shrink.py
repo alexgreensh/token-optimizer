@@ -15,6 +15,8 @@ import posixpath
 import re
 from typing import Any, Optional
 
+from shown_lines import context_transcript
+
 FEATURE_DUP_BLOCK = "carry_dup_block_shrink"
 FEATURE_LOG_NOISE = "carry_log_noise_shrink"
 
@@ -213,7 +215,7 @@ def record_read_tool_output(hook_input: dict[str, Any]) -> None:
         file_id = crs._sha256_16(t_norm)
 
         store_id = _scoped_store_id(sid, str(hook_input.get("agent_id") or ""))
-        tpath = str(hook_input.get("transcript_path") or "")
+        tpath = context_transcript(hook_input)
         state = crs._load_index(store_id, transcript_path=tpath)
 
         windows = [
@@ -306,7 +308,9 @@ def shrink_duplicate_blocks(
     if n < MIN_DUP_LINES:
         return None
 
-    norm_lines = [crs._parse_gutter_line(ln)[1] for ln in lines]
+    from shown_lines import numbers_lines
+    numbered = numbers_lines([st for st in (crs._strip_stage_wrappers(t) for _sep, t in crs._split_stages(command) or []) if st])
+    norm_lines = [crs._parse_gutter_line(ln)[1] for ln in lines] if numbered else lines
     cur_windows = [
         crs._window_hash(norm_lines[i:i + WINDOW_LINES])
         for i in range(0, n - WINDOW_LINES + 1)
@@ -317,8 +321,7 @@ def shrink_duplicate_blocks(
     prev_ctx: set[str] = set(prev_ctx_list)
 
     if not prev_ctx:
-        state["ctx"] = list(dict.fromkeys(cur_windows))[-_MAX_CTX_HASHES:]
-        crs._save_index(store_id, state)
+        crs._remember(store_id, state, stdout, windows=cur_windows)
         return None
 
     matched = [False] * n
@@ -366,8 +369,7 @@ def shrink_duplicate_blocks(
         i = j
 
     # Always merge current windows AFTER scoring so future calls benefit.
-    state["ctx"] = list(dict.fromkeys(prev_ctx_list + cur_windows))[-_MAX_CTX_HASHES:]
-    crs._save_index(store_id, state)
+    crs._remember(store_id, state, stdout, windows=cur_windows)
 
     if hidden_total <= 0:
         return None
@@ -534,7 +536,7 @@ def try_carry_dup_block_shrink(
         import carry_result_shrink as crs
 
         cwd = str(payload.get("cwd", "") or "") if isinstance(payload, dict) else ""
-        tpath = str(payload.get("transcript_path", "") or "") if isinstance(payload, dict) else ""
+        tpath = context_transcript(payload)
         preview = shrink_duplicate_blocks(command, stdout, store_id=store_id, cwd=cwd, transcript_path=tpath)
         if not preview:
             return None

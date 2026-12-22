@@ -14,8 +14,28 @@ import re
 WARNING_LINE_RE = re.compile(r"(?i)\bwarn(?:ing)?s?\b|\b[A-Za-z]+Warning\b")
 
 
+# Tables the user asked pytest for (--durations, --cov-report). Their rows look
+# like ordinary output, so no other rule keeps them.
+_REPORT_START_RE = re.compile(
+    r"^=+ slowest (?:\d+ )?(?:test )?durations.*=+$|^[=_-]+ (?:tests )?coverage(?::.*)? [=_-]+$")
+_SECTION_RE = re.compile(r"^={5,}")
+
+
+def _requested_report_lines(lines):
+    out = set()
+    inside = False
+    for i, line in enumerate(lines):
+        if _REPORT_START_RE.match(line):
+            inside = True
+        elif _SECTION_RE.match(line):
+            inside = False
+        if inside and line.strip():
+            out.add(i)
+    return out
+
+
 def find_priority_lines(text, error_patterns, *, is_search=False):
-    """Indices of error and warning lines.
+    """Indices of error and warning lines, and of a report the user asked for.
 
     When ``is_search`` is True, structured ``file:line:content`` grep/rg matches
     of literal words like ``error`` or ``ValueError`` are ordinary search hits
@@ -27,8 +47,9 @@ def find_priority_lines(text, error_patterns, *, is_search=False):
     except Exception:
         is_error_or_failure_line = None
         is_search_match_line = None
-    out = set()
-    for i, line in enumerate(text.splitlines()):
+    lines = text.splitlines()
+    out = set() if is_search else _requested_report_lines(lines)
+    for i, line in enumerate(lines):
         if is_search and is_search_match_line is not None and is_search_match_line(line):
             continue
         if (
@@ -66,6 +87,6 @@ def reinject(compressed, cleaned, preserved_lines, priority_lines, summarizer_pa
     if not appended:
         return compressed
     if skipped_other:
-        appended.append(f"... {skipped_other} more credential-bearing lines "
+        appended.append(f"... {skipped_other} more distinctive lines "
                         f"archived in full original (retrieve via expand key) ...")
     return compressed + "\n" + "\n".join(appended)

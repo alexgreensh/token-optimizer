@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from path_privacy import safe_path
+from shown_lines import context_transcript
 
 FEATURE_PIPE_COMPRESS = "pipe_compress"
 FEATURE_BASH_REREAD = "bash_reread_unchanged"
@@ -41,7 +42,6 @@ MIN_LINES = 15
 MIN_CHARS = 100
 MIN_CAT_BYTES = 500
 MIN_REDUCTION_RATIO = 0.10
-MAX_REREAD_AGE_SECONDS = 3600
 
 # Shell control-flow keywords that mean "not a simple read-only command".
 _COMPOUND_KEYWORDS = frozenset({
@@ -657,56 +657,6 @@ def _unchanged_note(file_path: str, line_count: int, size: int) -> str:
             f"full read in this session.]")
 
 
-def _entry_proves_full_unchanged_in_context(
-    entry: dict[str, Any] | None,
-    st: os.stat_result,
-    *,
-    tool_use_id: str,
-    now: float,
-    expected_content_hash: str = "",
-) -> bool:
-    """Strict proof that ``entry`` represents a verified full, unchanged,
-    un-edited read that is still in context."""
-    if not entry or not isinstance(entry, dict):
-        return False
-    # Require a verified delivery with a matching content hash (never metadata-only).
-    if not expected_content_hash or not isinstance(expected_content_hash, str):
-        return False
-    entry_hash = entry.get("content_hash")
-    if not isinstance(entry_hash, str) or not entry_hash or entry_hash != expected_content_hash:
-        return False
-    # Unconfirmed pending reads, legacy pre-confirmation rows, and active
-    # recovery/delta substitutions do not prove full delivery.
-    if entry.get("pending_read") or entry.get("recovery") or entry.get("delta_debit_tokens"):
-        return False
-    # Exact file identity check (mtime_ns + size_bytes).
-    if int(entry.get("mtime_ns", 0) or 0) != st.st_mtime_ns:
-        return False
-    if int(entry.get("size_bytes", 0) or 0) != st.st_size:
-        return False
-    # Duplicate hook fire for the same tool_use_id is NOT a second read.
-    if not str(tool_use_id or "").strip() or entry.get("last_tool_use_id") == tool_use_id:
-        return False
-    # Must have a recorded full-file read `[0, 0]`. An Edit/Write clears
-    # `ranges_seen` to `[]`, and a ranged Read records `[offset, limit]`.
-    ranges_seen = entry.get("ranges_seen") or []
-    has_full_read = any(
-        isinstance(r, (list, tuple)) and len(r) == 2 and r[0] == 0 and r[1] == 0
-        for r in ranges_seen
-    )
-    if not has_full_read:
-        return False
-    # If the prior Read was replaced by a skeleton/structure map rather than
-    # showing the full file, do not claim the full file is in context.
-    if entry.get("last_replacement_type"):
-        return False
-    # Recency check: only reference a read within the last hour.
-    last_access = float(entry.get("last_access") or 0.0)
-    if last_access <= 0 or (now - last_access) < 0 or (now - last_access) > MAX_REREAD_AGE_SECONDS:
-        return False
-    return True
-
-
 def try_bash_reread_unchanged(
     command: str,
     stdout: str,
@@ -805,7 +755,8 @@ def try_bash_reread_unchanged(
                 return None
 
             now = time.time()
-            if _entry_proves_full_unchanged_in_context(
+            from shown_lines import read_still_in_context, shown_whole
+            if read_still_in_context(
                 entry,
                 st,
                 tool_use_id=tool_use_id,
@@ -813,6 +764,9 @@ def try_bash_reread_unchanged(
                 expected_content_hash=digest,
             ):
                 return _unchanged_note(file_path, len(text.splitlines()), st.st_size)
+
+            if not shown_whole(stdout):
+                return None  # The host shows a stub of this cat, not the file.
 
             # Never clobber an outstanding Read pending ticket, recovery
             # receipt, or delta debit; leave Read obligations untouched.
@@ -916,7 +870,7 @@ def hook_try_cat_reread(
         command, stdout,
         session_id=sid,
         store_id=store_id,
-        transcript_path=str(payload.get("transcript_path", "") or ""),
+        transcript_path=context_transcript(payload),
         cwd=cwd,
         tool_use_id=str(payload.get("tool_use_id", "") or ""),
         agent_id=str(payload.get("agent_id", "") or ""),

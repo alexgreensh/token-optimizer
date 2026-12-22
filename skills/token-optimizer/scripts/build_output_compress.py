@@ -328,9 +328,6 @@ _PROGRESS_NOISE_PATTERNS = [
     re.compile(r"^\s+Compiling\s+\S+\s+v\S+"),
     re.compile(r"^\s+Running\s+`?unittests`?"),
     re.compile(r"^\s+Running\s+`?target"),
-    # Docker build progress
-    re.compile(r"^#\d+\s+"),
-    re.compile(r"^#[\d.]+\s+"),
     # npm install progress
     re.compile(r"^\s*⸨\s*⸩\s*"),  # npm spinner
     # Go test verbose pass/run/skip progress
@@ -346,6 +343,28 @@ _COMBINED_PROGRESS_RE = re.compile(
     "|".join(f"(?:{p.pattern})" for p in _PROGRESS_NOISE_PATTERNS),
     re.IGNORECASE,
 )
+
+# BuildKit numbers its steps "#12 ...". So do plenty of scripts, so this counts
+# as progress only in the output of a container build.
+_BUILDKIT_LINE_RE = re.compile(r"^#[\d.]+\s+")
+_BUILDKIT_PROOF_RE = re.compile(
+    r"^#\d+ (?:\[internal\] |building with |DONE \d+\.\d+s$|sha256:[0-9a-f]{12})", re.MULTILINE)
+_CONTAINER_BUILD_RE = re.compile(r"(?:^|[\s;&|/])(?:docker|docker-compose|podman|nerdctl|buildctl|buildx)\s")
+
+# One line per compiled file, linked target or installed package. A long run of
+# these says nothing row by row. Every other distinct line is output someone may
+# need, and is never left out.
+_BUILD_STEP_RE = re.compile(
+    r"^\s*(?:\[\s*\d+(?:/\d+|%)\]\s+)?(?:"
+    r"(?:Compiling|Building|Linking|Generating|Installing|Unpacking|Fetching|Scanning|Built target)\s\S"
+    r"|(?:CC|CXX|LD|AR|AS|GEN|HOSTCC|HOSTLD|INSTALL|RANLIB)\s+(?:\[M\]\s+)?[\w./-]+$"
+    r"|(?:\S*/)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+|ld|ar|ranlib|rustc|javac|nvcc)\s+-?\S"
+    r"|> Task :\S)")
+
+
+def _is_container_build(command: str, output: str) -> bool:
+    return bool(_CONTAINER_BUILD_RE.search(command or "") or _BUILDKIT_PROOF_RE.search(output))
+
 
 # Pre-compiled regexes for near-identical warning normalization (module-level
 # so they compile once, not per call).
@@ -516,9 +535,10 @@ def _is_summary_line(line: str) -> bool:
     return bool(_COMBINED_SUMMARY_RE.search(line))
 
 
-def _is_progress_noise(line: str) -> bool:
+def _is_progress_noise(line: str, container_build: bool = False) -> bool:
     """True if this line is progress/spinner noise that can be dropped."""
-    return bool(_COMBINED_PROGRESS_RE.search(line))
+    return bool(_COMBINED_PROGRESS_RE.search(line)
+                or (container_build and _BUILDKIT_LINE_RE.match(line)))
 
 
 def _collapse_identical_runs(lines: list[str]) -> list[str]:
@@ -737,6 +757,7 @@ def compress(command: str, output: str) -> str | None:
         _summary_seen: set[str] = set()
         preserved_lines: list[str] = []
 
+        container_build = _is_container_build(command, output)
         for idx, line in enumerate(lines, 1):
             # F1: credential check FIRST — a credential-bearing line is
             # never dropped, even if it also matches progress noise.
@@ -760,7 +781,7 @@ def compress(command: str, output: str) -> str | None:
 
             # Progress noise: drop immediately (cheapest check, most common).
             # But never drop a credential-bearing line (F1).
-            if not is_credential and _COMBINED_PROGRESS_RE.search(line):
+            if not is_credential and _is_progress_noise(line, container_build):
                 if noise_dropped == 0:
                     noise_first = idx
                 noise_last = idx
@@ -815,9 +836,11 @@ def compress(command: str, output: str) -> str | None:
             tail = collapsed[-_TAIL_LINES:]
             middle = collapsed[_HEAD_LINES:-_TAIL_LINES]
             parts = list(head)
-            if len(middle) > 50:
+            steps = {ln.strip() for ln in middle if _BUILD_STEP_RE.match(ln)}
+            if len(steps) > 50:
                 _omit_marker_idx = len(parts)
                 parts.append("")  # placeholder filled with exact omitted raw line count below
+                parts.extend(ln for ln in middle if ln.strip() not in steps)
             else:
                 parts.extend(middle)
             parts.extend(tail)
@@ -845,14 +868,15 @@ def compress(command: str, output: str) -> str | None:
             visible_set = {ln.strip() for ln in parts if ln}
             hidden_nos = [
                 idx for idx, raw_ln in enumerate(lines, 1)
-                if raw_ln.strip() and raw_ln.strip() not in visible_set
+                if raw_ln.strip() in steps and raw_ln.strip() not in visible_set
             ]
-            omitted_cnt = len(hidden_nos) if hidden_nos else len(collapsed) - _HEAD_LINES - _TAIL_LINES
-            lo = hidden_nos[0] if hidden_nos else _HEAD_LINES + 1
-            hi = hidden_nos[-1] if hidden_nos else len(lines) - _TAIL_LINES
-            parts[_omit_marker_idx] = (
-                f"... [{omitted_cnt} more lines (lines {lo}-{hi}), repetition collapsed] ..."
-            )
+            if hidden_nos:
+                parts[_omit_marker_idx] = (
+                    f"... [{len(hidden_nos)} more lines (lines {hidden_nos[0]}-{hidden_nos[-1]}), "
+                    "build steps left out] ..."
+                )
+            else:
+                del parts[_omit_marker_idx]
 
         if noise_dropped > 0:
             parts.insert(0, f"[build output: {noise_dropped} progress lines collapsed (lines {noise_first}-{noise_last})]")

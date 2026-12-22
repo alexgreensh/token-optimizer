@@ -45,7 +45,7 @@ from hook_io import read_stdin_hook_input
 from hook_runtime import LeaseLock
 from plugin_env import resolve_snapshot_dir, snapshot_dir_candidates
 from refetch_fingerprint import (
-    ARGS_HASH_KEY, archive_key, archive_session, expand_command,
+    AGENT_KEY, ARGS_HASH_KEY, agent_tag, archive_key, archive_session, expand_command,
     is_archive_exempt as _is_archive_exempt, is_live_state_tool, pinned_key, tool_fingerprint, unique_location,
 )
 from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_RESULT_HARM_PCT, is_recovery_output
@@ -1122,7 +1122,7 @@ def archive_result(quiet: bool = False) -> None:
     meta = {
         "tool_name": tool_name,
         "tool_use_id": tool_use_id,
-        ARGS_HASH_KEY: args_hash,
+        ARGS_HASH_KEY: args_hash, AGENT_KEY: agent_tag(hook_input),
         "chars": char_count,
         "original_chars": original_char_count,
         "tokens_est": token_est,

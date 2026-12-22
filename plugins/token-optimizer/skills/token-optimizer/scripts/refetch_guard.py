@@ -28,7 +28,9 @@ try:
     from hook_io import read_stdin_hook_input
     from plugin_env import resolve_snapshot_dir
     from refetch_fingerprint import (
+        AGENT_KEY,
         ARGS_HASH_KEY,
+        agent_tag,
         REFETCH_GUARD_WINDOW_SECONDS,
         archive_session,
         is_archive_exempt,
@@ -162,9 +164,11 @@ def _guarded_archive(session_id: str, tool_name: str):
     return runtime, sid, root, archive_dir, manifest
 
 
-def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str):
+def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str, agent: str = ""):
     """PostToolUse: the short pointer text when `response` is byte-identical to the
-    newest archived result of the same call (tool and arguments) inside the window.
+    newest archived result of the same call (tool and arguments) inside the window
+    that was delivered to the same conversation (`agent`, see agent_tag). A subagent
+    has not seen what the main conversation or another subagent received.
 
     The call has already run, so a changed answer is simply delivered. Any doubt (no
     fingerprint, outside the window or before a /clear, an ambiguous, unreadable or
@@ -189,7 +193,7 @@ def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, 
                     return None  # one key written twice: which body is current is unknown
                 continue
             seen.add(tool_use_id)
-            if not same:
+            if not same or entry.get(AGENT_KEY) != agent:
                 continue
             if (not isinstance(tool_use_id, str) or not _within_window(entry.get("timestamp"), now, reset_at)
                     or _response(archive_dir, tool_use_id, entry, runtime) != response
@@ -214,7 +218,8 @@ def repeat_or(pointer, hook_input: dict, tool_name: str, fingerprint, response: 
     the preview's own saving. It stays one tool_archive event, so archive_verify
     judges what this call actually delivered.
     """
-    text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current)
+    text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current,
+                          agent_tag(hook_input))
     if not text:
         return pointer
     from token_estimate import estimate_host_billed_tokens
@@ -247,7 +252,8 @@ def _lookup_archived(session_id: str, tool_name: str, fingerprint: str):
                     return None, 0
                 continue
             seen.add(tool_use_id)
-            if entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint:
+            if (entry.get("tool_name") == tool_name and entry.get(ARGS_HASH_KEY) == fingerprint
+                    and not entry.get(AGENT_KEY)):
                 # Newest match is too old: every older one is too, and an old
                 # identical call is a deliberate re-check of live data, not a loop.
                 if not _within_window(entry.get("timestamp"), now, reset_at):

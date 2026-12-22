@@ -226,13 +226,13 @@ def _dedup_probe(root: Path) -> str:
 def _seed_mcp_archive(root: Path, session: str, tool: str, tool_input: dict) -> None:
     sys.path.insert(0, str(SCRIPTS))
     try:
-        from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+        from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     finally:
         sys.path.remove(str(SCRIPTS))
     archive = root / "snap" / "tool-archive" / session
     archive.mkdir(parents=True)
     meta = {"tool_name": tool, "tool_use_id": "toolu_arch1", "tokens_est": 5000,
-            ARGS_HASH_KEY: tool_fingerprint(tool, tool_input),
+            ARGS_HASH_KEY: tool_fingerprint(tool, tool_input), AGENT_KEY: "",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 5))}
     body = "x" * 16500  # 5000 estimated tokens, eligible before the reset.
     (archive / "toolu_arch1.json").write_text(json.dumps({**meta, "response": body}), encoding="utf-8")

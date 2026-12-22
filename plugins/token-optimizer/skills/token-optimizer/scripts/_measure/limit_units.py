@@ -362,6 +362,8 @@ def reconcile_pending(facade, conn):
     except (sqlite3.Error, OSError, ValueError):
         pass  # An old or read-only store keeps the pending markers.
     archive_verify.reconcile(conn)
+    import compression_verify
+    compression_verify.reconcile(conn)
 
 
 def trip_rows(conn, table, cutoff):

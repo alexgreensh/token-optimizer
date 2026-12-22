@@ -48,6 +48,9 @@ Inventoried in full (states, invariants, transitions below):
 | 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
+| 20e | Shell startup errors | `shell_noise.py` | `shell-noise/<hash>.json`, savings rows |
+| 20f | Lines already shown | `carry_result_shrink.py`, `carry_block_shrink.py`, `shown_lines.py` | one index file per context |
+| 20g | Bash saving check | `compression_verify.py` | trends.db `compression_deliveries` |
 | 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
 | 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 | 20m | Queue that books session savings | `_measure/lever_materialize.py` | `session-store/lever-materialize.queue/`, trends.db `lever_materialize_receipts` |
@@ -351,6 +354,10 @@ manifest, newest-first.
 | match within window, entry file renderable | deny + hand back the exact `expand` command; savings logged once |
 | match within window, entry not renderable | keep scanning older entries |
 | any error | allow (fail open; the guard can only ever *add* a deny for a proven exact duplicate) |
+
+**Invariant:** the short repeat pointer goes only to the agent whose own earlier call is in the
+manifest (`agent` field). An entry of another agent, or one written before the field existed,
+is no match.
 
 ---
 
@@ -670,6 +677,65 @@ skill used lately is never cut; cutting twice changes nothing; a changed list si
 rewritten description or a damaged book leaves the host's text alone. It books nothing
 itself: the skill-list meter reads the shorter text Claude Code recorded.
 **Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`.
+
+---
+
+## 20e. Shell startup errors (`shell_noise.py`)
+
+A broken line in a shell startup file prints the same error above every Bash result. The first
+copy is shown whole, later identical ones become one line naming the file and lines.
+
+**Per context (session and agent):** `UNSEEN -> SEEN(block)`
+
+| From | Event and guard | Action | Next |
+|---|---|---|---|
+| UNSEEN | block at the very top, file in the home folder or `/etc` | result untouched; recorded only if the delivered text still starts with the block | SEEN |
+| SEEN | same block, short line is shorter | block replaced by the short line, saving logged | SEEN |
+| SEEN | block text differs | shown whole | UNSEEN for the new text |
+| SEEN | compaction or tool eviction in this context's transcript, more than 32 MiB unread, another transcript, unreadable state | shown whole, everything forgotten | UNSEEN |
+
+**Invalid:** SEEN without a delivered copy; a cut when the command itself touches a startup file
+or starts a login shell; a cut of any line the command printed; a cut with no transcript.
+**Crash:** state is replaced atomically, a lost write costs one more full copy.
+**Kill switch:** `TOKEN_OPTIMIZER_SHELL_NOISE=0`, or `TOKEN_OPTIMIZER_CARRY_SHRINK=0`.
+
+---
+
+## 20f. Lines already shown (`carry_result_shrink.py`, `carry_block_shrink.py`, `shown_lines.py`)
+
+An index of hashes of line windows that reached one context. Repeats are left out with a notice.
+
+**Per window:** `UNKNOWN -> SHOWN`
+
+| From | Event and guard | Next |
+|---|---|---|
+| UNKNOWN | the output reached the model whole: at most 30,000 characters and not cut by us afterwards | SHOWN |
+| UNKNOWN | the host shows only a stub, or a later step shortens this same output | UNKNOWN (this call's record is undone) |
+| SHOWN | same lines in a later result | SHOWN; left out, with a notice |
+| SHOWN | compaction found in this context's own transcript (a subagent has its own file) | UNKNOWN |
+| SHOWN | cannot tell: transcript missing, shorter or another one, more than 64 MiB unread, index from an older version | UNKNOWN |
+
+**Invariants:** when in doubt, show the lines. The notice gives file line numbers only after the
+range was compared with the file, otherwise it says "of this output". A leading number is a line
+number only if the command adds it (`cat -n`, `nl`, `bat`). Error lines always stay.
+**Kill switch:** `TOKEN_OPTIMIZER_CARRY_SHRINK=0`.
+
+---
+
+## 20g. Bash saving check (`compression_verify.py`)
+
+The hook logs a saving before the host has used the short text. The transcript shows later what
+the host really delivered.
+
+| From | Event and guard | Next |
+|---|---|---|
+| none | saving logged with a call id and a transcript | PENDING (hash of the short text) |
+| PENDING | transcript holds the short text | CONFIRMED: row deleted, saving stays |
+| PENDING | transcript holds the raw output, or the host's stub of it | VOID: row kept with `raw=1`, left out of every counted view |
+| PENDING | neither can be proven within 24 hours | EXPIRED: row deleted, saving stays as logged |
+
+**Invariants:** VOID is final; judging twice changes nothing; no output text is stored; at most
+8 transcripts and 16 MiB each per run.
 
 ---
 
@@ -1058,6 +1124,8 @@ for approval before any public issue is filed.
 | Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
 | Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
 | Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
+| Shell startup errors (20e) | `tests/test_shell_noise.py` |
+| Lines already shown (20f), Bash saving check (20g) | `tests/test_shrink_shown_truth.py`, `tests/test_carry_result_shrink.py` |
 | Skill-list policy (20h) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
 | Upgrade correction (20i) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
 | Queue that books session savings (20m) | `tests/test_lever_materialize.py` |

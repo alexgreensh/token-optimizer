@@ -61,7 +61,7 @@ MARKER_RES = [re.compile(p) for p in (
     r"^All \d+ changed files: ",
     r"^branch: \S+$",
     r"^\[Search results: \d+ matches across \d+ files\. ",
-    r"^\.\.\. \d+ more credential-bearing lines archived in full original \(retrieve via expand key\) \.\.\.$",
+    r"^\.\.\. \d+ more distinctive lines archived in full original \(retrieve via expand key\) \.\.\.$",
 )]
 
 

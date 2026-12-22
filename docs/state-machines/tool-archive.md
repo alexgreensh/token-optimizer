@@ -18,7 +18,7 @@
 1. `ABSENT`: `tool-archive/<sid>/` does not exist.
 2. `ACTIVE`: Directory exists with `.active` heartbeat mtime `<= 24h` (default `ACTIVE_GRACE_SECONDS_DEFAULT = 86400`); directory is never `rmtree`'d, only unreferenced entries pruned.
 3. `INACTIVE`: `.active` mtime `> 24h`; eligible for aggregate cap eviction.
-4. `EXPIRED`: Directory mtime `< now - retention_hours * 3600` (default 24h) and not active; eligible for full `shutil.rmtree`.
+4. `EXPIRED`: Directory mtime `< now - retention_hours * 3600` (default 168h) and not active; eligible for full `shutil.rmtree`.
 5. `PRUNED`: Directory removed and index dropped.
 
 ### Archive Entry (`<key>.json`)

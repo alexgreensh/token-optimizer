@@ -109,7 +109,7 @@ def test_live_state_archive_footer_does_not_forbid_recalling(tmp_path):
 # --- 2: the re-fetch guard ------------------------------------------------------
 
 def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds):
-    from refetch_fingerprint import ARGS_HASH_KEY, tool_fingerprint
+    from refetch_fingerprint import AGENT_KEY, ARGS_HASH_KEY, tool_fingerprint
     d = _archive_dir(tmp_path)
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{tool_use_id}.json").write_text(json.dumps({"response": "x" * 16500}))
@@ -117,7 +117,7 @@ def _seed_manifest(tmp_path, tool_name, tool_input, tool_use_id, age_seconds):
     (d / f"{prior}.json").write_bytes((d / f"{tool_use_id}.json").read_bytes())
     ts = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat()
     entry = {"tool_name": tool_name, "tool_use_id": tool_use_id, "tokens_est": 5000,
-             ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), "timestamp": ts}
+             ARGS_HASH_KEY: tool_fingerprint(tool_name, tool_input), AGENT_KEY: "", "timestamp": ts}
     with (d / "manifest.jsonl").open("a") as fh:
         fh.write(json.dumps(dict(entry, tool_use_id=prior)) + "\n" + json.dumps(entry) + "\n")
 

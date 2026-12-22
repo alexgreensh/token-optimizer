@@ -336,7 +336,7 @@ class PrefixBreakTracker:
 
         if not self._seen_first_req and rtype == "user" and isinstance(row.get("message"), dict):
             ucontent = row["message"].get("content")
-            utext = ucontent if isinstance(ucontent, str) else _replay.render(ucontent)
+            utext = _replay.size_content(ucontent).clean_text
             for match in _SYS_REMINDER_RE.finditer(utext):
                 body = match.group(1).strip()
                 if not body:
@@ -503,11 +503,11 @@ def _compare_pair(
         elif first_cause == "session_start_hook_to":
             to_is_first = True
             rest = "\n".join(t for _, t in cur_segs[idx:])
-            downstream_after_to = _replay.estimate(rest)
+            downstream_after_to = _replay.estimate_billed(rest)
         break
 
     common_text = "\n\n".join(common_prefix_parts)
-    lcp_tok = _replay.estimate(common_text) if common_text else 0
+    lcp_tok = _replay.estimate_billed(common_text) if common_text else 0
     return first_cause, lcp_tok, _sha16(common_text), to_differed, to_is_first, downstream_after_to, mcp_class, mcp_late
 
 
@@ -581,7 +581,7 @@ def analyze_first_request_prefix_identity(
     }
     cold_records: list[tuple[Optional[float], int, float]] = []
 
-    to_sess_tokens = [_replay.estimate(p.to_owned_text) for p in ordered if p.to_owned_text]
+    to_sess_tokens = [_replay.estimate_billed(p.to_owned_text) for p in ordered if p.to_owned_text]
     pairs_to_div = pairs_to_first = 0
     strict_to_tok = upper_to_tok = 0
     strict_to_u = upper_to_u = 0.0

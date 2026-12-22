@@ -113,6 +113,16 @@ carried — is an estimate, and lives in section 3.4, never here.
   - twin rows: the same row twice within 3 seconds (`_COUNTED_TWIN_WINDOW_SECONDS`)
   - re-expansions of media archives (R8), matched by tool name or, for older rows, by
     session, time and size (`_media_reexpand_pair_sql`)
+- **Host-billed media sizing:** every live savings event and offline oracle meter sizes
+  images by pixel formula (bounded `[85, 1600]`, fallback `1600`), PDFs by page (`1500/page`),
+  and strips embedded base64 data URIs or JSON media payloads before text estimation via
+  `token_estimate.size_content`. Base64 image text is never credited as saved tokens.
+- **Post-compact re-read guide defaults:** restore-time working-file range hints
+  (`TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE`, default on) cost zero extra turns.
+  The PreToolUse Read steer (`TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER` /
+  `config.json` `postcompact_reread_steer_mode`) defaults to **off** (opt-in) because
+  the corrected best-case ceiling is 0.05-0.08% of bill and a PreToolUse steer can
+  cost an extra turn.
 - Re-expanding an archived result reverses its credit (`tool_archive_reexpand`).
   Coverage is a growing union per archived item: a bounded `expand` window debits
   only characters no earlier re-expansion of that item already covered (the detail

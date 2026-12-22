@@ -501,7 +501,7 @@ def _run(payload: dict) -> None:
 
         # Best single-output representation: the compressed preview when it
         # actually shrank the output by >=10%, else the raw output.
-        from token_estimate import estimate_tokens as _est
+        from token_estimate import estimate_host_billed_tokens as _est
         orig_tokens = _est(cleaned_stdout)
         comp_helped = bool(compressed) and compressed not in (stdout, cleaned_stdout) and (
             orig_tokens == 0 or (1.0 - _est(compressed) / orig_tokens) >= 0.10)
@@ -782,7 +782,7 @@ def _try_build_output_compress(command: str, stdout: str, *, exit_code=None, nud
             return None
 
         # Check that compression actually helped by >= 10%
-        from token_estimate import estimate_tokens as _est
+        from token_estimate import estimate_host_billed_tokens as _est
         orig_tokens = _est(cleaned_stdout)
         if orig_tokens > 0:
             comp_tokens = _est(compressed)

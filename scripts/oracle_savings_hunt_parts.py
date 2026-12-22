@@ -190,45 +190,23 @@ def safe_closed_tool(name: str) -> str:
 def _estimate_image_block_tokens(blk: dict[str, Any]) -> int:
     btype = str(blk.get("type") or "").lower()
     if btype == "document":
-        return DEFAULT_DOCUMENT_TOKENS
-    w = blk.get("width")
-    h = blk.get("height")
-    src = blk.get("source") if isinstance(blk.get("source"), dict) else {}
-    if not (isinstance(w, (int, float)) and isinstance(h, (int, float))):
-        w = src.get("width")
-        h = src.get("height")
-    if isinstance(w, (int, float)) and isinstance(h, (int, float)) and w > 0 and h > 0:
-        return min(DEFAULT_IMAGE_TOKENS, max(85, int(math.ceil((float(w) * float(h)) / 750.0))))
-    return DEFAULT_IMAGE_TOKENS
+        return _replay.estimate_pdf_pages(blk) * _replay.DEFAULT_DOCUMENT_TOKENS
+    return _replay.estimate_image_block_tokens(blk)
 
 
 def _is_media_block(blk: Any) -> bool:
-    if not isinstance(blk, dict):
-        return False
-    btype = str(blk.get("type") or "").lower()
-    return btype in ("image", "image_url", "input_image", "document")
+    return _replay.is_media_block(blk)
 
 
-def _split_tool_result_media_and_text(result: Any) -> tuple[str, int, int]:
-    """Separate text from image/document blocks so base64 payloads never inflate text tokens."""
-    if isinstance(result, str):
-        return result, 0, 0
-    if isinstance(result, list):
-        text_parts: list[str] = []
-        img_tokens = 0
-        img_count = 0
-        for blk in result:
-            if _is_media_block(blk):
-                img_tokens += _estimate_image_block_tokens(blk)
-                img_count += 1
-            else:
-                text_parts.append(_replay.render(blk))
-        return "\n".join(text_parts), img_tokens, img_count
-    if isinstance(result, dict):
-        if _is_media_block(result):
-            return "", _estimate_image_block_tokens(result), 1
-        return _replay.render(result), 0, 0
-    return _replay.render(result), 0, 0
+def _split_tool_result_media_and_text(
+    result: Any,
+    *,
+    ext: str = "",
+    args: Optional[dict[str, Any]] = None,
+) -> tuple[str, int, int]:
+    """Separate text from image/document/base64 payloads via the ONE shared host-billed sizer."""
+    sized = _replay.size_content(result, ext=ext, args=args)
+    return sized.clean_text, sized.media_tokens, sized.media_blocks
 
 
 def _classify_attachment_subpart(atype: str) -> str:
@@ -450,25 +428,25 @@ class HuntSessionObserver:
                     self._deferred_delta[k] = 0
             self._deferred_req_id = None
 
-    def _add_schema(self, text: str) -> None:
-        norm = text.strip()
-        if not norm:
+    def _add_schema(self, value: Any) -> None:
+        sized = _replay.size_content(value)
+        if sized.total_tokens <= 0:
             return
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
         h = sha16(norm)
         if h in self._schema_hashes:
             return
         self._schema_hashes.add(h)
-        self.carried["schemas"] += _replay.estimate(text)
+        self.carried["schemas"] += sized.total_tokens
         if len(self.prefix_pieces_ordered) < 32:
             self.prefix_pieces_ordered.append(norm)
 
-    def _record_injection(self, text: str, subpart: str, source: str) -> None:
-        norm = text.strip()
-        if not norm:
-            return
-        tok = _replay.estimate(norm)
+    def _record_injection(self, value: Any, subpart: str, source: str) -> None:
+        sized = _replay.size_content(value)
+        tok = sized.total_tokens
         if tok <= 0:
             return
+        norm = sized.clean_text.strip() or f"media:{sized.media_blocks}:{sized.media_tokens}"
         if source != "tool_result_footer":
             self.carried["hook_injected_and_reminders"] += tok
             if subpart in self.hook_sub:
@@ -564,19 +542,23 @@ class HuntSessionObserver:
         clean = _META_TAG_RE.sub("", without_rem).strip()
         if not clean:
             return
-        if clean.lower().startswith(_CONTINUATION_PREFIX):
-            tok = _replay.estimate(clean)
+        s_clean = _replay.size_content(clean)
+        if s_clean.clean_text.lower().startswith(_CONTINUATION_PREFIX):
+            tok = s_clean.total_tokens
             self._pending_summary_tok = tok
             self._pending_summary_env = _ENVELOPE_BASE_TOKENS
             self.carried["compaction_summaries"] += tok
             self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
             return
-        if not self.first_user_prompt:
-            self.first_user_prompt = clean
+        if not self.first_user_prompt and s_clean.clean_text.strip():
+            self.first_user_prompt = s_clean.clean_text.strip()
         self._pending_fresh_user = True
-        self.carried["user_text"] += _replay.estimate(clean)
+        self.carried["user_text"] += s_clean.text_tokens
+        if s_clean.media_tokens > 0:
+            self.carried["images"] += s_clean.media_tokens
+            self.image_blocks_total += s_clean.media_blocks
         self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
-        self._ingest_turn_text(clean)
+        self._ingest_turn_text(s_clean.clean_text)
 
     def on_row(self, row: dict[str, Any], raw_line: str, line_no: int, session_cwd: str) -> None:
         self._pending_summary_tok = 0
@@ -629,14 +611,12 @@ class HuntSessionObserver:
                     else:
                         self._record_injection(txt, "hook_additional_context", atype or "hook_attachment")
             else:
-                # Non-schema, non-hook attachment (previously fell into UNKNOWN!).
-                body = a.get("content") or a.get("text") or a.get("files") or a.get("diagnostics") or a
-                txt = _replay.render(body)
-                if txt.strip():
-                    tok = _replay.estimate(txt)
+                # Non-schema, non-hook attachment (host-billed via shared sizer; never base64 length).
+                s_att = _replay.size_content(a, walk_attachment=True)
+                if s_att.total_tokens > 0:
                     sub = _classify_attachment_subpart(atype)
-                    self.carried["attachments"] += tok
-                    self.att_sub[sub] += tok
+                    self.carried["attachments"] += s_att.total_tokens
+                    self.att_sub[sub] += s_att.total_tokens
                     self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
             return
 
@@ -644,34 +624,34 @@ class HuntSessionObserver:
         if rtype == "system" and row.get("subtype") == "init":
             for fld in ("system", "system_prompt", "tools"):
                 if row.get(fld):
-                    self._add_schema(_replay.render(row[fld]))
+                    self._add_schema(row[fld])
         elif rtype in ("session_meta", "turn_context") and payload:
             for fld in ("base_instructions", "developer_instructions", "tools"):
                 if payload.get(fld):
-                    self._add_schema(_replay.render(payload[fld]))
+                    self._add_schema(payload[fld])
         if rtype in ("assistant", "user", "session_meta") and isinstance(row.get("tools"), list) and row["tools"]:
-            self._add_schema(_replay.render(row["tools"]))
+            self._add_schema(row["tools"])
         if rtype != "system" and isinstance(row.get("system"), (str, list)) and row["system"]:
-            self._add_schema(_replay.render(row["system"]))
+            self._add_schema(row["system"])
 
         # 3. Compaction summaries.
         if rtype == "compacted":
             if payload:
-                summary_txt = _replay.render(
+                s_sum = _replay.size_content(
                     payload.get("summary") or payload.get("replacement_history")
                     or payload.get("message") or payload.get("content") or ""
                 )
-                if summary_txt.strip():
-                    tok = _replay.estimate(summary_txt)
+                if s_sum.total_tokens > 0:
+                    tok = s_sum.total_tokens
                     self._pending_summary_tok = tok
                     self._pending_summary_env = _ENVELOPE_BASE_TOKENS
                     self.carried["compaction_summaries"] += tok
                     self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
             return
         if row.get("isCompactSummary") is True and rtype != "system" and isinstance(row.get("message"), dict):
-            summary_txt = _replay.render(row["message"].get("content", ""))
-            if summary_txt.strip():
-                tok = _replay.estimate(summary_txt)
+            s_sum = _replay.size_content(row["message"].get("content", ""))
+            if s_sum.total_tokens > 0:
+                tok = s_sum.total_tokens
                 self._pending_summary_tok = tok
                 self._pending_summary_env = _ENVELOPE_BASE_TOKENS
                 self.carried["compaction_summaries"] += tok
@@ -704,7 +684,7 @@ class HuntSessionObserver:
             self._deferred_req_id = cur_asst_req_id
             acontent = row["message"].get("content")
             if isinstance(acontent, str) and acontent:
-                self._deferred_delta["assistant_text"] += _replay.estimate(acontent)
+                self._deferred_delta["assistant_text"] += _replay.estimate_billed(acontent)
                 self._deferred_delta["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                 self._ingest_turn_text(acontent, same_asst_req=same_req)
             elif isinstance(acontent, list):
@@ -713,13 +693,13 @@ class HuntSessionObserver:
                         continue
                     bkind = blk.get("type")
                     if bkind == "text" and isinstance(blk.get("text"), str):
-                        self._deferred_delta["assistant_text"] += _replay.estimate(blk["text"])
+                        self._deferred_delta["assistant_text"] += _replay.estimate_billed(blk["text"])
                         self._deferred_delta["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                         self._ingest_turn_text(blk["text"], same_asst_req=same_req)
                     elif bkind == "thinking":
                         t_txt = blk.get("thinking") if isinstance(blk.get("thinking"), str) else blk.get("text")
                         if isinstance(t_txt, str) and t_txt:
-                            self._deferred_delta["thinking"] += _replay.estimate(t_txt)
+                            self._deferred_delta["thinking"] += _replay.estimate_billed(t_txt)
                             self._deferred_delta["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                             self._ingest_turn_text(t_txt, same_asst_req=same_req)
                     elif bkind == "redacted_thinking":
@@ -728,10 +708,10 @@ class HuntSessionObserver:
                     elif bkind == "tool_use":
                         name = str(blk.get("name") or "")
                         tid = str(blk.get("id") or "")
-                        inp_txt = _replay.render(blk.get("input", {}))
-                        self._deferred_delta["tool_calls"] += _replay.estimate(inp_txt)
+                        s_inp = _replay.size_content(blk.get("input", {}))
+                        self._deferred_delta["tool_calls"] += s_inp.total_tokens
                         self._deferred_delta["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS + (len(name) + len(tid)) // 16
-                        self._ingest_turn_text(inp_txt, same_asst_req=same_req)
+                        self._ingest_turn_text(s_inp.clean_text, same_asst_req=same_req)
                         inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
                         if name == "Bash" and isinstance(inp.get("command"), str):
                             cmd = inp["command"]
@@ -770,23 +750,17 @@ class HuntSessionObserver:
             elif ptype == "message":
                 role = payload.get("role")
                 raw_content = payload.get("content", "")
-                if isinstance(raw_content, list):
-                    txt_parts: list[str] = []
-                    for blk in raw_content:
-                        if _is_media_block(blk):
-                            self.carried["images"] += _estimate_image_block_tokens(blk)
-                            self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
-                            self.image_blocks_total += 1
-                        else:
-                            txt_parts.append(_replay.render(blk))
-                    txt = "\n".join(txt_parts)
-                else:
-                    txt = _replay.render(raw_content)
+                msized = _replay.size_content(raw_content)
+                if msized.media_tokens > 0:
+                    self.carried["images"] += msized.media_tokens
+                    self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS * max(1, msized.media_blocks)
+                    self.image_blocks_total += msized.media_blocks
+                txt = msized.clean_text
                 if role in ("developer", "system"):
-                    self._add_schema(txt)
+                    self._add_schema(raw_content)
                     self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                 elif role == "assistant":
-                    self.carried["assistant_text"] += _replay.estimate(txt)
+                    self.carried["assistant_text"] += msized.text_tokens
                     self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                     self._ingest_turn_text(txt)
                 elif role == "user":
@@ -798,17 +772,17 @@ class HuntSessionObserver:
                         if not self.first_user_prompt:
                             self.first_user_prompt = stripped
                         self._pending_fresh_user = True
-                        self.carried["user_text"] += _replay.estimate(txt)
+                        self.carried["user_text"] += msized.text_tokens
                         self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS
                         self._ingest_turn_text(stripped)
             elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
                 name = str(payload.get("name") or ptype)
                 cid = str(payload.get("call_id") or payload.get("id") or "")
-                arg_txt = _replay.render(payload.get("arguments") or payload.get("input") or payload.get("action") or "")
-                self.carried["tool_calls"] += _replay.estimate(arg_txt)
+                s_arg = _replay.size_content(payload.get("arguments") or payload.get("input") or payload.get("action") or "")
+                self.carried["tool_calls"] += s_arg.total_tokens
                 self.carried["serialized_envelopes"] += _ENVELOPE_BASE_TOKENS + (len(name) + len(cid)) // 16
-                self._ingest_turn_text(arg_txt)
-                em = _EXPAND_CMD_RE.search(arg_txt)
+                self._ingest_turn_text(s_arg.clean_text)
+                em = _EXPAND_CMD_RE.search(s_arg.clean_text)
                 if em:
                     self._cur_turn_expands.add(em.group(1))
 
@@ -822,7 +796,13 @@ class HuntSessionObserver:
         batch_id: int,
         row: dict[str, Any],
     ) -> None:
-        text_only, img_tok, img_cnt = _split_tool_result_media_and_text(call.result)
+        args = getattr(call, "args", None) if isinstance(getattr(call, "args", None), dict) else None
+        res_ext = ""
+        if args:
+            fp_arg = args.get("file_path") or args.get("path")
+            if isinstance(fp_arg, str) and fp_arg:
+                res_ext = Path(fp_arg).suffix.lower()
+        text_only, img_tok, img_cnt = _split_tool_result_media_and_text(call.result, ext=res_ext, args=args)
         if img_tok > 0:
             self.carried["images"] += img_tok
             self.image_blocks_total += img_cnt

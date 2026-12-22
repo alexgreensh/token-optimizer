@@ -1773,14 +1773,8 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
     if not checkpoints:
         return
 
-    def _print_checkpoint_body(cp_path, prefix_msg, merged_body="", external=()):
-        """Read checkpoint, strip header, print body with injection mitigation.
-
-        Next Action (or the explicitly labelled assistant fallback) is pinned
-        ahead of the body. Content budgets total 6,300 chars: 800 pinned,
-        4,000 body and 1,500 earlier context, plus truncation markers and fences.
-        ``merged_body`` is neutralized here and printed under its own fence.
-        """
+    def _print_checkpoint_body(cp_path, prefix_msg, merged_body="", external=(), cp_model=""):
+        """Read checkpoint, strip header, apply lean post-compact restore, and neutralize."""
         _measure_facade = _compat.facade()
         cp_path = _measure_facade._safe_checkpoint_file(cp_path)
         if cp_path is None:
@@ -1790,23 +1784,24 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
         except (UnicodeError, OSError):
             return
         lines = content.split("\n")
-        # Skip header lines (# Session State Checkpoint + Generated: ...)
         body = "\n".join(ln for ln in lines[2:] if ln.strip())
         if not body:
             return
         body = _measure_facade._remove_checkpoint_section(body, "Context Quality")
         if external:
             body = context_delivery.scoped_body(_measure_facade, body, cwd, external)
-        # Pin Next Action before the cap so truncation can never drop it.
         next_action_block = ""
         for title in ("Next Action", "Last assistant statement (no tracked next step)"):
             next_action_block = _measure_facade._extract_checkpoint_section(body, title)
             if next_action_block:
                 body = _measure_facade._remove_checkpoint_section(body, title)
                 break
-        # Neutralize forged sentinels / control chars before injecting, and cap
-        # the surface area. The body is replayed prior-conversation text and is
-        # attacker-influenceable, so it must not be able to break the data fence.
+        if is_compact:
+            import postcompact_restore as _pcr
+            body, next_action_block, merged_body = _pcr.apply_in_compact_restore(
+                _measure_facade, body=body, pinned=next_action_block,
+                merged_body=merged_body, session_id=sid_safe, checkpoint_path=cp_path, model=cp_model)
+        # Neutralize forged sentinels / control chars and redact before emitting.
         body = _measure_facade._neutralize_recovered_body(body, limit=4000)
         pinned = (_measure_facade._neutralize_recovered_body(next_action_block, limit=800)
                   if next_action_block else "")
@@ -1961,7 +1956,9 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
             label = f"[Token Optimizer] Post-compact recovery ({trigger_label} checkpoint):"
             earlier = [cp for cp in ordered[index+1:index+4] if not cp["external"]]
             merged = _measure_facade._merge_earlier_checkpoint_context(best_cp, earlier)
-            if not _print_checkpoint_body(best_cp["path"], label, merged_body=merged, external=best_cp["external"]):
+            _cp_q = best_cp["sidecar"].get("quality") if isinstance(best_cp.get("sidecar"), dict) else None
+            _cp_m = _cp_q.get("model") if isinstance(_cp_q, dict) else ""
+            if not _print_checkpoint_body(best_cp["path"], label, merged_body=merged, external=best_cp["external"], cp_model=_cp_m or ""):
                 continue
             # The tool ledger is keyed by ID alone. It cannot separate projects.
             if not shared_id:

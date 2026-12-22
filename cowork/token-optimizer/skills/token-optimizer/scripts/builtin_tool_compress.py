@@ -233,7 +233,7 @@ def restore_search(display: str) -> str:
 
 
 def _checked(raw, title, rows):
-    from token_estimate import estimate_tokens
+    from token_estimate import estimate_host_billed_tokens as estimate_tokens
     count = raw.count("\n") + int(not raw.endswith("\n"))
     ending = "\n" if raw.endswith("\n") else ""
     header = f"[{title}; {count} lines collapsed in order]"
@@ -618,7 +618,7 @@ def can_emit_builtin_replacement(
         if built is None:
             return False
         updated_output, _, _ = built
-        from token_estimate import estimate_tokens
+        from token_estimate import estimate_host_billed_tokens as estimate_tokens
         if updated_output.get("content") != raw_response.get("content"):
             before, after = raw_response["content"], updated_output["content"]
         else:
@@ -689,7 +689,7 @@ def maybe_emit_builtin_replacement(
             return False
 
         updated_output, orig_field_chars, rep_field_chars = built
-        from token_estimate import estimate_tokens
+        from token_estimate import estimate_host_billed_tokens as estimate_tokens
         if updated_output.get("content") != raw_response.get("content"):
             before, after = raw_response["content"], updated_output["content"]
         else:

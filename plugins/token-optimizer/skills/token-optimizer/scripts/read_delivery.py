@@ -10,7 +10,7 @@ import time
 
 from delta_diff import MAX_CONTENT_CACHE_BYTES, content_hash, is_delta_eligible
 from reset_epoch import _reset_replacement_state, snapshot_reset_epoch
-from token_estimate import estimate_tokens, estimate_tokens_from_bytes
+from token_estimate import estimate_file_tokens, estimate_tokens, estimate_tokens_from_bytes
 
 # Cost of identity checks is bounded even on generated files and special paths.
 MAX_SNAPSHOT = 1024 * 1024
@@ -177,8 +177,10 @@ def _confirm(store, payload, sid, output, args):
     entry.update(
         _expected_pending=entry["pending_read"], pending_read=remaining, ranges_seen=ranges,
         content_hash=digest, size_bytes=info.st_size, mtime_ns=info.st_mtime_ns,
-        tokens_est=(estimate_tokens_from_bytes(info.st_size) if info.st_size > MAX_SNAPSHOT
-                    else estimate_tokens(text if [0, 0] in ranges else output)),
+        tokens_est=estimate_file_tokens(
+            path, size_bytes=info.st_size,
+            content=None if info.st_size > MAX_SNAPSHOT else (text if [0, 0] in ranges else output),
+        ),
         last_access=time.time(),
     )
     try:

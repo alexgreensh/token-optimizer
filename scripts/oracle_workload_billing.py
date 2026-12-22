@@ -579,25 +579,25 @@ def compute_call_span_attribution(
 ) -> CallSpanAttribution:
     """Assign each removed span ONE owner and price delivered output once."""
     length = len(base_text)
-    base_tok = _replay.estimate(base_text)
+    base_tok = _replay.estimate_billed(base_text)
     cap = call_tokens
 
     # Owner 1: Lever 3 (proven reuse)
     m3 = merge_spans(l3_spans, length)
     after_3 = remove_spans(base_text, m3)
-    tok_after_3 = _replay.estimate(after_3)
+    tok_after_3 = _replay.estimate_billed(after_3)
     l3_owned = min(cap, max(0, base_tok - tok_after_3))
 
     # Owner 2: Lever 5 (lossless adjacent-run grouping on remaining lines only)
     after_3_5, _ = _encode_remaining_search(base_text, m3, search_info)
-    tok_after_3_5 = min(tok_after_3, _replay.estimate(after_3_5))
+    tok_after_3_5 = min(tok_after_3, _replay.estimate_billed(after_3_5))
     l5_owned = min(max(0, cap - l3_owned), max(0, tok_after_3 - tok_after_3_5))
 
     # Owner 3: Lever 2 (heuristic read planning on remaining non-owned spans only)
     m23 = merge_spans(m3 + l2_spans, length)
     if l2_spans:
         after_2_3_5, _ = _encode_remaining_search(base_text, m23, search_info)
-        tok_after_2_3_5 = min(tok_after_3_5, _replay.estimate(after_2_3_5))
+        tok_after_2_3_5 = min(tok_after_3_5, _replay.estimate_billed(after_2_3_5))
         l2_owned = min(max(0, cap - l3_owned - l5_owned), max(0, tok_after_3_5 - tok_after_2_3_5))
     elif l2_fallback_avoid > 0:
         l2_owned = min(max(0, cap - l3_owned - l5_owned), tok_after_3_5, l2_fallback_avoid)
@@ -611,7 +611,7 @@ def compute_call_span_attribution(
         eff_l4 = l4_spans if l4_spans else [(0, length)]
         m234 = merge_spans(m23 + eff_l4, length)
         after_2_3_4_5, _ = _encode_remaining_search(base_text, m234, search_info)
-        tok_after_2_3_4_5 = min(tok_after_2_3_5, _replay.estimate(after_2_3_4_5))
+        tok_after_2_3_4_5 = min(tok_after_2_3_5, _replay.estimate_billed(after_2_3_4_5))
         l4_owned = min(max(0, cap - l3_owned - l5_owned - l2_owned), max(0, tok_after_2_3_5 - tok_after_2_3_4_5))
     else:
         l4_owned = 0

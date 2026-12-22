@@ -99,7 +99,7 @@ def single_text(event):
 
 def replacement_for(response, key, sid, runtime, live, breaks_cluster):
     from refetch_fingerprint import recovery_command, recovery_window
-    from token_estimate import CODE_CHARS_PER_TOKEN, estimate_tokens
+    from token_estimate import CODE_CHARS_PER_TOKEN, estimate_tokens, size_content
     flags, sample = recovery_window(response)
     command = recovery_command(key, sid, runtime, flags)
     if not command:
@@ -113,7 +113,10 @@ def replacement_for(response, key, sid, runtime, live, breaks_cluster):
     call = estimate_tokens(command) + 16
     redirect = command[:-len(flags)] + "--start 1536 --chars 1200"
     denial = estimate_tokens("Identical results twice. Saved window (omit range for full):\n    " + redirect)
-    saved = (int(len(response) / CODE_CHARS_PER_TOKEN) - estimate_tokens(replacement)
+    orig_sized = size_content(response)
+    orig_tok = orig_sized.total_tokens if orig_sized.media_blocks > 0 else int(len(response) / CODE_CHARS_PER_TOKEN)
+    repl_tok = size_content(replacement).total_tokens if orig_sized.media_blocks > 0 else estimate_tokens(replacement)
+    saved = (orig_tok - repl_tok
              - max(DENIAL_BUDGET, denial) - max(RECOVERY_TOKENS, call + 192))
     # Current bounded reader prints up to three navigation commands plus
     # provenance. Do not issue a pointer if even one targeted read loses.
@@ -130,8 +133,8 @@ def record_rendered(db, session, data, archive_id, rendered):
 def record_expand(db, session, archive_id, now=None, rendered=None):
     """Price every CLI response, even when the ledger has no fresh debit."""
     try:
-        from token_estimate import estimate_tokens
-        tokens = estimate_tokens(rendered) if rendered is not None else None
+        from token_estimate import estimate_host_billed_tokens
+        tokens = estimate_host_billed_tokens(rendered) if rendered is not None else None
         with closing(_connect(db)) as conn, conn:
             # Migrate old histories on expand, off the hook path. NULL
             # distinguishes calls that only have the historical ledger.

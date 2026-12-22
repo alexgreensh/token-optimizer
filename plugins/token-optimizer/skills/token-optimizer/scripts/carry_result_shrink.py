@@ -103,8 +103,8 @@ def _est_tokens(text: str) -> int:
     if not text:
         return 0
     try:
-        from token_estimate import estimate_tokens
-        return int(estimate_tokens(text))
+        from token_estimate import estimate_host_billed_tokens
+        return int(estimate_host_billed_tokens(text))
     except Exception:
         return max(1, len(text.encode("utf-8", errors="replace")) // 4)
 

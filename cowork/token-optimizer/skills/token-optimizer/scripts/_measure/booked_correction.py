@@ -1,0 +1,231 @@
+"""One-time correction of savings that older versions booked and should not have.
+
+Runs once per history, the first time a savings summary is built after the
+upgrade. It re-checks two kinds of rows:
+
+  followed nudges   Claude Code compacted the session by itself, so nobody
+                    followed the nudge
+  setup trims       the change was never proven ours, the file stopped loading,
+                    or the person put the thing back
+
+Nothing is deleted. A row that fails gets an entry in savings_voids with the
+reason and the amount, and the counted views leave it out. A trim gets a dated
+close record. undo() reverses both. A row that cannot be checked (its transcript
+is gone) stays as it is and is counted as unchecked in the receipt.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+TABLE = "savings_voids"
+META_KEY = "booked_correction_v1"
+SCAN_SECONDS = 20.0
+AUTO_COMPACTION = "Claude Code compacted this session by itself"
+
+
+def view_filter(alias):
+    """Row ids can be reused after old rows are pruned, so type and time must match too."""
+    return ("NOT EXISTS (SELECT 1 FROM main." + TABLE + " sv WHERE sv.event_id=" + alias + ".id AND sv.event_type="
+            + alias + ".event_type AND sv.event_ts=" + alias + ".timestamp AND sv.restored_at IS NULL)")
+
+
+def has_table(conn):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone() is not None
+
+
+def _ensure(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS " + TABLE + " (event_id INTEGER NOT NULL, event_type TEXT NOT NULL, "
+                 "event_ts TEXT NOT NULL, tokens_saved INTEGER, cost_saved_usd REAL, reason TEXT NOT NULL, "
+                 "voided_at TEXT NOT NULL, restored_at TEXT, PRIMARY KEY (event_id, event_type, event_ts))")
+    conn.execute("CREATE TABLE IF NOT EXISTS token_optimizer_meta (key TEXT PRIMARY KEY, value TEXT)")
+
+
+def receipt(conn):
+    """What the correction did so far, or {}."""
+    try:
+        row = conn.execute("SELECT value FROM token_optimizer_meta WHERE key=?", (META_KEY,)).fetchone()
+        value = json.loads(row[0]) if row else {}
+    except (sqlite3.Error, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _now():
+    from . import structural_ledger
+    return structural_ledger.now_iso()
+
+
+# ------------------------------------------------------------------ followed nudges
+
+def _compacted_by_itself(path, action_ts):
+    """True or False for the compaction at action_ts, None when nothing says."""
+    from . import nudge_followthrough
+    if not path or not Path(path).is_file():
+        return None
+    for row in nudge_followthrough._rows(Path(path)):
+        if row.get("subtype") == "compact_boundary" and row.get("timestamp") == action_ts:
+            return nudge_followthrough._automatic(row) if isinstance(row.get("compactMetadata"), dict) else None
+    return False      # a /clear or a new session
+
+
+def _nudges(conn):
+    """([(event id, reason)], unchecked)"""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nudge_events'").fetchone():
+        return [], 0
+    bad, unchecked = [], 0
+    for event_id, path, action_ts in conn.execute(
+            "SELECT savings_event_id, transcript_path, action_ts FROM nudge_events "
+            "WHERE status='followed' AND savings_event_id IS NOT NULL").fetchall():
+        try:
+            auto = _compacted_by_itself(path, action_ts)
+        except OSError:
+            auto = None
+        if auto:
+            bad.append((event_id, AUTO_COMPACTION))
+        unchecked += auto is None
+    return bad, unchecked
+
+
+# ------------------------------------------------------------------ setup trims
+
+def _loaded_again(facade, conn, trim, since, deadline):
+    """Look for the first session after this trim that loaded the server it switched off, and close the
+    trim there. Returns None when finished, or the file time to go on from when the deadline passed."""
+    from . import lever_savings, nudge_followthrough, setup_attachment_counter, trim_truth
+    project = trim["scope"][len("project:"):]
+    needle = ("mcp__" + trim_truth._norm(trim["item"]) + "__").encode("utf-8")
+    paths = []
+    for (raw,) in conn.execute("SELECT DISTINCT jsonl_path FROM session_log WHERE jsonl_path LIKE ?",
+                               ("%" + project + "%",)):
+        path = Path(raw)
+        if path.parent.name == project and path.is_file() and path.stat().st_mtime > since:
+            paths.append((path.stat().st_mtime, path))
+    for changed, path in sorted(paths):
+        if time.monotonic() > deadline:
+            return since
+        if needle in path.read_bytes().lower():
+            turns = facade.parse_session_turns(path) or []
+            stamps = [lever_savings._parse_iso_epoch(t.get("timestamp")) for t in turns]
+            stamps = [s for s in stamps + [nudge_followthrough._start(path)] if s is not None]
+            seen = trim_truth.servers_seen(list(setup_attachment_counter.read_transcript(path)), turns)
+            if stamps and not trim_truth.trims_that_hold(facade, [trim], seen, project, min(stamps)):
+                return None
+        since = changed
+    return None
+
+
+def _never_listed(trim):
+    from . import trim_truth
+    skill_md = Path(trim["evidence"]) / "SKILL.md" if trim["component"] == "skills" and trim["evidence"] else None
+    return (skill_md is not None and trim["source"] == "audit_action" and int(trim["tokens_after"]) == 0
+            and skill_md.is_file() and trim_truth.is_hidden(skill_md))
+
+
+def _settle_trims(facade, conn, done, deadline):
+    """Close what no longer holds, dated to when it stopped. Returns False when time ran out."""
+    from . import structural_ledger as ledger, trim_truth
+    trim_truth.settle(facade)
+    scanned = done.setdefault("scanned", {})
+    for trim in ledger.load_trims(facade.SNAPSHOT_DIR):
+        if trim["reopened"]:
+            continue
+        if not trim["closed_at"] and _never_listed(trim):
+            ledger.close_trim(facade.SNAPSHOT_DIR, trim["id"], trim["ts"], "skill was never listed")
+        elif (trim["source"] == "apply_safe" and trim["component"] == "mcp_tools"
+                and trim["scope"].startswith("project:") and scanned.get(trim["id"], 0) is not None):
+            scanned[trim["id"]] = _loaded_again(
+                facade, conn, trim, scanned.get(trim["id"]) or trim["ts_epoch"], deadline)
+            if scanned[trim["id"]] is not None:
+                return False
+    return True
+
+
+def _trim_rows(facade, conn):
+    """Booked rows of a closed trim, for sessions that started at or after the close."""
+    from . import structural_ledger as ledger, structural_value
+    closed = {t["id"]: t for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"]}
+    rows = conn.execute("SELECT id, session_uuid, detail FROM savings_events "
+                        "WHERE event_type='unused_setup_trim'").fetchall() if closed else []
+    bad, unchecked = [], 0
+    sessions = structural_value.load_sessions(conn) if rows else {}
+    for event_id, sid, detail in rows:
+        try:
+            trim = closed.get(json.loads(detail or "{}").get("trim_id"))
+        except (ValueError, AttributeError):
+            trim = None
+        if trim is None:
+            continue
+        start = (sessions.get(structural_value._hash63(sid)) or (None, None, None))[1]
+        if trim["closed_epoch"] <= trim["ts_epoch"] or (start is not None and start >= trim["closed_epoch"]):
+            bad.append((event_id, "setup change: " + str(trim["close_reason"])))
+        unchecked += start is None and trim["closed_epoch"] > trim["ts_epoch"]
+    return bad, unchecked
+
+
+# ------------------------------------------------------------------ run and undo
+
+def run_once(facade, conn=None):
+    """Correct this history if that has not been done. Never raises; a failed pass is tried again next time."""
+    owned = conn is None
+    try:
+        if owned:
+            if not Path(facade.TRENDS_DB).exists():
+                return {}
+            conn = facade._init_trends_db()
+        done = receipt(conn)
+        if done.get("done") or conn.in_transaction:
+            return done
+        return _run(facade, conn, done)
+    except Exception as exc:
+        from . import nudge_followthrough
+        nudge_followthrough._diagnostic(facade, exc)
+        return {}
+    finally:
+        if owned and conn is not None:
+            conn.close()
+
+
+def _run(facade, conn, done):
+    from . import structural_ledger as ledger
+    before = {t["id"]: t["closed_at"] for t in ledger.load_trims(facade.SNAPSHOT_DIR)}
+    finished = facade.detect_runtime() != "claude" or _settle_trims(
+        facade, conn, done, time.monotonic() + SCAN_SECONDS)
+    closed = [t["id"] for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"] != before.get(t["id"])]
+    nudges, unread = _nudges(conn)
+    trims, undated = _trim_rows(facade, conn)
+    now = _now()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _ensure(conn)
+        for event_id, reason in nudges + trims:
+            conn.execute("INSERT OR IGNORE INTO " + TABLE + " SELECT id, event_type, timestamp, tokens_saved, "
+                         "cost_saved_usd, ?, ?, NULL FROM savings_events WHERE id=?", (reason, now, event_id))
+        count, tokens, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(tokens_saved),0), "
+                                          "COALESCE(SUM(cost_saved_usd),0) FROM " + TABLE).fetchone()
+        done.update(at=now, done=bool(finished), voided_rows=count, voided_tokens=tokens, voided_usd=round(usd, 4),
+                    trims_closed=sorted(set(done.get("trims_closed", ())) | set(closed)), unchecked=unread + undated)
+        conn.execute("INSERT OR REPLACE INTO token_optimizer_meta (key, value) VALUES (?, ?)",
+                     (META_KEY, json.dumps(done, sort_keys=True)))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    for view in ("counted_savings_events", "counted_compression_events"):
+        conn.execute("DROP VIEW IF EXISTS temp." + view)      # made before the voids table existed
+    return done
+
+
+def undo(facade, conn):
+    """Count every corrected row and trim again. The records of the correction stay."""
+    from . import structural_ledger as ledger
+    if not has_table(conn):
+        return 0
+    now = _now()
+    for trim_id in receipt(conn).get("trims_closed", ()):
+        ledger.reopen_trim(facade.SNAPSHOT_DIR, trim_id, now, "correction undone")
+    count = conn.execute("UPDATE " + TABLE + " SET restored_at=? WHERE restored_at IS NULL", (now,)).rowcount
+    conn.commit()
+    return count

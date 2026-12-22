@@ -48,6 +48,8 @@ Inventoried in full (states, invariants, transitions below):
 | 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
+| 20e | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
+| 20f | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -667,6 +669,74 @@ itself: the skill-list meter reads the shorter text Claude Code recorded.
 
 ---
 
+## 20e. Skill-list policy (`skill_listing_apply.py`)
+
+Marks unused skills `"name-only"` under `skillOverrides` in the user's settings.json. Runs at most
+once a day after a session, or when the user asks. `ALLOWED_TRANSITIONS` is the full table.
+
+**Policy:** `absent -> applying -> (applied | idle) -> reverting -> (reverted | opted_out | quarantined)`
+
+| From | Guard | Action | Next |
+|---|---|---|---|
+| absent, idle | automatic, and no full listing recorded from before the first change | nothing: the saving could never be shown | same |
+| absent, idle, applied | something to add or remove, settings backed up | write the plan (`pending_add_keys`, `pending_remove_keys`) | applying |
+| applying | settings unchanged since they were read | replace the file | applied, or idle when we own nothing |
+| applying | settings changed meanwhile, or the write was refused | leave the file | back to applied or idle |
+| applying | process died | the next run compares plan and file, then finishes | applied or idle |
+| applied, applying | user asks, opts out, or uninstalls | remove only our own `"name-only"` entries | reverting, then the target |
+| reverting | process died | finished before anything else may apply | the stored target |
+| reverted, opted_out, quarantined | automatic run | nothing | same |
+| reverted, opted_out, quarantined | user asks to apply | opt-out file removed, normal apply | applying |
+
+**Invariants:** the plan is on disk before settings.json changes, under the settings lock and the
+policy lock; no backup, no write; an entry the user wrote or changed is never touched or removed;
+an entry of ours that the user deleted is not added again by an automatic run; unreadable or linked
+settings, here or in a project, stop the run; `skillOverrides` is removed only if we created it.
+**Kill switch:** `TOKEN_OPTIMIZER_SKILL_LISTING_POLICY=0`, which also reverts at the next run.
+
+---
+
+## 20f. Upgrade correction of booked savings (`_measure/booked_correction.py`)
+
+Older versions booked savings that were not earned. The first savings summary after the upgrade
+checks them again, once per history.
+
+**Correction, per history:** `PENDING -> DONE`
+
+| From | Guard | Next |
+|---|---|---|
+| PENDING | every row and trim checked | DONE: receipt with rows, dollars, reasons and what could not be checked |
+| PENDING | 20 seconds of transcript reading used up | PENDING: the next summary goes on from the last transcript read |
+| PENDING | any error, or the database is busy | PENDING: the summary shows the old figure |
+| DONE | - | DONE, no further work |
+
+**Booked row:** `COUNTED -> VOID -> RESTORED`
+
+| From | Guard | Next |
+|---|---|---|
+| COUNTED | followed nudge whose compaction the transcript marks `auto` | VOID |
+| COUNTED | setup row for a session that started at or after its trim closed | VOID |
+| COUNTED | transcript gone, trigger not recorded, or session start unknown | COUNTED, reported as unchecked |
+| VOID | `undo()` | RESTORED: counted again, and no later pass voids it |
+
+**Setup trim:** `OPEN -> CLOSED -> REOPENED`
+
+| From | Guard | Closed as of |
+|---|---|---|
+| OPEN | its audit backup is more than 7 days older than the change, or holds other text | the day it was booked, so it earns nothing |
+| OPEN | archived skill that the model never saw listed | the day it was booked |
+| OPEN | memory switched off, or the file is gone | the last write to settings or to the folder, the earlier of the two |
+| OPEN, CLOSED | a later session loaded the server that was switched off | the start of the first such session |
+| OPEN | removed text or setting is back | the last write to that file |
+| CLOSED | `undo()` | REOPENED: automatic checks leave it alone |
+
+**Invariants:** no savings row is deleted or changed; a void names the row by id, type and time,
+because ids can be reused; every total reads the counted view, which leaves voids out; the
+earliest close wins; running it twice changes nothing.
+**Kill switch:** none. It only corrects figures, and `undo()` reverses it.
+
+---
+
 ## 21. Invalid states and transitions — findings
 
 Status legend: **confirmed** (executable evidence attached, reachable in the shipped host),
@@ -868,5 +938,7 @@ for approval before any public issue is filed.
 | Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
 | Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
 | Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |
+| Skill-list policy (20e) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
+| Upgrade correction (20f) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
 
 New regression tests added by this workstream are listed here as they land.

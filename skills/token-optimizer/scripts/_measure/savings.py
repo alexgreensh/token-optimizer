@@ -1352,11 +1352,12 @@ def _get_savings_summary(days=None, since=None):
     """
     _measure_facade = _compat.facade()
     from . import keepwarm_economics, mod_fresh_booking, mod_compaction_booking, nudge_followthrough, autocompact_advice, limit_units, lever_savings
+    from . import booked_correction
     autocompact_advice.refresh_if_allowed(_measure_facade)
     try:
         conn = _measure_facade._init_trends_db()
         try:
-            import sqlite3; nudge_followthrough.resolve(_measure_facade, conn) if isinstance(conn, sqlite3.Connection) else None; cutoff = since
+            import sqlite3; booked_correction.run_once(_measure_facade, conn) if isinstance(conn, sqlite3.Connection) else None; nudge_followthrough.resolve(_measure_facade, conn) if isinstance(conn, sqlite3.Connection) else None; cutoff = since
             if not since: cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).isoformat()
             limit_units.reconcile_pending(_measure_facade, conn)
             _kw_pool = keepwarm_economics.headline_pool(_measure_facade, cutoff)

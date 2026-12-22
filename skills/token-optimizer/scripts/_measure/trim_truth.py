@@ -179,6 +179,17 @@ def _server_change_undone(facade, trim):
     return _dict(entry).get("alwaysLoad") is True  # deferred, then loaded up front again
 
 
+def _changed_at(path, trim):
+    """Latest moment this change can have happened: the file was last written then."""
+    from . import structural_ledger as ledger
+    now = ledger.to_epoch(ledger.now_iso())
+    try:
+        written = Path(path).stat().st_mtime
+    except OSError:
+        return now
+    return written if trim["ts_epoch"] <= written <= now else now
+
+
 def _gone_since(facade, trim):
     """When the file a trim shortened stopped loading at all (removed, or memory switched off), or None."""
     from . import structural_ledger as ledger
@@ -190,7 +201,8 @@ def _gone_since(facade, trim):
     elif trim["component"] == "memory_md" and trim["scope"].startswith("project:"):
         live = live_dir / "projects" / trim["scope"][len("project:"):] / "memory" / "MEMORY.md"
         if _json_object(facade.SETTINGS_PATH).get("autoMemoryEnabled") is False:
-            return ledger.to_epoch(ledger.now_iso())
+            off = _changed_at(facade.SETTINGS_PATH, trim)
+            return off if live.exists() or not live.parent.is_dir() else min(off, _changed_at(live.parent, trim))
     else:
         return None
     if live.exists() or not live_dir.is_dir():
@@ -215,7 +227,7 @@ def settle(facade, data_dir=None):
     """Close every row that no longer holds, or never did. Returns the closed ids."""
     from . import structural_ledger as ledger
     data_dir = facade.SNAPSHOT_DIR if data_dir is None else data_dir
-    open_trims = [t for t in ledger.load_trims(data_dir) if not t["closed_at"]]
+    open_trims = [t for t in ledger.load_trims(data_dir) if not t["closed_at"] and not t["reopened"]]
     if not open_trims:
         return []
     targets, closed = _dedupes(data_dir), []
@@ -234,10 +246,13 @@ def settle(facade, data_dir=None):
             continue
         if trim["component"] == "claude_md_dedupe":
             back = trim["id"] in targets and _text_is_back(targets[trim["id"]])
+            where = targets[trim["id"]]["path"] if back else None
         else:
             back = trim["component"] == "mcp_tools" and _server_change_undone(facade, trim)
+            where = None if trim["scope"].startswith("project:") else facade.SETTINGS_PATH
         if back:
-            ledger.close_trim(data_dir, trim["id"], ledger.now_iso(), "put back by hand")
+            when = _iso(_changed_at(where, trim)) if where else ledger.now_iso()
+            ledger.close_trim(data_dir, trim["id"], when, "put back by hand")
             closed.append(trim["id"])
     return closed
 

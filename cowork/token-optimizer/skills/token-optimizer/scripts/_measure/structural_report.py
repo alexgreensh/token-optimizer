@@ -72,7 +72,8 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
     try:
         if trims is None:
             from token_estimate import estimate_tokens
-            from . import structural_archives
+            from . import booked_correction, structural_archives
+            booked_correction.run_once(f)
             trims = ledger.load_trims(f.SNAPSHOT_DIR)
             trims += structural_archives.discover(f.CLAUDE_DIR, trims, estimate_tokens)
         if not trims and not f.TRENDS_DB.exists():

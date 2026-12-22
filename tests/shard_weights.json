@@ -67,6 +67,7 @@
 "tests/test_bench_replay.py": 14.67,
 "tests/test_big_noncode_read.py": 1.84,
 "tests/test_big_transcripts.py": 1.31,
+"tests/test_booked_correction.py": 12,
 "tests/test_bridges_no_window.py": 1.17,
 "tests/test_build_output_compress.py": 3.14,
 "tests/test_builtin_tool_compress.py": 0.19,

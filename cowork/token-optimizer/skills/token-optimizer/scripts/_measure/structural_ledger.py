@@ -206,6 +206,12 @@ def close_trim(data_dir, tid, ts, reason):
             {"kind": "close", "trim_id": tid, "ts": str(ts), "reason": str(reason)})
 
 
+def reopen_trim(data_dir, tid, ts, reason):
+    """Cancel the close records so far. Automatic checks leave a reopened trim alone."""
+    _append(os.path.join(str(data_dir), TRIMS_FILE),
+            {"kind": "reopen", "trim_id": tid, "ts": str(ts), "reason": str(reason)})
+
+
 def void_batch(data_dir, batch, ts, reason):
     _append(os.path.join(str(data_dir), TRIMS_FILE),
             {"kind": "void", "batch": str(batch), "ts": str(ts), "reason": str(reason)})
@@ -218,11 +224,14 @@ def load_trims(data_dir):
 
 
 def load_trims_from(rows):
-    """load_trims over in-memory records (trim / close / void)."""
+    """load_trims over in-memory records (trim / close / reopen / void)."""
     voided = {r.get("batch") for r in rows if r.get("kind") == "void" and r.get("batch")}
-    closes = {}
+    closes, reopened = {}, set()
     for r in rows:
-        if r.get("kind") == "close" and r.get("trim_id"):
+        if r.get("kind") == "reopen" and r.get("trim_id"):
+            closes.pop(r["trim_id"], None)
+            reopened.add(r["trim_id"])
+        elif r.get("kind") == "close" and r.get("trim_id"):
             e = to_epoch(r.get("ts"))
             if e is not None and (r["trim_id"] not in closes or e < closes[r["trim_id"]][0]):
                 closes[r["trim_id"]] = (e, r.get("ts"), r.get("reason"))
@@ -241,6 +250,7 @@ def load_trims_from(rows):
         t["closed_at"] = c[1] if c else None
         t["closed_epoch"] = c[0] if c else None
         t["close_reason"] = c[2] if c else None
+        t["reopened"] = t["id"] in reopened
         t["tokens"] = int(t["tokens_before"]) - int(t["tokens_after"])
         out.append(t)
     return out

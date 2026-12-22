@@ -402,7 +402,11 @@ def weekly_counts(facade):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nudge_events'").fetchone():
             return {'followed': 0, 'total': 0}
         cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).timestamp()
-        rows = conn.execute('SELECT ts, status FROM nudge_events').fetchall()
+        from . import booked_correction
+        voided = (" AND NOT EXISTS (SELECT 1 FROM " + booked_correction.TABLE + " v WHERE v.event_id=savings_event_id "
+                  "AND v.event_type='nudge_followed' AND v.restored_at IS NULL)") if booked_correction.has_table(conn) else ""
+        rows = conn.execute("SELECT ts, CASE WHEN status='followed'" + voided + " THEN 'followed' ELSE 'other' END "
+                            "FROM nudge_events").fetchall()
         recent = [status for ts, status in rows if (_epoch(ts) or 0) >= cutoff]
         return {'followed': sum(status == 'followed' for status in recent), 'total': len(recent)}
     finally:

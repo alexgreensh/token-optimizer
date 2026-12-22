@@ -20,6 +20,8 @@ import measure  # noqa: E402
 import prefix_defer  # noqa: E402
 from _measure import apply_safe, change_list, cold_guard, keepwarm_auto, prefix_cost, structural_ledger  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")
+
 
 def _setup_mac_shaped_profile(tmp_path: Path, monkeypatch, settings_obj: dict, *,
                               sessions: int = 4, reqs_per_session: int = 50,

@@ -112,10 +112,11 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
             realized = _usd(action.get("routing_usd"))
         if isinstance(routing, dict) and routing.get("evidence") in ("pending", "unavailable"):
             realized = None
+        realized = max(0.0, realized or 0.0)  # a dearer model is the person's choice, never our loss
         action_net = _usd(action.get("net_total_usd"))
         if action_net is None:
             action_net = _usd(action.get("total_usd")) or 0.0
-        usd_30d = action_net + (realized or 0.0)
+        usd_30d = action_net + realized
         tokens_30d = _count(headline.get("total_tokens"))
         usd_week = None
         url = dashboard_url if isinstance(dashboard_url, str) and dashboard_url else DASHBOARD_SAVINGS_URL
@@ -124,7 +125,7 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
             "usd_30d": usd_30d,
             "usd_week": usd_week,
             "tokens_30d": tokens_30d,
-            "display": None if action.get("pricing_complete") is False and usd_30d >= 0 else
+            "display": None if (action.get("pricing_complete") is False or action.get("costs_pending")) and usd_30d >= 0 else
                        _display(usd_30d, usd_week, tokens_30d, url),
         }
     except Exception:

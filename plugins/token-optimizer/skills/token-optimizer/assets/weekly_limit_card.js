@@ -18,7 +18,7 @@ function weeklyLimitCardHtml(data, warm) {
   var head = sv.overall_headline || {};
   var action = sv.action_savings || {};
   if (num(si.total_usd) < 0 || si.pricing_complete === false || action.pricing_complete === false ||
-      num(action.total_usd) + num(action.routing_usd) < 0 || (sv.before_after || {}).transformation_state === 'net_negative') return '';
+      num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 || (sv.before_after || {}).transformation_state === 'net_negative') return '';
   var saved = f.has(head.usd) ? num(head.usd) : num(si.total_usd), spend = num(si.spend_usd);
   if (!(saved > 0 && spend > 0)) return '';
   var more = saved / spend;

@@ -263,3 +263,24 @@ def test_expand_call_overhead_reduces_action_total(measure):
     result = measure._action_savings_components(source, {'available': True, 'reread_usd': 3})
     assert result['total_usd'] == 8
     assert result['estimates_usd']['expand_overhead'] == -2
+
+
+def test_an_unfinished_cost_scan_marks_the_total(measure):
+    from _measure import savings_headline, savings_story
+
+    def total(effect):
+        return measure._action_savings_components({"session_effect": effect}, {"available": True, "reread_usd": 101})
+    half = total({"available": True, "overhead": {"usd": 1.0, "pending_sessions": 2}})
+    assert (half["costs_pending"], half["costs_counted"], half["total_usd"]) == (True, False, 100)
+    assert savings_story.so_far(half) == (
+        ", so far\n  i  Still counting what Token Optimizer itself added (2 sessions left). This total can go down.")
+    assert savings_headline.build({"action_savings": half})["display"] is None
+    hook = total({"available": False, "reason": "deferred"})
+    assert (hook["costs_pending"], hook["costs_counted"]) == (True, False)
+    assert savings_story.so_far(hook).endswith("Token Optimizer itself added. This total can go down.")
+    done = total({"available": True, "overhead": {"usd": 1.0, "pending_sessions": 0}})
+    assert (done["costs_pending"], done["costs_counted"], savings_story.so_far(done)) == (False, True, "")
+    assert savings_headline.build({"action_savings": done})["display"] is not None
+    # Hosts without this scan are complete, but never earn the one-time drop.
+    codex = total({"available": False, "reason": "counted ledger is Claude Code only"})
+    assert (codex["costs_pending"], codex["costs_counted"]) == (False, False)

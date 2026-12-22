@@ -5,7 +5,7 @@ Synthetic payloads only; runs the real savings_story.js in Node.
 """
 import re
 
-from test_savings_story_render import call, story
+from test_savings_story_render import base, call, story
 
 
 def _base(**over):
@@ -16,6 +16,19 @@ def _base(**over):
          'counted_period': {'available': True}, 'session_effect': {'available': True}}
     s.update(over)
     return {'savings': s}
+
+
+def test_totals_say_so_far_while_our_own_cost_is_being_counted():
+    s = base()
+    s['overall_headline'] = {'usd': 74.55, 'since': '2025-11-01'}
+    html = story({'runtime': 'claude', 'savings': s})
+    assert ', so far' not in html and 'st-progress' not in html
+    s['action_savings'].update(costs_pending=True, costs_pending_sessions=12)
+    s['since_install']['all_in'].update(remeasuring=True, costs_pending=True, remeasuring_sessions=12)
+    html = story({'runtime': 'claude', 'savings': s})
+    assert html.count(', so far') == 3  # since install, 30 days, tokens
+    assert 'Still counting what Token Optimizer itself added to your sessions (12 sessions left)' in html
+    assert 'These totals can still go down.' in html and 'after an upgrade' not in html
 
 
 def _fold(html):

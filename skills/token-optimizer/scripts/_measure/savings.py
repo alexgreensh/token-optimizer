@@ -6023,7 +6023,7 @@ def _action_savings_components(summary, reread=None):
         "net_total_usd": net_total,
         "total_usd": net_total,
         "total_clamped": False,
-        "pricing_complete": savings_story.pricing_complete(summary, reread),
+        "pricing_complete": savings_story.pricing_complete(summary, reread), **savings_story.costs_pending(summary),
         "display": _measure_facade._action_savings_display(
             logged, 0.0, 0.0, repeat_reads, estimates,
             class_premium=premium),
@@ -6095,8 +6095,8 @@ def _get_merged_savings(days=None, since=None):
     retrieval_serve = _measure_facade._estimate_retrieval_serve_savings(days=days)
     model_routing = _measure_facade._compute_model_routing_savings(days=days, since=since)
     model_routing["baseline_provenance"] = baseline_provenance.routing(_measure_facade, model_routing)
-    if routing_credit.window_net(model_routing) is not None:
-        model_routing["realized_cost_usd"] = savings_story.routing_value(model_routing)
+    model_routing["realized_cost_usd"] = savings_story.routing_value(model_routing)
+    model_routing["not_counted"] = routing_credit.not_counted(model_routing, days)
     import large_transcripts
     cache_drop = {**_measure_facade._estimate_cache_drop_savings(days=days), **large_transcripts.count(_measure_facade.CLAUDE_DIR, days)}
     before_after = _measure_facade._estimate_before_after_savings(days=days, since=since, estimated_pools={
@@ -6282,8 +6282,8 @@ def _savings_since_install():
                 "routing_pending": full_routing.get("evidence") == "pending", "routing_net_usd": routing_credit.window_net(full_routing), "routing_comparison": routing_credit.comparison(full_routing),
                 "routing_pending_sessions": int(full_routing.get("pending_sessions") or 0),
                 "routing_unsplit_tokens": int(full_routing.get("unsplit_tokens") or 0),
-                "remeasuring": bool(counted.get("remeasuring")),
-                "remeasuring_sessions": int(counted.get("remeasuring_sessions") or 0),
+                "remeasuring": bool(counted.get("remeasuring") or components.get("costs_pending")), "costs_pending": bool(components.get("costs_pending")), "costs_counted": bool(components.get("costs_counted")),
+                "remeasuring_sessions": max(int(counted.get("remeasuring_sessions") or 0), int(components.get("costs_pending_sessions") or 0)),
             }
         except Exception:
             all_in = None
@@ -6724,8 +6724,8 @@ def savings_report(days=None, as_json=None):
     routing_realized = float(routing.get("realized_cost_usd", 0.0) or 0.0)
     routing_pending = int(routing.get("pending_sessions", 0) or 0) if routing.get("evidence") == "pending" else 0
     if routing_pending:
-        print(f"  i  model routing: re-measuring ({routing_pending:,} "
-              f"session{'' if routing_pending == 1 else 's'} left), not in ALL IN")
+        print(f"  i  model routing: re-measuring ({routing_pending:,} session{'' if routing_pending == 1 else 's'} left), not in ALL IN")
+    if routing.get("not_counted"): print("  i  " + routing["not_counted"])
     if routing_realized > 0:
         r_cents, _ = _measure_facade._allocate_cents([_mo(routing_realized)])
         r_monthly = _money(r_cents[0])
@@ -6846,7 +6846,7 @@ def savings_report(days=None, as_json=None):
             import mcp_cache_stability; mcp_cache_stability.print_savings_lines(summary, _est_cents, per, _money)
         except Exception:
             pass
-    print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated)")
+    print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated){savings_story.so_far(_act)}")
     if routing_pending:
         print("  i  ALL IN leaves out model routing; the assumption stays separate.")
     if summary["action_savings"].get("reread_pricing_complete") is False:

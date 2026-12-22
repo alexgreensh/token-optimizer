@@ -259,6 +259,27 @@ def test_all_in_keeps_verified_lean_saving_after_transcript_cleanup(ledger, monk
     assert ledger.execute("SELECT reason_code FROM overall_corrections").fetchall() == [("net_debit",)]
 
 
+def test_the_first_full_cost_count_lowers_the_balance_once(ledger):
+    now = datetime.now(timezone.utc)
+    install = (now - timedelta(days=90)).date().isoformat()
+
+    def close(usd, days=0, **state):
+        closes.refresh(measure, ledger, now + timedelta(days=days), since_install={
+            "install_date": install, "all_in": dict(state, total_usd=usd)})
+        return closes.total_overall(ledger)
+    close(74.55)  # closed by 5.13.88, which never charged this cost
+    half = close(35.98, remeasuring=True, costs_pending=True)
+    assert (half["usd"], half["held_days"], half["last_correction"]) == (74.55, 1, None)
+    full = close(24.99, costs_counted=True)
+    assert (full["usd"], full["held_days"]) == (24.99, 0)
+    assert full["last_correction"]["reason"] == "Token Optimizer's own cost is now counted in every session."
+    # From here the normal rule: a later unexplained drop waits a week, also after a new half count.
+    assert close(24.0, 1, remeasuring=True, costs_pending=True)["usd"] == 24.99
+    later = close(20.0, 2, costs_counted=True)
+    assert (later["usd"], later["held_days"]) == (24.99, 1)
+    assert close(20.0, 8, costs_counted=True)["usd"] == 20.0
+
+
 def test_net_debit_does_not_release_an_unexplained_decrease(ledger):
     now = datetime.now(timezone.utc)
     install = (now - timedelta(days=90)).date().isoformat()

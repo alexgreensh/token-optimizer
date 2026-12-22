@@ -694,3 +694,26 @@ def test_standalone_mcp_control_never_archives_or_denies(local):
     assert not (local / "snap/tool-archive").exists()
     with closing(sqlite3.connect(local / "snap/trends.db")) as db:
         assert db.execute("SELECT arm FROM holdout_sessions").fetchall() == [("control",)]
+
+
+@pytest.mark.parametrize("trigger", ["share", "job", "paused"])
+def test_a_copy_without_the_trial_module_runs_its_hooks_as_usual(local, monkeypatch, trigger):
+    import hook_io
+
+    monkeypatch.setattr(hook_io, "_prefetched", None)
+    monkeypatch.setattr(hook_io, "_dispatched", False)
+    if trigger == "share":
+        monkeypatch.setenv(holdout.ENV, "1")
+    elif trigger == "job":
+        monkeypatch.setenv(holdout.JOB_ENV, "somejob")
+    else:
+        path = holdout.trial_path()
+        path.parent.mkdir(exist_ok=True)
+        path.with_suffix(".paused").touch()
+    monkeypatch.setitem(sys.modules, "holdout", None)  # importing it now raises ImportError
+    monkeypatch.setattr(sys, "argv", ["read_cache.py"])
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(hook_io, "_read_payload", lambda *a, **k: {"session_id": "s", "tool_name": "Read"})
+    assert hook_io.read_stdin_hook_input() == {"session_id": "s", "tool_name": "Read"}
+    assert hook_io.prepare_holdout("read_cache") is False
+    assert hook_io._prefetched is None

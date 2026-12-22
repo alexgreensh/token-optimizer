@@ -34,11 +34,14 @@ def trial_file(suffix=".sqlite3"):
 
 
 def _experiment_active():
-    if os.environ.get("TOKEN_OPTIMIZER_HOLDOUT"):
+    on = bool(os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB")) or os.path.isfile(trial_file(".paused"))
+    if not on and not os.environ.get("TOKEN_OPTIMIZER_HOLDOUT"):
+        return False
+    try:
         from holdout import share
-        if share():
-            return True
-    return bool(os.environ.get("TOKEN_OPTIMIZER_HOLDOUT_JOB")) or os.path.isfile(trial_file(".paused"))
+    except ImportError:
+        return False  # A copy without the trial module has no trial: the hook runs as usual.
+    return on or bool(share())
 
 
 def prepare_holdout(module_name):

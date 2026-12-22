@@ -37,13 +37,14 @@ def _number(value):
 
 
 def routing_value(routing):
-    from . import routing_credit
+    """The model-choice amount in every total: a gain or nothing.
+
+    Someone who picks a dearer model spends their own money; that is not a loss
+    Token Optimizer caused. routing_credit.not_counted says so in words.
+    """
     if routing.get("evidence") in ("pending", "unavailable"):
         return 0.0
-    signed = routing_credit.window_net(routing)
-    if signed is not None and signed < 0:
-        return signed
-    return float(routing.get("realized_cost_usd") or 0)
+    return max(0.0, float(routing.get("realized_cost_usd") or 0))
 
 
 def pricing_complete(summary, counted):
@@ -52,6 +53,27 @@ def pricing_complete(summary, counted):
                     ((summary.get("session_effect") or {}).get("overhead") or {}).get("unpriced_tokens"),
                     (counted or {}).get("pricing_complete") is False,
                     (counted or {}).get("reread_pricing_complete") is False))
+
+
+def costs_pending(summary):
+    """Whether Token Optimizer's own cost is still being read from transcripts.
+
+    Until every readable transcript was scanned the totals are too high.
+    """
+    effect = summary.get("session_effect") or {}
+    left = _number((effect.get("overhead") or {}).get("pending_sessions"))
+    pending = left > 0 or effect.get("reason") == "deferred"
+    return {"costs_pending": pending, "costs_pending_sessions": left,
+            "costs_counted": bool(effect.get("available")) and not pending}
+
+
+def so_far(action):
+    """The command line's ending for a total whose costs are not all counted."""
+    if not action.get("costs_pending"):
+        return ""
+    left = action.get("costs_pending_sessions") or 0
+    return ", so far\n  i  Still counting what Token Optimizer itself added{}. This total can go down.".format(
+        " (" + n(left, "session") + " left)" if left else "")
 
 
 def verbosity_logged(summary):

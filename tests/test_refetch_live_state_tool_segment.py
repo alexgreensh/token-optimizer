@@ -327,3 +327,10 @@ def test_unset_env_does_not_change_read_tool_guarding(tmp_path):
     args = {"path": "/x"}
     _seed_manifest(tmp_path, "mcp__fs__read_file", args, "toolu_noenv")
     assert _repeat(tmp_path, "mcp__fs__read_file", args)
+
+
+def test_a_copy_without_the_marker_module_never_denies(tmp_path, monkeypatch):
+    import refetch_fingerprint
+    (tmp_path / "mcp-live.sqlite3").touch()
+    monkeypatch.setitem(sys.modules, "hook_state_markers", None)  # importing it now raises ImportError
+    assert refetch_fingerprint.learned(tmp_path, "mcp__x__y") is True

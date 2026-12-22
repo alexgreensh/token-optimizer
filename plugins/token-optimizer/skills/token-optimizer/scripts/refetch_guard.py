@@ -167,15 +167,25 @@ def _guarded_archive(session_id: str, tool_name: str):
     return runtime, sid, root, archive_dir, manifest
 
 
-def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str, agent: str = ""):
+def _is_rewound(entry, runtime: str, agent: str, transcript) -> bool:
+    """/rewind took the earlier call out of the conversation. Claude Code only, and the main
+    conversation only: a subagent's payload names its parent's transcript."""
+    if runtime != "claude" or agent or not transcript:
+        return False
+    from read_evidence import rewound
+    return rewound(transcript, entry.get("tool_use_id_raw") or entry.get("host_key") or entry.get("tool_use_id"))
+
+
+def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, current: str, agent: str = "",
+                   transcript=None):
     """PostToolUse: the short pointer text when `response` is byte-identical to the
     newest archived result of the same call (tool and arguments) inside the window
     that was delivered to the same conversation (`agent`, see agent_tag). A subagent
     has not seen what the main conversation or another subagent received.
 
     The call has already run, so a changed answer is simply delivered. Any doubt (no
-    fingerprint, outside the window or before a /clear, an ambiguous, unreadable or
-    different earlier archive) returns None and the normal preview stands. The
+    fingerprint, outside the window, before a /clear or dropped by /rewind, an ambiguous,
+    unreadable or different earlier archive) returns None and the normal preview stands. The
     command expands `current`, the archive this call just wrote and verified: the
     same bytes as the earlier one, and the newest for retention. Never raises.
     """
@@ -200,7 +210,8 @@ def repeat_pointer(session_id: str, tool_name: str, fingerprint, response: str, 
                 continue
             if (not isinstance(tool_use_id, str) or not _within_window(entry.get("timestamp"), now, reset_at)
                     or _response(archive_dir, tool_use_id, entry, runtime) != response
-                    or not unique_location(archive_dir, tool_use_id)):
+                    or not unique_location(archive_dir, tool_use_id)
+                    or _is_rewound(entry, runtime, agent, transcript)):
                 return None
             command = recovery_command(current, sid, runtime, recovery_window(response)[0])
             if not command:
@@ -222,7 +233,7 @@ def repeat_or(pointer, hook_input: dict, tool_name: str, fingerprint, response: 
     judges what this call actually delivered.
     """
     text = repeat_pointer(hook_input.get("session_id", "") or "", tool_name, fingerprint, response, current,
-                          agent_tag(hook_input))
+                          agent_tag(hook_input), hook_input.get("transcript_path"))
     if not text:
         return pointer
     from token_estimate import estimate_host_billed_tokens

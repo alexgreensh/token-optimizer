@@ -240,6 +240,7 @@ def _get_lazy_re(name: str):
     elif name == "_ASSIGN_CODE_RE":
         # Only shapes nobody uses as a passphrase, matched up to a delimiter. Plain words joined
         # by "_" or "::" are hidden, also when they are really code: a passphrase looks the same.
+        # One name after self/this/cls, never a chain: this.is.my.pw is a passphrase too.
         end = r"(?=[\s,;)\]\"'`&]|\Z)"
         ty = (r"(?:str|string|String|char|bool|boolean|number|any|unknown|void|null|undefined|[iuf](?:8|16|32|64|128|size)"
               r"|Option|Vec|Box|Arc|Rc|Cow|Result|HashMap|BTreeMap|HashSet|Mutex|RwLock|Path|PathBuf|OsStr|OsString"
@@ -248,7 +249,7 @@ def _get_lazy_re(name: str):
                          rf"|(?:\?\d{{0,3}}|\$\d{{1,3}})(?:{end}|(?=::))"
                          rf"|&(?:'[a-z]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:\[{ty}(?:;\s*\d+)?\]|{ty})(?=[,;)>\]}}<]|\s*=)"
                          rf"|{ty}<(?:[&\s,()\[\]<]|'[a-z]\b|(?:mut|dyn)\b|{ty})+>(?:[\s>]*)(?=[,;)&?=({{]|\s|\Z)"
-                         r"|(?:self|this|cls)(?:\??\.[A-Za-z_]+)+(?=[,;)\]}(\[?]|\s|\Z)|self(?=[,)])"
+                         r"|(?:self|this|cls)\??\.[A-Za-z_]+(?=[,;)\]}(\[]|\?(?!\.)|\s|\Z)|self(?=[,)])"
                          r"|(?:std|core|crate|self|super|Self|[A-Z][A-Za-z]*)(?:::[A-Za-z_]+)+\(|\{\{\s)")
     elif name == "_ASSIGN_ENV_HEAD_RE":
         obj = re.compile(r"(?:^|[\s\"'])[A-Z][A-Z0-9_]*=\Z")

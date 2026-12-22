@@ -47,7 +47,7 @@ KEPT = {
     "rust-ref-lifetime": "    api_key: &'a str,",
     "rust-ref-mut": "fn fill(secret: &mut Vec<u8>) {}",
     "rust-ref-slice": "fn sign(key_bytes: &[u8], secret: &[u8]) {}",
-    "receiver-self": "        let token = self.token.clone();",
+    "receiver-self": "        let token = self.token;",
     "receiver-self-bare": "    password: self,",
     "receiver-this": "    const token = this.token;",
     "placeholder-unquoted": "password = {db_pass_env}",
@@ -143,6 +143,8 @@ def test_indented_yaml_secret_still_redacts():
     ("password: ", "{abc}Kd9"), ("password: ", "{abc}-Kd9"), ("password: ", "Option<Tuna77>"),
     ("password: ", "super.secret.value"), ("PASSWORD=", "{Tuna77}"), ("password: ", "{a:Kd9}"),
     ("password: ", "&battery"), ("password = ", "?12345678"), ("password: ", "self.hosted.Pa55"),
+    ("password=", "this.is.my.pw"), ("password: ", "self.correct.horse"), ("password = ", "cls.river.this"),
+    ("password=", "this.is?.my.pw"), ("token = ", "this?.auth?.token"),
     ("    password = ", "correct_horse_battery"), ("    password: ", "correct_horse_battery_staple"),
     ("f(token=", "correct_horse_battery"), ("password = ", "blue::battery"), ("    pwd = ", "Blue::Battery"),
 ])
@@ -155,7 +157,7 @@ def test_secret_that_starts_like_code_still_redacts(head, secret, tail):
 @pytest.mark.parametrize("text", [
     "token = self.token\n", "f(token=self.token, key=this.key)", "    secret: Vec<HashMap<String, u8>>,",
     "SELECT 1 WHERE token = $1::text", "PASSWORD={{ vault_pw }}",
-    "const token = this?.auth?.token;", "    secret: Option<Box<dyn Path>>,", "token: Promise<string>;",
+    "const token = this?.token;", "    secret: Option<Box<dyn Path>>,", "token: Promise<string>;",
 ])
 def test_whole_code_values_stay(text):
     assert cp.redact_credentials(text) == text

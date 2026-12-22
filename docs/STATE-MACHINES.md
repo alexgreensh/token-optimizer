@@ -585,6 +585,9 @@ read them from the cache.
 
 **Invariants:** a listing row is left out only when its text equals the section's, character
 for character; subagent rows are never touched; one conversation always sends the same section.
+**For every meter that reads listings:** in a SHARED conversation the transcript's `skill_listing`
+row says "(no content)", and the text is in the `prompt_snapshot` row that follows. Read the
+records through `shared_prefix_savings.shared_skills`, or the list looks as if it shrank to nothing.
 **Kill switch:** `TOKEN_OPTIMIZER_SHARED_PREFIX=0`.
 
 ---

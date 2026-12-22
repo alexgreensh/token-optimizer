@@ -8,8 +8,11 @@ of the value shapes from that replay (letters a, digits 9):
   &aaa,           Rust reference types         (30 times)
   aaaa            receiver keywords like self
   {aaaa_aaa_aaa}  format placeholders
-  aaaa::aaaaa_aaaa(aaaaa,   path calls
-  aaaaaa_aa_aa_99999999_aa  snake_case identifiers
+  aaaa::aaaaa_aaaa(aaaaa,   path calls (only from std, crate, self or a type name)
+
+Snake_case identifiers were kept once too. They are hidden again, everywhere: a passphrase
+of plain words (correct_horse_battery) looks exactly the same, and a hidden line of code
+costs less than a password on disk. The same goes for lower-case a::b.
 
 REDACTED rows are known-bad controls: real-looking credentials next to the same names
 must still go. Secrets are invented and joined at runtime.
@@ -51,11 +54,9 @@ KEPT = {
     "placeholder-quoted": '"api_key": "{api_key_value}",',
     "placeholder-fmt-spec": "secret = {secret_val:>10}",
     "placeholder-double": "token: {{auth_tok}}",
-    "path-call": "    let token = jwt::encode_token(claims, &key)?;",
+    "path-call-crate": "    let token = crate::jwt::encode_token(claims, &key)?;",
     "path-call-std": '    let password = std::env::var("PW").unwrap();',
     "path-bare": "    secret: Secret::default(),",
-    "snake-identifier": "    refresh_token = verify_tk_id_20251231_ok",
-    "snake-identifier-words": "    api_token = load_api_token_from_env,",
     "generic-type": "    secret_key: Option<&str>,",
     "template-spaced": "  PASSWORD: ${{ secrets.DEPLOY_PW }}",
     "template-jinja": "db_password = {{ vault_db_password }}",
@@ -118,7 +119,7 @@ def test_code_shaped_secret_at_line_end_still_redacts(text, secret):
 
 
 @pytest.mark.parametrize("text", [
-    "token: request_auth_token,", "token = make_auth_token(x)", "token: &'a str,", "key: &mut Vec<u8>)",
+    "token = this.make_token(x)", "token: &'a str,", "key: &mut Vec<u8>)",
 ])
 def test_code_values_followed_by_code_delimiters_stay(text):
     assert cp.redact_credentials(text) == text
@@ -128,3 +129,33 @@ def test_indented_yaml_secret_still_redacts():
     text = "    environment:\n      DB_PASSWORD: some_secret_value\n"
     out = cp.redact_credentials(text)
     assert "some_secret_value" not in out and "[CREDENTIAL REDACTED" in out, out
+
+
+# A value is code only when all of it looks like code. These start like code and are secrets.
+@pytest.mark.parametrize("head,secret", [
+    ("JWT_SECRET=", "super-secret-jwt-token-with-at-least-32-characters-long"),
+    ("PASSWORD=", "this-is-my-secret-2026"), ("PASSWORD=", "self-hosted-Pa55"),
+    ("PASSWORD=", "self.hosted.Pa55"), ("PASSWORD=", "Tr0ub4dor<3xyz"), ("PASSWORD=", "foo::bar99"),
+    ("PASSWORD=", "?!Xk29abc"), ("DB_SECRET=", "correct_horse_battery;"),
+    ("  DB_SECRET=", "correct_horse_battery"), ("export API_TOKEN=", "this-token-is-real-9918"),
+    ("password: ", "super-secret-value-2026"), ("password = ", "Tr0ub4dor<3xyz"),
+    ("  password: ", "foo::bar99"), ("user=bob password=", "correct_horse_battery"),
+    ("password: ", "{abc}Kd9"), ("password: ", "{abc}-Kd9"), ("password: ", "Option<Tuna77>"),
+    ("password: ", "super.secret.value"), ("PASSWORD=", "{Tuna77}"), ("password: ", "{a:Kd9}"),
+    ("password: ", "&battery"), ("password = ", "?12345678"), ("password: ", "self.hosted.Pa55"),
+    ("    password = ", "correct_horse_battery"), ("    password: ", "correct_horse_battery_staple"),
+    ("f(token=", "correct_horse_battery"), ("password = ", "blue::battery"), ("    pwd = ", "Blue::Battery"),
+])
+@pytest.mark.parametrize("tail", ["", "\n", ", next"])
+def test_secret_that_starts_like_code_still_redacts(head, secret, tail):
+    out = cp.redact_credentials(head + secret + tail)
+    assert secret.rstrip(";") not in out and "[CREDENTIAL REDACTED" in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "token = self.token\n", "f(token=self.token, key=this.key)", "    secret: Vec<HashMap<String, u8>>,",
+    "SELECT 1 WHERE token = $1::text", "PASSWORD={{ vault_pw }}",
+    "const token = this?.auth?.token;", "    secret: Option<Box<dyn Path>>,", "token: Promise<string>;",
+])
+def test_whole_code_values_stay(text):
+    assert cp.redact_credentials(text) == text

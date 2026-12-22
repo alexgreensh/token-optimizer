@@ -238,11 +238,22 @@ def _get_lazy_re(name: str):
         obj = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|"
                          r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
     elif name == "_ASSIGN_CODE_RE":
-        obj = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
-                         r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
-                         r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
-    elif name == "_ASSIGN_SNAKE_EOL_RE":
-        obj = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
+        # Only shapes nobody uses as a passphrase, matched up to a delimiter. Plain words joined
+        # by "_" or "::" are hidden, also when they are really code: a passphrase looks the same.
+        end = r"(?=[\s,;)\]\"'`&]|\Z)"
+        ty = (r"(?:str|string|String|char|bool|boolean|number|any|unknown|void|null|undefined|[iuf](?:8|16|32|64|128|size)"
+              r"|Option|Vec|Box|Arc|Rc|Cow|Result|HashMap|BTreeMap|HashSet|Mutex|RwLock|Path|PathBuf|OsStr|OsString"
+              r"|Secret|SecretString|Promise|Record|Array|Map|Set|Partial|Optional|List|Dict)\b")
+        obj = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}{end}"
+                         rf"|(?:\?\d{{0,3}}|\$\d{{1,3}})(?:{end}|(?=::))"
+                         rf"|&(?:'[a-z]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:\[{ty}(?:;\s*\d+)?\]|{ty})(?=[,;)>\]}}<]|\s*=)"
+                         rf"|{ty}<(?:[&\s,()\[\]<]|'[a-z]\b|(?:mut|dyn)\b|{ty})+>(?:[\s>]*)(?=[,;)&?=({{]|\s|\Z)"
+                         r"|(?:self|this|cls)(?:\??\.[A-Za-z_]+)+(?=[,;)\]}(\[?]|\s|\Z)|self(?=[,)])"
+                         r"|(?:std|core|crate|self|super|Self|[A-Z][A-Za-z]*)(?:::[A-Za-z_]+)+\(|\{\{\s)")
+    elif name == "_ASSIGN_ENV_HEAD_RE":
+        obj = re.compile(r"(?:^|[\s\"'])[A-Z][A-Z0-9_]*=\Z")
+    elif name == "_ASSIGN_TEMPLATE_RE":
+        obj = re.compile(r"\{\{\s|" + _ASSIGN_FMT + r"(?=[\s\"']|\Z)")
     elif name == "_USER_FLAG_RE":
         obj = re.compile(r"(?<![\w-])(-u|-U|--user|--proxy-user)(\s+|=)?(" + _ARG + ")")
     elif name == "_SECRET_FLAG_RE":
@@ -1131,8 +1142,8 @@ _PATTERN_ANCHORS = {
 # Before ':', KEY only counts in a compound (api_key, apiKey): "key: item.id" stays; KEY=v hides.
 # Python-only (tests pin them): "key" in a word (monkey=) needs a qualifier (apikey) or capital K (apiKey);
 # locator names (KEY_FILE) hold nothing; _ASSIGN_CODE_RE skips code values that broke real restores.
-# Its &ref and snake_case branches need a code delimiter after the value: an unquoted passphrase
-# (password=correct_horse_battery) or a password starting with & must still be hidden.
+# Those are only shapes nobody uses as a passphrase. Plain words joined by "_" or "::" stay hidden
+# (password=correct_horse_battery), also where they are really code.
 # The opening quote is taken atomically (lookahead + backreference) so a rejected value is never
 # retried with the quote as part of it (that would hide max_tokens="4096"). TS engines backtrack.
 _ASSIGN_KEYWORDS = ("key", "token", "secret", "password", "passwd", "pwd", "credential")
@@ -1140,17 +1151,14 @@ _ASSIGN_PLACEHOLDER = "[CREDENTIAL REDACTED: Secret assignment]"
 _ASSIGN_QUALIFIERS = ("api", "access", "auth", "secret", "private", "public", "client", "session", "refresh",
                       "bearer", "app", "db", "user", "admin", "root", "master", "signing", "encryption",
                       "license", "ssh", "gpg", "jwt", "oauth", "service", "webhook")
-_ASSIGN_FMT = r"\{(?:[A-Za-z_][\w.]*(?:![rsa])?(?::[^{}\s]*)?|\{[A-Za-z_][\w.]*\})\}(?!\})"
+_ASSIGN_FMT = r"\{(?:[A-Za-z_.]+(?:![rsa])?(?::[<>^+\-#,.\dbcdefgnosxX%]*)?|\{[A-Za-z_.]+\})\}(?!\})"
 
 
 def _assign_value_is_code(text: str, at: int) -> bool:
-    if _get_lazy_re("_ASSIGN_CODE_RE").match(text, at):
-        return True
-    line_start = text.rfind("\n", 0, at) + 1
-    # '=' only: indented "KEY: value" is nested YAML (compose env blocks), where the value is the secret.
-    return (text[line_start:line_start + 1] in (" ", "\t") and text[line_start:at].rstrip(" \t\"'").endswith("=")
-            and bool(_get_lazy_re("_ASSIGN_SNAKE_EOL_RE").match(text, at)))
-
+    head = text[max(text.rfind("\n", 0, at) + 1, at - 200):at]
+    # NAME=value as in .env files, exports and compose output is data, unless it is a template.
+    env = head.endswith("=") and _get_lazy_re("_ASSIGN_ENV_HEAD_RE").search(head)
+    return bool(_get_lazy_re("_ASSIGN_TEMPLATE_RE" if env else "_ASSIGN_CODE_RE").match(text, at))
 
 
 def _assign_key_before_colon_ok(text: str, start: int, head: str) -> bool:
@@ -1427,7 +1435,8 @@ def __getattr__(name: str):
         return _get_builtin_keys()
     if name in (
         "_LABEL_UNSAFE_RE", "_PLACEHOLDER_RE", "_ASSIGN_RE", "_ASSIGN_KEYWORD_RE",
-        "_ASSIGN_LOCATOR_SUFFIX_RE", "_ASSIGN_CODE_RE", "_ASSIGN_SNAKE_EOL_RE",
+        "_ASSIGN_LOCATOR_SUFFIX_RE", "_ASSIGN_CODE_RE",
+        "_ASSIGN_ENV_HEAD_RE", "_ASSIGN_TEMPLATE_RE",
         "_USER_FLAG_RE", "_SECRET_FLAG_RE", "_URL_USERINFO_RE", "_BARE_USERINFO_RE",
         "_PIPED_ECHO_RE", "_NET_USE_PW_BEFORE_RE", "_NET_USE_PW_AFTER_RE",
         "_WIN_USER_RE", "_WIN_PASS_RE",

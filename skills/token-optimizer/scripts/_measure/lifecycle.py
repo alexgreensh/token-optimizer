@@ -3939,8 +3939,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
 
     If user already has a foreign statusLine configured, shows integration
     instructions instead of replacing it — unless force=True, which is used
-    by the SessionStart clobber-recovery path (presence of our cache hook
-    is strong evidence the user had our full quality bar previously).
+    by the SessionStart clobber-recovery path, for a status line that was
+    ours at an earlier session start.
 
     quiet=True suppresses all user-facing output (the foreign-status-line
     advisory and install chatter) while preserving every side-effect. Used by
@@ -4099,9 +4099,8 @@ def setup_quality_bar(dry_run=None, uninstall=None, status_only=None, force=None
         existing_sl = settings.get("statusLine", {})
         if not force and (existing_sl.get("command") or existing_sl.get("url")):
             # User has their own status line - don't replace (unless force=True,
-            # used by ensure-health clobber recovery when our cache hook is
-            # still present, which is strong evidence the foreign statusLine
-            # is a clobber rather than an intentional choice).
+            # used by ensure-health clobber recovery when an earlier session
+            # start saw our own status line there).
             try:
                 _rt_seg = _measure_facade.RUNTIME_DIR.relative_to(_measure_facade.HOME).as_posix()
                 _rt_base = f"os.homedir(), '{_rt_seg}'"
@@ -5456,13 +5455,20 @@ def run_ensure_health():
                         # the legacy standalone hook, else this re-adds the
                         # legacy hook every SessionStart.
                         has_cache_hook = _measure_facade._quality_cache_hook_present(hooks)
+                        # Restore only a line we saw installed. Our hook alone proves nothing:
+                        # the first session start adds it next to the person's own line.
+                        _sl_seen = _measure_facade.QUALITY_CACHE_DIR / "statusline-was-ours"
+                        if statusline_is_ours and not _sl_seen.exists():
+                            _sl_seen.parent.mkdir(parents=True, exist_ok=True)
+                            _sl_seen.touch(mode=0o600)
                         if has_statusline and not statusline_is_ours and has_cache_hook:
-                            print(
-                                "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
-                                "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
-                                file=_measure_facade.sys.stderr,
-                            )
-                            _measure_facade.setup_quality_bar(force=True, quiet=True)
+                            if _sl_seen.exists():
+                                print(
+                                    "  [Token Optimizer] Statusline was replaced (e.g. /statusline). "
+                                    "Auto-restored. Opt out: measure.py setup-quality-bar --uninstall",
+                                    file=_measure_facade.sys.stderr,
+                                )
+                                _measure_facade.setup_quality_bar(force=True, quiet=True)
                         elif not has_statusline or (has_statusline and not has_cache_hook):
                             _measure_facade.setup_quality_bar(quiet=True)
         except Exception as _e:

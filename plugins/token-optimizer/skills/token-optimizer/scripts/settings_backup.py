@@ -407,3 +407,25 @@ def migrate_to_secret_free(facade):
         facade._settings_heal_log("migrate_secret_free", files=sorted(changed),
                                   items_dropped=sum(changed.values()))
     return changed
+
+
+def keep_transcripts_once(facade):
+    """Set cleanupPeriodDays once, so Claude Code keeps transcripts for the trends.
+
+    config.json remembers it. Someone who removes the key later keeps it removed.
+    """
+    data, ok = facade._read_settings_for_write()
+    if not ok or not data:
+        return  # missing, empty or unreadable: never write a new file from here
+    seen = facade._read_config_flag("cleanup_period_set", False)
+    if "cleanupPeriodDays" in data:
+        if data["cleanupPeriodDays"] == 99999 and not seen:
+            facade._write_config_flag("cleanup_period_set", True)
+        return
+    if seen:
+        return
+    if facade._write_settings_atomic({**data, "cleanupPeriodDays": 99999}):
+        facade._write_config_flag("cleanup_period_set", True)
+        print("  [Token Optimizer] Set cleanupPeriodDays=99999 (preserves transcripts for trends)", file=facade.sys.stderr)
+    else:
+        print("  [Token Optimizer] cleanupPeriodDays was not changed (settings.json locked or refused).", file=facade.sys.stderr)

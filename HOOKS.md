@@ -77,7 +77,7 @@ The consent check runs in `run.py` before any script is dispatched:
 
 `ensure-health` (SessionStart) writes to the host platform's `settings.json`:
 
-- `cleanupPeriodDays: 99999` (preserves transcripts for trend analysis)
+- `cleanupPeriodDays: 99999` (preserves transcripts for trend analysis; written once, and if you remove it, it stays removed)
 - `subagentPromptCacheTtl: "1h"` (Claude Code 2.1.243+ only; advise-only by default -- the verdict is a recommendation in `subagent-cache status`/doctor/quick/coach, never a write; only `TOKEN_OPTIMIZER_SUBAGENT_CACHE_1H=1` opts in to the automatic write + its 14-day payoff tripwire, `=0` never; skipped when the user, an env var, or a managed/project/local settings file already answers; the session-start hook only reads a cached verdict, and a detached background scan produces it; `measure.py subagent-cache enable` applies the recommendation, `disable` undoes what Token Optimizer set, finally)
 - Daemon-related config (dashboard server plist registration on macOS)
 

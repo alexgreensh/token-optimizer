@@ -4844,18 +4844,8 @@ def run_ensure_health():
     # Not in a cloud VM: its transcripts go away with the VM regardless.
     if _is_claude and not _lean:
         try:
-            # Writes this dict back, so it must not act on an
-            # unknown-state or missing-file {}. The `_cp_data` truthiness check
-            # below already blocked the empty case; `_read_settings_for_write`
-            # makes the intent explicit and covers the malformed case too.
-            _cp_data, _cp_ok = _measure_facade._read_settings_for_write()
-            if _cp_ok and _cp_data and "cleanupPeriodDays" not in _cp_data:
-                _cp_data = dict(_cp_data)
-                _cp_data["cleanupPeriodDays"] = 99999
-                if _measure_facade._write_settings_atomic(_cp_data):
-                    print("  [Token Optimizer] Set cleanupPeriodDays=99999 (preserves transcripts for trends)", file=_measure_facade.sys.stderr)
-                else:
-                    print("  [Token Optimizer] cleanupPeriodDays was not changed (settings.json locked or refused).", file=_measure_facade.sys.stderr)
+            import settings_backup
+            settings_backup.keep_transcripts_once(_measure_facade)
         except Exception as _e:
             print(f"  [Token Optimizer] cleanupPeriodDays write failed: {_e}", file=_measure_facade.sys.stderr)
     # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: documented setting. ensure-health

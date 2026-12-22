@@ -176,8 +176,8 @@ def test_each_opus_generation_uses_its_own_card(m, db):
 
 
 def test_lighter_arm_is_the_newest_sonnet_card(m):
-    assert m._routing_target_model() == "claude-sonnet-5-5"
-    assert m._claude_price_key(m._routing_target_model(), _cards(m)) == "sonnet_5_5"
+    assert m._routing_target_model() == "claude-sonnet-5-6"
+    assert m._claude_price_key(m._routing_target_model(), _cards(m)) == "sonnet_5_6"
 
 
 def test_class_rates_follow_the_generation_card(m):
@@ -491,7 +491,7 @@ def test_routing_is_valued_on_one_reference_schedule_and_disclosed(m, db, monkey
     assert r["realized_cost_usd"] == pytest.approx(
         0.95 * c["opus_5_5"]["output"] + 0.05 * c["sonnet_5_5"]["output"] - c["sonnet_5_5"]["output"], abs=1e-3)
     assert r["realized_basis"] == "standardized_reference_card"
-    assert r["baseline_rate_basis"] == {"opus": "reference:claude-opus-5-5", "sonnet": "reference:claude-sonnet-5-5"}
+    assert r["baseline_rate_basis"] == {"opus": "reference:claude-opus-5-6", "sonnet": "reference:claude-sonnet-5-6"}
     assert r["baseline_reference_priced"] == ["opus", "sonnet"]
     assert r["evidence"] == "estimated"
 
@@ -504,7 +504,7 @@ def test_one_token_of_any_generation_changes_routing_only_by_its_own_contributio
     r = _realized(m, db, {SONNET_55: _buckets(out=1_000_000), model: _buckets(out=1)})
     # The token is valued at the Opus reference card whatever generation it ran on.
     assert r["realized_cost_usd"] == pytest.approx(absent, abs=1e-4)
-    assert r["baseline_rate_basis"]["opus"] == "reference:claude-opus-5-5"
+    assert r["baseline_rate_basis"]["opus"] == "reference:claude-opus-5-6"
 
 
 def test_equal_volumes_with_only_generation_ids_changed_give_identical_routing(m, db, monkeypatch):
@@ -659,7 +659,7 @@ def test_moving_to_a_newer_cheaper_generation_is_not_routing(m, db, monkeypatch)
 
 def test_legacy_sonnet_family_is_priced_at_the_sonnet_reference_when_absent(m):
     assert m._routing_reference_model("sonnet_legacy") == m._routing_reference_model("sonnet")
-    assert m._routing_reference_model("opus") == "claude-opus-5-5"
+    assert m._routing_reference_model("opus") == "claude-opus-5-6"
 
 
 def test_generation_price_change_alone_is_zero_in_either_direction(m, db, monkeypatch):

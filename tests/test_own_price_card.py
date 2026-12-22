@@ -139,8 +139,8 @@ def test_work_normalized_pool_uses_the_current_model_reference_card(measure):
     payload = mod._weight_pool_payload(pool)
     assert payload["price_basis"] == "current_model_reference"
     assert payload["price_coverage"] == 1.0
-    assert payload["reference_models"]["opus"] == "claude-opus-5-5"
-    assert payload["reference_models"]["sonnet"] == "claude-sonnet-5-5"
+    assert payload["reference_models"]["opus"] == "claude-opus-5-6"
+    assert payload["reference_models"]["sonnet"] == "claude-sonnet-5-6"
     assert pool["actual_usd"] > 0
     assert pool["counterfactual_usd"] - pool["actual_usd"] == pytest.approx(pool["transformation_usd"])
 

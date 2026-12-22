@@ -112,6 +112,8 @@ export type World = {
   env?: Record<string, string>
   context?: { window: number; tokens?: number; percent?: number }
   files: Record<string, [mtimeMs: number, contents: string]>
+  /** What `fs.list` answers, by path; a folder not here is empty. */
+  folders: Record<string, { name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }[]>
   status: Status
   /** How the next compact-capture / resume-lean runs answer. */
   capture: 'ok' | 'fail' | 'stub'
@@ -220,6 +222,7 @@ const ok = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stder
 export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toasts' | 'compacts' | 'forks' | 'commands'>> = {}): World {
   const w: World = {
     sessionId: 'sess-1',
+    folders: {},
     files: {
       [`${HOME}/.claude/plugins/installed_plugins.json`]: [
         1,
@@ -337,7 +340,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('config.list', async () => {
     return { value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: w.theme, provider: { plugin: 'engine', tier: 'core' } }] as never }
   })
-  on('fs.list', () => ({ value: [] }))
+  on('fs.list', (_, e) => ({ value: w.folders[String(e.path)] ?? [] }))
   on('fs.stat', (_, e) => {
     const file = w.files[e.path]
     if (!file) throw missing(e.path)

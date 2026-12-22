@@ -6,8 +6,8 @@
 import type { EngineInterface, On } from 'claude-code'
 import {
   TRIM_RECEIPT_DIR,
-  emptyTrim, onListing, onUse, readTrimReceipt, trimReceipt, wanted,
-  type Trim, type TrimPolicy,
+  emptyTrim, lentItems, onListing, onUse, readTrimReceipt, trimReceipt, wanted,
+  type Item, type Trim, type TrimPolicy,
 } from '../src/listing-trim.ts'
 import { attempt, cleanId, trimHome } from './data.ts'
 
@@ -18,6 +18,9 @@ let home: Promise<Home> | null = null
 let trim: Trim | null = null
 let opening: { id: string; done: Promise<Trim> } | null = null
 let writes: Promise<unknown> = Promise.resolve()
+let bare: string | null = null // the session with neither a receipt nor an announcement here
+let lending: Promise<Map<string, Item>> | null = null
+const LENDERS = 20 // receipts asked, newest first
 
 function homeOf($: EngineInterface): Promise<Home> {
   home ??= trimHome({
@@ -36,7 +39,19 @@ function homeOf($: EngineInterface): Promise<Home> {
 async function reopen($: EngineInterface, id: string): Promise<Trim> {
   const { dirs } = await homeOf($)
   const found = await Promise.all(dirs.map(dir => attempt(async () => readTrimReceipt(String(await $.fs.read(`${dir}/${TRIM_RECEIPT_DIR}/${id}.json`)), id), null)))
-  return found.find(x => x !== null) ?? emptyTrim(id)
+  const own = found.find(x => x !== null)
+  if (!own) bare = id
+  return own ?? emptyTrim(id)
+}
+
+/** What the newest receipts of other sessions still hold: read once, and only for a session without its own. */
+function lent($: EngineInterface): Promise<Map<string, Item>> {
+  lending ??= homeOf($).then(async ({ dirs }) => {
+    const lists = await Promise.all(dirs.map(dir => attempt(async () => (await $.fs.list(`${dir}/${TRIM_RECEIPT_DIR}`)).map(x => ({ ...x, dir })), [])))
+    const newest = lists.flat().filter(x => x.kind === 'file' && x.name.endsWith('.json')).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, LENDERS)
+    return lentItems(await Promise.all(newest.map(x => attempt(async () => readTrimReceipt(String(await $.fs.read(`${x.dir}/${TRIM_RECEIPT_DIR}/${x.name}`)), x.name.slice(0, -5)), null))))
+  })
+  return lending
 }
 
 /** This session's state; one resumed in a new process is read back from its receipt. */
@@ -61,11 +76,13 @@ function save($: EngineInterface, { policy, dir }: Home): Promise<void> {
 
 /** The whole texts this use calls for; from now on they count as given. */
 async function owed($: EngineInterface, want: string[]): Promise<string[]> {
-  if ((await current($)) === null) return []
-  const step = onUse(trim!, want)
-  if (step.trim === trim) return []
-  trim = step.trim
-  if (step.texts.length) void homeOf($).then(place => save($, place)).catch(() => undefined)
+  if (!want.length || (await current($)) === null) return []
+  const others = bare === trim!.session ? await lent($) : null
+  const held = others ? { ...trim!, items: others } : trim!
+  const step = onUse(held, want)
+  if (step.trim === held) return []
+  trim = others ? { ...step.trim, items: trim!.items } : step.trim
+  if (step.texts.length && !others) void homeOf($).then(place => save($, place)).catch(() => undefined)
   return step.texts
 }
 
@@ -82,7 +99,9 @@ export function startListingTrim($: EngineInterface, on: On): void {
     if (e.agentId !== undefined) return next(e)
     const text = await attempt(async () => {
       const place = await homeOf($)
-      if (place.policy === null || (await current($)) === null) return e.text
+      const known = await current($)
+      bare = null
+      if (place.policy === null || known === null) return e.text
       const before = trim!
       const step = onListing(before, e.text, place.policy)
       if (step.text === e.text) return e.text

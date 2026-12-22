@@ -154,7 +154,7 @@ Every MCP server can bring instructions, and Claude Code sends all of them with 
 
 - **Which servers**: the same limits as above, counted per server. One you use is never shortened, nor is a text whose end the module cannot tell for certain.
 - **Where the decision is made**: `_measure/listing_trim.py`, in the background after a session ends. It writes `listing-trim.json` in Token Optimizer's data folder: server names, a date and an id. The module ignores it after 45 days.
-- **Receipt**: `listing-trim-receipts/<session id>.json` holds what was shortened and the whole text still owed, so a resumed session gets it too. It is written before the short text is sent; if it cannot be written, nothing is shortened. Receipts are removed after 60 days.
+- **Receipt**: `listing-trim-receipts/<session id>.json` holds what was shortened and the whole text still owed, so a resumed session gets it too. It is written before the short text is sent; if it cannot be written, nothing is shortened. A fork has no receipt, so it takes the text from the 20 newest receipts that still hold it, and earns no savings. Receipts are removed after 60 days.
 - **Left alone**: agent descriptions, and everything inside subagents.
 - **Switch**: `TOKEN_OPTIMIZER_LISTING_TRIM=0` in the `env` block of `~/.claude/settings.json`. Text already promised in a running session still arrives.
 

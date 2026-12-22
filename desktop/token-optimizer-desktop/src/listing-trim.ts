@@ -17,9 +17,12 @@
 //   - nothing is shortened before the receipt holding its whole text is written
 //   - a server's text ends where the next server Token Optimizer knows begins; any other heading
 //     after it means the end is unknown, and it stays whole
-//   - every line not named by the policy go through untouched
+//   - every line not named by the policy goes through untouched
 //   - only the main conversation is touched: a subagent's listing is its own
 //   - any failure leaves Claude Code's own text
+// A session with neither a receipt nor an announcement of its own may be a fork: its history says
+// the text will come, under an id no receipt knows. It takes the text from the newest receipts
+// that still hold it. At worst that repeats a guide once; it never writes a receipt, so earns nothing.
 
 export const TRIM_POLICY_FILE = 'listing-trim.json'
 export const TRIM_RECEIPT_DIR = 'listing-trim-receipts'
@@ -147,4 +150,13 @@ export function readTrimReceipt(raw: string, session: string): Trim | null {
   } catch {
     return null
   }
+}
+
+/** The whole texts still held in `receipts` (newest first), for a session without its own. */
+export function lentItems(receipts: readonly (Trim | null)[]): Map<string, Item> {
+  const lent = new Map<string, Item>()
+  for (const receipt of receipts) {
+    for (const item of receipt?.items.values() ?? []) if (item.full !== undefined && !lent.has(item.key)) lent.set(item.key, item)
+  }
+  return lent
 }

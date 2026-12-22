@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   SERVER_NOTE, TRIM_MAX_AGE_S,
-  emptyTrim, firstSentence, onListing, onUse, parseTrimPolicy, readTrimReceipt, trimReceipt, wanted,
+  emptyTrim, firstSentence, lentItems, onListing, onUse, parseTrimPolicy, readTrimReceipt, trimReceipt, wanted,
   type TrimPolicy,
 } from '../../src/listing-trim.ts'
 
@@ -78,4 +78,10 @@ test('a policy is used only when fresh, whole and with something to do', () => {
 test('a long opening sentence is cut without splitting a character', () => {
   assert.equal(firstSentence('One. Two.', 50), 'One.')
   assert.equal(firstSentence('a'.repeat(9) + '🌱 grows', 11), `${'a'.repeat(9)}…`)
+})
+
+test('a session without a receipt is lent the newest text still held, never one already handed over', () => {
+  const held = (full?: string) => ({ ...emptyTrim('s'), items: new Map([['garden', { key: 'garden', name: 'garden', chars: 9, short: 's', ...(full === undefined ? {} : { full }) }]]) })
+  assert.equal(lentItems([held(), null, held('new'), held('old')]).get('garden')?.full, 'new')
+  assert.equal(lentItems([held()]).size, 0)
 })

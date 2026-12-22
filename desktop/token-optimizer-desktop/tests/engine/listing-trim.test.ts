@@ -79,3 +79,22 @@ test('a session resumed in a new process still gets the text it was promised, sw
   const s = await begin($, on, { files: { [RECEIPT]: OWED }, env: { TOKEN_OPTIMIZER_LISTING_TRIM: '0' } })
   expect((await s.call('mcp__garden__plant')).length).toBe(1)
 })
+
+const PARENT = `${LEGACY_DIR}/listing-trim-receipts/sess-0.json`
+const RECEIPTS = [{ name: 'sess-0.json', kind: 'file' as const, size: 9, mtimeMs: 5, isLink: false }]
+
+test('a fork, which has no receipt and hears no announcement, still gets the text its history promises, once', async ($, on) => {
+  const s = await begin($, on, { files: { [PARENT]: OWED.replace('sess-1', 'sess-0') } })
+  s.w.folders[`${LEGACY_DIR}/listing-trim-receipts`] = RECEIPTS
+  expect((await s.call('mcp__garden__plant'))[0]!.endsWith(FULL)).toBe(true)
+  expect((await s.call('mcp__garden__plant')).length).toBe(0)
+  await s.w.clock.settle()
+  expect(s.w.files[RECEIPT]).toBe(undefined)
+})
+
+test('a session that heard its own announcement takes nothing from another session', async ($, on) => {
+  const s = await begin($, on, { files: { [PARENT]: OWED.replace('sess-1', 'sess-0') } })
+  s.w.folders[`${LEGACY_DIR}/listing-trim-receipts`] = RECEIPTS
+  await s.announce('mcp_instructions_delta', LIST)
+  expect((await s.call('mcp__garden__plant')).length).toBe(0)
+})

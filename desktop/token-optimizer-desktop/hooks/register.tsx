@@ -48,8 +48,7 @@ import {
 } from '../src/actions.ts'
 import { dataIo, LIMITS_KEY, toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
-import { registerSkillHold } from './skill-hold.ts'
-import { registerSkillBodies } from './skill-bodies.ts'
+import { registerSkills } from './skills.ts'
 import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, planDefault, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
@@ -1050,8 +1049,7 @@ export const register: Register = on => {
   enabled = animate = hoverCards = savingsChip = true
   registerSharedPrefix(on)
   registerSuggestionPause(on)
-  registerSkillHold(on)
-  registerSkillBodies(on)
+  registerSkills(on)
   on('session.start', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
     void primeSharedPrefix($)

@@ -49,13 +49,14 @@ import {
 import { dataIo, LIMITS_KEY, toast } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { registerSkills } from './skills.ts'
+import { armTerminalWarm, dropTerminalWarm, startTerminalWarm } from './terminal-warm.ts'
+import { isWarmModel, noteWarmModel } from './warm-model.ts'
 import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, planDefault, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
 import { drawBand, tonesFor, type Model, type Handlers, type ClawdLayer } from '../src/band.tsx'
-import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHeadlessResult, proofOk, shouldAsk,
-  HEADLESS_STOP, HEADLESS_TIMEOUT_MS, PROOF_STOP } from '../src/autowarm.ts'
+import { PROOF_STOP, decideArgs, liveMeters, parseDecision, proofOk, shouldAsk } from '../src/autowarm.ts'
 import { moodOf, type ActionId } from '../src/ladder.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
 import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
@@ -601,13 +602,13 @@ function forkWithin($: EngineInterface, ms: number, receipt: (reply: ForkReply) 
   })
 }
 
-type AutoWarm = { sid: string; anchor: number; headless: boolean; args: string[] }
+type AutoWarm = { sid: string; anchor: number }
 
 async function autoStillIdle($: EngineInterface, auto: AutoWarm, gen: number, started = false): Promise<boolean> {
   const clock = await read($, clockAtom)
   const now = await $.clock.now()
   const sid = cleanId(await $.session.id())
-  return gen === sessionGen && sid === auto.sid && clock?.anchor === auto.anchor
+  return gen === sessionGen && sid === auto.sid && clock?.anchor === auto.anchor && await isWarmModel($)
     && auto.anchor > compactedAt && !autoTurnRunning && !autoCompacting && !poseLive?.working && !poseLive?.compacting
     && canKeepWarm({ ...clock, warming: started ? false : clock.warming }, now)
 }
@@ -626,39 +627,21 @@ async function maybeAutoWarm($: EngineInterface, clock: ClockState, cache: Cache
   if (!root) return
   const args = decideArgs(session.sessionId, clock.contextTokens, (now / 1000) - session.lastRequestEpoch,
     session.cacheModel, cache.lifetime, liveMeters(await $.session.usage()))
-  const auto = { sid: session.sessionId, anchor: clock.anchor, headless: false, args }
+  const auto = { sid: session.sessionId, anchor: clock.anchor }
   if (!await autoStillIdle($, auto, gen) || warmInFlight) return
   const decision = await runMeasure(io, root, args, { timeoutMs: STATUS_TIMEOUT_MS })
   if (decision.exitCode !== 0) return
-  auto.headless = allowsHeadlessFallback(decision.stdout)
-  if (!auto.headless && parseDecision(decision.stdout) !== 'ping') return
+  if (parseDecision(decision.stdout) !== 'ping') return
   if (!await autoStillIdle($, auto, gen) || warmInFlight) return
   warmInFlight = true
   await feedClock($, { type: 'warm-start' }, await $.clock.now())
   await runWarm($, clock.contextTokens, gen, auto)
 }
 
-function stopAutoWarm($: EngineInterface, sid: string, gen: number, headless = false): void {
+function stopAutoWarm($: EngineInterface, sid: string, gen: number): void {
   if (autoStopped.has(sid)) return
   autoStopped.add(sid)
-  if (gen === sessionGen) toast($, headless ? HEADLESS_STOP : PROOF_STOP)
-}
-
-async function runHeadlessWarm($: EngineInterface, auto: AutoWarm, gen: number,
-                               contextTokens: number, snapshot: Record<string, unknown>): Promise<void> {
-  const io = dataIo($)
-  const root = await findTokenOptimizerRoot(io, await readHome(io))
-  if (!root || !await autoStillIdle($, auto, gen, true)) return
-  const [, ...args] = auto.args
-  const result = await runMeasure(io, root, ['keepwarm-decide', 'headless', ...args],
-    { timeoutMs: HEADLESS_TIMEOUT_MS, stdin: JSON.stringify(snapshot) })
-  const { fired, proof, cacheRead } = parseHeadlessResult(result.stdout)
-  if (!fired) return
-  if (!proof) stopAutoWarm($, auto.sid, gen, true)
-  else if (gen === sessionGen) {
-    await feedClock($, { type: 'warm-done', at: await $.clock.now(), cacheReadTokens: cacheRead, contextTokens })
-    $.clock.after(0, () => void attempt(() => refresh($, { savings: true }), undefined))
-  }
+  if (gen === sessionGen) toast($, PROOF_STOP)
 }
 
 async function runWarm($: EngineInterface, known: number | null, gen: number, auto?: AutoWarm): Promise<void> {
@@ -672,7 +655,6 @@ async function runWarm($: EngineInterface, known: number | null, gen: number, au
       transcript_path: path, byte_size: stat?.size, transcript_mtime: stat ? stat.mtimeMs / 1000 : null }
     const contextTokens = known || session?.contextTokens || 0
     if (auto && !await autoStillIdle($, auto, gen, true)) return
-    if (auto?.headless) return await runHeadlessWarm($, auto, gen, contextTokens, snapshot)
     const io = dataIo($)
     const flags = auto ? { auto: true } : {}
     const booking = async (action: string, fields: Record<string, unknown> = {}) =>
@@ -1056,6 +1038,8 @@ export const register: Register = on => {
     if (e.isInteractive) void settleSkipped($, dataIo($))
     try { startListingTrim($, on) } catch { /* An older Claude Code: its own listings stand. */ }
     const result = await next(e)
+    startTerminalWarm(e)
+    void noteWarmModel($)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     // After the band is live: a wait before that would drop a turn ending meanwhile.
     const first = !loading
@@ -1156,6 +1140,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) dropTerminalWarm()
     if (active) {
       autoTurnRunning = true
       await feedClock($, { type: 'working-changed', working: true })
@@ -1225,6 +1210,7 @@ export const register: Register = on => {
   })
 
   on('session.compact', async ($, e, next) => {
+    if (e.trigger !== 'precompute' && e.agentId === undefined) dropTerminalWarm(await $.clock.now())
     if (!active || e.trigger === 'precompute' || e.agentId !== undefined) return next(e)
     autoCompacting = true
     sessionGen += 1
@@ -1271,7 +1257,9 @@ export const register: Register = on => {
     try {
       return await next(e)
     } finally {
+      if (active && e.agentId === undefined) void noteWarmModel($)
       if (active) await endTurn($, e.reason, e.agentId)
+      else if (e.agentId === undefined) void armTerminalWarm($)
     }
   })
 

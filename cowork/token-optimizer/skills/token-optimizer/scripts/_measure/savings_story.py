@@ -207,6 +207,8 @@ def keepwarm_reload_value(facade, record):
     prefix = max(0, int(record.get('prefix_proxy') or 0))
     if 'cache_read' in record or 'resume_cache_read' in record:
         prefix = min(prefix, max(0, int(record.get('resume_cache_read', record.get('cache_read')) or 0)))
+    # Other sessions keep the system prompt and tools warm anyway: a rebuild never wrote those again.
+    prefix = max(0, prefix - max(0, int(record.get('shared_prefix') or 0)))
     if not record.get("model") or facade._normalize_model_name(record["model"]) not in facade._KEEPWARM_INPUT_USD_PER_TOKEN:
         return 0.0
     if record.get('auto_warm') and record.get('ttl_kind') == '1h':

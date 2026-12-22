@@ -460,13 +460,19 @@ switch -> `TOKEN_OPTIMIZER_KEEPWARM_HEADLESS=off` or `keepwarm_auto` false -> de
 `settings-unknown` (saved value or environment switch) -> `budget-off` (daily limit 0) -> then consent `enabled` or `keepwarm_auto` true. The
 environment is never a yes. Otherwise the default: `platform-gap` outside Claude Code or in a cloud session,
 `notice-needed` until `keepwarm_notice_usd` is saved (by the
-session-start runner, after the line went out), else on. `_enabled` applies the same rules in session, except
-that an older `enabled` consent stays headless only. Any refusal: no ping, no pause record, no watcher.
+session-start runner, after the line went out), else on. `_enabled` applies the same rules in session, and
+either yes covers it. The headless path starts with one more guard: `in-session-only` unless the user's own
+`config.json` holds `keepwarm_headless` true. Any refusal: no ping, no pause record, no watcher.
 `decide` then spends only what is left of `keepwarm_daily_usd` in 24 hours (`cap-money`), on both paths: the
 worst case must fit unless a subscription is proven (`bills_dollars`). A receipt above its reservation in
 the last 24 hours stops paid pings first (`cap-overrun`): the limit is checked before each ping and one
 long reply can pass it once. A paid ping then waits for the receipt of another paid ping, at most 10 minutes
 (`paid-in-flight`).
+
+Caps: at most 2 per pause, 4 per session and 8 per day. A miss is a ping that wrote the cache, or a ping that
+held while the person's next request (same model, within the kept hour) wrote it anyway: booked as a loss,
+`failed-proof` for that session from then on, and `model-stopped` while two sessions of the last 7 days hold a
+miss on that model. `MODELS_OFF` (`model-off`) is the one list that switches a model off; it is empty.
 
 The pitch is shown exactly once (`should_ask` only when api + unasked). `_keepwarm_set_consent`
 rejects unknown values so a typo can never read back as `unasked` and re-trigger the ask.

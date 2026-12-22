@@ -31,6 +31,10 @@
 4. `ENDED`: `SessionEnd` wrote `kw2-ended-<hash>` (or `kw2-ends/<hash>.<rand>` when lock busy) with `stamp >= armed_at`; `session_ended` returns `True`, stopping pings immediately.
 5. `GONE`: Transcript missing/unreadable; compaction drops record.
 
+### 4. Terminal ping (`desktop/token-optimizer-desktop/hooks/terminal-warm.ts`, one per open terminal session)
+`off` (not an interactive terminal) | `idle` (main turn ended, one timer for 55 minutes) -> `asking` (`status-bar`, then `keepwarm-decide`) -> `warming` (`warm-prepare` reserved, one `$.model.fork`) -> `off` until the next main turn ends | `stopped` (this session, after a failed proof or a lost receipt).
+Invariants: at most one timer and one fork; a new main turn, a compaction, another session or another model (`/model`) drops what is waiting; no fork without a reservation; every fork is booked as `warm` or `warm-unproved`. A subagent's turn changes nothing.
+
 ## Transitions
 
 | From | Event / Trigger | Guard | Action | To |

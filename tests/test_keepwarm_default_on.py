@@ -23,6 +23,7 @@ def fresh(m, monkeypatch):
     monkeypatch.setattr(facade, '_remote_lean_profile', lambda: False)
     facade.CONFIG_PATH.unlink(missing_ok=True)
     sys.modules['_measure.config_cache'].clear()
+    facade._write_config_flag('keepwarm_headless', True)
     assert facade.keepwarm_consent() == 'unasked'
     for name in budget.DOLLAR_ENV:
         monkeypatch.delenv(name, raising=False)

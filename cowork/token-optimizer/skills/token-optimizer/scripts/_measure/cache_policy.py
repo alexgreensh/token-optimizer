@@ -3215,7 +3215,7 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
     drops resumed records). Returns {realized, loss, skipped, booked_usd}.
     Never raises.
     """
-    _measure_facade = _compat.facade(); from . import keepwarm_economics
+    _measure_facade = _compat.facade(); from . import keepwarm_auto, keepwarm_economics
     if now is None:
         now = _measure_facade.time.time()
     if records is None:
@@ -3278,7 +3278,11 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
             model = rec.get("model")
             if warm:
                 from . import savings_story
-                rec = dict(rec, cache_read=turn.get("resume_cache_read", turn.get("cache_read", 0)))
+                opening = _measure_facade._keepwarm_first_usage_after(tp, 0, parse_fn=parse_fn) or {}
+                # Only a request from before the pause says what other sessions already kept warm.
+                before = (_measure_facade._keepwarm_iso_to_epoch(opening.get("timestamp")) or arm_ts) < arm_ts
+                rec = dict(rec, cache_read=turn.get("resume_cache_read", turn.get("cache_read", 0)),
+                           shared_prefix=opening.get("cache_read", 0) if before else 0)
                 net = savings_story.keepwarm_pause_net(_measure_facade, rec, now, _measure_facade._keepwarm_load_ledger_rows())
                 if net is None:
                     out["skipped"] += 1
@@ -3310,6 +3314,11 @@ def keepwarm_detect_realized(now=None, records=None, parse_fn=None):
                     "status": _measure_facade._KEEPWARM_LEDGER_LOSS,
                     "pause_key": pause_key,
                     "model": _measure_facade._keepwarm_model_norm(model),
+                    # The gate stops this session, and the model when it repeats. After a model
+                    # switch the rewrite says nothing about the ping, so it stops nothing.
+                    "model_id": model,
+                    "missed": bool(rec.get("auto_warm")) and (
+                        not turn.get("model") or keepwarm_auto.same_model(turn["model"], model)),
                     "prefix_proxy": int(prefix or 0),
                     "pings": n_pings,
                     "cache_read": int(turn.get("cache_read", 0) or 0),

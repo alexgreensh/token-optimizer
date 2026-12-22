@@ -61,10 +61,10 @@ def zero_budget(f):
     flag(f, LIMIT, 0)
 
 
-# Offered at 39a35b0f: whenever keep-warm in session is not on.
+# Offered whenever keep-warm in session is not on. An older yes covers it since the resumed-copy ping went off.
 STATES = pytest.mark.parametrize("state, offered", [
     (default_on, False), (said_on, False), (said_off, True), (declined, True),
-    (headless_yes, True), (no_notice, True), (zero_budget, True)])
+    (headless_yes, False), (no_notice, True), (zero_budget, True)])
 CONSENT = pytest.mark.parametrize("consent", [None, True, False])
 
 

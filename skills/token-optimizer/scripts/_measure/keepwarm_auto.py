@@ -2,7 +2,9 @@
 
 Explicit decision state machine (fail-closed):
   OFF                -> disabled by preference, env, consent, or $0 daily budget.
-  TRIPPED            -> 7d net < 0 (>= 5 pings), failed cache proof, or unreadable accounting.
+  TRIPPED            -> 7d net < 0 (>= TRIP_PINGS pings), a ping this session's cache missed, two
+                        sessions' misses on this model in 7 days, or unreadable accounting.
+  MODEL_OFF          -> no price card for this model, or it is listed in MODELS_OFF -> abstain.
   COLD_START         -> < 20 fully observed saving windows -> abstain (`no-history`).
   CALIBRATED_ABSTAIN -> calibrated Wilson-LCB return value < MARGIN * ping cost, or
                         causal 30-day self-replay not net positive -> abstain (`not-worth-it`).
@@ -15,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import uuid
@@ -24,7 +27,17 @@ from . import config_cache, keepwarm_budget, keepwarm_economics
 MAX_PER_PAUSE = 2
 MAX_PER_SESSION_DAY = 4
 MAX_PER_DAY = 8
+TRIP_PINGS = 5
 MARGIN = 3
+# A live ping sent 14 fresh tokens and got 4 back, ten times out of ten. The money reservation
+# keeps its own worst case (keepwarm_budget.worst_case). Priced with that worst case here, no ping
+# of a real month ever cleared the margin.
+PING_FRESH_TOKENS = PING_REPLY_TOKENS = 100
+# Models never pinged, whatever the settings say: exact ids, such as 'claude-opus-5-6'. Every other
+# model with a price card is. This is the only list; the TypeScript side asks this file.
+MODELS_OFF = ()
+# Sessions whose pinged cache was written again on one model in 7 days before that model stops.
+MODEL_MISSES = 2
 # Share of the old prefix that resumes past the cache lifetime really rewrote
 # (436 deduped resumes, 31 days: 0.736). The rest came back smaller.
 REWRITE_SHARE = 0.73
@@ -50,9 +63,39 @@ def _chosen(facade, env=None, heed_reset=True):
             or not keepwarm_budget.settings_known(facade) or not keepwarm_budget.env_known(env, headless=False)
             or keepwarm_budget.daily_limit(facade) <= 0):
         return False
-    # A headless-only yes saved by an older version stays headless only.
-    return preference is True or (keepwarm_budget.unanswered(facade)
-                                  and keepwarm_budget.default_blocked(facade, heed_reset) is None)
+    return said_yes(facade) or (keepwarm_budget.unanswered(facade)
+                                and keepwarm_budget.default_blocked(facade, heed_reset) is None)
+
+
+def said_yes(facade):
+    """A saved yes of either kind. The older one covered only the headless ping, which is off now."""
+    return facade._read_config_flag('keepwarm_auto', None) is True or facade.keepwarm_consent() == 'enabled'
+
+
+def _model_id(model):
+    """The model's own id, without a context-window mark or a release date."""
+    return re.sub(r'-20\d{6}$', '', str(model or '').strip().lower().split('[')[0])
+
+
+def same_model(one, other):
+    return _model_id(one) == _model_id(other)
+
+
+def model_off(model):
+    return _model_id(model) in MODELS_OFF
+
+
+def stopped_models(rows, now):
+    """Models whose pings missed the cache in MODEL_MISSES sessions within 7 days.
+
+    A miss is a ping that wrote the cache itself, or the person's next request writing it again
+    although the ping had kept it. A lost receipt says nothing about the model and is left out."""
+    missed = defaultdict(set)
+    for row in rows:
+        wrote = row.get('status') == 'ok' and row.get('auto') is True and row.get('proof') is False
+        if (wrote or row.get('missed') is True) and now - 7 * DAY <= float(row['ts']) <= now:
+            missed[_model_id(row.get('model_id') or row.get('model'))].add(row.get('session_id'))
+    return {model for model, sessions in missed.items() if len(sessions) >= MODEL_MISSES}
 
 
 def _history_path(facade):
@@ -266,8 +309,11 @@ def _cap_counts(rows, session_id, pause_start, now):
 
 
 def _failed_attempts(rows, now, days, session_id=None):
-    return {_attempt_id(row) for row in _auto_rows(rows) if row.get('proof') is False
-            and now - days * DAY <= float(row['ts']) <= now
+    """Pings that missed: unproved themselves, or the return after them wrote the cache again."""
+    missed = [row for row in rows if row.get('missed') is True]
+    failed = [row for row in _auto_rows(rows) if row.get('proof') is False]
+    return {row.get('pause_key') if row.get('missed') is True else _attempt_id(row) for row in missed + failed
+            if now - days * DAY <= float(row['ts']) <= now
             and (session_id is None or row.get('session_id') == session_id)}
 
 
@@ -276,7 +322,7 @@ def _trip_reason(facade, now, summary=None):
         return 'tripwire'
     if summary is None:
         summary = keepwarm_economics.verified_summary(facade, 7, now)
-    if summary['pings'] >= 5 and summary['net_usd'] < 0:
+    if summary['pings'] >= TRIP_PINGS and summary['net_usd'] < 0:
         return 'tripwire'
     return None
 
@@ -291,10 +337,10 @@ def avoided_reload(facade, tokens, model):
 def _priced_value(facade, tokens, model, *, worst_tokens=None):
     """Ping cost and expected avoided rewrite, both from the model's exact card."""
     if facade._is_priced_model(model):
-        # Price the same reply allowance as the reservation. If the snapshot
-        # and live meter differ, charge the larger read and credit the smaller.
+        # What a ping really costs, with room. If the snapshot and live meter
+        # differ, charge the larger read and credit the smaller.
         reads = max(tokens, worst_tokens or 0) * 21 // 20
-        ping = facade._get_model_cost(model, 1000, keepwarm_budget.OUTPUT_ALLOWANCE_TOKENS,
+        ping = facade._get_model_cost(model, PING_FRESH_TOKENS, PING_REPLY_TOKENS,
                                       reads, 0, per_request=True)
     else:
         ping = facade._keepwarm_ping_cost_est(tokens, model)
@@ -353,6 +399,8 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
             return stop('small')
         if not facade._is_priced_model(model):
             return stop('unpriced')
+        if model_off(model):
+            return stop('model-off')
         for pct in (five_hour_pct, week_pct):
             if pct is not None and (type(pct) not in (int, float) or not math.isfinite(pct) or pct < 0):
                 return stop('meters-unknown')
@@ -376,8 +424,10 @@ def decide(facade, session_id, context_tokens, idle_seconds, model, lifetime,
         for key, reason in zip(out['caps'], ('cap-pause', 'cap-session', 'cap-day')):
             if not out['caps'][key]:
                 return stop(reason)
-        if _failed_attempts(rows, now, 1, session_id):
+        if _failed_attempts(rows, now, math.inf, session_id):
             return stop('failed-proof')
+        if _model_id(model) in stopped_models(rows, now):
+            return stop('model-stopped')
         history = _read_history(facade)
         if not 0 <= now - history.get('built_at', 0) <= 7 * DAY:
             return stop('no-history')
@@ -486,7 +536,8 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
             nxt_turn = ordered[index + 1][1] if index + 1 < len(ordered) else None
             model = turn.get('model')
             tokens = facade._turn_prefix_cached(turn)
-            if ttl != '1h' or tokens < MIN_CONTEXT or not facade._is_priced_model(model):
+            if (ttl != '1h' or tokens < MIN_CONTEXT or not facade._is_priced_model(model)
+                    or model_off(model)):
                 continue
             elig_times.append((start, end))
             if end is not None and end > start + CACHE_LIFETIME and nxt_turn is not None:
@@ -524,7 +575,7 @@ def capped_forecast(facade, days, now, files=None, parse_fn=None):
             else:
                 still_open.append((close_ts, p_cost, p_saved))
         pending_outcomes = still_open
-        if closed_pings >= 5 and closed_gross < closed_spend:
+        if closed_pings >= TRIP_PINGS and closed_gross < closed_spend:
             continue
         pause = (sid, start)
         if number and pause not in first:
@@ -581,7 +632,7 @@ def plan_item(facade):
         if not estimate.get('positive') or estimate['net_usd'] <= 0:
             return None
         return {'id': 'keepwarm_auto:on', 'kind': 'keepwarm_auto', 'config_path': path,
-                'label': 'Keep big sessions warm automatically, in session and headless (spends usage; at most 2 per pause, 8 per day, inside the daily limit)',
+                'label': 'Keep big sessions warm while they are open (spends usage; at most 2 per pause, 8 per day, inside the daily limit)',
                 'choice': choice, 'tokens_per_request': None, 'net_usd_month': estimate['net_usd'],
                 'own_cost_usd_month': estimate['ping_cost_usd'],
                 'basis': f"replay of your last 30 days: {estimate['avoided_writes']} returns within the hour, {estimate['pings']} pings",
@@ -716,7 +767,7 @@ def health_block(facade):
         rows = facade._keepwarm_load_ledger_rows()
         summary = keepwarm_economics.verified_summary(facade, 7, now)
         cfg.update(pings_7d=summary['pings'], net_usd_7d=summary['net_usd'],
-                   proof_failed_7d=len(_failed_attempts(rows, now, 7)),
+                   proof_failed_7d=len(_failed_attempts(rows, now, 7)), models_stopped=sorted(stopped_models(rows, now)),
                    caps=_cap_counts(rows, None, now, now),
                    spent_24h_usd=keepwarm_budget.spent(facade, rows, now))
         reason = _trip_reason(facade, now, summary)
@@ -756,7 +807,7 @@ def status_headline(facade, headline, keepwarm):
 def _parse_args(args):
     parser = argparse.ArgumentParser(
         prog='measure.py keepwarm-decide',
-        epilog='set on | set off: the newest choice wins, in session and headless. set on clears an earlier '
+        epilog='set on | set off: the newest choice wins. set on clears an earlier '
                'decline; set off and keepwarm-disable clear an earlier yes. TOKEN_OPTIMIZER_KEEPWARM=off always wins. '
                'An environment variable is never a yes. With no choice saved, keep-warm is on inside the daily limit '
                'after its one-line notice was shown at a session start. '
@@ -778,12 +829,12 @@ def main(facade, args):
         _set_flag(facade, args[1] == 'on')
         limit = keepwarm_budget.daily_limit(facade) if keepwarm_budget.limit_known(facade) else 0
         if args[1] == 'off':
-            print('Automatic keep-warm is off in session and headless.')
+            print('Automatic keep-warm is off.')
         elif not limit:
             print('Your yes is saved, but automatic keep-warm stays off: its daily limit is $0. '
                   'Raise it: measure.py keepwarm-decide set budget 1')
         else:
-            print('Automatic keep-warm is on, in session and headless. Each ping spends plan limits or API credits '
+            print('Automatic keep-warm is on, while a session is open. Each ping spends plan limits or API credits '
                   f'(at most {MAX_PER_PAUSE} per pause, {MAX_PER_DAY} per 24 hours; API billing: ${limit:.2f} rolling 24-hour budget, checked before each ping; an in-flight reply can run past it, after which automatic pings pause for 24 hours). '
                   'Turn it off: measure.py keepwarm-decide set off')
     elif len(args) == 3 and args[:2] == ['set', 'budget']:
@@ -811,6 +862,8 @@ def main(facade, args):
                 print(HEADLESS_STOP)
                 print('Run measure.py keepwarm-decide reset-headless-proof to clear the installation stop.')
             print(f"Last 7 days: {result['pings_7d']} pings, {result['proof_failed_7d']} failed proofs.")
+            if result.get('models_stopped'):
+                print(f"Stopped for a week from their last misses: {', '.join(result['models_stopped'])}.")
             net = result['net_usd_7d']
             print(f"Estimated net at API rates: ${net:.2f}." if net is not None else 'Estimated net is unavailable.')
     elif len(args) == 2 and args[0] == 'watch':
@@ -825,6 +878,8 @@ def main(facade, args):
     else:
         values = vars(_parse_args(args))
         as_json = values.pop('as_json')
+        # Count the returns that already happened first, or the tripwire sees only the spending.
+        facade.keepwarm_detect_realized()
         result = decide(facade, **values)
         print(json.dumps(result) if as_json else f"{result['action']}: {result['reason']}")
     return 0

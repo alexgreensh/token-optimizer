@@ -44,6 +44,7 @@ Inventoried in full (states, invariants, transitions below):
 | 18 | Usage accounting | `_measure/sessions.py` | trends.db request map, rebuild flags |
 | 19 | Facade initialization | `_measure/_compat.py`, `measure.py` | `sys.modules['measure']`, provider bindings |
 | 20 | Desktop cache clock | `desktop/token-optimizer-desktop/src/clock.ts` | in-memory `ClockState` |
+| 20a | Tools loaded on demand | `_measure/tool_loading.py`, `desktop/token-optimizer-desktop/src/tool-loading.ts` | `tool-loading.json`, `tool-loading-receipts/`, trends.db `tool_loading_sessions` + savings rows |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -558,6 +559,42 @@ working, warming, lapsed}`; `reduceClock(state, event, now?)` is pure.
 
 ---
 
+## 20a. Tools loaded on demand (`_measure/tool_loading.py` + `desktop/.../tool-loading.ts`)
+
+Python decides and counts, off the hook hot path; the hooks module only acts on the
+decision. The policy file goes one way, the receipts go the other.
+
+**Tool, in the policy:** `FRONT <-> MOVED`
+
+| From | Guard | Next |
+|---|---|---|
+| FRONT | used in at most 5% of 20 or more sessions that carried it, or in none of 10 or more | MOVED |
+| MOVED | used in more than 10% of them, or under 10 such sessions left in the 30-day window | FRONT |
+| either | in `KEEP`, or an MCP tool | FRONT, always |
+
+**Hooks module, per process:** `IDLE -> (OFF | ARMED -> MOVED)`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| IDLE | switched off, or the policy is absent, malformed, older than 45 days or has nothing to do | OFF: no hook registered |
+| IDLE | valid policy, read once at the first start event | ARMED: policy frozen for the process |
+| ARMED | a tool was moved or a name list shortened | MOVED: the receipt says which |
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or no recorded request without the moved schemas | stays NONE |
+| both halves present | RECORDED once; replaying the queue adds nothing |
+| shorter name list, but the recorded sent text lacks the grouped names | that list earns nothing |
+
+**Invariants:** a tool is moved behind ToolSearch, never removed; every moved tool is
+announced by name; grouping drops no name; both `KEEP` sets are equal; any failure to read,
+parse or write leaves Claude Code's own behaviour.
+**Kill switch:** `TOKEN_OPTIMIZER_TOOL_LOADING=0`.
+
+---
+
 ## 21. Invalid states and transitions — findings
 
 Status legend: **confirmed** (executable evidence attached, reachable in the shipped host),
@@ -755,5 +792,6 @@ for approval before any public issue is filed.
 | Keep-warm arm dedup (K1) | `tests/test_keepwarm_arm_dedup.py` |
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |
+| Tools loaded on demand (20a) | `tests/test_tool_loading.py`, `desktop/token-optimizer-desktop/tests/pure/tool-loading.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/tool-loading.test.ts` |
 
 New regression tests added by this workstream are listed here as they land.

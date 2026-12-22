@@ -64,6 +64,10 @@ test('switched off', async ($, on) => {
   const s = await begin($, on, { env: {} })
   expect(await s.send(list('a', 'b'))).toBe(list('a', 'b'))
 })
+test('an experiment with a control group runs: the text goes out as it came', async ($, on) => {
+  const s = await begin($, on, { env: { TOKEN_OPTIMIZER_SKILL_BODIES: '1', TOKEN_OPTIMIZER_HOLDOUT_JOB: 'sample01' } })
+  expect(await s.send(list('a', 'b'))).toBe(list('a', 'b'))
+})
 test('a receipt that cannot be written does not hold up the text', async ($, on) => {
   const s = await begin($, on, { isDiskFull: true })
   expect((await s.send(list('a', 'b'))).length < list('a', 'b').length).toBe(true)

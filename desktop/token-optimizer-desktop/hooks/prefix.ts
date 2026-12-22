@@ -9,7 +9,7 @@ import {
   type Book, type Listing, type Thread,
 } from '../src/prefix.ts'
 import { switchedOff } from '../src/switches.ts'
-import { editStored } from './host.ts'
+import { editStored, unlessTrial } from './host.ts'
 
 const BOOK = 'shared-prefix'
 /** Below this much hook time left, a first section is not risked: the engine may not take it. */
@@ -27,7 +27,7 @@ interface Facts { isOff: boolean; book: Book; isFresh: boolean; cwd: string }
 let primed: { id: string; facts: Promise<Facts> } | null = null
 
 async function readFacts($: EngineInterface): Promise<Facts> {
-  const [off, book, rows, cwd] = await Promise.all([$.env.get('TOKEN_OPTIMIZER_SHARED_PREFIX'), $.store.get(BOOK), $.session.messages({ last: 1 }), $.session.cwd()])
+  const [off, book, rows, cwd] = await Promise.all([unlessTrial($, $.env.get('TOKEN_OPTIMIZER_SHARED_PREFIX')), $.store.get(BOOK), $.session.messages({ last: 1 }), $.session.cwd()])
   return { isOff: switchedOff(off), book: shapeBook(book), isFresh: Array.isArray(rows) && rows.length === 0, cwd }
 }
 

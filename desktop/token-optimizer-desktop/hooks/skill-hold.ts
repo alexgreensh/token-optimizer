@@ -8,7 +8,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { hold, learn, parsePolicy, shapeBook, type Policy } from '../src/skill-hold.ts'
 import { switchedOff } from '../src/switches.ts'
 import { attempt, claudeDir, dataDirs, readHome, type DataIo } from './data.ts'
-import { dataIo, editStored } from './host.ts'
+import { dataIo, editStored, unlessTrial } from './host.ts'
 
 const BOOK = 'skill-hold'
 const POLICY = 'skill-listing-policy/policy.json'
@@ -37,7 +37,7 @@ export function registerSkillHold(on: On): void {
   on('prompt.attachment', { type: 'skill_listing' }, async ($, e, next) => {
     let text = e.text
     try {
-      const [off, budget, policy] = await Promise.all([$.env.get('TOKEN_OPTIMIZER_SKILL_HOLD'), budgetOf($), readPolicy(dataIo($))])
+      const [off, budget, policy] = await Promise.all([unlessTrial($, $.env.get('TOKEN_OPTIMIZER_SKILL_HOLD')), budgetOf($), readPolicy(dataIo($))])
       if (!switchedOff(off)) {
         if (policy !== null) text = hold(shapeBook(await $.store.get(BOOK)), e.text, budget, policy)
         else if (e.agentId === undefined) {

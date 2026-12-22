@@ -18,7 +18,7 @@
 ### PostToolUse Repeat Decision (`repeat_pointer`)
 1. `UNGUARDED_BYPASS`: Tool is exempt, live-state, demoted in `trends.db`, no fingerprint, or archive/manifest missing or symlinked -> returns `None` (normal preview stands).
 2. `NO_PRIOR_MATCH`: No earlier manifest entry matches `(tool_name, args_hash)` -> returns `None`.
-3. `OUTSIDE_WINDOW_OR_PRE_RESET`: Newest matching entry has `timestamp <= context_reset_at` or `now - ts > window` (default `REFETCH_GUARD_WINDOW_SECONDS`) -> stops scan and returns `None`.
+3. `OUTSIDE_WINDOW_OR_PRE_RESET`: Newest matching entry has `timestamp <= context_reset_at` or `now - ts > window` (default `REFETCH_GUARD_WINDOW_SECONDS`) -> stops scan and returns `None`. The same goes for a call that `/rewind` took out of the conversation (`read_evidence.rewound` on the payload's `transcript_path`; Claude Code's main conversation only).
 4. `CONTENT_CHANGED_OR_UNVERIFIED`: Prior entry's response differs byte-for-byte from fresh `response`, or entry fails `matches_archive`/`unique_location`/corruption check, or duplicate `tool_use_id` ambiguity -> returns `None`.
 5. `REPEAT_POINTER_DELIVERED`: Fresh `response` is byte-identical to the newest prior archive inside the window; returns short repeat pointer referencing `current` (the freshly archived, verified key) and credits the extra preview-minus-pointer saving.
 
@@ -32,6 +32,7 @@
 | Any | `PreToolUse:mcp__.*` | Always | Drain stdin, print `_NEUTRAL` | `NEUTRAL_ALLOW` |
 | `NO_PRIOR_MATCH` | `PostToolUse:mcp__.*` (`repeat_pointer`) | Matching `(tool, fingerprint)` inside window, `ts > reset_at`, byte-identical response, `unique_location` | Emit compact repeat pointer pointing at `current` | `REPEAT_POINTER_DELIVERED` |
 | `REPEAT_POINTER_DELIVERED` | `/clear` or compaction (`publish(.context-reset-<sid>)`) | `entry.ts <= reset_at` | Next identical call sees `_within_window == False` | `OUTSIDE_WINDOW_OR_PRE_RESET` |
+| `REPEAT_POINTER_DELIVERED` | `/rewind` to before the earlier call | A later prompt in the transcript hangs off a row older than that call's result | Normal preview delivered | `OUTSIDE_WINDOW_OR_PRE_RESET` |
 | `REPEAT_POINTER_DELIVERED` | Underlying MCP data changes | `prior_response != response` | Normal preview delivered | `CONTENT_CHANGED_OR_UNVERIFIED` |
 | `REPEAT_POINTER_DELIVERED` | `mcp_archive_tripwire` demotes tool | `demoted(trends.db, tool_name) == True` | Guard skips tool | `UNGUARDED_BYPASS` |
 
@@ -42,7 +43,7 @@ stateDiagram-v2
     [*] --> NO_PRIOR_MATCH
     NO_PRIOR_MATCH --> REPEAT_POINTER_DELIVERED: "PostToolUse match [in window, ts > reset_at, byte-identical]"
     NO_PRIOR_MATCH --> UNGUARDED_BYPASS: "exempt / live-state / demoted / symlink"
-    REPEAT_POINTER_DELIVERED --> OUTSIDE_WINDOW_OR_PRE_RESET: "/clear, compaction, or window expiry"
+    REPEAT_POINTER_DELIVERED --> OUTSIDE_WINDOW_OR_PRE_RESET: "/clear, compaction, /rewind, or window expiry"
     REPEAT_POINTER_DELIVERED --> CONTENT_CHANGED_OR_UNVERIFIED: "response bytes differ or archive corrupt"
     REPEAT_POINTER_DELIVERED --> UNGUARDED_BYPASS: "tripwire demotes tool"
     OUTSIDE_WINDOW_OR_PRE_RESET --> REPEAT_POINTER_DELIVERED: "new archive + second identical call"
@@ -52,7 +53,7 @@ stateDiagram-v2
 - **I-RG1 (PreToolUse never blocks)**: `refetch_guard()` never emits a deny decision on PreToolUse.
 - **I-RG2 (Pointer always resolves to current archive)**: `repeat_pointer` formats the `expand` command using `current` (just written and verified by `archive_result`), never a stale older key that might be pruned sooner.
 - **I-RG3 (Proof-only compression)**: Any malformed manifest row, duplicate `tool_use_id` collision, unparseable timestamp, symlink, or mismatched metadata (`tool_name`, `args_hash`, `runtime`, `chars`, `truncated`) returns `None` (fail-open to normal preview).
-- **I-RG4 (Post-reset boundary honored)**: Entries archived at or before `context_reset_at(session_id)` are always outside the window (`ts <= reset_at -> False`).
+- **I-RG4 (Post-reset boundary honored)**: Entries archived at or before `context_reset_at(session_id)` are always outside the window (`ts <= reset_at -> False`). A call dropped by `/rewind` earns no pointer either: the model no longer holds what the pointer refers to.
 - **I-RG5 (Byte-exact equivalence)**: Repeat pointer fires ONLY when `prior_response == response` byte-for-byte.
 - **I-RG6 (Bounded memory/latency)**: Manifest tail read is capped at 1 MiB / 5,000 lines; entry read is capped at 8 MiB.
 
@@ -65,6 +66,7 @@ stateDiagram-v2
 
 ## Lifecycle Events
 - **`/clear` & compaction**: `.context-reset-<sid>` advances past prior archives; `_within_window` immediately rejects pre-reset entries.
+- **`/rewind`**: leaves no marker; the transcript is read when a pointer is about to be given.
 - **`SessionEnd`**: No state of its own; archive retention cleans `tool-archive/<sid>/` on expiry.
 - **`uninstall`**: Preserved with `tool-archive/`; purged on full wipe.
 

@@ -114,3 +114,28 @@ def test_crash_malformed_manifest_tail_and_duplicate_id_fail_open(tmp_path, monk
     with (adir / "manifest.jsonl").open("a", encoding="utf-8") as fh:
         fh.write('{"tool_use_id": "partial')
     assert refetch_guard.repeat_pointer(sid, tool, fp, body, "cur_y") is None
+
+
+def test_rewind_to_before_the_earlier_call_brings_the_preview_back(tmp_path, monkeypatch):
+    """After /rewind the model no longer holds the earlier answer, so there is nothing to point at."""
+    snap, sid, tool, body = tmp_path / "snap", "sess_rg_rewind", "mcp__docs__get_page", "Z" * 2000
+    monkeypatch.setattr(refetch_guard, "resolve_snapshot_dir", lambda: snap)
+    monkeypatch.setattr(refetch_guard, "context_reset_at", lambda _sid: 0.0)
+    _seed_mcp_archive(snap, sid, "claude", "tu_1", tool, "fp", body, time.time() - 20)
+    rows = [{"type": "user", "uuid": "u1", "message": {"role": "user", "content": "go"}},
+            {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant", "content": []}},
+            {"type": "assistant", "uuid": "a2", "parentUuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu_1", "name": tool, "input": {}}]}},
+            {"type": "user", "uuid": "r1", "parentUuid": "a2", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu_1", "content": "..."}]}}]
+    transcript = tmp_path / "session.jsonl"
+
+    def pointer(parent):
+        monkeypatch.setattr(refetch_guard, "detect_runtime", lambda: "claude")
+        prompt = {"type": "user", "uuid": "u2", "parentUuid": parent, "message": {"role": "user", "content": "again"}}
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in [*rows, prompt]), encoding="utf-8")
+        payload = {"session_id": sid, "transcript_path": str(transcript)}
+        return refetch_guard.repeat_or(("preview", 1), payload, tool, "fp", body, "cur")[0]
+
+    assert pointer("r1").startswith("[Same result as the previous identical call")   # control: still held
+    assert pointer("a1") == "preview"                                                 # rewound to before the call

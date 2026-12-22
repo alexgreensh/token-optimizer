@@ -8,7 +8,7 @@ import type { EngineInterface, On, PromptSubmitInput } from 'claude-code'
 import { PAUSE_AFTER, isUsed, onAnswer, onBooked, onOffer, shapeBook, type Book } from '../src/suggestions.ts'
 import { switchedOff } from '../src/switches.ts'
 import { bookModAction, type DataIo } from './data.ts'
-import { editStored, toast } from './host.ts'
+import { editStored, toast, unlessTrial } from './host.ts'
 
 const BOOK = 'suggestion-pause'
 /** Skips booked in one call, well inside the 64 KB a receipt may hold. */
@@ -22,7 +22,7 @@ let handsOff: boolean | null = null
 async function isHandsOff($: EngineInterface): Promise<boolean> {
   if (handsOff !== null) return handsOff
   const [off, asked, setting] = await Promise.all([
-    $.env.get('TOKEN_OPTIMIZER_SUGGESTION_PAUSE'), $.env.get('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION'), $.settings.read({ key: 'promptSuggestionEnabled' }),
+    unlessTrial($, $.env.get('TOKEN_OPTIMIZER_SUGGESTION_PAUSE')), $.env.get('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION'), $.settings.read({ key: 'promptSuggestionEnabled' }),
   ])
   handsOff = switchedOff(off) || setting === true || ((asked ?? '').trim() !== '' && !switchedOff(asked))
   return handsOff

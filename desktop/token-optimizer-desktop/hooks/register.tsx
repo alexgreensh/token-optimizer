@@ -46,7 +46,7 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
-import { dataIo, LIMITS_KEY, toast } from './host.ts'
+import { dataIo, LIMITS_KEY, toast, unlessTrial } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { registerSkills } from './skills.ts'
 import { armTerminalWarm, dropTerminalWarm, startTerminalWarm } from './terminal-warm.ts'
@@ -1031,7 +1031,7 @@ export const register: Register = on => {
   registerSuggestionPause(on)
   registerSkills(on)
   on('session.start', async ($, e, next) => {
-    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
+    reading ??= toolPolicy(dataIo($), unlessTrial($, $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING')))
     void primeSharedPrefix($)
     if (e.isInteractive) void settleSkipped($, dataIo($))
     try { startListingTrim($, on) } catch { /* An older Claude Code: its own listings stand. */ }
@@ -1075,7 +1075,7 @@ export const register: Register = on => {
   // person's plugin and Claude Code tells the user once per skipped event, so each extra
   // classic handler costs one notice there. Without a path the commands look the session up by id.
   on('classic.SessionStart', async ($, e, next) => {
-    reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
+    reading ??= toolPolicy(dataIo($), unlessTrial($, $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING')))
     const result = await next(e)
     noteTranscript(e.session_id, e.transcript_path)
     saveReceipt($) // a clear or a resume carries a new id under the same tools

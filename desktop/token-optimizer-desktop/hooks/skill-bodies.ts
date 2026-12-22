@@ -6,12 +6,12 @@ import type { EngineInterface, On } from 'claude-code'
 import { POLICY_FILE, RECEIPT_DIR, candidates, freshMemory, noteCall, parsePolicy, parseReceipt, receipt, row, sameText, shortenAll, switchedOn, type Memory, type Row } from '../src/skill-bodies.ts'
 import { newestPolicy } from '../src/tool-loading.ts'
 import { attempt, claudeDir, cleanId, dataDirs, readHome } from './data.ts'
-import { dataIo } from './host.ts'
+import { dataIo, unlessTrial } from './host.ts'
 
 type Ready = { memory: Memory; file: string; rows: Row[]; session: string }
 
 async function ready($: EngineInterface, session: string): Promise<Ready | null> {
-  if (!session || !switchedOn(await $.env.get('TOKEN_OPTIMIZER_SKILL_BODIES'))) return null
+  if (!session || !switchedOn(await unlessTrial($, $.env.get('TOKEN_OPTIMIZER_SKILL_BODIES')))) return null
   const io = dataIo($)
   const found = await newestPolicy(io, await dataDirs(io, await claudeDir(io, await readHome(io))), POLICY_FILE, parsePolicy)
   if (found === null) return null

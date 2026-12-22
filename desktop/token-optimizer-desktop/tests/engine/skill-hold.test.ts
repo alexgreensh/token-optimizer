@@ -2,6 +2,7 @@
 import { expect, mock, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { learn, shapeBook } from '../../src/skill-hold.ts'
 import { test } from './world.ts'
 
 const DIR = '/home/me/.claude/token-optimizer'
@@ -79,4 +80,14 @@ test('switched off, it neither learns nor cuts', async ($, on) => {
   b.files = {}
   await sent($, BEFORE, undefined, true)
   expect(b.store.size).toBe(0)
+})
+
+test('an experiment with a control group runs: it neither learns nor cuts', async ($, on) => {
+  const store = new Map([['skill-hold', { value: learn(shapeBook(undefined), BEFORE, JSON.stringify([null, null, null]), 5) as unknown, version: 1 }]])
+  const b = box({ env: { TOKEN_OPTIMIZER_HOLDOUT: '0.1' }, files: APPLIED, store })
+  world(on, b)
+  expect(await sent($, REFILLED)).toBe(REFILLED)
+  b.files = {}
+  await sent($, REFILLED, undefined, true)
+  expect(b.store.get('skill-hold')!.version).toBe(1)
 })

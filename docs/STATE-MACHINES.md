@@ -655,7 +655,7 @@ decision. The policy file goes one way, the receipts go the other.
 **Invariants:** a tool is moved behind ToolSearch, never removed; every moved tool is
 announced by name; grouping drops no name; both `KEEP` sets are equal; any failure to read,
 parse or write leaves Claude Code's own behaviour.
-**Kill switch:** `TOKEN_OPTIMIZER_TOOL_LOADING=0`.
+**Kill switch:** `TOKEN_OPTIMIZER_TOOL_LOADING=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
 
 ---
 
@@ -689,7 +689,7 @@ for character; subagent rows are never touched; one conversation always sends th
 **For every meter that reads listings:** in a SHARED conversation the transcript's `skill_listing`
 row says "(no content)", and the text is in the `prompt_snapshot` row that follows. Read the
 records through `shared_prefix_savings.shared_skills`, or the list looks as if it shrank to nothing.
-**Kill switch:** `TOKEN_OPTIMIZER_SHARED_PREFIX=0`.
+**Kill switch:** `TOKEN_OPTIMIZER_SHARED_PREFIX=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
 
 ---
 
@@ -708,7 +708,7 @@ the meter answers ok; one row per session and moment, so a repeated receipt adds
 
 **Invariants:** unanswered sessions are not evidence; a pause always probes; the store is
 edited by compare and swap; a damaged book reads as LEARNING at 0.
-**Kill switch:** `TOKEN_OPTIMIZER_SUGGESTION_PAUSE=0`.
+**Kill switch:** `TOKEN_OPTIMIZER_SUGGESTION_PAUSE=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
 
 ---
 
@@ -727,7 +727,7 @@ Claude Code refills the room that name-only skills free. The hold cuts that regr
 skill used lately is never cut; cutting twice changes nothing; a changed list size, a
 rewritten description or a damaged book leaves the host's text alone. It books nothing
 itself: the skill-list meter reads the shorter text Claude Code recorded.
-**Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`.
+**Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`. A running experiment ([holdout.md](holdout.md)) switches it off too.
 
 ---
 
@@ -893,7 +893,7 @@ arrives with the first of its tools that is loaded or called.
 text from the newest receipts and writes none); a subagent's listing or an agent description cut.
 **Invariants:** every line the policy does not name goes through untouched; any failure to read,
 parse or write leaves Claude Code's own text.
-**Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. Texts shortened before it was set still arrive.
+**Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. A running experiment ([holdout.md](holdout.md)) switches it off too. Texts shortened before it was set still arrive.
 
 ---
 

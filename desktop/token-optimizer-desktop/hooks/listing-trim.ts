@@ -10,6 +10,7 @@ import {
   type Item, type Trim, type TrimPolicy,
 } from '../src/listing-trim.ts'
 import { attempt, cleanId, trimHome } from './data.ts'
+import { unlessTrial } from './host.ts'
 
 type Home = { policy: TrimPolicy | null; dir: string; dirs: string[] }
 
@@ -31,7 +32,7 @@ function homeOf($: EngineInterface): Promise<Home> {
     list: path => $.fs.list(path),
     stat: path => $.fs.stat(path),
     read: async path => String(await $.fs.read(path)),
-  }, $.env.get('TOKEN_OPTIMIZER_LISTING_TRIM'))
+  }, unlessTrial($, $.env.get('TOKEN_OPTIMIZER_LISTING_TRIM')))
   return home
 }
 

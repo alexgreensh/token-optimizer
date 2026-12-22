@@ -68,6 +68,11 @@ test('switched off, listings stay whole', async ($, on) => {
   expect(await s.announce('mcp_instructions_delta', LIST)).toBe(LIST)
 })
 
+test('an experiment with a control group runs: listings stay whole', async ($, on) => {
+  const s = await begin($, on, { env: { TOKEN_OPTIMIZER_HOLDOUT: '0.1' } })
+  expect(await s.announce('mcp_instructions_delta', LIST)).toBe(LIST)
+})
+
 test('without a policy, listings stay whole', async ($, on) => {
   const s = await begin($, on, { files: {} })
   expect(await s.announce('mcp_instructions_delta', LIST)).toBe(LIST)

@@ -13,14 +13,14 @@ const INPUT = {
   model: 'claude-opus-5-5', promptModel: 'claude-opus-5-5', surfaces: [], tools: ['Bash', 'Read'], outputStyle: null, traits: ['lean'],
 } as const
 
-interface Box { id: string; rows: number; off?: string; store: Map<string, { value: unknown; version: number }>; sent: { name: string; agentId?: string; text: string }[] }
+interface Box { id: string; rows: number; off?: string; trial?: string; store: Map<string, { value: unknown; version: number }>; sent: { name: string; agentId?: string; text: string }[] }
 
 /** One process: everything the hooks read, answered from `box` beneath them. */
 function world(on: On, box: Box): void {
   on('session.id', () => ({ value: box.id }))
   on('session.cwd', () => ({ value: '/w' }))
   on('session.messages', () => ({ value: Array.from({ length: Math.min(1, box.rows) }, () => ({ role: 'user' as const, text: 'x', toolUses: [] })) }))
-  mock.env(on, box.off === undefined ? {} : { TOKEN_OPTIMIZER_SHARED_PREFIX: box.off })
+  mock.env(on, { ...(box.off === undefined ? {} : { TOKEN_OPTIMIZER_SHARED_PREFIX: box.off }), ...(box.trial === undefined ? {} : { TOKEN_OPTIMIZER_HOLDOUT: box.trial }) })
   on('command.list', () => ({ value: [{ name: 'demo', description: 'd', source: 'user' as const }] }) as never)
   on('store.get', (_$, e) => { const h = box.store.get(e.key); return { value: h?.value, version: h?.version ?? 0 } as never })
   on('store.set', (_$, e) => { const version = (box.store.get(e.key)?.version ?? 0) + 1; box.store.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version }); return { value: { isSet: true, version } } as never })
@@ -90,6 +90,15 @@ test('a resumed conversation this store never shared stays plain', async ($, on)
 
 test('switched off: the engine is left alone', async ($, on) => {
   const b = box({ off: '0' })
+  world(on, b)
+  await announce($)
+  b.id = 'two'; b.sent = []
+  expect(await announce($)).toBeUndefined()
+  expect(texts(b)).toEqual([wrap(AGENTS), wrap(SKILLS)])
+})
+
+test('an experiment with a control group runs: the engine is left alone', async ($, on) => {
+  const b = box({ trial: '0.1' })
   world(on, b)
   await announce($)
   b.id = 'two'; b.sent = []

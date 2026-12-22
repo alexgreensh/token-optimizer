@@ -92,6 +92,9 @@ export const GENERATED_PRICING: Record<string, ModelPricing> = {
   "gpt-6.2-astra-law": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
   "gpt-6.2-sol": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
   "gpt-6.2-sol-healthcare": { input: 2.0 / 1e6, output: 10.0 / 1e6, cacheRead: 0.1 / 1e6, cacheWrite: 2.5 / 1e6 },
+  "gpt-6.3-astra": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
+  "gpt-6.3-astra-healthcare": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
+  "gpt-6.3-astra-law": { input: 8.0 / 1e6, output: 40.0 / 1e6, cacheRead: 0.4 / 1e6, cacheWrite: 10.0 / 1e6 },
   "o1": { input: 15.0 / 1e6, output: 60.0 / 1e6, cacheRead: 7.5 / 1e6, cacheWrite: 0 / 1e6 },
   "o1-pro": { input: 150.0 / 1e6, output: 600.0 / 1e6, cacheRead: 150.0 / 1e6, cacheWrite: 0 / 1e6 },
   "o3": { input: 2.0 / 1e6, output: 8.0 / 1e6, cacheRead: 0.5 / 1e6, cacheWrite: 0 / 1e6 },
@@ -152,6 +155,9 @@ export const GENERATED_OPENAI_LONG_CONTEXT_PRICING: Record<string, ModelPricing>
   "gpt-6.2-astra-law": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
   "gpt-6.2-sol": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 5.0 / 1e6 },
   "gpt-6.2-sol-healthcare": { input: 4.0 / 1e6, output: 15.0 / 1e6, cacheRead: 0.2 / 1e6, cacheWrite: 5.0 / 1e6 },
+  "gpt-6.3-astra": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
+  "gpt-6.3-astra-healthcare": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
+  "gpt-6.3-astra-law": { input: 16.0 / 1e6, output: 60.0 / 1e6, cacheRead: 0.8 / 1e6, cacheWrite: 20.0 / 1e6 },
 };
 
 // Above 200,000 input tokens per request.

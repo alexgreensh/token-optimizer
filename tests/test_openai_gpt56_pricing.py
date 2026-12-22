@@ -157,3 +157,17 @@ def test_gpt6_astra_pricing_is_registered():
     assert lc["output"] == 75.0
     assert fleet.DEFAULT_PRICING["gpt-6-astra"]["input"] * 1e6 == 10.0
     assert archive_result._HOOK_INPUT_COST_PER_MTOK["gpt-6-astra"] == 10.0
+
+
+# GPT-6.3 Astra, from OpenAI's price page (2026-12-22). Without a card every Codex session on it cost $0.
+GPT63 = {"gpt-6.3-astra", "gpt-6.3-astra-healthcare", "gpt-6.3-astra-law"}
+
+
+def test_gpt_6_3_astra_has_its_own_short_and_long_card():
+    import json
+    from pathlib import Path
+    doc = json.loads((Path(__file__).resolve().parents[1] / "skills/token-optimizer/pricing/prices.json").read_text())
+    short = {"input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 10.0}
+    long = {"input": 16.0, "output": 60.0, "cache_read": 0.8, "cache_write": 20.0}
+    assert {k: v for k, v in doc["openai"].items() if "6.3" in k} == dict.fromkeys(GPT63, short)
+    assert {k: v for k, v in doc["openai_long_context"].items() if "6.3" in k} == dict.fromkeys(GPT63, long)

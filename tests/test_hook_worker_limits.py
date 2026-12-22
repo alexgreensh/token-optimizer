@@ -32,13 +32,14 @@ def test_a_worker_that_never_reads_costs_a_moment_at_every_request_size(rig, siz
 
 
 def test_a_worker_that_reads_slowly_does_not_stretch_the_limit(rig):  # noqa: F811
-    """Each piece is taken in under 100 ms, so only a limit on the whole ends it."""
+    """There is never a silence of 100 ms, so only a limit on the whole ends it.
+    (Linux calls a socket writable only once most of its buffer is free.)"""
     held = []
 
     def behave(conn):
         started = time.monotonic()
         while conn.recv(4096):
-            time.sleep(0.05)
+            time.sleep(0.02)
         held.append(time.monotonic() - started)
 
     server = _fake_worker(rig, behave)
@@ -48,7 +49,7 @@ def test_a_worker_that_reads_slowly_does_not_stretch_the_limit(rig):  # noqa: F8
     finally:
         server.close()
     assert code == 0 and [r["worker"] for r in rig.runs()] == [False]
-    assert held[0] < 5  # 900 KB in 4 KB pieces would take 11 s
+    assert held[0] < 3  # 900 KB in 4 KB pieces takes at least 4.4 s
 
 
 def test_a_clock_that_stands_still_does_not_hold_the_hook(rig):  # noqa: F811

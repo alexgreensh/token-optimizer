@@ -98,7 +98,9 @@ MUTATIONS = [
     ("hook worker: a worker that reads slowly stretches the limit",
      [LIMITS + "test_a_worker_that_reads_slowly_does_not_stretch_the_limit"],
      CLIENT,
-     [("$end ||= $now + $WAIT;", "$end = $now + $WAIT;")]),
+     # Both, because on Linux a slow reader looks silent to select().
+     [("$end ||= $now + $WAIT;", "$end = $now + $WAIT;"),
+      ("return 0 unless ready($sock, 1, $left);", "ready($sock, 1, $left);")]),
 
     ("hook worker: a clock that stands still holds the hook",
      [LIMITS + "test_a_clock_that_stands_still_does_not_hold_the_hook"],

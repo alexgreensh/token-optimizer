@@ -116,8 +116,9 @@ _CANONICAL_RANK: dict[str, int] = {t.lower(): i for i, t in enumerate(CANONICAL_
 
 _PASSED_CHECK_RE = re.compile(r":\s*(?:completed|passed|pass|ok|succeeded)\s*$", re.IGNORECASE)
 _FAILED_CHECK_RE = re.compile(r":\s*(?:failed|fail|error|timeout|nonzero|crashed)\b", re.IGNORECASE)
-_DONE_AGENT_RE = re.compile(r"\b(?:completed|done|finished|succeeded)\b", re.IGNORECASE)
-_ACTIVE_AGENT_RE = re.compile(r"\b(?:running|in_progress|active|pending|failed|error|blocked)\b", re.IGNORECASE)
+# The status the host recorded, at the end of the line. Never the description:
+# "Export completed orders" is a running agent's job, not its state.
+_DONE_AGENT_RE = re.compile(r"\[finished\]\s*$")
 _ARCHIVE_ID_RE = re.compile(r"\bexpand\s+([A-Za-z0-9_.:-]{4,128})\b")
 _PATH_TOKEN_RE = re.compile(r"(?:[A-Za-z]:\\|/|~/|\./)[^\s\"'<>|,;()]{3,200}")
 _HOST_FILE_ATT_TYPES = frozenset({"compact_file_reference", "post_compact_file", "restored_file"})
@@ -463,7 +464,6 @@ def build_lean_restore(
     preamble, raw_sections = _split_markdown_sections(body)
     present_titles = {t.lower() for t, _ in raw_sections}
     has_primary_task = ("current direction" in present_titles) or ("active task" in present_titles)
-    has_pinned = bool((pinned or "").strip())
 
     modified_paths: set[str] = set()
     ref_corpus_parts: list[str] = [pinned or ""]
@@ -630,7 +630,7 @@ def build_lean_restore(
             active_ag: list[str] = []
             done_ag = 0
             for ln in slines:
-                if _DONE_AGENT_RE.search(ln) and not _ACTIVE_AGENT_RE.search(ln):
+                if _DONE_AGENT_RE.search(ln):
                     done_ag += 1
                 else:
                     active_ag.append(ln)
@@ -663,10 +663,13 @@ def build_lean_restore(
                 stats["dropped_sections"] += 1
             continue
         if low == "continuation":
-            if has_pinned or bool(host_norm):
+            joined = "\n".join(slines).strip()
+            # Only a copy is expendable. With an open todo pinned, this can be the
+            # one place that says a background job is still running.
+            start = _norm_text(joined)[:_MIN_HOST_DEDUP_CHARS * 4]
+            if not start or start in _norm_text(pinned) or start in host_norm:
                 stats["dropped_sections"] += 1
                 continue
-            joined = "\n".join(slines).strip()
             if len(joined) > _MAX_CONTINUATION_CHARS:
                 joined = joined[:_MAX_CONTINUATION_CHARS].rstrip() + "..."
                 stats["summarized_sections"] += 1

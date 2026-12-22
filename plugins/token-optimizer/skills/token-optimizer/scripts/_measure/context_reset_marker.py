@@ -1,15 +1,11 @@
 """Publish whole reset markers and serialize competing updates."""
-import hashlib
 import math
 import os
 import time
-import uuid
-
-from hook_provenance import _exclusive
-from .lease_candidate_cleanup import owner_is_gone
 
 
 def _clean(parent):
+    from .lease_candidate_cleanup import owner_is_gone
     prefix = ".context-reset-"
     deadline = time.monotonic() + 0.01
     try:
@@ -65,6 +61,9 @@ def latest(marker):
 
 
 def publish(marker, now, *, wait=True):
+    import hashlib
+    import uuid
+    from hook_provenance import _exclusive
     marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     root = marker.parent.parent.parent / "session-store"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)

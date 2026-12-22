@@ -32,6 +32,8 @@ REQUIRED_FILES = (
     ".codex-plugin/plugin.json",
     "hooks/python-launcher.sh",
     "hooks/run.py",
+    "hooks/fast_dispatch.py",
+    "hooks/precompact_runner.py",
     "skills/token-optimizer/scripts/codex_hook_bridge.py",
     "skills/token-optimizer/scripts/codex_session.py",
     "skills/token-optimizer/scripts/codex_compact_prompt.py",
@@ -64,6 +66,22 @@ REQUIRED_FILES = (
     "skills/token-optimizer/scripts/hermes_session.py",
     "skills/token-optimizer/scripts/hint_paths.py",
     "skills/token-optimizer/scripts/hook_io.py",
+    "skills/token-optimizer/scripts/hook_config_cache.py",
+    "skills/token-optimizer/scripts/hook_dynamic_compact.py",
+    "skills/token-optimizer/scripts/install_pointer.py",
+    "skills/token-optimizer/scripts/hook_state_markers.py",
+    "skills/token-optimizer/scripts/hook_bg_queue.py",
+    "skills/token-optimizer/scripts/hook_fast_reset.py",
+    "skills/token-optimizer/scripts/hook_read_fast.py",
+    "skills/token-optimizer/scripts/hook_posttool_fast.py",
+    "skills/token-optimizer/scripts/hook_context.py",
+    "skills/token-optimizer/scripts/hook_continuity.py",
+    "skills/token-optimizer/scripts/hook_lifecycle.py",
+    "skills/token-optimizer/scripts/hook_lifecycle_fast.py",
+    "skills/token-optimizer/scripts/hook_quality.py",
+    "skills/token-optimizer/scripts/hook_quality_fast.py",
+    "skills/token-optimizer/scripts/hook_quality_score.py",
+    "skills/token-optimizer/scripts/hook_checkpoint_fast.py",
     "skills/token-optimizer/scripts/hook_provenance.py",
     "skills/token-optimizer/scripts/shipped_hook_templates.py",
     "skills/token-optimizer/scripts/hook_runtime.py",
@@ -111,6 +129,22 @@ SKILL_INSTALL_FILES = (
     "scripts/hermes_session.py",
     "scripts/hint_paths.py",
     "scripts/hook_io.py",
+    "scripts/hook_config_cache.py",
+    "scripts/hook_dynamic_compact.py",
+    "scripts/install_pointer.py",
+    "scripts/hook_state_markers.py",
+    "scripts/hook_bg_queue.py",
+    "scripts/hook_fast_reset.py",
+    "scripts/hook_read_fast.py",
+    "scripts/hook_posttool_fast.py",
+    "scripts/hook_context.py",
+    "scripts/hook_continuity.py",
+    "scripts/hook_lifecycle.py",
+    "scripts/hook_lifecycle_fast.py",
+    "scripts/hook_quality.py",
+    "scripts/hook_quality_fast.py",
+    "scripts/hook_quality_score.py",
+    "scripts/hook_checkpoint_fast.py",
     "scripts/hook_provenance.py",
     "scripts/shipped_hook_templates.py",
     "scripts/hook_runtime.py",
@@ -130,7 +164,7 @@ SKILL_INSTALL_FILES = (
 
 
 # Completeness is separate from the legacy healthy-output counts.
-_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_budget.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/report_work.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/change_list.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py', '_measure/install_spend.py', '_measure/consent_inherited.py', '_measure/run_memo.py', '_measure/connector_cache.py', '_measure/dated_cards.py', '_measure/counted_foreign.py', '_measure/refetch_credit.py', '_measure/same_era.py', '_measure/history_migration.py', '_measure/history_rebuild.py', '_measure/cleanup_targets.py', '_measure/schema_cost.py', '_measure/session_cleanup.py', '_measure/usage_coverage.py', '_measure/usage_evidence.py', '_measure/lever_savings.py', '_measure/lever_materialize.py', '_measure/shared_prefix_savings.py', '_measure/suggestion_savings.py', '_measure/skill_listing_savings.py', '_measure/booked_correction.py', '_measure/tool_loading.py', '_measure/listing_trim.py', '_measure/skill_bodies.py', '_measure/instruction_reach.py', '_measure/trim_truth.py', '_measure/carry_netting.py')
+_MEASURE_PACKAGE_FILES = ('_measure/__init__.py', '_measure/_compat.py', '_measure/runtime.py', '_measure/pricing.py', '_measure/audit.py', '_measure/dashboard.py', '_measure/lifecycle.py', '_measure/sessions.py', '_measure/trends.py', '_measure/cache_policy.py', '_measure/daemon.py', '_measure/quality_archive.py', '_measure/continuity.py', '_measure/savings.py', '_measure/cli.py', '_measure/dashboard_history.py', '_measure/weekly_activity.py', '_measure/headline.py', '_measure/counted_position.py', '_measure/counted_pricing_v5.py', '_measure/transcript_backfill.py', '_measure/counted_subagents.py', '_measure/lean_resume_threshold.py', '_measure/output_reread.py', '_measure/session_effect.py', '_measure/structural_ledger.py', '_measure/structural_archives.py', '_measure/structural_listing.py', '_measure/structural_report.py', '_measure/structural_seed.py', '_measure/structural_value.py', '_measure/rework_metrics.py', '_measure/session_best.py', '_measure/savings_story.py', '_measure/savings_headline.py', '_measure/counted_orphans.py', '_measure/counted_cap.py', '_measure/archive_void_evidence.py', '_measure/cost_per_message_trend.py', '_measure/lean_resume_receivers.py', '_measure/routing_period.py', '_measure/fixture_context.py', '_measure/transcript_product.py', '_measure/periphery_exposure.py', '_measure/structure_funnel.py', '_measure/setup_attachment_counter.py', '_measure/first_read_outcomes.py', '_measure/setup_budget_monitor.py', '_measure/setup_connector_ledger.py', '_measure/first_call_context.py', '_measure/timestamp_cache.py', '_measure/token_type_split.py', '_measure/evidence_parallel.py', '_measure/ttl_period.py', '_measure/first_read_revive.py', '_measure/mcp_archive_tripwire.py', '_measure/compaction_survival.py', '_measure/archive_void_codex.py', '_measure/compression_fixture_void.py', '_measure/feature_health.py', '_measure/archive_health.py', '_measure/coverage_report.py', '_measure/file_refetch.py', '_measure/holdout_report.py', '_measure/structural_dedupe.py', '_measure/setup_step.py', '_measure/baseline_provenance.py', '_measure/like_for_like.py', '_measure/model_families.py', '_measure/own_price_card.py', '_measure/transcript_stream.py', '_measure/checkpoint_direction.py', '_measure/checkpoint_retention.py', '_measure/keepwarm_safety.py', '_measure/keepwarm_economics.py', '_measure/keepwarm_budget.py', '_measure/keepwarm_linux.py', '_measure/mod_action_booking.py', '_measure/mod_action_diagnostics.py', '_measure/mod_action_selftest.py', '_measure/install_baseline.py', '_measure/routing_credit.py', '_measure/mod_compaction_booking.py', '_measure/mod_fresh_booking.py', '_measure/quality_continuity.py', '_measure/quality_checkpoint.py', '_measure/quality_resume.py', '_measure/codex_quality.py', '_measure/lease_candidate_cleanup.py', '_measure/session_store_spool.py', '_measure/upgrade_drain_control.py', '_measure/compression_scan_checkpoint.py', '_measure/status_bar_lock.py', '_measure/session_flush_lock.py', '_measure/context_reset_marker.py', '_measure/holdout_fallback.py', '_measure/dashboard_heal_claim.py', '_measure/selfheal_guard.py', '_measure/config_cache.py', '_measure/setup_observation_cache.py', '_measure/status_bar_refresh.py', '_measure/routing_default.py', '_measure/pilot_report.py', '_measure/report_work.py', '_measure/nudge_followthrough.py', '_measure/runway_all_in.py', '_measure/session_activity.py', '_measure/routing_savings.py', '_measure/pt_resume_cues.py', '_measure/subscription_audits.py', '_measure/limit_units.py', '_measure/local_adapt.py', '_measure/prefix_cost.py', '_measure/poc_commands.py', '_measure/counted_closes.py', '_measure/counted_headline.py', '_measure/apply_safe.py', '_measure/autocompact_advice.py', '_measure/cold_guard.py', '_measure/keepwarm_auto.py', '_measure/keepwarm_rearm.py', '_measure/next_actions.py', '_measure/change_list.py', '_measure/ttl_file_memo.py', '_measure/project_md_walk.py', '_measure/capacity_gain.py', '_measure/install_spend.py', '_measure/consent_inherited.py', '_measure/run_memo.py', '_measure/connector_cache.py', '_measure/dated_cards.py', '_measure/counted_foreign.py', '_measure/refetch_credit.py', '_measure/same_era.py', '_measure/history_migration.py', '_measure/history_rebuild.py', '_measure/cleanup_targets.py', '_measure/schema_cost.py', '_measure/session_cleanup.py', '_measure/usage_coverage.py', '_measure/usage_evidence.py', '_measure/lever_savings.py', '_measure/lever_materialize.py', '_measure/shared_prefix_savings.py', '_measure/suggestion_savings.py', '_measure/skill_listing_savings.py', '_measure/booked_correction.py', '_measure/tool_loading.py', '_measure/listing_trim.py', '_measure/skill_bodies.py', '_measure/instruction_reach.py', '_measure/trim_truth.py', '_measure/carry_netting.py')
 
 
 def _repo_root() -> Path:
@@ -372,7 +406,8 @@ def _has_our_hooks(data: dict[str, Any], hooks_path=None) -> bool:
 # Our hook scripts as a hook names them (hooks/<script>, either separator), so a
 # user's own run.py or *_runner.py elsewhere is not called one of ours.
 _OUR_HOOK_SCRIPTS = tuple(sep.join(("hooks", name)) for name in (
-    "run.py", "module_runner.py", "posttooluse_runner.py", "sessionstart_runner.py",
+    "run.py", "fast_dispatch.py", "module_runner.py", "precompact_runner.py",
+    "posttooluse_runner.py", "sessionstart_runner.py",
     "stop_runner.py", "userpromptsubmit_runner.py") for sep in ("/", "\\"))
 
 

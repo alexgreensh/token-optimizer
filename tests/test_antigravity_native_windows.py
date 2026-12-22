@@ -41,7 +41,7 @@ def test_windows_install_writes_shell_neutral_commands(tmp_path, monkeypatch):
     for cmd in commands:
         assert "TOKEN_OPTIMIZER_RUNTIME=" not in cmd
         assert not cmd.startswith(('"', "'", "&"))
-        assert f' -E -s "{bridge}" ' in cmd
+        assert f' -S -I -X utf8 "{bridge}" ' in cmd
 
 
 def test_windows_doctor_accepts_install_and_selftest_message_is_windows_safe(tmp_path, monkeypatch):

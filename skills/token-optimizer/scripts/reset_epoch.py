@@ -16,6 +16,7 @@ import os
 import time
 from typing import Any, Optional
 
+from _measure import session_store_spool
 from path_privacy import safe_path
 
 
@@ -116,13 +117,126 @@ class ResetEpochMixin:
         # between mkdir and touch, losing a reset.
         return bool(markers)
 
+    def _marker_reset_state(self) -> dict[str, Any]:
+        try:
+            import hook_state_markers
+            return hook_state_markers.read_reset_state(self._store_dir.parent, self.session_id)
+        except Exception:
+            return {}
+
+    def _marker_reset_generation(self) -> int:
+        state = self._marker_reset_state()
+        try:
+            gen = int(state.get("gen", 0))
+            return gen if gen >= 0 else 0
+        except (ValueError, TypeError):
+            return 0
+
+    def _applied_marker_gen(self, conn=None, key: str = "marker_reset_applied") -> int:
+        try:
+            if conn is not None:
+                row = conn.execute(
+                    "SELECT value FROM session_meta WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                v = row[0] if row else None
+            else:
+                v = self.get_meta(key)
+            return int(v) if v is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _marker_reset_pending(self) -> bool:
+        mgen = self._marker_reset_generation()
+        if mgen <= 0:
+            return False
+        if not self.db_path.exists():
+            return True
+        return mgen > self._applied_marker_gen()
+
+    def _sync_marker_reset(self, conn=None) -> bool:
+        """Apply any unapplied fast reset-generation marker to SQLite."""
+        state = self._marker_reset_state()
+        try:
+            mgen = int(state.get("gen", 0))
+        except (ValueError, TypeError):
+            mgen = 0
+        if mgen <= 0:
+            return False
+        try:
+            ctx_gen = int(state.get("context_gen", 0))
+        except (ValueError, TypeError):
+            ctx_gen = 0
+        own_tx = conn is None
+        c = self._connect() if conn is None else conn
+        try:
+            if own_tx:
+                c.execute("BEGIN IMMEDIATE")
+            applied = self._applied_marker_gen(c, "marker_reset_applied")
+            applied_ctx = self._applied_marker_gen(c, "marker_context_reset_applied")
+            if mgen <= applied and ctx_gen <= applied_ctx:
+                if own_tx:
+                    c.rollback()
+                return False
+            row = c.execute(
+                "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
+            ).fetchone()
+            try:
+                db_epoch = int(row[0]) if row and row[0] is not None else 0
+            except (TypeError, ValueError):
+                db_epoch = 0
+            delta = max(0, mgen - applied)
+            new_epoch = db_epoch + delta
+            c.execute("DELETE FROM file_reads")
+            if ctx_gen > applied_ctx:
+                # Full context reset (/clear or compact): mirror SessionStore.reset_context_state()
+                # verbatim so streaks, delta baselines, command outputs, hint serves,
+                # and shadow/active read markers never survive /clear.
+                c.execute("DELETE FROM cached_content")
+                c.execute("DELETE FROM command_outputs")
+                c.execute("DELETE FROM command_run_streaks")
+                c.execute("DELETE FROM hint_serves")
+                c.execute(
+                    "DELETE FROM session_meta WHERE key GLOB 'shadow_fr:*' "
+                    "OR key GLOB 'active_fr:*'"
+                )
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_context_reset_applied', ?)",
+                    (str(ctx_gen),),
+                )
+            if delta > 0:
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('reset_epoch', ?)",
+                    (str(new_epoch),),
+                )
+                c.execute(
+                    "INSERT OR REPLACE INTO session_meta (key, value) VALUES ('marker_reset_applied', ?)",
+                    (str(mgen),),
+                )
+            if own_tx:
+                c.commit()
+            return True
+        except Exception:
+            if own_tx:
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
+            raise
+
     def get_reset_epoch(self) -> int:
         """Current context-reset epoch (0 before any reset). U2 race guard."""
         v = self.get_meta("reset_epoch")
         try:
-            return int(v) if v is not None else 0
+            db_epoch = int(v) if v is not None else 0
         except (TypeError, ValueError):
-            return 0
+            db_epoch = 0
+        mgen = self._marker_reset_generation()
+        if mgen > 0:
+            applied = self._applied_marker_gen()
+            if mgen > applied:
+                return db_epoch + (mgen - applied)
+        return db_epoch
 
     def upsert_file_entry(
         self,
@@ -143,15 +257,35 @@ class ResetEpochMixin:
         outline-served -- silent context loss (U2). The check and the insert
         run in one IMMEDIATE transaction so the reset cannot slip between them.
         ``None`` keeps the legacy unconditional write.
+
+        ``entry["_refresh_content"]`` is the file after an edit. Its cached copy is
+        replaced in the same commit, and also when the row itself is dropped.
+        ``entry["_drop_content"]`` removes that copy in the same way.
+        Edit records of the current firing join the commit too.
         """
         conn = self._connect()
+        refresh_content = entry.pop("_refresh_content", None)
+        drop_content = entry.pop("_drop_content", False)
+
+        def dropped():
+            conn.rollback()
+            if refresh_content is not None and not cleared:
+                self.upsert_cached_content(file_path, refresh_content, entry["content_hash"])
+            if drop_content:
+                self.delete_cached_content(file_path)
+            return False
+
         if expected_reset_epoch is None:
+            self._sync_marker_reset()
+            if drop_content:
+                conn.execute("DELETE FROM cached_content WHERE file_path = ?", (file_path,))
             self._insert_file_entry(conn, file_path, entry)
             conn.commit()
             return True
         try:
-            self.apply_deferred_resets(guarded_write=True)
+            cleared = self.apply_deferred_resets(guarded_write=True)
             conn.execute("BEGIN IMMEDIATE")
+            self._sync_marker_reset(conn)
             row = conn.execute(
                 "SELECT value FROM session_meta WHERE key = 'reset_epoch'"
             ).fetchone()
@@ -169,11 +303,9 @@ class ResetEpochMixin:
                 current = int(row[0]) if row and row[0] is not None else 0
                 expected = int(expected_reset_epoch)
             except (TypeError, ValueError):
-                conn.rollback()
-                return False
+                return dropped()
             if current != expected:
-                conn.rollback()
-                return False
+                return dropped()
             # The epoch alone cannot distinguish two decisions in one context.
             # None expects absence. A fresh revision also detects delete/reinsert.
             if "revision" in entry or "_expected_pending" in entry:
@@ -183,8 +315,7 @@ class ResetEpochMixin:
                 if (("revision" in entry and entry["revision"] != (previous[0] if previous else None))
                         or ("_expected_pending" in entry and
                             (not previous or previous[1] != entry["_expected_pending"]))):
-                    conn.rollback()
-                    return False
+                    return dropped()
             if delta_content is not None:
                 # Reserve the new baseline and uncovered ledger row together.
                 # This leaves the other existing transaction for confirmation.
@@ -194,8 +325,20 @@ class ResetEpochMixin:
                 if not cached or cached.get("content_hash") != digest:
                     conn.rollback()
                     return False
+            if refresh_content is not None:
+                self.upsert_cached_content(file_path, refresh_content, entry["content_hash"], commit=False)
+                # Over the size cap nothing was stored. Drop the old copy, or a
+                # later delta would be made against the file before the edit.
+                cached = self.get_cached_content(file_path)
+                if not cached or cached.get("content_hash") != entry["content_hash"]:
+                    entry["content_hash"] = None
+                    conn.execute("DELETE FROM cached_content WHERE file_path = ?", (file_path,))
+            if drop_content:
+                conn.execute("DELETE FROM cached_content WHERE file_path = ?", (file_path,))
             self._insert_file_entry(conn, file_path, entry)
+            events = session_store_spool.apply_firing(self, conn)
             conn.commit()
+            session_store_spool.settle_firing(events)
             # A clear that lost to BEGIN IMMEDIATE can publish a marker while
             # we hold the writer. Check after releasing it, including resets
             # already drained by another connection.

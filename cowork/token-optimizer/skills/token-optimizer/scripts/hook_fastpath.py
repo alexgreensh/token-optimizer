@@ -5,9 +5,12 @@ pulls in sqlite3, session_store, archive_result, or bash_compress.
 """
 from __future__ import annotations
 
+import json
 import os
+import sys
 import time
 from pathlib import Path
+from typing import Any
 
 DEFAULT_COMPRESSION_BUDGET_S = 1.5
 _QUALITY_THROTTLE_S = 120.0
@@ -111,3 +114,33 @@ def skip_posttooluse(pending_names: list[str], hook_input: dict) -> bool:
     if list(pending_names) != ["quality-cache --throttle-only"]:
         return False
     return can_early_exit_posttooluse(hook_input, only_throttle_matches=True)
+
+
+def copy_saved_entry(payload: dict[str, Any], sid: str) -> bool:
+    """Reuse the entry bash_compress_hook just saved as <tool_use_id>.json (no second redaction).
+
+    Only a save of this whole output counts. A replacement that saved nothing, or
+    saved a part, returns False and the caller archives the output normally.
+    """
+    ar_mod = sys.modules.get("archive_result")
+    src_entry = getattr(ar_mod, "_LAST_ARCHIVE_ENTRY", None)
+    tuid = str(payload.get("tool_use_id") or "")
+    resp = payload.get("tool_response")
+    stdout = resp.get("stdout") if isinstance(resp, dict) else resp
+    if not (tuid and sid and src_entry is not None and isinstance(stdout, str)):
+        return False
+    if isinstance(resp, dict) and resp.get("stderr"):
+        return False
+    try:
+        copy = json.loads(src_entry.read_bytes())
+        if copy.get("original_chars") != len(stdout) or src_entry.parent.name != sid:
+            return False
+        # The copy is a convenience: only the entry the pointer names is protected.
+        copy.pop("protected", None)
+        copy["tool_use_id"] = safe_key = ar_mod._safe_archive_key(tuid)
+        dst_entry = src_entry.parent / f"{safe_key}.json"
+        if dst_entry != src_entry and not dst_entry.exists():
+            ar_mod._atomic_write_json(dst_entry, copy)
+        return True
+    except Exception:
+        return False

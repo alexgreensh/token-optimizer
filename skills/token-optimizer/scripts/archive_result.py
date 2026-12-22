@@ -17,40 +17,57 @@ SOURCE OF TRUTH for read_stdin_hook_input: hook_io.py.
 
 from __future__ import annotations
 
-import heapq
-import io
-import itertools
+import hashlib
 import json
 import os
 import re
-import sqlite3
 import sys
-import unicodedata
-from datetime import datetime, timezone
+import time
 from pathlib import Path
 
-import hashlib
-import time
+_UNSET = object()
+_redact_creds_shared = _UNSET
+RedactionConfigError = pop_redaction_warning = None
 
-try:
-    from credential_patterns import redact_credentials as _redact_creds_shared
-    from credential_patterns import RedactionConfigError, pop_redaction_warning
-except ImportError:
-    _redact_creds_shared = None
-    RedactionConfigError = None
-    pop_redaction_warning = None
+def _load_cred_helpers():
+    global _redact_creds_shared, RedactionConfigError, pop_redaction_warning
+    if _redact_creds_shared is _UNSET:
+        try:
+            from credential_patterns import RedactionConfigError as _RCE, pop_redaction_warning as _prw, redact_credentials as _rc
+            _redact_creds_shared, RedactionConfigError, pop_redaction_warning = _rc, _RCE, _prw
+        except ImportError:
+            _redact_creds_shared = RedactionConfigError = pop_redaction_warning = None
+    return _redact_creds_shared
+
+def read_stdin_hook_input(max_bytes: int = 5_505_024):
+    from hook_io import read_stdin_hook_input as _r; return _r(max_bytes)
+
+def LeaseLock(*args, **kwargs):
+    from hook_runtime import LeaseLock as _LL; return _LL(*args, **kwargs)
+
+def resolve_snapshot_dir():
+    try: from hook_state_markers import fast_snapshot_dir; return fast_snapshot_dir()
+    except Exception: from plugin_env import resolve_snapshot_dir as _r; return _r()
+
+def snapshot_dir_candidates():
+    from plugin_env import snapshot_dir_candidates as _s; return _s()
+
+def detect_runtime() -> str:
+    rt = os.environ.get("TOKEN_OPTIMIZER_RUNTIME", "").strip().lower()
+    if rt in ("claude", "codex", "cursor", "antigravity", "hermes", "copilot", "grok"): return rt
+    from runtime_env import detect_runtime as _d; return _d()
+
+def settings_env_value(name: str) -> str:
+    try: from hook_state_markers import fast_settings_env_value; return fast_settings_env_value(name)
+    except Exception: from runtime_env import settings_env_value as _s; return _s(name)
+
+
 import archive_retention as _retention
-from bash_compress import _TOKEN_PATTERNS
-from hook_io import read_stdin_hook_input
-from hook_runtime import LeaseLock
-from plugin_env import resolve_snapshot_dir, snapshot_dir_candidates
 from refetch_fingerprint import (
     AGENT_KEY, ARGS_HASH_KEY, agent_tag, archive_key, archive_session, expand_command,
     is_archive_exempt as _is_archive_exempt, is_live_state_tool, pinned_key, tool_fingerprint, unique_location,
 )
 from recovery_output import AGENT_RESULT_HARM_PCT as _AGENT_RESULT_HARM_PCT, is_recovery_output
-from runtime_env import detect_runtime, settings_env_value
-from session_store import SessionStore, _sanitize_session_id as sanitize_sid
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -75,18 +92,7 @@ _ARCHIVE_CLEANUP_INTERVAL_SECONDS_DEFAULT = _retention.CLEANUP_INTERVAL_SECONDS_
 LOCK_SWEEP_STALE_SECONDS = _retention.LOCK_SWEEP_STALE_SECONDS
 RECLAIM_SWEEP_STALE_SECONDS = _retention.RECLAIM_SWEEP_STALE_SECONDS
 
-# WS4: Agent/Task result progressive disclosure — shipped MEASURE-ONLY.
-#
-# A head+tail+pointer treatment WOULD save most of the agent-result pool, but the
-# history backfill's harm proxy failed the gate: too often the
-# parent's NEXT assistant turn quotes (>=20-char verbatim) text from the
-# would-be-elided MIDDLE. Sub-agents put their findings in the middle (head =
-# preamble, tail = usage/continuation block), so an active replacement would lose
-# content the parent needs. Per the configured exception rule the DATA decides: far
-# above the 15% gate, so this ships measure-only. We log the would-be saving as an
-# OPPORTUNITY-tier event (never the realized headline) so the dashboard shows the
-# pool + the harm number; the full result is archived for `expand` either way.
-# Re-evaluate active only if a middle-preserving treatment lands a sub-15% proxy.
+# WS4: Agent/Task result progressive disclosure (measure-only opportunity tier).
 _AGENT_RESULT_MIN_CHARS = 8 * 1024   # only measure sub-agent results > 8KB
 _AGENT_RESULT_HEAD_CHARS = 2000
 _AGENT_RESULT_TAIL_CHARS = 2000
@@ -100,24 +106,10 @@ _SAVINGS_DB_TIMEOUT_SECONDS = 0
 _SAVINGS_DB_BUSY_TIMEOUT_MS = 0
 _DEFAULT_SAVINGS_COST_PER_MTOK = 3.0  # Sonnet input rate; safe fallback for hook-only pricing.
 _HOOK_INPUT_COST_PER_MTOK = {
-    "gpt-6-astra": 10.0,
-    "gpt-5.6-sol": 5.0,
-    "gpt-5.6-terra": 2.0,
-    "gpt-5.6-luna": 0.20,
-    "gpt-5.6": 5.0,
-    "gpt-5.5-pro": 30.0,
-    "gpt-5.1-codex-mini": 0.25,
-    "gpt-4o-mini": 0.15,
-    "gpt-5-codex": 1.25,
-    "gpt-5.1-codex": 1.25,
-    "gpt-5.2-codex": 1.75,
-    "gpt-5.3-codex": 1.75,
-    "gpt-5-mini": 0.25,
-    "gpt-5-nano": 0.05,
-    "gpt-5": 1.25,
-    "gpt-5.4": 2.5,
-    "gpt-5.5": 5.0,
-    "gpt-4o": 2.5,
+    "gpt-6-astra": 10.0, "gpt-5.6-sol": 5.0, "gpt-5.6-terra": 2.0, "gpt-5.6-luna": 0.20,
+    "gpt-5.6": 5.0, "gpt-5.5-pro": 30.0, "gpt-5.1-codex-mini": 0.25, "gpt-4o-mini": 0.15,
+    "gpt-5-codex": 1.25, "gpt-5.1-codex": 1.25, "gpt-5.2-codex": 1.75, "gpt-5.3-codex": 1.75,
+    "gpt-5-mini": 0.25, "gpt-5-nano": 0.05, "gpt-5": 1.25, "gpt-5.4": 2.5, "gpt-5.5": 5.0, "gpt-4o": 2.5,
 }
 
 # gpt-5.6-sol promotional pricing (date-gated). OpenAI documents the $4/$20 rate
@@ -125,27 +117,29 @@ _HOOK_INPUT_COST_PER_MTOK = {
 # holds the STANDARD input rate ($5); while the promo window is open we swap the
 # promo rate in so hook savings dollars stay accurate today AND flip back
 # automatically after 2026-11-21. Mirrors measure.py _apply_gpt56_sol_promo_pricing.
-_GPT56_SOL_PROMO_UNTIL = datetime(2026, 11, 21, tzinfo=timezone.utc)
+_GPT56_SOL_PROMO_UNTIL_YMD = (2026, 11, 21)
 
 
 def _apply_gpt56_sol_promo_pricing(as_of=None):
     """Swap the gpt-5.6-sol hook input rate to the promotional rate while active (idempotent)."""
     override = os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF")
-    if as_of is None and override:
-        try:
-            as_of = datetime.strptime(override, "%Y-%m-%d")
-        except ValueError:
-            as_of = None
-    d = as_of or datetime.now(timezone.utc)
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    if d < _GPT56_SOL_PROMO_UNTIL:
-        _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = 4.0
-        _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = 4.0
-        return True
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = 5.0
-    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = 5.0
-    return False
+    if as_of is None and not override:
+        active = time.gmtime()[:3] < _GPT56_SOL_PROMO_UNTIL_YMD
+    else:
+        from datetime import datetime, timezone
+        if as_of is None and override:
+            try:
+                as_of = datetime.strptime(override, "%Y-%m-%d")
+            except ValueError:
+                as_of = None
+        d = as_of or datetime.now(timezone.utc)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        active = d < datetime(2026, 11, 21, tzinfo=timezone.utc)
+    rate = 4.0 if active else 5.0
+    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6-sol"] = rate
+    _HOOK_INPUT_COST_PER_MTOK["gpt-5.6"] = rate
+    return active
 
 
 _apply_gpt56_sol_promo_pricing()
@@ -176,7 +170,10 @@ def _chmod_private_file(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def _sanitize_session_id(sid: str | None) -> str:
-    return sanitize_sid(sid or "")
+    s = sid or ""
+    if not s or not _ARCHIVE_KEY_RE.match(s):
+        return f"fallback-{os.urandom(6).hex()}"
+    return s
 
 
 # \Z, not $: "$" also matches before a trailing newline ("abc\n").
@@ -209,16 +206,11 @@ def _archive_dir_for_session(session_id: str) -> Path:
 
 
 def _redact_credentials(text: str, *, command: bool = False) -> str:
-    """Replace credential-matching substrings before archiving.
-
-    Prefers credential_patterns.redact_credentials (labeled placeholders like
-    [CREDENTIAL REDACTED: AWS access key]). Falls back to _TOKEN_PATTERNS
-    from bash_compress with generic [REDACTED] if the shared module is
-    unavailable. command=True marks shell command text, which also gets the
-    command-syntax rules (curl -u user:pass, --token VALUE, user:pass@host...).
-    """
-    if _redact_creds_shared is not None:
-        return _redact_creds_shared(text, command=command)
+    """Replace credential-matching substrings before archiving."""
+    fn = _load_cred_helpers()
+    if fn is not None:
+        return fn(text, command=command)
+    from bash_compress import _TOKEN_PATTERNS
     for pattern in _TOKEN_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     return text
@@ -279,9 +271,11 @@ def _drop_index(session_dir, evicted=None):
     db = session_dir.parent.parent / "session-store" / (session_dir.name + ".db")
     if db.parent.is_symlink() or db.is_symlink() or not db.is_file():
         return
+    import sqlite3
     from contextlib import closing
     try:
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)) as conn, conn:
+        from hook_state_markers import sqlite_file_uri; conn_uri = sqlite_file_uri(db, "rw")
+        with closing(sqlite3.connect(conn_uri, uri=True, timeout=0)) as conn, conn:
             if evicted is None:
                 # First-read skeletons share this table but have their own lifetime.
                 conn.execute("DELETE FROM tool_outputs WHERE archived_from IN ('PostToolUse','codex-session-backfill')")
@@ -330,11 +324,27 @@ def _cleanup_archives_if_due(
     )
 
 
+def _cleanup_archives_later(session_id: str, in_hook: bool) -> None:
+    """Retention sweep: queued behind a live hook, inline anywhere else."""
+    if not in_hook:
+        _cleanup_archives_if_due(session_id)
+        return
+    import hook_bg_queue
+    hook_bg_queue.publish_job(
+        SNAPSHOT_DIR, "archive_cleanup", {"session_id": session_id},
+        runtime=detect_runtime(), session_id=session_id,
+        event_id=f"ac-{_safe_archive_key(session_id)}-{int(time.time() // 60)}",
+        durable=False, spawn_worker=False,
+    )
+
+
 def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | None, detail: str,
-                       verification=None, refetch=None) -> None:
+                       verification=None, refetch=None, tripwire_record=None) -> None:
     """Log savings without importing measure.py or waiting on a locked dashboard DB."""
     if tokens_saved <= 0 and not refetch:
         return
+    import sqlite3
+    from datetime import datetime
     conn: sqlite3.Connection | None = None
     try:
         SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -375,10 +385,31 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
         if verification:
             import archive_verify
             deferred = archive_verify.track_mcp(conn, event.lastrowid, session_id, *verification)
+        if tripwire_record is not None:
+            tw_tool, tw_aid = tripwire_record
+            conn.execute('CREATE TABLE IF NOT EXISTS mcp_archive_net_observations '
+                         '(tool TEXT NOT NULL, session TEXT NOT NULL, archive_id TEXT NOT NULL, '
+                         'created REAL NOT NULL, saved INTEGER NOT NULL, PRIMARY KEY(session, archive_id))')
+            conn.execute('CREATE INDEX IF NOT EXISTS mcp_archive_net_observations_tool_time '
+                         'ON mcp_archive_net_observations(tool, created DESC)')
+            conn.execute('INSERT OR IGNORE INTO mcp_archive_net_observations VALUES (?,?,?,?,?)',
+                         (tw_tool, session_id, tw_aid, time.time(), tokens_saved))
         conn.commit()
         refetch = None
         if verification and deferred:
-            archive_verify.defer(TRENDS_DB, session_id)
+            if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+                try:
+                    import hook_bg_queue
+                    hook_bg_queue.publish_job(
+                        SNAPSHOT_DIR, "archive_verify_defer", {"session_id": session_id or ""},
+                        runtime=detect_runtime(), session_id=session_id or "",
+                        event_id=f"av-{_safe_archive_key(session_id or 'anon')}-{int(time.time() // 10)}",
+                        durable=False, spawn_worker=False,
+                    )
+                except Exception:
+                    archive_verify.defer(TRENDS_DB, session_id)
+            else:
+                archive_verify.defer(TRENDS_DB, session_id)
         for suffix in ("", "-wal", "-shm"):
             _chmod_private_file(Path(str(TRENDS_DB) + suffix))
     except Exception:
@@ -395,12 +426,14 @@ def _log_savings_event(event_type: str, tokens_saved: int, session_id: str | Non
 
 
 def _run_origin() -> str:
-    """runtime_env.run_origin(), or 'local' if it cannot be imported."""
-    try:
-        from runtime_env import run_origin
-        return run_origin()
-    except Exception:
+    env = os.environ
+    if not (env.get("CLAUDE_CODE_REMOTE", "").strip() or env.get("CLAUDE_CODE_REMOTE_SESSION_ID", "").strip()
+            or env.get("CLAUDE_CODE_CONTAINER_ID", "").strip() or env.get("CLAUDE_CODE_IS_COWORK", "").strip()
+            or env.get("TOKEN_OPTIMIZER_REMOTE_HOST", "").strip() or env.get("TOKEN_OPTIMIZER_CLOUD_KIT_VERSION", "").strip()
+            or str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).strip().lower() == "cowork"):
         return "local"
+    try: from runtime_env import run_origin; return run_origin()
+    except Exception: return "local"
 
 
 def _estimate_savings_cost_per_mtok() -> float:
@@ -622,23 +655,27 @@ def _ensure_private_archive_dir(archive_dir: Path) -> bool:
         return False
 
 
-def _atomic_write_json(path: Path, payload) -> None:
-    import tempfile
+def _atomic_write_json(path: Path, payload, *, durable: bool = False) -> None:
     if path.exists() and (path.is_symlink() or path.lstat().st_nlink > 1):
         raise OSError("unsafe archive entry path")
-    # Intentional: MCP archive publication runs on the synchronous PostToolUse
-    # hot path and must never fsync temporary files (test_mcp_recovery_contract).
+    data = (payload if isinstance(payload, str) else json.dumps(payload)).encode("utf-8")
+    # Intentional: archive publication runs on the synchronous PostToolUse hot
+    # path and must never fsync temporary files (test_mcp_recovery_contract).
     # The replacement pointer is emitted only after os.replace completes.
-    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent), text=True)
+    if durable:
+        from hook_context import atomic_write_bytes
+        if not atomic_write_bytes(path, data, durable=True, mode=0o600):
+            raise OSError(f"atomic write failed for {path}")
+        return
+    tmp = str(path.parent / f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload if isinstance(payload, str) else json.dumps(payload))
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
     except Exception:
         try:
-            os.unlink(tmp_path)
+            os.unlink(tmp)
         except OSError:
             pass
         raise
@@ -701,6 +738,9 @@ def build_archive_pointer(preview: str, original_chars: int, key: str) -> str:
     )
 
 
+_LAST_ARCHIVE_ENTRY: Path | None = None
+
+
 def archive_original(content: str, session_id: str | None, key: str,
                      tool_name: str, quiet: bool = True,
                      file_path: str | None = None,
@@ -712,6 +752,7 @@ def archive_original(content: str, session_id: str | None, key: str,
     Fail-open: returns None on contention, collision, or capacity pressure so
     the caller serves raw.
     """
+    global _LAST_ARCHIVE_ENTRY
     try:
         if not key or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}", key) or pinned_key(key):
             return None
@@ -731,7 +772,7 @@ def archive_original(content: str, session_id: str | None, key: str,
             "original_chars": len(content),
             "tokens_est": _est_billed(safe_response) if _has_b64(safe_response) else int(len(safe_response) / CODE_CHARS_PER_TOKEN),
             "truncated": False,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
             "archived_from": "compress_with_preservation",
         }
         ok = _retention.write_protected_entry(
@@ -751,6 +792,8 @@ def archive_original(content: str, session_id: str | None, key: str,
             require_snapshot_parent=False,
             verify_fn=verify_fn,
         )
+        if ok:
+            _LAST_ARCHIVE_ENTRY = archive_dir / f"{key}.json"
         return key if ok else None
     except Exception:
         if not quiet:
@@ -803,18 +846,20 @@ _PATHS_SAMPLE_LINES = 10_000   # lines sampled for the path preview
 
 
 def _is_extend_char(ch: str) -> bool:
-    """True when ``ch`` continues the grapheme cluster of the char before it:
-    combining marks, variation selectors, emoji modifiers, tag chars."""
+    """True when ``ch`` continues the grapheme cluster of the char before it."""
     if not ch:
         return False
+    cp = ord(ch)
+    if cp < 0x80:
+        return False
+    import unicodedata
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Mc", "Me"):
         return True
-    cp = ord(ch)
     return (
-        0xFE00 <= cp <= 0xFE0F            # variation selectors
-        or 0xE0100 <= cp <= 0xE01EF       # supplementary variation selectors
-        or 0x1F3FB <= cp <= 0x1F3FF       # emoji modifiers (skin tone)
-        or 0xE0020 <= cp <= 0xE007F       # tag chars (subdivision flags)
+        0xFE00 <= cp <= 0xFE0F
+        or 0xE0100 <= cp <= 0xE01EF
+        or 0x1F3FB <= cp <= 0x1F3FF
+        or 0xE0020 <= cp <= 0xE007F
     )
 
 
@@ -1001,9 +1046,9 @@ def _compress_mcp_json(text: str) -> str:
 
 
 def _compress_mcp_paths(text: str) -> str:
-    # Exact total via a single C-level scan (no full materialization), then tally
-    # directories over a bounded SAMPLE of lines so a 290k-line listing can't stall
-    # the synchronous hook. heapq.nlargest avoids sorting the whole dir dict.
+    import heapq
+    import io
+    import itertools
     total_lines = text.count("\n") + 1
     dirs: dict[str, int] = {}
     sampled = 0
@@ -1043,18 +1088,10 @@ def _compress_mcp_table(text: str) -> str:
 # Main logic
 # ---------------------------------------------------------------------------
 
-def archive_result(quiet: bool = False) -> None:
-    """PostToolUse hook handler: archive large tool results to disk.
-
-    Reads hook JSON from stdin. If tool_response >= _ARCHIVE_THRESHOLD chars,
-    saves the full result to disk and (for MCP tools) outputs a trimmed
-    replacement via stdout with updatedMCPToolOutput.
-
-    Logs a savings event only when MCP output is actually replaced. Native
-    Bash/Read/etc. archives are durability metadata unless a PreToolUse path
-    suppresses the original output before it enters context.
-    """
-    hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
+def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store_out: list | None = None) -> None:
+    """PostToolUse hook handler: archive large tool results to disk."""
+    if hook_input is None:
+        hook_input = read_stdin_hook_input(_STDIN_MAX_BYTES)
     if not hook_input or "tool_response" not in hook_input:
         return
 
@@ -1113,7 +1150,7 @@ def archive_result(quiet: bool = False) -> None:
     raw_tool_use_id = tool_use_id
     host_key = tool_use_id = _safe_archive_key(tool_use_id)
 
-    now = datetime.now(timezone.utc)
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
     truncated = original_char_count > _ARCHIVE_MAX_SIZE
 
     char_count = _ARCHIVE_MAX_SIZE if truncated else original_char_count
@@ -1127,7 +1164,7 @@ def archive_result(quiet: bool = False) -> None:
         "original_chars": original_char_count,
         "tokens_est": token_est,
         "truncated": truncated,
-        "timestamp": now.isoformat(),
+        "timestamp": now_iso,
         "archived_from": "PostToolUse",
     }
     # Redact credential patterns before writing to disk.
@@ -1193,6 +1230,7 @@ def archive_result(quiet: bool = False) -> None:
         except Exception:
             builtin_pointer = False
 
+    _bg_hook = bool(os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"))
     archive_dir = _archive_dir_for_session(session_id)
     if pointer or builtin_pointer:
         verify_fn = None
@@ -1228,7 +1266,7 @@ def archive_result(quiet: bool = False) -> None:
             reserve_fn=_cleanup_archives_if_due, atomic_write_fn=_atomic_write_json,
             append_manifest_fn=_append_manifest_line, lock_cls=LeaseLock,
             require_snapshot_parent=True,
-            on_skip_cleanup=lambda: _cleanup_archives_if_due(session_id),
+            on_skip_cleanup=lambda: _cleanup_archives_later(session_id, _bg_hook),
         )
         if not ok:
             if not quiet:
@@ -1241,7 +1279,6 @@ def archive_result(quiet: bool = False) -> None:
     if not quiet:
         print(f"[Tool Archive] Archived {tool_name} result ({char_count:,} chars, ~{token_est:,} tokens): {tool_use_id}", file=sys.stderr)
 
-    # Record WS4 opportunity metric for 8KB-12KB Agent/Task results (larger ones are capped below).
     if tool_name in _AGENT_RESULT_TOOL_NAMES and original_char_count >= _AGENT_RESULT_MIN_CHARS:
         try:
             _log_agent_result_opportunity(tool_response, session_id)
@@ -1253,49 +1290,60 @@ def archive_result(quiet: bool = False) -> None:
         tool_type = "mcp" if "__" in tool_name else tool_name.lower()
         tool_command = hook_input.get("tool_input", {}).get("command")
         command_or_path = tool_command or hook_input.get("tool_input", {}).get("file_path") or tool_name
-        # Redact before persisting: a command/path can embed a token or secret, and
-        # SessionStore is durable. Hash the REDACTED response so the identity hash
-        # matches the redacted preview/archive rather than pre-redaction plaintext.
         safe_command_or_path = _redact_credentials(str(command_or_path), command=bool(tool_command))
         output_hash = digest[:16]
-        # U5: source lineage tags. When the tool input carried a file_path,
-        # record it (redacted) plus the detected language and the archive
-        # origin so the row is self-identifiable and joinable to the file
-        # archive meta without transcript archaeology.
         raw_file_path = hook_input.get("tool_input", {}).get("file_path")
         lineage_source_file = _redact_credentials(str(raw_file_path)) if raw_file_path else None
         lineage_language = None
         if lineage_source_file:
             try:
-                from structure_map import detect_structure_language
-                lineage_language = detect_structure_language(lineage_source_file)
+                from hook_state_markers import detect_language_fast; lineage_language = detect_language_fast(lineage_source_file)
+            except Exception: lineage_language = None
+        idx_payload = {
+            "session_id": session_id, "tool_use_id": tool_use_id, "tool_name": tool_name,
+            "tool_type": tool_type, "command_or_path": safe_command_or_path[:500],
+            "output_hash": output_hash, "output_chars": char_count, "output_tokens_est": token_est,
+            "compressed_preview": _preview_slice(safe_response),
+            "source_file_path": lineage_source_file[:500] if lineage_source_file else None,
+            "language": lineage_language, "archived_from": "PostToolUse",
+            "output_text": safe_response[:180_000], "truncated": 1 if truncated else 0,
+        }
+        queued_idx = False
+        if _bg_hook:
+            try:
+                import hook_bg_queue
+                hook_bg_queue.publish_job(
+                    SNAPSHOT_DIR, "index_tool_output", idx_payload,
+                    runtime=detect_runtime(), session_id=session_id,
+                    event_id=f"idx-{tool_use_id}", durable=False, spawn_worker=False,
+                )
+                queued_idx = True
             except Exception:
-                lineage_language = None
-        store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
-        store.insert_tool_output(
-            tool_use_id=tool_use_id,
-            tool_name=tool_name,
-            tool_type=tool_type,
-            command_or_path=safe_command_or_path[:500],
-            output_hash=output_hash,
-            output_chars=char_count,
-            output_tokens_est=token_est,
-            compressed_preview=_preview_slice(safe_response),
-            source_file_path=lineage_source_file[:500] if lineage_source_file else None,
-            language=lineage_language,
-            archived_from="PostToolUse",
-            # Hand the whole stored response to SessionStore: it bounds
-            # output_text to a head+tail search index (index_truncated=1) so a
-            # few 5MB archives cannot fill the 50MB session DB, while the
-            # sidecar keeps the full redacted body for `expand`.
-            output_text=safe_response,
-            truncated=1 if truncated else 0,
-        )
+                queued_idx = False
+        if not queued_idx:
+            from session_store import SessionStore
+            store = SessionStore(session_id, snapshot_dir=SNAPSHOT_DIR, busy_timeout_ms=0)
+            store.insert_tool_output(
+                tool_use_id=tool_use_id, tool_name=tool_name, tool_type=tool_type,
+                command_or_path=safe_command_or_path[:500], output_hash=output_hash,
+                output_chars=char_count, output_tokens_est=token_est,
+                compressed_preview=idx_payload["compressed_preview"],
+                source_file_path=idx_payload["source_file_path"], language=lineage_language,
+                archived_from="PostToolUse", output_text=safe_response, truncated=1 if truncated else 0,
+            )
     except Exception:
-        pass
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+            store = None
     finally:
         if store is not None:
-            store.close()
+            if store_out is not None:
+                store_out.append(store)
+            else:
+                store.close()
 
     if mcp and pointer:
         from refetch_guard import repeat_or  # a byte-identical repeat gets a short pointer, never a deny
@@ -1304,8 +1352,12 @@ def archive_result(quiet: bool = False) -> None:
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
         transcript = hook_input.get("transcript_path")
         verification = (tool_use_id, raw_tool_use_id, tool_name, original_char_count, len(replacement), transcript)
-        _log_savings_event("tool_archive", tokens_saved, session_id, detail, verification if transcript else None)
-        tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
+        if tokens_saved > 0:
+            _log_savings_event("tool_archive", tokens_saved, session_id, detail,
+                               verification if transcript else None,
+                               tripwire_record=(tool_name, tool_use_id))
+        else:
+            tripwire.record(TRENDS_DB, tool_name, session_id, tool_use_id, tokens_saved)
     elif builtin_pointer:
         try:
             from builtin_tool_compress import maybe_emit_builtin_replacement

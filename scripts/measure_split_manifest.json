@@ -27654,7 +27654,8 @@
     "listing_trim", "skill_bodies",
     "instruction_reach",
     "trim_truth",
-    "carry_netting"
+    "carry_netting",
+    "quality_resume"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

@@ -258,6 +258,14 @@ def format_line_ranges(line_numbers: list[int]) -> str:
     return ", ".join(f"line {a}" if a == b else f"lines {a}-{b}" for a, b in runs)
 
 
+@lru_cache(maxsize=2)
+def _whole_text_critical_re(strict_exception_only: bool) -> re.Pattern[str]:
+    """One multiline pattern that matches at least every line the per-line rules match."""
+    parts = [_EXCEPTION_NAME_RE.pattern, "(?i:" + _NONZERO_EXIT.replace("(?i)", "", 1) + ")", _STRICT_ERROR,
+             _NON_ERROR_FAILURE, "(?i:" + _STRICT_PANIC_RE.pattern + ")"]
+    return re.compile("|".join(parts + ([] if strict_exception_only else [_GENERAL_ERROR])), re.MULTILINE)
+
+
 def find_missing_critical_lines(
     raw_text: str,
     compressed_text: str,
@@ -268,6 +276,11 @@ def find_missing_critical_lines(
     """Return ``(1-based line_no, line)`` for every critical line in ``raw_text``
     that is not visible verbatim in ``compressed_text`` (O(N+M))."""
     if not raw_text:
+        return []
+    # No match anywhere means no critical line. Only for text whose lines end in plain
+    # newlines: splitlines() also splits at the characters below, "^" does not.
+    if (raw_text.isascii() and not any(c in raw_text for c in "\r\x0b\x0c\x1c\x1d\x1e")
+            and not _whole_text_critical_re(strict_exception_only).search(raw_text)):
         return []
     comp_lines = compressed_text.splitlines()
     comp_set = set(comp_lines)

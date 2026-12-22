@@ -48,7 +48,7 @@ import tempfile
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from price_ratios import ratios
+from price_ratios import prices
 
 TTL_5M_SECONDS = 300.0
 TTL_1H_SECONDS = 3600.0
@@ -312,8 +312,10 @@ def classify_prestart_cohort(
 
 
 def _prices(obs: Mapping[str, Any]) -> tuple[float, float]:
-    """(what a written token saves at 5m, what a lost read costs), from the segment's own model."""
-    price = ratios(obs.get("model"))
+    """(what a written token saves at 5m, what a lost read costs) in millionths of a dollar.
+
+    In dollars, because one cohort adds up segments of cheap and dear models."""
+    price = prices(obs.get("model"), _nonneg_int(obs.get("at_risk_context")))
     return price.write_1h - price.write_5m, price.write_5m - price.read
 
 

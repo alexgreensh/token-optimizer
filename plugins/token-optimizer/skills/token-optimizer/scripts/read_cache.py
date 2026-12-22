@@ -1925,7 +1925,7 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
             except Exception:
                 pass
             if new_fc is None:
-                store.delete_cached_content(file_path)
+                existing["_drop_content"] = True
 
         existing["mtime_ns"] = stat.st_mtime_ns
         existing["size_bytes"] = stat.st_size
@@ -1944,15 +1944,7 @@ def handle_invalidate(hook_input: dict[str, Any], quiet: bool) -> None:
 
         if new_fc is not None and new_hash is not None:
             existing["content_hash"] = new_hash
-            store.upsert_cached_content(file_path, new_fc, new_hash)
-            # Verify the upsert actually persisted (it is a no-op when the
-            # session DB is over its size cap). If the stored hash does not
-            # match, the cached_content row is stale — drop it so a future
-            # delta does not diff against the pre-edit version.
-            verify = store.get_cached_content(file_path)
-            if not verify or verify.get("content_hash") != new_hash:
-                existing["content_hash"] = None
-                store.delete_cached_content(file_path)
+            existing["_refresh_content"] = new_fc
 
         written = store.upsert_file_entry(file_path, existing, expected_reset_epoch=_invalidate_epoch)
         if not quiet:

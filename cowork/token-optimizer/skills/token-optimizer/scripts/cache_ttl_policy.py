@@ -28,13 +28,13 @@ from pathlib import Path
 import sys
 from typing import Any, Mapping, Optional, Sequence
 
-from price_ratios import ratios
+from price_ratios import Prices, prices
 
 TTL_5M_SECONDS = 300.0
 TTL_1H_SECONDS = 3600.0
 
-# Reference units: 1 = one uncached input token of the same model. Every other token is
-# weighed by that model's own card (price_ratios), because cache reads cost 0.025x to 0.1x.
+# Reference units: 1 = a millionth of a dollar. Every token is weighed by its own model's card
+# (price_ratios), because cache reads cost 0.025x to 0.1x and one total can mix several models.
 
 # Existing approved control thresholds (matching measure.py & _measure/keepwarm_auto.py)
 SUBAGENT_CC_VERSION_FLOOR = (2, 1, 243)
@@ -252,8 +252,14 @@ def _turn_gap_seconds(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> Option
     return None
 
 
+def _turn_prices(turn: Mapping[str, Any]) -> Prices:
+    writes = max(_nonneg_int(turn.get("cache_creation")),
+                 _nonneg_int(turn.get("cache_creation_1h")) + _nonneg_int(turn.get("cache_creation_5m")))
+    return prices(turn.get("model"), _nonneg_int(turn.get("input_tokens")) + _nonneg_int(turn.get("cache_read")) + writes)
+
+
 def _turn_write_split(turn: Mapping[str, Any], fallback_ttl_s: float) -> tuple[int, int, int, float]:
-    price = ratios(turn.get("model"))
+    price = _turn_prices(turn)
     cw1 = _nonneg_int(turn.get("cache_creation_1h"))
     cw5 = _nonneg_int(turn.get("cache_creation_5m"))
     cw_tot = max(_nonneg_int(turn.get("cache_creation")), cw1 + cw5)
@@ -340,7 +346,7 @@ def detect_runtime_cache_breaks(
                     else:
                         break_events += 1
                         rebuilt_tokens += rebuilt
-                        waste_u = rebuilt * (w_mult - ratios(turn.get("model")).read)
+                        waste_u = rebuilt * (w_mult - _turn_prices(turn).read)
                         wasted_units += waste_u
                         events_summary.append({
                             "turn_index": idx,
@@ -419,7 +425,7 @@ def _aggregate_session_metrics(
                 requests += 1
             w1h += cw1
             w5m += cw5
-            price = ratios(turn.get("model"))
+            price = _turn_prices(turn)
             premium, saving = price.write_1h - price.write_5m, price.write_5m - price.read
             units["premium_1h"] += cw1 * premium
             units["premium_5m"] += cw5 * premium
@@ -448,7 +454,7 @@ def _aggregate_session_metrics(
                             cold_rebuilds_gt_60m += 1
                             cold_rebuild_gt_60m_tokens += rebuilt
                             cold_rebuild_gt_60m_units += rebuilt * (w_mult - price.read)
-                            cold_gt_60m_ping_units += prev_cached * price.read + KEEPWARM_PING_FRESH + KEEPWARM_PING_OUTPUT_ALLOWANCE * price.output
+                            cold_gt_60m_ping_units += prev_cached * price.read + KEEPWARM_PING_FRESH * price.fresh + KEEPWARM_PING_OUTPUT_ALLOWANCE * price.output
 
             if cw1 > cw5:
                 prev_ttl_s, prev_was_1h = TTL_1H_SECONDS, True
@@ -524,13 +530,13 @@ def _evaluate_main_lever(controls: Mapping[str, Any], metrics: Mapping[str, Any]
         if controls["main_source"] != "host_default" and net_1h_from_5m > 0.0 and saved_1h_from_5m >= MAIN_ADVICE_MARGIN * premium_1h_from_5m:
             tripwires.append("main_5m_override_hurting")
             actions.append(
-                f"Main-session 5m override ({controls['main_source']}) is losing ~{net_1h_from_5m:,.0f} reference units; "
+                f"Main-session 5m override ({controls['main_source']}) is losing ~${net_1h_from_5m / 1e6:,.2f}; "
                 "unset FORCE_PROMPT_CACHING_5M / promptCacheTtl manually to restore 1h caching."
             )
             return dict(base, action="warn_override_hurting", reason="5m_override_loses_vs_1h"), tripwires, actions
         if controls["main_source"] == "host_default" and net_1h_from_5m > 0.0 and saved_1h_from_5m >= MAIN_ADVICE_MARGIN * premium_1h_from_5m:
             actions.append(
-                f"API/credit 5m sessions would save ~{net_1h_from_5m:,.0f} reference units with 1h cache_control "
+                f"API/credit 5m sessions would save ~${net_1h_from_5m / 1e6:,.2f} with 1h cache_control "
                 "(manual client/env configuration only)."
             )
             return dict(base, action="advise_1h_manual", reason="1h_clears_margin_on_5m"), tripwires, actions
@@ -548,7 +554,7 @@ def _evaluate_main_lever(controls: Mapping[str, Any], metrics: Mapping[str, Any]
                 reason="rapid_workload_below_65pct_breakeven_but_main_ttl_host_controlled",
             ), tripwires, actions
         actions.append(
-            f"Main-session 1h override ({controls['main_source']}) exceeds 5m cost by ~{net_5m_from_1h:,.0f} reference units; "
+            f"Main-session 1h override ({controls['main_source']}) exceeds 5m cost by ~${net_5m_from_1h / 1e6:,.2f}; "
             "consider reverting to default TTL manually (never auto-changed)."
         )
         return dict(base, action="advise_review_1h_override", reason="1h_override_loses_vs_5m"), tripwires, actions
@@ -610,7 +616,7 @@ def _evaluate_subagent_lever(
             tripwires.append("subagent_1h_negative_payoff")
             cmd = "measure.py subagent-cache disable" if marker_state == "set" else "remove subagentPromptCacheTtl from settings.json"
             actions.append(
-                f"Subagent 1h cache is net negative ({net_1h_u:,.0f} reference units); turn off via `{cmd}`."
+                f"Subagent 1h cache is net negative (-${-net_1h_u / 1e6:,.2f}); turn off via `{cmd}`."
             )
             return dict(base, action="advise_disable", reason="1h_net_negative_over_window"), tripwires, actions
         return dict(base, action="keep_1h", reason="1h_paying_or_within_warmup_window"), tripwires, actions
@@ -618,7 +624,7 @@ def _evaluate_subagent_lever(
     # Currently 5m: unrounded strict margin check (saved > 0 and saved >= 1.15 * premium)
     if saved_u > 0.0 and net_1h_u > 0.0 and saved_u >= SUBAGENT_ENABLE_MARGIN * premium_u:
         actions.append(
-            f"Subagent 1h cache clears 1.15x margin (+{net_1h_u:,.0f} reference units); "
+            f"Subagent 1h cache clears 1.15x margin (+${net_1h_u / 1e6:,.2f}); "
             "approve with `measure.py subagent-cache enable`."
         )
         return dict(base, action="advise_enable", reason="1h_clears_1_15x_margin"), tripwires, actions
@@ -887,7 +893,7 @@ def evaluate_cache_ttl_policy(
         )
         act_br.append(
             f"Detected {total_breaks} within-TTL same-model cache break(s) rewriting {total_rebuilt:,} tokens "
-            f"(~{total_waste_u:,.0f} reference units wasted). {cause_hint}"
+            f"(~${total_waste_u / 1e6:,.2f} wasted). {cause_hint}"
         )
 
     break_res = {

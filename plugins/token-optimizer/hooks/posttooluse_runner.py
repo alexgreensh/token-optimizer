@@ -21,10 +21,8 @@ container workload, ``PostToolUse:Bash`` was CANCELLED 372 times and succeeded 9
 
 This runner is invoked ONCE per tool call, pays the dispatch overhead ONCE,
 imports each hook module at most once, and runs every subcommand in-process
-under ONE shared deadline. It is the same consolidation the ``UserPromptSubmit``
-group received in ``hooks/userpromptsubmit_runner.py`` and the
-``SessionStart`` group received in ``hooks/sessionstart_runner.py``; the
-structure here deliberately mirrors those two files.
+under ONE shared deadline. Its structure mirrors
+``hooks/userpromptsubmit_runner.py`` and ``hooks/sessionstart_runner.py``.
 
 FOUR THINGS THAT ARE DIFFERENT HERE, and how each is handled:
 
@@ -63,9 +61,7 @@ FOUR THINGS THAT ARE DIFFERENT HERE, and how each is handled:
 
 KNOWN CHANGE -- the three async entries become synchronous:
   * ``context_intel.py`` writes to the session store and emits NOTHING on
-    stdout, so nothing it produced is gained or lost. What changes is that the
-    turn now waits for it. In-process that is ~96ms of real work (223ms cold
-    minus the 127ms dispatch overhead it no longer pays).
+    stdout. What changes is that the turn now waits for it.
   * ``archive_result.py`` is the interesting one. Its ``mcp__.*`` registration
     prints ``{"hookSpecificOutput": {"updatedMCPToolOutput": ...}}`` to replace
     an oversized MCP result with a preview plus an archive pointer -- and as an
@@ -76,9 +72,7 @@ KNOWN CHANGE -- the three async entries become synchronous:
     match the Codex mirror and the code's own documented intent. Large MCP
     results will now actually be replaced by the pointer on Claude Code. That
     is a real, user-visible change and it is called out here rather than buried.
-  * What could NOT be preserved: fire-and-forget. Under the old wiring a stalled
-    archive/intel write could not delay the turn at all. Now it can, bounded by
-    ``_RUNNER_TOTAL_BUDGET``.
+  * A stalled archive/intel write can delay the turn, up to ``_RUNNER_TOTAL_BUDGET``.
 
 Key properties (shared with the other two runners):
   - ONE shared ``HookDeadline`` replaces six independent host timeouts. Its
@@ -99,11 +93,7 @@ Key properties (shared with the other two runners):
     in ``_run_safely``, which catches both ``Exception`` and ``SystemExit``);
     the hook always exits 0.
 
-No ``measure.py`` edit, and no edit to any of the four standalone hook scripts:
-every call uses the real entrypoint the script's own ``__main__`` calls. The
-runner only re-orchestrates them.
-
-Run: ``hooks/posttooluse_runner.py`` (via run.py -> module_runner.py).
+Every call uses the real entrypoint the script's own ``__main__`` calls.
 """
 from __future__ import annotations
 
@@ -642,9 +632,8 @@ def _sub_bash_compress(hook_input: dict) -> None:
     """``bash_compress_hook.py --quiet`` (entry 1, matcher ``Bash``).
 
     Calls the script's own ``main()``, which reads the shared payload through
-    the patched ``hook_io.read_stdin_hook_input`` (it imports it inside main(),
-    so the hook_io patch is what reaches it) and self-gates on
-    ``tool_name != "Bash"``. It emits the ``updatedToolOutput`` replacement.
+    the patched ``hook_io.read_stdin_hook_input`` and self-gates on
+    ``tool_name != "Bash"``. It emits the ``updatedToolOutput``.
     """
     import bash_compress_hook  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
@@ -671,7 +660,15 @@ def _sub_context_intel(hook_input: dict) -> None:
     import context_intel  # noqa: PLC0415  (lazy: per-tool-call hot path)
 
     _rebind_shared_stdin(context_intel)
+    if _matches(_MATCHER_READ_CACHE_INVALIDATE, str(hook_input.get("tool_name") or "")):
+        from _measure import session_store_spool
+        session_store_spool.begin_firing()  # one commit, shared with the invalidation
     context_intel.handle_post_tool_use()
+
+
+def _finish_edit_firing() -> None:
+    if "_measure.session_store_spool" in sys.modules:
+        sys.modules["_measure.session_store_spool"].finish_firing()
 
 
 def _sub_read_cache_invalidate(hook_input: dict) -> None:
@@ -679,8 +676,10 @@ def _sub_read_cache_invalidate(hook_input: dict) -> None:
     if not hook_input:
         return
     import read_cache  # noqa: PLC0415  (lazy: per-tool-call hot path)
-
-    read_cache.handle_invalidate(hook_input, True)
+    try:
+        read_cache.handle_invalidate(hook_input, True)
+    finally:
+        _finish_edit_firing()
 
 
 def _throttle_tick_due(hook_input: dict, throttle_seconds: int = 120) -> bool:
@@ -1085,6 +1084,7 @@ def main() -> int:
     _runner_budget(0.0, subcommand_count_hint=len(pending))
     for name, handler in pending:
         _capture(name, handler, hook_input)
+    _run_safely("edit record", _finish_edit_firing)  # the invalidation may have been skipped
 
     answer.on_time(_emit_post_tool_use_stdout, _stdout_bufs)
     _clear_runner_deadline()

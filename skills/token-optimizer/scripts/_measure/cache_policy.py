@@ -1759,13 +1759,12 @@ def _keepwarm_avoided_write_usd(prefix_tokens, ttl_kind, model, elapsed_seconds)
     This is the right-hand side of the per-pause break-even inequality. Pure.
     """
     _measure_facade = _compat.facade(); from . import keepwarm_economics
-    key = keepwarm_economics.price_key(_measure_facade, model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
+    input_rate, _read = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     write_rate = input_rate * premium
     return prefix * write_rate * _measure_facade._keepwarm_p_resume(elapsed_seconds)
 
@@ -1778,15 +1777,12 @@ def _keepwarm_ping_cost_est(prefix_tokens, model):
     high) so break-even errs toward stopping. Pure.
     """
     _measure_facade = _compat.facade(); from . import keepwarm_economics
-    key = keepwarm_economics.price_key(_measure_facade, model)
-    read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN.get(
-        key, _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN["sonnet"])
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
     # Reserve 1,000 fresh input tokens for the ping's uncached overhead.
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN[key]
+    input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, model, prefix + 1000)
     return prefix * read_rate * 1.05 + 1000 * input_rate
 
 
@@ -1842,9 +1838,7 @@ def keepwarm_policy_decision(record, now, tripwire_state=None, history_stats=Non
     if elapsed >= 3 * 3600 or ping_count >= 3:
         return {"action": "stop", "reason": "hard-cap", "phase": "probe"}
     phase = "probe"
-    key = keepwarm_economics.price_key(_measure_facade, model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN[key]
-    read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN[key]
+    input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(ttl_kind, _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
     avoided_reload = prefix * max(0.0, input_rate * premium - read_rate)
     ping_cost = _measure_facade._keepwarm_ping_cost_est(prefix, model)
@@ -2561,14 +2555,10 @@ def _keepwarm_replay_pause(pause, predictor_mode, now, project_resume_index=None
             # Price it at the realized avoided write (full prefix at the write
             # premium), NOT the P(resume)-discounted expectation -- this pause DID
             # resume, so the whole write is genuinely spared.
-            key = keepwarm_economics.price_key(_measure_facade, pause["model"])
-            input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
-                key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
+            prefix = max(0, int(pause["prefix_proxy"]))
+            input_rate, read_rate = keepwarm_economics.token_prices(_measure_facade, pause["model"], prefix)
             premium = _measure_facade._KEEPWARM_WRITE_PREMIUM.get(
                 pause["ttl_kind"], _measure_facade._KEEPWARM_WRITE_PREMIUM["unknown"])
-            read_rate = _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN.get(
-                key, _measure_facade._KEEPWARM_CACHE_READ_USD_PER_TOKEN["sonnet"])
-            prefix = max(0, int(pause["prefix_proxy"]))
             paid_write = prefix * input_rate * premium
             avoided_read = prefix * read_rate
             saving = max(0.0, paid_write - avoided_read)
@@ -2990,13 +2980,11 @@ def _keepwarm_realized_write_usd(prefix_tokens, model):
     (_KEEPWARM_INPUT_USD_PER_TOKEN + _KEEPWARM_WRITE_PREMIUM['1h']). Pure.
     """
     _measure_facade = _compat.facade(); from . import keepwarm_economics
-    key = keepwarm_economics.price_key(_measure_facade, model)
-    input_rate = _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN.get(
-        key, _measure_facade._KEEPWARM_INPUT_USD_PER_TOKEN["sonnet"])
     try:
         prefix = max(0, int(prefix_tokens))
     except (TypeError, ValueError):
         prefix = 0
+    input_rate, _read = keepwarm_economics.token_prices(_measure_facade, model, prefix)
     return prefix * input_rate * _measure_facade._KEEPWARM_WRITE_PREMIUM["1h"]
 
 

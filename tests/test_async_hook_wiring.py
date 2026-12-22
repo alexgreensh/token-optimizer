@@ -52,9 +52,11 @@ EXPECTED_ASYNC = {
     # MUST be sync: the code map hint is additionalContext for the starting
     # subagent; an async hook's output would arrive too late to reach it.
     ("SubagentStart", None, "codemap_hint.py"): False,
-    ("PreCompact", None, "dynamic-compact-instructions"): False,
+    # PreCompact guidance + read-cache reset are consolidated into one sync
+    # runner (hooks/precompact_runner.py) that reads stdin once, emits guidance
+    # before clearing, and publishes a constant-time reset generation marker.
+    ("PreCompact", None, "precompact_runner.py"): False,
     ("PreCompact", None, "compact-capture --trigger auto"): True,
-    ("PreCompact", None, "read_cache.py --clear"): False,
     # The five SessionStart subcommands are consolidated into a single
     # dispatcher (hooks/sessionstart_runner.py) that imports measure.py once
     # and runs all five in-process under one shared deadline. Codex enforces a

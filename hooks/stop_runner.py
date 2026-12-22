@@ -277,7 +277,10 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
     _had = "hook_input" in vars(measure)
     measure.hook_input = hook_input
     try:
-        measure.compact_capture(transcript_path=transcript, session_id=sid, trigger="stop", **project)
+        # Ordered, so an async PreCompact save that started earlier cannot replace this one.
+        import hook_checkpoint_fast  # noqa: PLC0415
+        hook_checkpoint_fast.run_ordered_compact_capture(
+            measure, ["--ordering-generation"], transcript_path=transcript, session_id=sid, trigger="stop", **project)
     finally:
         if _had:
             measure.hook_input = _prev

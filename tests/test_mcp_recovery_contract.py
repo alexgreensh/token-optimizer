@@ -552,6 +552,8 @@ def test_invalid_latest_evidence_never_revives_older_pair(hooks, tmp_path, monke
     elif action == "live-env":
         monkeypatch.setenv("TOKEN_OPTIMIZER_LIVE_STATE_TOOLS", TOOL)
     elif action == "demote":
+        from _measure import mcp_archive_tripwire
+        mcp_archive_tripwire._connect(tmp_path / "trends.db").close()  # it makes its tables when first needed
         with sqlite3.connect(tmp_path / "trends.db") as db:
             db.execute("INSERT INTO mcp_archive_net_demotions VALUES (?,1,20,1,1,1)", (TOOL,))
             assert db.execute("SELECT tool FROM mcp_archive_net_demotions").fetchone() == (TOOL,)

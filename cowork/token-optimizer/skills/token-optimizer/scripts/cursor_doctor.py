@@ -521,7 +521,12 @@ def _parse_hook_command(command: str) -> list | None:
     wired event. Anything else is rejected rather than executed, so --probe
     never becomes an injection vector for a corrupted or foreign entry.
     """
-    return adapter_hook_command.parse(command, runtime="cursor", events=_WIRED_EVENTS)
+    for flags in (("-S", "-I", "-X", "utf8"), ()):
+        parsed = adapter_hook_command.parse(
+            command, runtime="cursor", events=_WIRED_EVENTS, python_flags=flags)
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _run_probe_command(command: str, payload: dict, probe_home: Path) -> dict:

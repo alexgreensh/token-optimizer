@@ -113,7 +113,7 @@ def test_codex_delta_commits_coverage_in_two_transactions(hook, monkeypatch, cap
 
 def test_contended_marker_excludes_old_archive(hook, tmp_path, monkeypatch):
     import session_store
-    from _measure import context_reset_marker
+    import hook_provenance
     from refetch_guard import _within_window
     cache, store, path, payload = hook
     baseline(hook)
@@ -122,7 +122,7 @@ def test_contended_marker_excludes_old_archive(hook, tmp_path, monkeypatch):
     stamp = when.isoformat()
     assert _within_window(stamp, when.timestamp(), session_store.context_reset_at(sid))
     with monkeypatch.context() as patch:
-        patch.setattr(context_reset_marker, "_exclusive", lambda *a, **k: nullcontext(False))
+        patch.setattr(hook_provenance, "_exclusive", lambda *a, **k: nullcontext(False))
         cache.handle_clear_compacted(payload, True)
     assert store.get_file_entry(path) is None
     boundary = session_store.context_reset_at(sid)
@@ -134,7 +134,7 @@ def test_contended_marker_excludes_old_archive(hook, tmp_path, monkeypatch):
 def test_archive_pair_is_invalid_immediately_on_contended_clear(mcp_hooks, hook, tmp_path, monkeypatch):
     import refetch_guard
     import session_store
-    from _measure import context_reset_marker
+    import hook_provenance
     cache, _, _, payload = hook
     sid = payload["session_id"]
     monkeypatch.setattr(refetch_guard, "context_reset_at", lambda s: session_store.context_reset_at(s, tmp_path))
@@ -143,7 +143,7 @@ def test_archive_pair_is_invalid_immediately_on_contended_clear(mcp_hooks, hook,
     assert mcp_hooks(sid=sid, tid="second")["updatedMCPToolOutput"].startswith(repeat)
     assert "permissionDecision" not in mcp_hooks(sid=sid, pre=True)
     with monkeypatch.context() as patch:
-        patch.setattr(context_reset_marker, "_exclusive", lambda *a, **k: nullcontext(False))
+        patch.setattr(hook_provenance, "_exclusive", lambda *a, **k: nullcontext(False))
         cache.handle_clear_compacted(payload, True)
         assert not mcp_hooks(sid=sid, tid="third")["updatedMCPToolOutput"].startswith(repeat)
     assert "permissionDecision" not in mcp_hooks(sid=sid, pre=True)

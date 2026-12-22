@@ -97,3 +97,63 @@ def test_a_stopped_real_worker_does_not_hold_the_hook(rig):  # noqa: F811
     finally:
         os.killpg(group, signal.SIGCONT)
     assert code == 0 and [(r["id"], r["worker"]) for r in rig.runs()] == [(5, False)]
+
+
+# --- how many workers ------------------------------------------------------ #
+
+def _other_worker(rig, number, used):  # noqa: F811
+    """The socket of another project's worker, last used at this time."""
+    path = rig.dir / f"wffff000{number}"
+    here = os.getcwd()
+    os.chdir(rig.dir)
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(path.name)
+    finally:
+        os.chdir(here)
+    os.utime(path, (used, used))
+    return path
+
+
+def test_the_least_recently_used_worker_leaves_when_there_are_too_many(rig):  # noqa: F811
+    rig.edit("hooks/hook_worker.py", "IN_USE_S = 60.0", "IN_USE_S = 1.0")
+    pid = rig.warm()
+    later = time.time() + 5
+    for number in range(3):
+        _other_worker(rig, number, later)
+    time.sleep(2.5)
+    assert rig.workers() == [pid]  # four in all is fine
+    _other_worker(rig, 3, later)
+    _wait(lambda: not rig.workers(), 10, "the worker to make room")
+    assert len(rig.sockets()) == 4  # it took only its own socket along
+
+
+def test_a_worker_in_use_stays_when_there_are_many(rig):  # noqa: F811
+    rig.edit("hooks/hook_worker.py", "IN_USE_S = 60.0", "IN_USE_S = 4.0")
+    pid = rig.warm()
+    sock = rig.sockets()[0]
+    for number in range(6):
+        _other_worker(rig, number, time.time() + 1)
+    before = sock.stat().st_mtime
+    for _ in range(4):
+        time.sleep(1.1)
+        rig.fire()
+    assert rig.workers() == [pid] and rig.runs()[-1]["worker"] is True
+    assert sock.stat().st_mtime > before
+
+
+def test_no_worker_starts_while_enough_others_are_in_use(rig):  # noqa: F811
+    rig.dir.mkdir(parents=True, mode=0o700)
+    for folder in (rig.dir, rig.dir.parent, rig.dir.parent.parent):
+        folder.chmod(0o700)
+    others = [_other_worker(rig, number, time.time() + 60) for number in range(4)]
+    assert rig.fire()[0] == 0
+    time.sleep(4)
+    assert sorted(rig.sockets()) == sorted(others) and not list(rig.dir.glob("*.lock"))
+    # Used long ago: they do not count.
+    for path in others:
+        os.utime(path, (1, 1))
+    for stamp in rig.dir.glob("*.try"):
+        stamp.unlink()
+    rig.fire()
+    _wait(lambda: len(rig.sockets()) == 5, what="a worker of our own")

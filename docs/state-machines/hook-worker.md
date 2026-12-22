@@ -69,6 +69,7 @@ stateDiagram-v2
 - **Warm**: before loading anything heavy it queues at the compile gate in `module_runner.py`, up to 180 s, so a cold machine still compiles `measure.py` once. Hooks take the ordinary path meanwhile.
 - **Ready**: three idle children. The parent forks a replacement when one takes a request, up to 16 busy.
 - **Stop**: 30 minutes without a request (90 s if fewer than three ever came), SIGTERM, a replaced Python, or its socket, folder or plugin version disappearing (checked every 15 s). Running hooks finish.
+- **At most four in use**: the socket's modification time is the time of the last firing. A worker leaves once it has been idle for a minute and four others were used after it. A new one does not start while four others were used within the last minute; its hooks take the ordinary path.
 
 ## Invariants
 - **I-HW1 (At most once)**: a hook never runs on both paths. The ordinary path starts only before the commit, or after an `X`.

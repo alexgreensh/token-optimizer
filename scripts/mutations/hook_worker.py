@@ -7,6 +7,7 @@ Shape: (name, [test node ids], file_relpath, [(old, new), ...]).
 """
 
 T = "tests/test_hook_worker.py::"
+LIMITS = "tests/test_hook_worker_limits.py::"
 WORKER = "hooks/hook_worker.py"
 CLIENT = "hooks/hook_client.pl"
 SAME_VIEW = T + "test_a_hook_sees_exactly_what_the_ordinary_path_shows_it"
@@ -88,4 +89,19 @@ MUTATIONS = [
      [T + "test_the_worker_leaves_when_its_folder_is_gone"],
      WORKER,
      [('if not ready and not (reachable() and os.path.isfile(state["entry"])):', "if False:")]),
+
+    ("hook worker: a frozen worker holds a hook with a large request",
+     [LIMITS + "test_a_worker_that_never_reads_costs_a_moment_at_every_request_size[64000]"],
+     CLIENT,
+     [("        && fcntl($sock, 4, $mac ? 4 : 2048)\n", "")]),
+
+    ("hook worker: a worker that reads slowly stretches the limit",
+     [LIMITS + "test_a_worker_that_reads_slowly_does_not_stretch_the_limit"],
+     CLIENT,
+     [("$end ||= $now + $WAIT;", "$end = $now + $WAIT;")]),
+
+    ("hook worker: every project visited keeps its own worker",
+     [LIMITS + "test_the_least_recently_used_worker_leaves_when_there_are_too_many"],
+     WORKER,
+     [("IN_USE_S and _leaves_room(name):", "IN_USE_S and False:")]),
 ]

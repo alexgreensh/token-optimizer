@@ -250,7 +250,7 @@ def _pipeline(payload: dict, notices: list) -> None:
             if _nudge:
                 envelope["hookSpecificOutput"]["additionalContext"] = _nudge
             # Past 30,000 characters Claude Code shows its own preview; handing the text back could undo that.
-            if (isinstance(tool_response, dict) and exit_code in (None, 0) and len(str(stdout)) <= 30_000
+            if (isinstance(tool_response, dict) and exit_code in (None, 0) and len(str(stdout)) <= 30_000 and not tool_response.get("persistedOutputPath")
                     and not payload.get("is_error") and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()):
                 envelope["hookSpecificOutput"]["updatedToolOutput"] = tool_response
                 if hasattr(tool_response, "delivered"):
@@ -280,8 +280,7 @@ def _pipeline(payload: dict, notices: list) -> None:
         return
     if exit_code not in (None, 0) or payload.get("is_error"):
         _record_coverage("error_or_short", "failed_command", "", stdout, 0)
-        # A failed string may still contain long runs of identical progress
-        # lines. Only fold exact runs and keep the entire status prefix.
+        # A failed string: fold only exact runs of identical progress lines, keep the status prefix.
         if isinstance(tool_response, str) and len(stdout) >= 100 and not payload.get("is_error"):
             from visibility_rule import fold_runs, archived_preview
             preview = fold_runs(tool_response)
@@ -308,9 +307,10 @@ def _pipeline(payload: dict, notices: list) -> None:
         _cov_done.append(gate)
         _record_coverage(gate, reason, pattern, text, removed)
 
-    # Too small to compress
-    if not stdout or len(stdout) < 100:
-        _cov("error_or_short", "short", text=stdout or "")
+    # Too small to compress, or stored by Claude Code, which then shows its own preview whatever comes back.
+    _stored = isinstance(tool_response, dict) and tool_response.get("persistedOutputPath")
+    if _stored or not stdout or len(stdout) < 100:
+        _cov("error_or_short", "host_preview" if _stored else "short", text=stdout or "")
         if _nudge:
             _nudge_only()
         return

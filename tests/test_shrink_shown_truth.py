@@ -368,6 +368,7 @@ def test_cut_of_startup_errors_is_checked_on_the_whole_result(host, used, counte
 def test_host_stub_of_the_raw_output_counts_as_raw():
     from compression_verify import _digest, delivered_raw
     stub = "<persisted-output>\nOutput too large (100KB)."
-    assert delivered_raw(stub, 100_000, 5, _digest("short")) is True
+    for original in (100_000, 30_000, 29_999):  # the host hands a hook at most 30,000 characters
+        assert delivered_raw(stub, original, 5, _digest("short")) is True
     assert delivered_raw(stub, 10_000, 5, _digest("short")) is None
     assert delivered_raw("something else", 100_000, 5, _digest("short")) is None

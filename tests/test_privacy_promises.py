@@ -134,3 +134,27 @@ def test_example_commands_are_saved_owner_only(tmp_path):
     saved = tmp_path / dc.CACHE_NAME
     assert json.loads(saved.read_text(encoding="utf-8"))["entries"]["k"]["result"] == {"candidates": []}
     assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+
+def _expand(tmp_path, body, *window):
+    entry = tmp_path / "snap" / "tool-archive" / "s1" / "k1.json"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(json.dumps({"tool_name": "Bash", "tool_use_id": "k1", "chars": len(body), "truncated": False,
+                                 "original_chars": len(body), "timestamp": "2026-11-20T10:00:00+00:00",
+                                 "response": body}), encoding="utf-8")
+    env = dict(os.environ, HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"), CLAUDE_SESSION_ID="s1",
+               TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "snap"), TOKEN_OPTIMIZER_RUNTIME="claude")
+    return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "expand", "k1", *window], env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("window", [(), ("--lines", "1:2")], ids=["whole", "window"])
+def test_expand_says_that_secrets_were_removed(tmp_path, window):
+    body = "a\ntoken [CREDENTIAL REDACTED: GitHub PAT classic]\nb\n"
+    out = _expand(tmp_path, body, *window)
+    assert out.returncode == 0
+    if not window:
+        assert out.stdout == body  # stdout stays the stored text, byte for byte
+    assert "Secrets are removed from saved copies: 1 place reads" in out.stderr
+    # Control: nothing removed, nothing said.
+    assert "Secrets are removed" not in _expand(tmp_path, "a\nb\nc\n", *window).stderr

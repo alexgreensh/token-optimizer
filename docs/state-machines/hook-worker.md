@@ -11,8 +11,9 @@ entry point as the ordinary path. No hook has a second implementation.
   - `<name>`: the Unix socket. Published by `rename` after `listen`, so a visible socket always accepts.
   - `<name>.lock`: held with `flock` by the one owner for its whole life. Contains its process id.
   - `<name>.try`: time of the last start attempt. At most one attempt per 20 s.
+  - `<name>.slow`: time a hook last gave up waiting for this worker. Hooks take the ordinary path at once while it is under 180 s old.
   - `off`: created by a person. Every hook takes the ordinary path while it exists.
-- **Writers**: client (`.try`), worker parent (socket, `.lock`). Children write nothing here.
+- **Writers**: client (`.try`, `.slow`), worker parent (socket, `.lock`; it removes `.slow`). Children write nothing here.
 - **Hooks touching it**: every command in `hooks/hooks.json`. Installs for other hosts write their own commands and stay on the ordinary path.
 - **Off switches**: `TOKEN_OPTIMIZER_HOOK_WORKER=0`, or the `off` file. Any Perl setting that changes how Perl starts (`PERL5OPT`, `PERL5LIB`, `PERLLIB`, `PERL_UNICODE`, `PERLIO`, `PERL_HASH_SEED`, `PERL_HASH_SEED_DEBUG`, `PERL_BADLANG`) being set, no `/usr/bin/perl`, and Windows also mean the ordinary path.
 - **Files being replaced by an update**: `hooks.json` never hands a file name to Perl or to the direct Python start, because both end in 2 (a block) when it is gone. A few words of code read the file whole instead. The client runs only with its last line present, otherwise the ordinary path starts. `fast_dispatch.py` missing or half written means `run.py`, and without that exit 0. An exit code our own Python returns is passed on unchanged.
@@ -35,8 +36,9 @@ entry point as the ordinary path. No hook has a second implementation.
 | `CONNECTING` | Connect succeeds | Folder is private | Send the request | `ASKED` |
 | `CONNECTING` | No socket, refused, queue full, unsafe folder, off | none | Start a worker if none was tried in 20 s (never when off or unsafe) | `ORDINARY` |
 | `ASKED` | Child answers `R` | Within 100 ms of silence | Turn SIGTERM and SIGINT into a clean exit | `OFFERED` |
-| `ASKED` | `N`, close, garbage or silence | none | Close | `ORDINARY` |
-| `ASKED` | The request is not taken whole within 100 ms | Any size, also when it is taken slowly | Close | `ORDINARY` |
+| `ASKED` | `N`, close or garbage | none | Close | `ORDINARY` |
+| `ASKED` | 100 ms of silence | none | Write `.slow`, close | `ORDINARY` |
+| `ASKED` | The request is not taken whole within 100 ms | Any size, also when it is taken slowly | Write `.slow`, close | `ORDINARY` |
 | `OFFERED` | `sendmsg` takes the byte | none | Wait for the socket to close | `COMMITTED` |
 | `OFFERED` | `sendmsg` fails | none | Nothing was sent | `ORDINARY` |
 | `COMMITTED` | Child sends `X` | The descriptors did not arrive, or the entry file is being replaced, so it ran nothing and read nothing | none | `ORDINARY` |
@@ -78,7 +80,7 @@ stateDiagram-v2
 - **I-HW4 (No memory between firings)**: no plugin module survives into a child, and a child serves one firing. Module bodies run fresh each time.
 - **I-HW5 (Current code)**: cached code is used only while the source file has the same device, inode, size, mtime and ctime. An upgrade or edit applies from the next firing.
 - **I-HW6 (Single owner)**: one parent per name, held by `flock`, which the kernel releases on any death.
-- **I-HW7 (Fails open)**: a missing, dead, hung, broken or foreign worker costs at most 100 ms to hand over the request plus 100 ms to wait for the answer before the ordinary path starts. The client's socket never blocks, so the size of the request does not matter.
+- **I-HW7 (Fails open)**: a missing, dead, hung, broken or foreign worker costs at most 100 ms to hand over the request plus 100 ms to wait for the answer before the ordinary path starts. The client's socket never blocks, so the size of the request does not matter. Only hooks already running then pay that: the first to give up leaves `.slow`, and later ones do not ask. After 180 s one hook asks again. A worker that is awake removes `.slow` when it has had 15 quiet seconds, so one that was only busy is used again soon.
 - **I-HW8 (No answers for strangers)**: the kernel reports the peer's user id, and only our own is served. Only scripts inside the plugin root run.
 - **I-HW9 (The user's Python)**: a worker serves only firings for which the launcher would choose among the same Pythons: the same `PATH` folders holding one, with the same files in them. If one is a version manager's stand-in (pyenv, mise, asdf), only firings from the same project folder. A relative `PATH` folder holding one means the ordinary path.
 

@@ -24,6 +24,7 @@ my $pipe = $SIG{PIPE} || 'DEFAULT';
 $SIG{PIPE} = 'IGNORE';
 my $mac = $^O eq 'darwin';
 my $WAIT = 0.1;    # longest silence accepted before committing, seconds
+my $REST = 180;    # how long a silent worker is left alone, seconds
 
 sub launcher {
     # Bash ends 127 on a missing file, which the host shows as a hook error.
@@ -135,6 +136,7 @@ sub now {
 sub again { return $! == 4 || $! == ($mac ? 35 : 11) }
 
 # All of it within $WAIT, whatever its size and however slowly it is taken.
+# 0 when the worker kept us waiting, undef when the socket failed.
 sub put {
     my ($sock, $data) = @_;
     my ($at, $end) = (0);
@@ -145,8 +147,8 @@ sub put {
         my $now = now();
         $end ||= $now + $WAIT;
         my $left = $end - $now;
-        return if $left <= 0 || $left > 2 * $WAIT;    # over, or the clock was set back
-        return unless ready($sock, 1, $left);
+        return 0 if $left <= 0 || $left > 2 * $WAIT;    # over, or the clock was set back
+        return 0 unless ready($sock, 1, $left);
     }
     return 1;
 }
@@ -168,6 +170,13 @@ sub commit {
     return 1 == syscall($sendmsg, fileno($sock), $message, 0);
 }
 
+sub touch {
+    my ($file) = @_;
+    open(my $fh, '>', $file) or return;
+    close $fh;
+    return utime undef, undef, $file;
+}
+
 # Start a worker for the next hook. One attempt per 20 s, so a worker that
 # cannot start costs one stat per hook and never a process per hook.
 sub start_worker {
@@ -180,9 +189,7 @@ sub start_worker {
         umask $old;
     }
     return unless private_dir();
-    open(my $fh, '>', $try) or return;
-    close $fh;
-    utime undef, undef, $try;
+    touch($try) or return;
     my $pid = fork;
     return unless defined $pid;
     if ($pid) { waitpid $pid, 0; return }
@@ -197,14 +204,29 @@ sub start_worker {
     launcher('hooks/hook_worker.py', $dir, $name);
 }
 
-my $sock = private_dir() ? dial() : undef;
-unless ($sock) { start_worker(); direct() }
+# A worker that kept one hook waiting is left alone for $REST, so the next ones
+# do not wait too. Then one hook tries it, and the others keep away meanwhile. A
+# worker that is well removes the mark itself.
+my $private = private_dir();
+my $slow = "$dir/$name.slow";
+my $retry;
+if ($private and my @st = stat $slow) {
+    direct() if abs(time - $st[9]) < $REST;
+    $retry = touch($slow);
+}
+sub too_slow { touch($slow); direct() }
+
+my $sock = $private ? dial() : undef;
+unless ($sock) { unlink $slow if $retry; start_worker(); direct() }
 
 my $ask = join "\0", 'TOHW3', $root, $cwd, $$, getppid, umask, getpriority(0, 0),
     $pythons, scalar(@hook), @hook, map { "$_=$ENV{$_}" } keys %ENV;
-direct() unless put($sock, pack('N', length $ask) . $ask);
+my $sent = put($sock, pack('N', length $ask) . $ask);
+defined $sent ? too_slow() : direct() unless $sent;
+too_slow() unless ready($sock, 0, $WAIT);
+unlink $slow if $retry;
 my $answer = '';
-direct() unless ready($sock, 0, $WAIT) && sysread($sock, $answer, 1) && $answer eq 'R';
+direct() unless sysread($sock, $answer, 1) && $answer eq 'R';
 
 # From here a signal ends this process, which the child sees and acts on the
 # way a hook acts on the signal itself.

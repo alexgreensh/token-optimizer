@@ -103,7 +103,17 @@ MUTATIONS = [
     ("hook worker: a clock that stands still holds the hook",
      [LIMITS + "test_a_clock_that_stands_still_does_not_hold_the_hook"],
      CLIENT,
-     [("return unless ready($sock, 1, $left);", "ready($sock, 1, $left);")]),
+     [("return 0 unless ready($sock, 1, $left);", "ready($sock, 1, $left);")]),
+
+    ("hook worker: every hook waits for a frozen worker",
+     [LIMITS + "test_only_one_of_twenty_hooks_waits_for_a_frozen_worker"],
+     CLIENT,
+     [("sub too_slow { touch($slow); direct() }", "sub too_slow { direct() }")]),
+
+    ("hook worker: a worker that was only busy stays unused",
+     [LIMITS + "test_a_worker_that_is_well_is_used_again"],
+     WORKER,
+     [('os.unlink(name + ".slow")', "pass")]),
 
     ("hook worker: every project visited keeps its own worker",
      [LIMITS + "test_the_least_recently_used_worker_leaves_when_there_are_too_many"],

@@ -109,6 +109,67 @@ def test_a_stopped_real_worker_does_not_hold_the_hook(rig):  # noqa: F811
     assert code == 0 and [(r["id"], r["worker"]) for r in rig.runs()] == [(5, False)]
 
 
+# --- one hook waits, not every hook ---------------------------------------- #
+
+def _silent_worker(rig):  # noqa: F811
+    asked = []
+    return _fake_worker(rig, lambda conn: asked.append(conn)), asked
+
+
+def test_only_one_of_twenty_hooks_waits_for_a_frozen_worker(rig):  # noqa: F811
+    server, asked = _silent_worker(rig)
+    try:
+        for number in range(20):
+            assert rig.fire(json.dumps({"id": number}).encode())[0] == 0
+    finally:
+        server.close()
+    assert len(asked) == 1
+    assert [(r["id"], r["worker"]) for r in rig.runs()] == [(n, False) for n in range(20)]
+
+
+def test_after_the_rest_one_hook_tries_again(rig):  # noqa: F811
+    server, asked = _silent_worker(rig)
+    try:
+        rig.fire()
+        mark = next(rig.dir.glob("*.slow"))
+        os.utime(mark, (time.time() - 170,) * 2)
+        rig.fire()
+        assert len(asked) == 1
+        os.utime(mark, (time.time() - 190,) * 2)
+        for _ in range(3):
+            rig.fire()
+    finally:
+        server.close()
+    assert len(asked) == 2
+
+
+def test_a_worker_that_is_well_is_used_again(rig):  # noqa: F811
+    """A busy worker also misses the limit. It must not be left out for minutes."""
+    rig.edit("hooks/hook_worker.py", "CHECK_S = 15.0", "CHECK_S = 0.5")
+    pid = rig.warm()
+    group = os.getpgid(pid)
+    assert group != os.getpgid(0)
+    os.killpg(group, signal.SIGSTOP)
+    try:
+        rig.fire()
+        assert list(rig.dir.glob("*.slow"))
+    finally:
+        os.killpg(group, signal.SIGCONT)
+    _wait(lambda: not list(rig.dir.glob("*.slow")), 10, "the worker to remove the mark")
+    rig.fire()
+    assert [r["worker"] for r in rig.runs()] == [False, True] and rig.workers() == [pid]
+
+
+def test_a_retry_that_works_ends_the_rest(rig):  # noqa: F811
+    rig.warm()
+    mark = rig.dir / (rig.sockets()[0].name + ".slow")
+    mark.touch()
+    os.utime(mark, (1, 1))
+    rig.fire()
+    rig.fire()
+    assert [r["worker"] for r in rig.runs()] == [True, True] and not mark.exists()
+
+
 # --- how many workers ------------------------------------------------------ #
 
 def _other_worker(rig, number, used):  # noqa: F811

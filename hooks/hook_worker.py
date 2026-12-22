@@ -696,5 +696,10 @@ def _supervise(listener, state, lock, reachable, name):
             break
         if not ready and not (reachable() and os.path.isfile(state["entry"])):
             break  # our home, socket or plugin version is gone
+        if not ready:
+            try:
+                os.unlink(name + ".slow")  # we are awake: hooks may come back
+            except OSError:
+                pass
         if not ready and time.monotonic() - last > IN_USE_S and _leaves_room(name):
             break

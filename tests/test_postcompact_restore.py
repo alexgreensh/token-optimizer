@@ -277,11 +277,12 @@ def test_lean_restore_cuts_stale_and_duplicate_bloat_versus_legacy(m, monkeypatc
     assert "host_restored_file.py" not in lean_out
     assert "extra_a.py" not in lean_out
 
-    # Meaningful token reduction (>= 40% on single checkpoint without earlier merges)
+    # Meaningful token reduction on a single checkpoint without earlier merges. It was 40%
+    # while the restore also dropped the only line that says what comes next.
     legacy_tok = pcr._estimate_tokens(legacy_out)
     lean_tok = pcr._estimate_tokens(lean_out)
     reduction_pct = (legacy_tok - lean_tok) * 100.0 / legacy_tok
-    assert reduction_pct >= 40.0, f"expected >=40% reduction, got {reduction_pct:.1f}% ({legacy_tok} -> {lean_tok})"
+    assert reduction_pct >= 38.0, f"expected >=38% reduction, got {reduction_pct:.1f}% ({legacy_tok} -> {lean_tok})"
 
 
 # ---------------------------------------------------------------------------

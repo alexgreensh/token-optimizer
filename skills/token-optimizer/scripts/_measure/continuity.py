@@ -574,7 +574,7 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
         sections.append(_measure_facade._checkpoint_section(
             "Current direction", ["## Current direction"] + ["- " + item["text"] for item in direction], "hard", None))
     obj = ts_task.get("objective") or {}
-    if isinstance(obj, dict) and obj.get("text"):
+    if isinstance(obj, dict) and obj.get("text") and not any(str(obj["text"])[:200] in d["text"] for d in direction):
         sections.append(_measure_facade._checkpoint_section(
             "Session began", ["## Session began", "Session began with: " + str(obj["text"])[:200]], "optional", None, 999))
     constraints = ts_task.get("user_constraints") or []

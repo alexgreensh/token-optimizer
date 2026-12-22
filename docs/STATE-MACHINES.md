@@ -49,6 +49,8 @@ Inventoried in full (states, invariants, transitions below):
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
 | 20j | Shorter MCP guides | `_measure/listing_trim.py`, `desktop/token-optimizer-desktop/src/listing-trim.ts` | `listing-trim.json`, `listing-trim-receipts/`, trends.db `listing_trim_sessions` + savings rows |
+| 20k | Lean restore after a compaction | `postcompact_restore.py`, `postcompact_savings.py` | `<SNAPSHOT_DIR>/postcompact-restore/<hash>.json` |
+| 20l | Re-read ranges after a compaction | `postcompact_reread.py` | `<SNAPSHOT_DIR>/postcompact-reread/<hash>.json` |
 | 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
 | 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 
@@ -708,6 +710,46 @@ text from the newest receipts and writes none); a subagent's listing or an agent
 **Invariants:** every line the policy does not name goes through untouched; any failure to read,
 parse or write leaves Claude Code's own text.
 **Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. Texts shortened before it was set still arrive.
+
+---
+
+## 20k. Lean restore after a compaction (`postcompact_restore.py`)
+
+**Session:** `ABSENT -> RESTORED_LEAN | RESTORED_PASSTHROUGH -> RESOLVED_*`
+
+| From | Guard | Next |
+|---|---|---|
+| any | a compaction restores a save, switch on | RESTORED_LEAN, generation + 1 |
+| any but RESTORED_LEAN | same, switch off | RESTORED_PASSTHROUGH |
+| RESTORED_LEAN | the savings pass finds the requests that followed | RESOLVED_MEASURED or RESOLVED_ESTIMATED |
+| RESTORED_LEAN | nothing was shortened, or no request followed | RESOLVED_ZERO_DELTA |
+| any | the state file is unreadable, a symlink or malformed | FAILED_CLOSED: no credit |
+
+**Invalid:** a saving without RESTORED_LEAN; a generation that goes down; text of the session in the file.
+**Invariants:** a line is summed up only when a recorded result closed it (`[x]`, a passed check, a proven
+fix, an agent marked `[finished]`); a continuation is dropped only when the restore or Claude Code's own
+summary already says it; failed checks, open items, rules and files stay whole.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off`.
+
+---
+
+## 20l. Re-read ranges after a compaction (`postcompact_reread.py`)
+
+**Session:** `ABSENT -> POSTCOMPACT_ACTIVE`, FAILED_CLOSED on any unreadable state.
+
+**File, while active:** `ELIGIBLE -> STEERED_ONCE -> (RANGED_FOLLOWED | INSISTED_FULL) -> RESOLVED_*`
+
+| From | Guard | Next |
+|---|---|---|
+| ELIGIBLE | the file changed, or is small | PASSTHROUGH_CHANGED or PASSTHROUGH_SMALL: Read untouched |
+| ELIGIBLE | steering switched on, whole Read of an unchanged file | STEERED_ONCE |
+| ELIGIBLE or STEERED_ONCE | a Read with a range | RANGED_FOLLOWED |
+| STEERED_ONCE | a second whole Read | INSISTED_FULL: allowed |
+| RANGED_FOLLOWED | a whole Read later | WIDENED_FULL: allowed, earns nothing |
+
+**Invalid:** a second steer of one file in one epoch; a steer of a changed file or a ranged Read.
+**Invariants:** the range list costs no extra turn; steering is off by default; no file content is stored.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=off` (the default).
 
 ---
 

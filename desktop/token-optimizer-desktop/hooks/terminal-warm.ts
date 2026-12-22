@@ -12,7 +12,7 @@ import { PROOF_STOP, decideArgs, liveMeters, parseDecision, proofOk } from '../s
 import { KEEP_WARM_MARGIN_MS } from '../src/clock.ts'
 import { attempt, bookModAction, cleanId, findTokenOptimizerRoot, logForkFailure, readHome, readStatusBar, runMeasure } from './data.ts'
 import { dataIo, toast } from './host.ts'
-import { isWarmModel, noteWarmModel } from './warm-model.ts'
+import { isWarmModel, noteWarmModel, transcriptOnDisk } from './warm-model.ts'
 
 const HOUR_MS = 3_600_000
 /** The warning window of a one-hour cache starts here (src/clock.ts); the return history is counted from here too. */
@@ -28,6 +28,8 @@ let run = 0
 let isWarming = false
 let compactedAt = 0
 let timer: { cancel: () => void } | null = null
+/** The transcript the start event named for a session, if this copy of the plugin saw it. */
+let transcriptOf: (sid: string) => string | undefined = () => undefined
 const stopped = new Set<string>()
 
 /** Anything new in the session: what was waiting or being asked no longer counts. */
@@ -38,8 +40,9 @@ export function dropTerminalWarm(at = 0): void {
   timer = null
 }
 
-export function startTerminalWarm(e: { surface: string | null; isInteractive: boolean }): void {
+export function startTerminalWarm(e: { surface: string | null; isInteractive: boolean }, transcript: typeof transcriptOf): void {
   dropTerminalWarm()
+  transcriptOf = transcript
   isOn = e.isInteractive && e.surface === 'terminal'
 }
 
@@ -88,7 +91,9 @@ async function ask($: EngineInterface, mine: number): Promise<void> {
 async function warm($: EngineInterface, sid: string, tokens: number, isIdle: () => Promise<boolean>): Promise<void> {
   const io = dataIo($)
   const at = await $.clock.now()
-  const receipt = { action_id: `${sid}-${at}-${Math.random().toString(36).slice(2)}`, session_id: sid, auto: true }
+  const onDisk = await transcriptOnDisk($, transcriptOf(sid))
+  if (!onDisk) return void await logForkFailure(io, 'keep-warm: no transcript to reserve against')
+  const receipt = { action_id: `${sid}-${at}-${Math.random().toString(36).slice(2)}`, session_id: sid, auto: true, ...onDisk }
   const book = async (action: string, fields: Record<string, unknown> = {}): Promise<boolean> =>
     bookModAction(io, { ...receipt, ...fields, action, timestamp: (await $.clock.now()) / 1000 }, COMMAND_MS)
   const stop = (): void => {

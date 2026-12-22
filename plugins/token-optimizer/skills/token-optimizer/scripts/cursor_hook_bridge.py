@@ -153,6 +153,20 @@ def _to_dir():
         return None
 
 
+def _said_no():
+    """runtime_opted_out("cursor") without its imports, unless a plugin folder may hold the answer."""
+    try:
+        home = cursor_home()
+        if os.environ.get("TOKEN_OPTIMIZER_PLUGIN_DATA") or (home / "plugins" / "data").is_dir():
+            from plugin_env import runtime_opted_out
+            return runtime_opted_out("cursor")
+        path = home / "token-optimizer" / "config.json"
+        cfg = {} if path.is_symlink() else json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(cfg, dict) and cfg.get("enterprise_consent_shown") is False
+    except Exception:
+        return False
+
+
 def _sessions_dir():
     """<cursor_home>/token-optimizer/sessions/ — the durable tally store."""
     to_dir = _to_dir()
@@ -952,17 +966,8 @@ def main(argv=None):
     except Exception as exc:
         unreadable = exc  # an opt-out answers first
     if _IS_MAIN:
-        # Fast opt-out check without importing 626-line plugin_env + 1,887-line runtime_env.
-        try:
-            td = _to_dir()
-            if td is not None:
-                cfg_p = td / "config.json"
-                if cfg_p.is_file():
-                    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
-                    if isinstance(cfg, dict) and (cfg.get("opted_out") is True or cfg.get("enterprise_consent_shown") is False):
-                        return 0
-        except Exception:
-            pass
+        if _said_no():
+            return 0
     else:
         try:
             from plugin_env import runtime_opted_out

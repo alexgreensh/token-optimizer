@@ -133,6 +133,19 @@ def list_cut(lines: Iterable[Any]) -> int:
     return sum((count - 1) * len(head) - 2 for head, count in servers.items() if count > 1)
 
 
+def request_row(row: Mapping[str, Any], message: Mapping[str, Any], usage: Mapping[str, Any]) -> dict[str, Any]:
+    """One request's usage, in the shape lever_savings prices."""
+    split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+    return {
+        "timestamp": row.get("timestamp"), "model": message.get("model"),
+        "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
+        "cache_read": usage.get("cache_read_input_tokens"),
+        "cache_creation": usage.get("cache_creation_input_tokens"),
+        "cache_creation_1h": split.get("ephemeral_1h_input_tokens"),
+        "cache_creation_5m": split.get("ephemeral_5m_input_tokens"),
+    }
+
+
 def read_session(path: Path) -> dict[str, Any]:
     """What one main transcript shows: each request with the tool list it was sent, and the tools called.
 
@@ -187,15 +200,7 @@ def read_session(path: Path) -> dict[str, Any]:
                     seen[key] = len(requests)
                     requests.append({})
                 index = seen[key]
-                split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
-                requests[index] = {
-                    "timestamp": row.get("timestamp"), "model": message.get("model"), "sent": sent,
-                    "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
-                    "cache_read": usage.get("cache_read_input_tokens"),
-                    "cache_creation": usage.get("cache_creation_input_tokens"),
-                    "cache_creation_1h": split.get("ephemeral_1h_input_tokens"),
-                    "cache_creation_5m": split.get("ephemeral_5m_input_tokens"),
-                }
+                requests[index] = dict(request_row(row, message, usage), sent=sent)
                 for block in message.get("content") or ():
                     if not isinstance(block, dict) or block.get("type") != "tool_use":
                         continue
@@ -390,25 +395,33 @@ def _read_policy(path: Path) -> dict[str, Any]:
     return {}
 
 
+def recent_transcripts(facade) -> Iterable[Path]:
+    """Main transcripts of the window, newest first, without links and oversized files."""
+    # The scan leaves a "was it complete" flag that other readers check after their own scan.
+    flag = getattr(facade, "_last_jsonl_scan_incomplete", False)
+    files = list(facade._find_all_jsonl_files(WINDOW_S // 86400))
+    facade._last_jsonl_scan_incomplete = flag
+    for name, _mtime, _project in files:
+        path = Path(name)
+        try:
+            if path.parent.name != "subagents" and not path.is_symlink() and path.stat().st_size <= MAX_TRANSCRIPT_BYTES:
+                yield path
+        except OSError:
+            continue
+
+
 def backfill(facade, conn: sqlite3.Connection, *, deadline: float, now: float) -> int:
     """Read recent main transcripts nobody has read yet, newest first, until the deadline."""
     known = {row[0]: row[1] for row in conn.execute("SELECT session_uuid, observed_at FROM tool_loading_sessions")}
     count = 0
     if now - known.get(_FULL_PASS, 0) < REFRESH_S:
         return count
-    # The scan leaves a "was it complete" flag that other readers check after their own scan.
-    flag = getattr(facade, "_last_jsonl_scan_incomplete", False)
-    files = list(facade._find_all_jsonl_files(WINDOW_S // 86400))
-    facade._last_jsonl_scan_incomplete = flag
-    for path, _mtime, _project in files:
+    for path in recent_transcripts(facade):
         if time.monotonic() >= deadline:
             return count
-        path = Path(path)
-        if path.stem in known or path.parent.name == "subagents" or path.is_symlink():
+        if path.stem in known:
             continue
         try:
-            if path.stat().st_size > MAX_TRANSCRIPT_BYTES:
-                continue
             facts = read_session(path)
         except OSError:
             continue

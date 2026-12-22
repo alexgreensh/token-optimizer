@@ -130,6 +130,41 @@ def test_visibility_rule_pointer_session_scope(snapshots):
     assert visibility_rule.find_entry([expected.parent.parent], "twin", deadline=0) is None
 
 
+class Clocks:
+    """time, where each look moves the wall and this thread's CPU clock by fixed steps."""
+
+    def __init__(self, wall, cpu):
+        self.steps, self.now = {"wall": wall, "cpu": cpu}, {"wall": 0.0, "cpu": 0.0}
+
+    def _tick(self, name):
+        self.now[name] += self.steps[name]
+        return self.now[name]
+
+    def monotonic(self):
+        return self._tick("wall")
+
+    def thread_time(self):
+        return self._tick("cpu")
+
+
+@pytest.mark.parametrize("wall, cpu, found", [
+    (0.012, 0.0001, True),   # a starved process: 12 ms pass between two looks, the lookup itself is quick
+    (0.0001, 0.004, False),  # a huge archive: the lookup's own work runs out
+    (0.040, 0.0001, False),  # a hung disk: the ceiling still holds
+])
+def test_visibility_rule_lookup_counts_its_own_work_not_the_wait_for_a_busy_machine(snapshots, monkeypatch, wall, cpu, found):
+    from refetch_fingerprint import expand_command
+    assert archive_result.archive_original("text", "unit-recovery", "alone", "Grep") == "alone"
+    for i in range(3):
+        (snapshots / "tool-archive" / f"other-{i}").mkdir()
+    expected = snapshots / "tool-archive" / "unit-recovery" / "alone.json"
+    expand_command("alone")
+    clocks = Clocks(wall, cpu)
+    monkeypatch.setitem(sys.modules, "time", clocks)
+    entry = visibility_rule.delivery_entry(expected, expand_command("alone"))
+    assert (entry is not None) is found
+
+
 def test_bash_compress_colored_patch_stays_exact():
     raw = ("\033[1mdiff --git a/a b/a\033[0m\n\033[36m@@ -0,0 +1,120 @@\033[0m\n"
            + "\033[32m+added line\033[0m\n" * 120)

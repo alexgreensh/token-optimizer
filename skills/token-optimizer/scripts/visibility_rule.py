@@ -618,13 +618,21 @@ def cross_runtime_archive_roots(exclude, runtimes=None):
     return roots
 
 
+LOOKUP_CPU_S, LOOKUP_WALL_S = 0.010, 0.100
+
+
+def _is_spent(deadline, cpu_deadline):
+    import time
+    return ((cpu_deadline is not None and time.thread_time() >= cpu_deadline)
+            or (deadline is not None and time.monotonic() >= deadline))
+
+
 def delivery_entry(expected, rendered):
     """Only trust an unambiguous lookup of the file we actually wrote."""
     from plugin_env import snapshot_dir_candidates
     from refetch_fingerprint import expand_command
     import time
 
-    deadline = time.monotonic() + 0.010
     key = expected.stem
     command = expand_command(key)
     before, match, after = rendered.rpartition(command)
@@ -639,15 +647,17 @@ def delivery_entry(expected, rendered):
     roots = [p / "tool-archive" for p in snapshot_dir_candidates()]
     if " --runtime " not in command and may_cross_runtimes():
         roots.extend(cross_runtime_archive_roots(roots))
-    path = find_entry(roots, key, session, deadline=deadline)
+    # The lookup's own work is what a huge archive makes long. Time spent waiting for a
+    # busy machine to run us says nothing about the archive, so it only meets the ceiling.
+    path = find_entry(roots, key, session, deadline=time.monotonic() + LOOKUP_WALL_S,
+                      cpu_deadline=time.thread_time() + LOOKUP_CPU_S)
     if not path or not path.samefile(expected):
         return None
     return read_entry(path)
 
 
-def _session_folders(root, session, deadline):
+def _session_folders(root, session, deadline, cpu_deadline):
     import os
-    import time
     if session:
         folder = root / session
         if folder.is_dir() and not folder.is_symlink():
@@ -657,15 +667,14 @@ def _session_folders(root, session, deadline):
     # abandon the preview, even if it has already found one good match.
     with os.scandir(root) as folders:
         for folder in folders:
-            if deadline is not None and time.monotonic() >= deadline:
+            if _is_spent(deadline, cpu_deadline):
                 raise TimeoutError("archive lookup budget exhausted")
             if _ID.fullmatch(folder.name) and folder.is_dir(follow_symlinks=False):
                 yield root / folder.name
 
 
-def find_entry(roots, key, session=None, *, deadline=None):
+def find_entry(roots, key, session=None, *, deadline=None, cpu_deadline=None):
     """Reject collisions, including a damaged copy alongside a readable one."""
-    import time
     if not isinstance(key, str) or key.startswith("-") or not _ID.fullmatch(key):
         return None
     if session is not None and not valid_session(session):
@@ -673,11 +682,11 @@ def find_entry(roots, key, session=None, *, deadline=None):
     found = None
     try:
         for root in dict.fromkeys(roots):
-            if deadline is not None and time.monotonic() >= deadline:
+            if _is_spent(deadline, cpu_deadline):
                 return None
             if not root.is_dir() or root.is_symlink():
                 continue
-            for folder in _session_folders(root, session, deadline):
+            for folder in _session_folders(root, session, deadline, cpu_deadline):
                 path = folder / (key + ".json")
                 if path.is_symlink():
                     return None

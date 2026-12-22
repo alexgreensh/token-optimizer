@@ -740,6 +740,7 @@
 "tests/test_to86_fx7_herm.py": 0.24,
 "tests/test_tool_call_thresholds_lazy.py": 0.78,
 "tests/test_tool_loading.py": 6.0,
+"tests/test_listing_trim.py": 6.0,
 "tests/test_tool_search_diagnostic.py": 1.66,
 "tests/test_transcript_backfill.py": 5.49,
 "tests/test_transcript_finder_gate.py": 0.17,

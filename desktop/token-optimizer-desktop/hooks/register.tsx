@@ -55,6 +55,7 @@ import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHea
 import { moodOf, type ActionId } from '../src/ladder.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
 import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
+import { registerListingTrim } from './listing-trim.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
 import {
   QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
@@ -1109,6 +1110,7 @@ export const register: Register = on => {
         })
       } catch { /* An older Claude Code: its own tool list stands. */ }
     }
+    try { registerListingTrim(on) } catch { /* An older Claude Code: its own listings stand. */ }
     if (active) await start($)
     return result
   })

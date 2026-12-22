@@ -1287,7 +1287,7 @@ for approval before any public issue is filed.
 | LeaseLock | `tests/test_leaselock_acquire_free_retry.py`, `tests/test_reclaim_sweep_serialization.py`, `tests/test_concurrency_perf_hardening.py` |
 | Sweeper | `tests/test_reclaim_sweep_serialization.py` |
 | Flush/backfill | `tests/test_stuck_session_compact_restore_budget.py`, `tests/test_sessionend_fossil_reconcile.py` |
-| Consent gate | `tests/test_consent_gate_race_window.py` |
+| Consent gate | `tests/test_consent_gate_race_window.py`, `tests/test_consent_fast_route.py` |
 | Keep-warm arm dedup (K1) | `tests/test_keepwarm_arm_dedup.py` |
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |

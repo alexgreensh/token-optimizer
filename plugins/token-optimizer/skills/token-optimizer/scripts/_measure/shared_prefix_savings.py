@@ -144,6 +144,45 @@ def read_session(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "requests": requests, "stale": stale}
 
 
+def with_shared_skills(records: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The records, with the skill list written back where the module sent it in the system prompt.
+
+    There the listing row holds no entries, so a meter that reads the row would see a session
+    without skills. The skill list is the section's last text. A row that carries its own
+    entries, or names a skill the section does not list, comes back unchanged. Nothing given
+    is modified.
+    """
+    rows = list(records)
+    section = ""
+    for record in rows:
+        attachment = record.get("attachment") if isinstance(record, Mapping) else None
+        if isinstance(attachment, Mapping) and attachment.get("type") == "prompt_snapshot" and not record.get("isSidechain"):
+            blocks = attachment.get("systemPrompt")
+            section = next((b for b in blocks if isinstance(b, str) and b.startswith(SECTION_HEAD)), "") if isinstance(blocks, list) else ""
+            if section:
+                break
+    if not section:
+        return rows
+    for at, record in enumerate(rows):
+        attachment = record.get("attachment") if isinstance(record, Mapping) else None
+        if not isinstance(attachment, Mapping) or attachment.get("type") != "skill_listing" or record.get("isSidechain"):
+            continue
+        names, content = attachment.get("names"), attachment.get("content")
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+            continue
+        if isinstance(content, str) and _listed(content) & set(names):
+            continue
+        start = max(section.rfind(f"\n- {names[0]}: "), (section + "\n").rfind(f"\n- {names[0]}\n"))
+        text = section[start + 1:] if start >= 0 else ""
+        if set(names) <= _listed(text):
+            rows[at] = {**record, "attachment": {**attachment, "content": text}}
+    return rows
+
+
+def _listed(text: str) -> set[str]:
+    return {line[2:].split(": ", 1)[0].strip() for line in text.split("\n") if line.startswith("- ")}
+
+
 def classify(session: Mapping[str, Any]) -> str:
     if not session["section"] or not session["requests"]:
         return NOT_SHARED

@@ -173,3 +173,43 @@ def test_the_module_and_this_line_name_the_section_the_same_way():
     assert line.TAKEN_BACK in source
     for name in line.LISTINGS:
         assert f"'{name}'" in source
+
+
+def skill_row(content, names=("alpha", "beta"), **more):
+    return {"type": "attachment", "attachment": {"type": "skill_listing", "content": content, "names": list(names), "isInitial": True}, **more}
+
+
+# An agent shares a skill's name, and a skill is listed by name only.
+MIXED = "\n\n".join((HEAD, "Agents:\n- alpha: an agent", "Skills:\n\n- alpha: first skill\n  second line\n- beta"))
+
+
+def test_a_skill_list_sent_in_the_system_prompt_is_written_back_into_its_row():
+    given = [snapshot(CORE, MIXED), skill_row("(no content)"), reply(1, read=1, write=1)]
+    before = json.dumps(given)
+    got = line.with_shared_skills(given)
+    assert got[1]["attachment"]["content"] == "- alpha: first skill\n  second line\n- beta"
+    assert json.dumps(given) == before
+    assert [got[0], got[2]] == [given[0], given[2]]
+
+
+def test_the_row_may_come_before_the_recorded_prompt():
+    got = line.with_shared_skills([skill_row("(no content)"), snapshot(CORE, MIXED)])
+    assert "first skill" in got[0]["attachment"]["content"]
+
+
+@pytest.mark.parametrize("rows", [
+    [snapshot(CORE), skill_row("(no content)")],
+    [snapshot(CORE, MIXED), skill_row("- alpha: its own words\n- beta")],
+    [snapshot(CORE, MIXED), skill_row("(no content)", names=("alpha", "gamma"))],
+    [snapshot(CORE, MIXED), skill_row("(no content)", names=())],
+    [snapshot(CORE, MIXED), skill_row("(no content)", isSidechain=True)],
+    [{"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": None}}, skill_row("(no content)"), None, "x"],
+], ids=["nothing shared", "row went out whole", "a skill the section lacks", "no names", "subagent", "damaged"])
+def test_any_other_row_is_left_as_it_was(rows):
+    assert line.with_shared_skills(rows) == rows
+
+
+def test_a_single_skill_listed_by_name_only_is_found_at_the_very_end():
+    end = "\n\n".join((HEAD, "Skills:\n\n- alpha"))
+    got = line.with_shared_skills([snapshot(CORE, end), skill_row("(no content)", names=("alpha",))])
+    assert got[1]["attachment"]["content"] == "- alpha"

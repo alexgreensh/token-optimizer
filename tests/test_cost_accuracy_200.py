@@ -264,6 +264,26 @@ def test_generation_rate_cards(tmp_path, monkeypatch):
     assert measure._normalize_model_name("claude-opus-5-5") == "opus"
 
 
+@pytest.mark.parametrize("bundled", ["1", "0"])
+@pytest.mark.parametrize("model,rates", [
+    # input, output, cache read, 5m write, 1h write ($/MTok, Anthropic price page 2026-12-22)
+    ("claude-opus-5-6", (4.0, 20.0, 0.20, 5.0, 8.0)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 0.10, 2.5, 4.0)),
+])
+def test_5_6_models_have_their_own_card(tmp_path, monkeypatch, model, rates, bundled):
+    """Without a card, 5.6 falls back to the 5.0 card: cache reads at 2x (Sonnet)
+    or 2.5x (Opus) the real rate, and no exact card for counted savings."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_BUNDLED_PRICES", bundled)
+    measure = _load(tmp_path, monkeypatch)
+    m = 1_000_000
+    cost = measure._get_model_cost
+    got = (cost(model, m, 0), cost(model, 0, m), cost(model, 0, 0, m),
+           cost(model, 0, 0, 0, m, cache_create_1h=0, cache_create_5m=m),
+           cost(model, 0, 0, 0, m, cache_create_1h=m, cache_create_5m=0))
+    assert got == pytest.approx(rates)
+    assert measure._counted_exact_card(model, measure.PRICING_TIERS["anthropic"]) is not None
+
+
 def test_browser_opener_is_detached_from_the_terminal(tmp_path, monkeypatch):
     """#199: a TUI host (OpenCode) must never receive the browser's output."""
     measure = _load(tmp_path, monkeypatch)

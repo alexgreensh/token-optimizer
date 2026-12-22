@@ -165,6 +165,13 @@
    "cache_read": 0.2,
    "output": 20.0
   },
+  "opus_5_6": {
+   "input": 4.0,
+   "cache_write": 5.0,
+   "cache_write_1h": 8.0,
+   "cache_read": 0.2,
+   "output": 20.0
+  },
   "sonnet": {
    "input": 2.0,
    "cache_write": 2.5,
@@ -201,6 +208,13 @@
    "output": 10.0
   },
   "sonnet_5_5": {
+   "input": 2.0,
+   "cache_write": 2.5,
+   "cache_write_1h": 4.0,
+   "cache_read": 0.1,
+   "output": 10.0
+  },
+  "sonnet_5_6": {
    "input": 2.0,
    "cache_write": 2.5,
    "cache_write_1h": 4.0,

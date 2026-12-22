@@ -240,7 +240,7 @@ _CLAUDE_TARGET_CMDS = frozenset(
         "ensure-health", "setup-hook", "setup-all-hooks",
         "cleanup-duplicate-hooks", "setup-daemon", "setup-quality-bar",
         "setup-smart-compact", "inject-routing", "inject-coach",
-        "setup-coach-injection", "check-staleness", "subagent-cache",
+        "setup-coach-injection", "check-staleness", "subagent-cache", "skill-listing",
         # The dashboard daemon serves Claude-targeted data and derives its
         # port/label identity from the runtime ternaries, which default to
         # Claude for unknown runtimes — wrong identity under a foreign host.
@@ -6891,7 +6891,7 @@ _RUNWAY_COMPRESSED_SQL = _counted_sql(
 _RUNWAY_ESTIMATED_EVENT_TYPES = frozenset(
     {"setup_optimization", "mcp_cap", "hint_followed", "resume_lean",
      "checkpoint_restore", "codemap_lookup", "nudge_followed", "keepwarm_estimated",
-     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction"})
+     "autocompact_window_estimated", "verbosity_steer_measured", "tool_archive_refetch_block", "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal"})
 
 
 _runway_saved_tokens = _measure_compat.bind(_measure_providers['savings']._runway_saved_tokens, __name__, defaults=(False,))

@@ -15,6 +15,7 @@ COMMANDS = {
 EXTERNAL_COMMANDS = {
     "instruction-audit": "instruction_audit",
     "mcp-stability": "mcp_cache_stability",
+    "skill-listing": "skill_listing_policy",
 }
 
 

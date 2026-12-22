@@ -669,7 +669,10 @@ def render(report):
 
     from . import lever_savings
     raw_levers = report.get("levers")
-    levers_list = raw_levers if (isinstance(raw_levers, list) and len(raw_levers) == 4) else lever_savings.pilot_levers(None)
+    if isinstance(raw_levers, list) and len(raw_levers) in (4, len(lever_savings.LEVER_ORDER)):
+        levers_list = raw_levers
+    else:
+        levers_list = lever_savings.pilot_levers(None, include_optional=False)
     lever_lines = [lever_savings.format_pilot_line(lev) for lev in levers_list]
     status_lines = [routing_line, trims_text + " | " + nudges_text]
 

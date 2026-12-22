@@ -1298,7 +1298,7 @@ def _net_realized_savings(rows, reprice_deltas):
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
                  "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",
-                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction"):
+                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -2680,10 +2680,20 @@ def _cached_measure_components():
     """measure_components() with a short in-process cache to avoid double scans."""
     _measure_facade = _compat.facade()
     now = _measure_facade.time.time()
-    if _measure_facade._COMPONENTS_CACHE["data"] is not None and (now - _measure_facade._COMPONENTS_CACHE["ts"]) < _measure_facade._COMPONENTS_CACHE_TTL_SECONDS:
+    scope = (
+        str(getattr(_measure_facade, "CLAUDE_DIR", "")),
+        str(getattr(_measure_facade, "HOME", "")),
+        str(getattr(_measure_facade, "SNAPSHOT_DIR", "")),
+    )
+    if (
+        _measure_facade._COMPONENTS_CACHE["data"] is not None
+        and _measure_facade._COMPONENTS_CACHE.get("scope") == scope
+        and (now - _measure_facade._COMPONENTS_CACHE["ts"]) < _measure_facade._COMPONENTS_CACHE_TTL_SECONDS
+    ):
         return _measure_facade._COMPONENTS_CACHE["data"]
     data = _measure_facade.measure_components()
     _measure_facade._COMPONENTS_CACHE["data"] = data
+    _measure_facade._COMPONENTS_CACHE["scope"] = scope
     _measure_facade._COMPONENTS_CACHE["ts"] = now
     return data
 

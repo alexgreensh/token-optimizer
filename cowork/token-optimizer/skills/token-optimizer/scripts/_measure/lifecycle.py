@@ -278,6 +278,12 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
             session_store_spool.drain_collect(_measure_facade.SNAPSHOT_DIR, seconds=1.0)
         except Exception:
             pass
+        if not _lean and lever_materialize.parse_flush_args(args).get("trigger", "").lower() == "end":
+            try:
+                import skill_listing_policy as _slp
+                _slp.maybe_daily_apply(_measure_facade)
+            except Exception:
+                pass
     except _measure_facade._HookTimeout:
         _flush_result = "timed out: refresh hit its time budget and resumes next turn"
     except Exception as exc:

@@ -12,7 +12,8 @@ function leverSavingsHtml(data) {
     { key: 'carry_result_shrink', label: 'Lossless tool-result shrink', defTier: 'measured' },
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
-    { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' }
+    { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
+    { key: 'skill_listing_policy', label: 'Skill-listing policy', defTier: 'measured' }
   ];
   function fmtUsd(v) {
     var n = Number(v);
@@ -33,6 +34,9 @@ function leverSavingsHtml(data) {
     var item = raw[spec.key] || {};
     var label = item.label || spec.label;
     var ok = item.status === 'ok' && item.cost_saved_usd != null && isFinite(Number(item.cost_saved_usd));
+    if (spec.key === 'skill_listing_policy' && item.tier !== 'measured') {
+      ok = false;
+    }
     if (!ok) {
       return '<li data-lever="' + esc(spec.key) + '"><span>' + esc(label) +
         '</span><span class="st-v st-sub">not measured yet</span></li>';
@@ -47,6 +51,9 @@ function leverSavingsHtml(data) {
     if (item.avoided_rewrite_usd != null && item.ping_cost_usd != null &&
         isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
       subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ' - pings ' + fmtUsd(item.ping_cost_usd));
+    }
+    if (spec.key !== 'skill_listing_policy' && tier === 'measured' && item.estimated_events > 0 && item.estimated_usd != null && isFinite(Number(item.estimated_usd))) {
+      subParts.push('plus ' + fmtUsd(item.estimated_usd) + ' [estimated] separate');
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';

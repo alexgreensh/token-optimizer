@@ -5717,6 +5717,40 @@ def cleanup(dry_run=None, this_install_only=None):
         print(f"    WARNING: subagent cache undo failed: {_sc_exc}")
     print()
 
+    # 2c. Skill-listing overrides: remove ONLY TO-owned entries from settings.json,
+    # then remove the derived skill-listing-policy state directory.
+    print("  [2c/3] Skill-listing overrides (skillOverrides)")
+    try:
+        import skill_listing_policy as _slp
+        _sl_res = _slp.cleanup_preview_and_revert(
+            _measure_facade, dry_run=bool(dry_run), this_install_only=bool(this_install_only),
+        )
+        if dry_run:
+            _sl_owned = _sl_res.get("owned_keys") or []
+            if _sl_owned:
+                print(f"    Would remove: {len(_sl_owned)} TO-owned skillOverrides entry(s)")
+            else:
+                print("    Nothing to remove (no TO-owned skillOverrides entries)")
+            for _pdir in _sl_res.get("policy_dirs") or ():
+                print(f"    Would delete: {_pdir}")
+        elif _sl_res.get("changed"):
+            print(f"    Removed: {len(_sl_res.get('removed_keys') or ())} TO-owned skillOverrides entry(s)")
+            if _sl_res.get("backup_path"):
+                print(f"    Backup: {_sl_res['backup_path']}")
+            for _pdir in _sl_res.get("removed_policy_dirs") or ():
+                print(f"    Deleted: {_pdir}")
+        elif _sl_res.get("state") == "platform_gap":
+            print("    Skipped: not Claude Code")
+        else:
+            print(f"    Nothing to remove ({_sl_res.get('state')})")
+            for _pdir in _sl_res.get("removed_policy_dirs") or ():
+                print(f"    Deleted: {_pdir}")
+        for _err in _sl_res.get("errors") or ():
+            print(f"    WARNING: {_err}")
+    except Exception as _sl_exc:
+        print(f"    WARNING: skill-listing revert failed: {_sl_exc}")
+    print()
+
     # 3. Manifests
     print("  [3/3] Plugin manifests (installed_plugins / known_marketplaces)")
     import install_reconcile

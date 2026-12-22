@@ -48,7 +48,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import structural_ledger, structural_value
+from . import skill_listing_savings, structural_ledger, structural_value
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -61,23 +61,32 @@ EVENT_UNUSED_SETUP = "unused_setup_trim"
 EVENT_CACHE_TTL = "cache_ttl_policy_estimated"
 EVENT_CACHE_BREAK = "cache_break_avoided_estimated"
 EVENT_KEEPWARM = "keepwarm_estimated"
+EVENT_SKILL_LISTING_OBSERVED = skill_listing_savings.EVENT_OBSERVED
+EVENT_SKILL_LISTING_ESTIMATED = skill_listing_savings.EVENT_ESTIMATED
+EVENT_SKILL_LISTING_REVERSAL = skill_listing_savings.EVENT_REVERSAL
 
 # Popped out of raw _net_realized_savings measured totals so carry_result_shrink
 # never double-counts compression_events + counted_reread, unused_setup_trim never
 # double-counts structural_savings, and cache_* stay in the estimated tier.
-POPPED_EVENT_TYPES = (EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK)
-LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm")
+POPPED_EVENT_TYPES = (
+    EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK,
+    EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
+)
+CORE_LEVER_ORDER = ("carry_result_shrink", "unused_setup", "cache_write_policy", "keepwarm")
+LEVER_ORDER = CORE_LEVER_ORDER + ("skill_listing_policy",)
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
+    "skill_listing_policy": "Skill-listing policy",
 }
 PILOT_LABELS = {
     "carry_result_shrink": "Tool-result shrink",
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
+    "skill_listing_policy": "Skill-listing policy",
 }
 NOT_MEASURED = "not measured yet"
 CACHE_BREAK_BASELINE_FILE = "cache_break_baseline.json"
@@ -885,6 +894,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             cost_saved_usd=_finite_float((kw or {}).get("cost_saved_usd")) if kw_ev > 0 else None,
             extra=kw_extra or None,
         ),
+        "skill_listing_policy": skill_listing_savings.summarize(facade, conn, cutoff),
     }
 
 
@@ -907,14 +917,15 @@ def enrich_from_merged(levers: dict[str, dict[str, Any]], merged: Mapping[str, A
     return out
 
 
-def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Ordered 4-lever list for pilot_report.collect() / render(). Never fabricates."""
+def pilot_levers(dashboard_data: Optional[Mapping[str, Any]], *, include_optional: bool = True) -> list[dict[str, Any]]:
+    """Ordered lever list for pilot_report.collect() / render(). Never fabricates."""
     raw = (dashboard_data or {}).get("lever_savings")
     raw = raw if isinstance(raw, Mapping) else {}
+    order = LEVER_ORDER if include_optional else CORE_LEVER_ORDER
     out: list[dict[str, Any]] = []
-    for key in LEVER_ORDER:
+    for key in order:
         item = raw.get(key)
-        default_tier = "measured" if key == "carry_result_shrink" else "estimated"
+        default_tier = "measured" if key in ("carry_result_shrink", "skill_listing_policy") else "estimated"
         if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("cost_saved_usd") is not None:
             tier, usd = str(item.get("tier") or default_tier), float(item["cost_saved_usd"])
             entry = {
@@ -925,7 +936,8 @@ def pilot_levers(dashboard_data: Optional[Mapping[str, Any]]) -> list[dict[str, 
                 "cost_saved_usd": round(usd, 4), "is_loss": bool(usd < 0),
                 "display_value": _format_display_value(usd, tier),
             }
-            for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count"):
+            for extra_key in ("avoided_rewrite_usd", "ping_cost_usd", "pings", "realized_count", "loss_count",
+                              "observed_events", "observed_usd", "estimated_events", "estimated_usd"):
                 if item.get(extra_key) is not None:
                     entry[extra_key] = item[extra_key]
             out.append(entry)

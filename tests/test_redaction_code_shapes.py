@@ -128,3 +128,31 @@ def test_indented_yaml_secret_still_redacts():
     text = "    environment:\n      DB_PASSWORD: some_secret_value\n"
     out = cp.redact_credentials(text)
     assert "some_secret_value" not in out and "[CREDENTIAL REDACTED" in out, out
+
+
+# A value is code only when all of it looks like code. These start like code and are secrets.
+@pytest.mark.parametrize("head,secret", [
+    ("JWT_SECRET=", "super-secret-jwt-token-with-at-least-32-characters-long"),
+    ("PASSWORD=", "this-is-my-secret-2026"), ("PASSWORD=", "self-hosted-Pa55"),
+    ("PASSWORD=", "self.hosted.Pa55"), ("PASSWORD=", "Tr0ub4dor<3xyz"), ("PASSWORD=", "foo::bar99"),
+    ("PASSWORD=", "?!Xk29abc"), ("DB_SECRET=", "correct_horse_battery;"),
+    ("  DB_SECRET=", "correct_horse_battery"), ("export API_TOKEN=", "this-token-is-real-9918"),
+    ("password: ", "super-secret-value-2026"), ("password = ", "Tr0ub4dor<3xyz"),
+    ("  password: ", "foo::bar99"), ("user=bob password=", "correct_horse_battery"),
+    ("password: ", "{abc}Kd9"),
+])
+@pytest.mark.parametrize("tail", ["", "\n", ", next"])
+def test_secret_that_starts_like_code_still_redacts(head, secret, tail):
+    if tail == ", next" and secret == "foo::bar99" and ":" in head:
+        pytest.skip("path followed by a comma is code")
+    out = cp.redact_credentials(head + secret + tail)
+    assert secret.rstrip(";") not in out and "[CREDENTIAL REDACTED" in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "token = self.token\n", "f(token=self.token, key=this.key)", "    secret: Vec<HashMap<String, u8>>,",
+    "SELECT 1 WHERE token = $1::text", "f(token=load_api_token_env, x=1)", "PASSWORD={{ vault_pw }}",
+    "const token = this?.auth?.token;",
+])
+def test_whole_code_values_stay(text):
+    assert cp.redact_credentials(text) == text

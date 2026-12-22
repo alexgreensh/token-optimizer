@@ -238,11 +238,23 @@ def _get_lazy_re(name: str):
         obj = re.compile(r"[_.\-]*(?:path|file|dir|url|uri|name|id|count|limit|max|min|size|length|"
                          r"len|ttl|expiry|expires|type|field|header|endpoint|regex|budget|label)s?", re.I)
     elif name == "_ASSIGN_CODE_RE":
-        obj = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}|\?\d*(?!\w)|\$\d+(?!\w)"
-                         r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:[\[(]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?(?=[\s,;)>\]}]|\Z))|(?:self|this|cls|Self|super)(?![\w$])|[A-Z]\w*<|\{\{\s"
-                         r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
+        # The whole value has to look like code, up to a delimiter. A prefix is not enough:
+        # a passphrase can start with "super-", "self-" or "Name<".
+        obj = re.compile(rf"(?<=[\"']){_ASSIGN_FMT}(?=[\"'])|(?<![\"'])(?:{_ASSIGN_FMT}(?![\w$!@#%^*])"
+                         r"|(?:\?\d*|\$\d+)(?=[\s,;)\]\"'`]|::|\Z)"
+                         r"|&(?:'[A-Za-z_]\w*\s+)?(?:(?:mut|dyn)\s+)?(?:\[[\w\s;&]*\]|[A-Za-z_]\w*(?:::\w+)*(?:<[^>\s]*>)?)"
+                         r"(?=[,;)>\]}]|\s*=)"
+                         r"|(?:self|this|cls|Self|super)(?:\??\.\w+)*(?=[,;)\]}(\[?]|\s|\Z)"
+                         r"|[A-Z]\w*<[&'A-Za-z_(\[][^\n>]*>+(?=[\s,;)&?=({]|::|\Z)|\{\{\s"
+                         r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+(?=[(,;)<{?.\]}])|[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?=[,;()]))")
     elif name == "_ASSIGN_SNAKE_EOL_RE":
         obj = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}[ \t]*(?:\r?\n|\Z)")
+    elif name == "_ASSIGN_SNAKE_RE":
+        obj = re.compile(r"[a-z]+(?:_(?:[a-z]+|\d+)){2,}(?!\w)")
+    elif name == "_ASSIGN_ENV_HEAD_RE":
+        obj = re.compile(r"(?:^|[\s\"'])[A-Z][A-Z0-9_]*=\Z")
+    elif name == "_ASSIGN_TEMPLATE_RE":
+        obj = re.compile(r"\{\{\s|" + _ASSIGN_FMT + r"(?=[\s\"']|\Z)")
     elif name == "_USER_FLAG_RE":
         obj = re.compile(r"(?<![\w-])(-u|-U|--user|--proxy-user)(\s+|=)?(" + _ARG + ")")
     elif name == "_SECRET_FLAG_RE":
@@ -1144,13 +1156,19 @@ _ASSIGN_FMT = r"\{(?:[A-Za-z_][\w.]*(?:![rsa])?(?::[^{}\s]*)?|\{[A-Za-z_][\w.]*\
 
 
 def _assign_value_is_code(text: str, at: int) -> bool:
-    if _get_lazy_re("_ASSIGN_CODE_RE").match(text, at):
-        return True
     line_start = text.rfind("\n", 0, at) + 1
+    head = text[max(line_start, at - 200):at]
+    if head.endswith("=") and _get_lazy_re("_ASSIGN_ENV_HEAD_RE").search(head):
+        # NAME=value as in .env files, exports and compose output: data, unless it is a template.
+        return bool(_get_lazy_re("_ASSIGN_TEMPLATE_RE").match(text, at))
+    indented = text[line_start:line_start + 1] in (" ", "\t")
+    if _get_lazy_re("_ASSIGN_CODE_RE").match(text, at):
+        # "password=blue_sky_river, host=x" is a log line. Code has spaces, an indent or a call around it.
+        return (indented or not head.endswith("=") or "(" in head
+                or not _get_lazy_re("_ASSIGN_SNAKE_RE").match(text, at))
     # '=' only: indented "KEY: value" is nested YAML (compose env blocks), where the value is the secret.
-    return (text[line_start:line_start + 1] in (" ", "\t") and text[line_start:at].rstrip(" \t\"'").endswith("=")
+    return (indented and head.rstrip(" \t\"'").endswith("=")
             and bool(_get_lazy_re("_ASSIGN_SNAKE_EOL_RE").match(text, at)))
-
 
 
 def _assign_key_before_colon_ok(text: str, start: int, head: str) -> bool:
@@ -1428,6 +1446,7 @@ def __getattr__(name: str):
     if name in (
         "_LABEL_UNSAFE_RE", "_PLACEHOLDER_RE", "_ASSIGN_RE", "_ASSIGN_KEYWORD_RE",
         "_ASSIGN_LOCATOR_SUFFIX_RE", "_ASSIGN_CODE_RE", "_ASSIGN_SNAKE_EOL_RE",
+        "_ASSIGN_SNAKE_RE", "_ASSIGN_ENV_HEAD_RE", "_ASSIGN_TEMPLATE_RE",
         "_USER_FLAG_RE", "_SECRET_FLAG_RE", "_URL_USERINFO_RE", "_BARE_USERINFO_RE",
         "_PIPED_ECHO_RE", "_NET_USE_PW_BEFORE_RE", "_NET_USE_PW_AFTER_RE",
         "_WIN_USER_RE", "_WIN_PASS_RE",

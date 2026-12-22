@@ -14,7 +14,7 @@ No plugin module object survives into a child. Module bodies run from scratch
 per firing, against that firing's own environment, directory and parent, so
 import-time settings are read when they always were.
 
-The entry point is run.py itself (or fast_dispatch.py where the install has
+The entry point is run.py itself (or fast_dispatch.py where the launcher uses
 it), with the same argv. There is no second implementation of any hook.
 
 State machine and invariants: docs/state-machines/hook-worker.md. Client: hook_client.pl.
@@ -515,6 +515,18 @@ def _safe_dir(folder):
     return (st.st_mode & 0o170000) == 0o040000 and st.st_uid == os.getuid() and not st.st_mode & 0o077
 
 
+def _short_route():
+    """Whether the launcher started us through fast_dispatch.py. It decides by
+    the settings and the Python that every hook of this worker shares, so it
+    would start those hooks the same way."""
+    frame = sys._getframe()
+    while frame is not None:
+        if os.path.basename(frame.f_code.co_filename) == "fast_dispatch.py":
+            return True
+        frame = frame.f_back
+    return False
+
+
 def serve(folder, name):
     here = os.path.dirname(os.path.abspath(__file__))
     if here in sys.path:
@@ -537,9 +549,7 @@ def serve(folder, name):
         return 0
     root = os.path.realpath(root)
     _install_code_cache(root)
-    entry = os.path.join(root, "hooks", "fast_dispatch.py")
-    if not os.path.isfile(entry):
-        entry = os.path.join(root, "hooks", "run.py")
+    entry = os.path.join(root, "hooks", "fast_dispatch.py" if _short_route() else "run.py")
     state = dict(root=root, dir=folder, entry=entry, start_env=start_env, added=added,
                  pythons=pythons,
                  # macOS puts this in every framework process.

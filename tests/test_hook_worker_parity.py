@@ -107,6 +107,8 @@ class Home:
         text = re.sub(rf"\b{self.inode}\b", "<INODE>", text)
         text = re.sub(r"(?<![0-9a-zA-Z])u?[0-9a-f]{12,64}\b", "<HEX>", text)
         text = re.sub(r"\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?", "<TIME>", text)
+        # One cleanup job per minute: a play that crosses a minute queues it twice.
+        text = re.sub(r"-\d{8}(?=\.pending|\")", "-<MINUTE>", text)
         text = re.sub(r"\b\d{8}[-_T]?\d{6}(-?\d+)?\b", "<TIME>", text)
         text = re.sub(r"\b1[789]\d{8}(\.\d+)?\b|\b1[789]\d{11}\b|\b1[789]\d{17}\b", "<EPOCH>", text)
         text = re.sub(r'("(?:pid|ppid|pgid|sid|dev|ino|inode|[a-z_]*(?:_ms|_ns|duration|elapsed|seconds|latency)[a-z_]*)": ?)[-\d.]+(e-?\d+)?', r"\1<N>", text)
@@ -210,10 +212,11 @@ def _start_worker(home, base):
     assert any(p.is_socket() for p in home.dir.iterdir()), "no worker"
 
 
-def _session_effects(base, worker):
+def _session_effects(base, worker, **env):
     """Play the session in base/home. Every play uses that same path, because
     ids derived from the path would otherwise differ between any two homes."""
     home = Home(base, worker)
+    home.env.update(env)
     try:
         if worker:
             _start_worker(home, base)
@@ -226,8 +229,8 @@ def _session_effects(base, worker):
         home.home.rename(base / f"home-{len(list(base.iterdir()))}")
 
 
-def _play(tmp_path, workers):
-    (said_a, a), (said_b, b) = (_session_effects(tmp_path, worker) for worker in workers)
+def _play(tmp_path, workers, **env):
+    (said_a, a), (said_b, b) = (_session_effects(tmp_path, worker, **env) for worker in workers)
     difference = [(n, x[0], x[1], (x[2], y[2])) for n, (x, y) in enumerate(zip(said_a, said_b)) if x != y]
     difference += [(name, a.get(name), b.get(name)) for name in sorted(set(a) | set(b)) if a.get(name) != b.get(name)]
     return difference, a
@@ -258,8 +261,10 @@ def test_the_ordinary_path_matches_itself(tmp_path):
     assert len(effects) > 10 and any(isinstance(v, dict) and any(v.values()) for v in effects.values())
 
 
-def test_the_worker_matches_the_ordinary_path(tmp_path):
-    difference, _ = _play(tmp_path, (False, True))
+# With PYTHONPATH set the launcher starts run.py, not the shorter fast_dispatch.py.
+@pytest.mark.parametrize("env", [{}, {"PYTHONPATH": "/nowhere"}], ids=["short_route", "long_route"])
+def test_the_worker_matches_the_ordinary_path(tmp_path, env):
+    difference, _ = _play(tmp_path, (False, True), **env)
     assert not difference, _show(difference)
 
 

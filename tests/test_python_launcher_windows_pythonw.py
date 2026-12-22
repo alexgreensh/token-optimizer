@@ -471,11 +471,13 @@ def test_cache_record_naming_pythonw_exe_is_rejected(tmp_path):
         {"FAKE_PY_EXIT": "0"},
     )
     # _exec_cached_interpreter returns 1 -> driver prints EXEC_FAILED and
-    # exits 1. The dead twin is NOT exec'd (no PYTHONW output).
+    # exits 1. The dead twin is NOT exec'd (no PYTHONW output). The launcher's
+    # own guard then turns every exit of the shell into 0: only an interpreter
+    # that really started may end a hook with another code.
     assert "EXEC_FAILED" in err
     assert "PYTHONW" not in out
     assert "PYTHON_SELECTED" not in out
-    assert rc != 0
+    assert rc == 0
 
 
 # ---------------------------------------------------------------------------

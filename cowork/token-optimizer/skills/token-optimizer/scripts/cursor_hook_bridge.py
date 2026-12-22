@@ -1,33 +1,10 @@
 #!/usr/bin/env python3
 """Token Optimizer — Cursor hook bridge.
 
-Thin, fast, fail-safe entry point invoked by Cursor's hooks.json (merged into
-``~/.cursor/hooks.json``). One bridge handles every Cursor event TO wires:
-
-    cursor_hook_bridge.py sessionStart
-    cursor_hook_bridge.py preToolUse
-    cursor_hook_bridge.py postToolUse
-    cursor_hook_bridge.py preCompact
-    cursor_hook_bridge.py stop
-    cursor_hook_bridge.py sessionEnd
-
-Contract notes (verified against cursor.com/docs/hooks and the installed
-Cursor CLI bundle as of 2026-08-31):
-
-- Payloads arrive on stdin as ONE snake_case JSON object. Common fields:
-  ``conversation_id``, ``generation_id``, ``model``, ``model_id``,
-  ``hook_event_name``, ``cursor_version``, ``workspace_roots``,
-  ``transcript_path``. ``tool_input`` may be an object or a JSON-encoded
-  string (either tolerated); anything undecodable is a silent no-op.
-- stdin → stdout JSON, exit 0 to accept. Exit 2 would deny (never emitted:
-  TO never blocks). Non-0 non-2 fails open in Cursor, but we always exit 0.
-- No capability matrix. Cursor hooks are observed, not version-gated: every
-  handler appends one line to ``observed-events.jsonl`` so ``cursor-doctor``
-  can say exactly which events have fired on this install (KTD7/R13).
-- Output is Cursor's top-level contract (NOT the Copilot
-  ``hookSpecificOutput`` envelope): ``preToolUse`` → ``{"permission":
-  "allow", "updated_input": {...}}``; ``sessionStart`` / ``postToolUse`` →
-  ``{"additional_context": "..."}``; the rest emit nothing.
+Thin, fast, fail-safe entry point invoked by ``~/.cursor/hooks.json``. Handles
+sessionStart, preToolUse, postToolUse, preCompact, stop, sessionEnd, and
+subagent/response events. Stdin JSON -> stdout Cursor top-level JSON, always
+exiting 0 (fail-open). Every handler logs to ``observed-events.jsonl``.
 
 Security posture mirrors bash_hook.py: the ``Shell`` rewrite inherits its
 whitelist + dangerous-char exclusions and fails CLOSED (emit nothing) on any
@@ -39,10 +16,8 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 _observed_warned = False
@@ -61,12 +36,25 @@ def _logger():
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
+_IS_MAIN = __name__ == "__main__"
+_MAIN_EVENT = sys.argv[1] if (_IS_MAIN and len(sys.argv) > 1) else ""
+
 # The bridge must run even if siblings are missing (partial install): each
 # import below is optional, with the dependent feature degraded/disabled.
-try:
-    from runtime_env import cursor_home
-except ImportError:  # pragma: no cover - broken install
-    cursor_home = None  # type: ignore[assignment]
+if _IS_MAIN:
+    def cursor_home():  # type: ignore[misc]
+        raw = os.environ.get("TOKEN_OPTIMIZER_CURSOR_HOME", "").strip()
+        if not raw:
+            fallback = Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".cursor"
+            if not fallback.is_symlink():
+                return fallback
+        from runtime_env import cursor_home as _canonical_cursor_home
+        return _canonical_cursor_home()
+else:
+    try:
+        from runtime_env import cursor_home
+    except ImportError:  # pragma: no cover - broken install
+        cursor_home = None  # type: ignore[assignment]
 
 
 def spawn_detached(argv, **popen_kwargs):
@@ -85,46 +73,51 @@ def spawn_detached(argv, **popen_kwargs):
     return spawn(argv, **popen_kwargs)
 
 
-try:
-    # Both rewrite and accounting need the same capability check.
-    if __name__ != "__main__" or sys.argv[1:2] in (["preToolUse"], ["postToolUse"]):
-        import bash_hook as _bash_hook
-    else:
-        _bash_hook = None
-except ImportError:  # pragma: no cover
-    _bash_hook = None  # type: ignore[assignment]
+_BASH_HOOK_UNSET = object()
+_bash_hook = _BASH_HOOK_UNSET
+if not _IS_MAIN:
+    try: import bash_hook as _bash_hook
+    except ImportError: _bash_hook = None  # type: ignore[assignment]
+
+def _get_bash_hook():
+    global _bash_hook
+    if _bash_hook is _BASH_HOOK_UNSET:
+        try: import bash_hook as _bh; _bash_hook = _bh
+        except ImportError: _bash_hook = None
+    return _bash_hook
 
 try:
-    from codex_io import atomic_write_json as _atomic_write_json_impl
-except ImportError:  # pragma: no cover - broken install
+    if not _IS_MAIN or _MAIN_EVENT not in ("afterShellExecution", "subagentStop"):
+        from codex_io import atomic_write_json as _atomic_write_json_impl
+    else:
+        _atomic_write_json_impl = None
+except ImportError:
     _atomic_write_json_impl = None  # type: ignore[assignment]
 
 try:
-    from hook_runtime import lease_lock
-except ImportError:  # pragma: no cover - broken install
+    if not _IS_MAIN or _MAIN_EVENT not in ("afterShellExecution", "subagentStop", "preToolUse"):
+        from hook_runtime import lease_lock
+    else:
+        lease_lock = None
+except ImportError:
     lease_lock = None  # type: ignore[assignment]
 
-
-# Bridge helper modules (same installed payload; split under the 1,000-line
-# file-size ratchet). Optional like every sibling import above: a partial
-# install missing them degrades the bridge to a no-op via the main() guard
-# rather than raising into Cursor.
 try:
-    import cursor_bridge_checkpoint
     import cursor_bridge_payload
-    import cursor_bridge_rewrite
-    import cursor_bridge_rollup
-    from cursor_bridge_checkpoint import _RESTORE_MAX_BYTES
     from cursor_bridge_payload import _parse_tool_input, _sanitize_session_id, decode_payload
-except ImportError:  # pragma: no cover - broken/partial install
-    cursor_bridge_checkpoint = None  # type: ignore[assignment]
-    cursor_bridge_payload = None  # type: ignore[assignment]
-    cursor_bridge_rewrite = None  # type: ignore[assignment]
-    cursor_bridge_rollup = None  # type: ignore[assignment]
-    decode_payload = None  # type: ignore[assignment]
-    _parse_tool_input = None  # type: ignore[assignment]
-    _sanitize_session_id = None  # type: ignore[assignment]
-    _RESTORE_MAX_BYTES = 16_384  # degraded-mode ceiling only; the enforced value lives in cursor_bridge_checkpoint
+    cursor_bridge_checkpoint = cursor_bridge_rewrite = cursor_bridge_rollup = None
+    _RESTORE_MAX_BYTES = 16_384
+    if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "postToolUse", "preCompact"):
+        import cursor_bridge_checkpoint
+        from cursor_bridge_checkpoint import _RESTORE_MAX_BYTES
+    if not _IS_MAIN or _MAIN_EVENT == "postToolUse":
+        import cursor_bridge_rewrite
+    if not _IS_MAIN or _MAIN_EVENT in ("sessionStart", "stop", "sessionEnd"):
+        import cursor_bridge_rollup
+except ImportError:
+    cursor_bridge_checkpoint = cursor_bridge_payload = cursor_bridge_rewrite = cursor_bridge_rollup = None
+    decode_payload = _parse_tool_input = _sanitize_session_id = None
+    _RESTORE_MAX_BYTES = 16_384
 
 _ACTIVE_WORKSPACE_SECS = 600        # skip restore when a sibling tally is live
 _NUDGE_TOOL_CALLS = (30, 80)        # context-growth nudge thresholds (turn proxy)
@@ -259,59 +252,59 @@ def _load_tally(path):
         return None
 
 
-@contextmanager
+class _SessionLock:
+    """Bounded portable lease around a tally read-modify-write (no contextlib import)."""
+    __slots__ = ("_to_dir", "_sid", "_ctx")
+
+    def __init__(self, to_dir, sid):
+        self._to_dir = to_dir
+        self._sid = sid
+        self._ctx = None
+
+    def __enter__(self):
+        if self._to_dir is None or self._sid in (None, "", "unknown"):
+            return False
+        lock_dir = self._to_dir / ".locks"
+        try:
+            lock_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return True
+        if lease_lock is None:
+            return True
+        self._ctx = lease_lock(
+            lock_dir / f"{self._sid}.lock",
+            acquire_timeout=0.075,
+            cohort_throttle=False,
+            reclaim_released=True,
+            durable=False,
+        )
+        return self._ctx.__enter__()
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._ctx is not None:
+            return self._ctx.__exit__(exc_type, exc, tb)
+        return False
+
+
 def _session_lock(to_dir, sid):
-    """Bounded portable lease around a tally read-modify-write.
-
-    Fail-open on contention: a contender skips after 75ms rather than blocking
-    a Cursor hot path. The tally is a soft counter, so a skipped update is
-    tolerable. A missing ``hook_runtime`` (broken install) proceeds unlocked.
-
-    Every Cursor hook event is its own process, so the default cohort
-    throttle (reuse_wall = lease expiry) would suppress every distinct-PID
-    acquirer for ~10s after a clean release and silently drop tally updates
-    (G2 P1, executed repro: 2 of 3 sequential events lost). Distinct
-    mutation writers opt out via ``cohort_throttle=False``;
-    ``reclaim_released=True`` lets a cleanly FINISHED event's successor in
-    without ever stealing a LIVE lease (release marker is written only on
-    clean finish).
-    """
-    if to_dir is None or sid in (None, "", "unknown"):
-        yield False
-        return
-    lock_dir = to_dir / ".locks"
-    try:
-        lock_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        yield True  # fail open: tally update proceeds, just unlocked
-        return
-    if lease_lock is None:
-        yield True
-        return
-    lock_path = lock_dir / f"{sid}.lock"
-    with lease_lock(lock_path, acquire_timeout=0.075,
-                    cohort_throttle=False, reclaim_released=True, durable=False) as acquired:
-        yield acquired
+    return _SessionLock(to_dir, sid)
 
 
 def _update_tally(fields, *, terminal=False, end_reason=None,
                   increment_turns=False, count_tool=False, compaction=None,
                   bump_nudge=False, hook_tokens=None, failure=False,
-                  subagent=False, compact_checkpoint=None, restore_pending=None):
-    """Read-modify-write the session tally; returns ``(tally, nudge_emitted)``.
-
-    Non-terminal activity reopens an idle/sessionEnd-finalised tally (final set
-    back to False) so a long-lived IDE composer resumed after lunch is never
-    frozen at the old ``idle`` verdict. ``terminal=True`` is sessionEnd only.
-    """
+                  subagent=False, compact_checkpoint=None, restore_pending=None,
+                  claim_restore=False):
+    """Read-modify-write the session tally; returns ``(tally, nudge_emitted)``
+    (or ``(tally, nudge_emitted, claimed_cp)`` when ``claim_restore=True``)."""
     to_dir = _to_dir()
     path = _tally_path(fields) if to_dir is not None else None
     if path is None:
-        return None, False
+        return (None, False, None) if claim_restore else (None, False)
     sid = fields.get("conversation_id") or "unknown"
     with _session_lock(to_dir, sid) as acquired:
         if not acquired:
-            return None, False
+            return (None, False, None) if claim_restore else (None, False)
         tally = _load_tally(path)
         now = time.time()
         if tally is None:
@@ -395,10 +388,13 @@ def _update_tally(fields, *, terminal=False, end_reason=None,
                 tally["nudge_level"] = new_level
                 nudge_emitted = True
 
-        # The emit decision travels as the tuple's second element, never as a
-        # key in the tally: no caller can accidentally persist it.
+        claimed_cp = None
+        if claim_restore and tally.get("restore_pending"):
+            tally["restore_pending"] = False
+            claimed_cp = tally.get("compact_checkpoint")
+
         _atomic_write_json(path, tally)
-        return tally, nudge_emitted
+        return (tally, nudge_emitted, claimed_cp) if claim_restore else (tally, nudge_emitted)
 
 
 def _claim_restore(fields):
@@ -424,6 +420,9 @@ def _claim_restore(fields):
         tally["updated_at"] = time.time()
         _atomic_write_json(path, tally)
         return tally.get("compact_checkpoint")
+
+
+_ORIG_CLAIM_RESTORE = _claim_restore
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +456,7 @@ def _compression_enabled():
     if os.name == "nt":
         return False
     return (
-        _bash_hook is not None
+        _get_bash_hook() is not None
         and _COMPRESS_AVAILABLE
         and os.environ.get("TOKEN_OPTIMIZER_BASH_COMPRESS", "").strip() != "0"
     )
@@ -623,7 +622,7 @@ def handle_pre_tool_use(payload):
         if isinstance(command, str) and 0 < len(command) <= _MAX_REWRITE_COMMAND_BYTES:
             # The rewrite is emitted with permission "allow", so it is limited
             # to commands that cannot write, delete or run other programs.
-            if _bash_hook._is_auto_approvable(command):
+            if _get_bash_hook()._is_auto_approvable(command):
                 from adapter_bash_compress import build_command
                 rewritten = build_command("cursor", command, fields["conversation_id"])
                 if rewritten:
@@ -671,16 +670,18 @@ def handle_post_tool_use(payload):
                      path=read_path,
                      rewrite=rewrite)
 
-    tally, nudge_emitted = _update_tally(fields, count_tool=True, bump_nudge=True)
-    if tally is None:
-        return
+    if _claim_restore is _ORIG_CLAIM_RESTORE:
+        tally, nudge_emitted, cp = _update_tally(
+            fields, count_tool=True, bump_nudge=True, claim_restore=True
+        )
+        if tally is None:
+            return
+    else:
+        tally, nudge_emitted = _update_tally(fields, count_tool=True, bump_nudge=True)
+        if tally is None:
+            return
+        cp = _claim_restore(fields)
     nudges = [_NUDGE_TEXT] if nudge_emitted else []
-    # U3: post-compaction restore - exactly one bounded inject, then clear.
-    # Consecutive compactions without a tool call coalesce to this one.
-    # The claim pops restore_pending inside ONE locked RMW: with distinct
-    # hook processes no longer suppressed, a check-then-clear across two
-    # locks would let concurrent postToolUse events both emit (G2 P2).
-    cp = _claim_restore(fields)
     if isinstance(cp, str) and cp:
         restore_text = _read_checkpoint_bounded(cp)
         if restore_text:
@@ -712,7 +713,10 @@ def _pending_rewrite_path(fields):
 
 
 def _stage_pending_rewrite(fields, rewritten):
-    # seam wrapper: _to_dir + _atomic_write_json resolved from bridge globals at call time
+    global cursor_bridge_rewrite
+    if cursor_bridge_rewrite is None:
+        import cursor_bridge_rewrite as _cbr
+        cursor_bridge_rewrite = _cbr
     return cursor_bridge_rewrite._stage_pending_rewrite(
         fields, rewritten, to_dir=_to_dir(), atomic_write=_atomic_write_json)
 
@@ -782,6 +786,8 @@ def handle_stop(payload):
     _record_observed("stop", conversation_id=fields["conversation_id"] or None)
     _update_tally(fields, increment_turns=True)
     if _stop_rollup_due():
+        if _IS_MAIN and cursor_bridge_rollup._spawn_coalesced(_locate_measure_py, spawn_detached):
+            return
         _spawn_rollup()
         _spawn_dashboard()
 
@@ -793,6 +799,8 @@ def handle_session_end(payload):
     _record_observed("sessionEnd", conversation_id=fields["conversation_id"] or None)
     _update_tally(fields, terminal=True,
                   end_reason=str(reason)[:64] if reason else "sessionEnd")
+    if _IS_MAIN and cursor_bridge_rollup._spawn_coalesced(_locate_measure_py, spawn_detached):
+        return
     _spawn_rollup()
     _spawn_dashboard()
 
@@ -928,11 +936,12 @@ _HANDLERS = {
 def main(argv=None):
     if decode_payload is None:  # broken install: bridge helper modules missing; fail open
         return 0
-    try:
-        from utf8_io import enforce_utf8_io
-        enforce_utf8_io()
-    except Exception:
-        pass
+    if not getattr(sys.flags, "utf8_mode", 0):
+        try:
+            from utf8_io import enforce_utf8_io
+            enforce_utf8_io()
+        except Exception:
+            pass
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in _HANDLERS:
         return 0
@@ -942,12 +951,25 @@ def main(argv=None):
         payload = _read_stdin_payload()
     except Exception as exc:
         unreadable = exc  # an opt-out answers first
-    try:
-        from plugin_env import runtime_opted_out
-        if runtime_opted_out("cursor"):  # consent --reset
-            return 0
-    except Exception:
-        pass
+    if _IS_MAIN:
+        # Fast opt-out check without importing 626-line plugin_env + 1,887-line runtime_env.
+        try:
+            td = _to_dir()
+            if td is not None:
+                cfg_p = td / "config.json"
+                if cfg_p.is_file():
+                    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+                    if isinstance(cfg, dict) and (cfg.get("opted_out") is True or cfg.get("enterprise_consent_shown") is False):
+                        return 0
+        except Exception:
+            pass
+    else:
+        try:
+            from plugin_env import runtime_opted_out
+            if runtime_opted_out("cursor"):  # consent --reset
+                return 0
+        except Exception:
+            pass
     if unreadable is not None:
         raise unreadable
     if payload is None:

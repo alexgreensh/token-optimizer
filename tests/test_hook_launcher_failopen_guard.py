@@ -89,7 +89,7 @@ def test_resolver_keeps_per_handler_dedup_identity():
                 seen.setdefault((event, group.get("matcher")), set()).add(ident)
     assert all(len(v) == sum(1 for _ in v) for v in seen.values())
     pre_compact = seen[("PreCompact", None)]
-    assert len(pre_compact) == 3, f"PreCompact's three handlers collapsed: {pre_compact}"
+    assert len(pre_compact) == 2, f"PreCompact's handlers collapsed: {pre_compact}"
 
 
 @pytest.mark.parametrize("hooks_path", HOOKS_JSON_FILES, ids=lambda p: p.parent.parent.name)

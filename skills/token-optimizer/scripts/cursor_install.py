@@ -79,6 +79,9 @@ _PAYLOAD_MODULES = (
     "command_filters.py",
     "_tomli.py",
     "hook_io.py",
+    "hook_state_markers.py",
+    "hook_context.py",
+    "hook_checkpoint_fast.py",
     "plugin_env.py",
     "runtime_env.py",
     # codex_io supplies atomic_write_json — without it the bridge's tally and
@@ -223,7 +226,9 @@ def _hook_entries(bridge_path: Path) -> dict:
 
     def entry(event: str, *, matcher: str | None = None) -> dict:
         e = {
-            "command": adapter_hook_command.build(py, str(bridge_path), event, runtime="cursor"),
+            "command": adapter_hook_command.build(
+                py, str(bridge_path), event, runtime="cursor",
+                python_flags=("-S", "-I", "-X", "utf8")),
             "type": "command",
             "timeout": HOOK_TIMEOUT_SEC,
         }

@@ -512,10 +512,10 @@ class SessionStore(ResetEpochMixin):
     # ----- file_reads -----
 
     def get_file_entry(self, file_path: str) -> Optional[dict[str, Any]]:
+        if self._marker_reset_pending():
+            return None
         conn = self._connect()
-        row = conn.execute(
-            "SELECT * FROM file_reads WHERE file_path = ?", (file_path,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM file_reads WHERE file_path = ?", (file_path,)).fetchone()
         if row is None:
             return None
         entry = dict(row)
@@ -534,6 +534,8 @@ class SessionStore(ResetEpochMixin):
         conn.commit()
 
     def get_all_file_entries(self) -> dict[str, dict[str, Any]]:
+        if self._marker_reset_pending():
+            return {}
         conn = self._connect()
         rows = conn.execute("SELECT * FROM file_reads").fetchall()
         result: dict[str, dict[str, Any]] = {}
@@ -550,26 +552,15 @@ class SessionStore(ResetEpochMixin):
     def clear_file_entries(self) -> None:
         conn = self._connect()
         with conn:
+            self._sync_marker_reset(conn)
             conn.execute("DELETE FROM file_reads")
-            # U2: same epoch contract as reset_context_state for the
-            # subagent-ledger reset path.
             bump_reset_epoch(conn)
 
     def reset_context_state(self) -> None:
-        """Forget everything that records what the model currently holds.
-
-        A /clear or a compaction empties the model's context while the session
-        id (and so this store) lives on. Every record that later lets a hook say
-        "you already have this" must go with it: the read ledger, the delta-read
-        baselines, the cross-turn command outputs, the repeat-command streaks, the
-        served-hint ledger and the first-read skeleton markers. Nothing here is a
-        recovery source: the tool-output archive, activity log, compaction
-        cursor and decision notes stay, because they describe the session, not
-        the context window. One transaction, so a lock failure leaves the old
-        state intact rather than half-cleared.
-        """
+        """Forget everything recording what the model currently holds (U2)."""
         conn = self._connect()
         with conn:
+            self._sync_marker_reset(conn)
             conn.execute("DELETE FROM file_reads")
             conn.execute("DELETE FROM cached_content")
             conn.execute("DELETE FROM command_outputs")

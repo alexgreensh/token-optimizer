@@ -30,7 +30,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hook_harness import (  # noqa: E402
-    REPO, SESSION_ID, consented_home, hook_command, payload, run_hook, transcript)
+    REPO, SESSION_ID, consented_home, hook_command, hook_route, payload, run_hook, transcript)  # noqa: F401
 
 MEASURE = REPO / "skills" / "token-optimizer" / "scripts" / "measure.py"
 FLEET = REPO / "skills" / "fleet-auditor" / "scripts" / "fleet.py"
@@ -55,6 +55,7 @@ def _sandbox_env(home: Path) -> dict:
 # --------------------------------------------------------------------------- #
 
 @posix_only
+@pytest.mark.usefixtures("hook_route")
 def test_precompact_hook_writes_the_checkpoint_the_restore_injects(tmp_path):
     """PreCompact (real hooks.json command) -> a checkpoint on disk holding this
     session's task and decision -> SessionStart(source=compact) (real command)

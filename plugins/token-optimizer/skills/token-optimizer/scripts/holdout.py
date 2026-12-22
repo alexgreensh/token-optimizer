@@ -448,3 +448,27 @@ def restore(cohort):
                              "(SELECT job FROM jobs WHERE substr(cohort,1,12)=?)", (cohort,))
         if changed.rowcount != 1:
             raise ValueError("No unique active pause for that trial")
+
+
+def shadow_bash(command: str, stdout: str, exit_code: int | None) -> None:
+    """Control arm: record what compression would have removed. Emits nothing,
+    archives nothing, writes no coverage-funnel row. Fail-open."""
+    try:
+        from coverage_funnel import classify_result
+        verdict = classify_result(command, stdout, is_error=bool(exit_code))
+        if verdict["gate"] != "compressed":
+            return
+        from compression_log import log_compression_event
+        from credential_patterns import redact_credentials as _redact
+        log_compression_event(
+            feature=("build_output_compress" if verdict["reason"] == "build_output"
+                     else "bash_compress_pipeline"),
+            session_id=os.environ.get("CLAUDE_SESSION_ID", ""),
+            command_pattern=_redact(command)[:100],
+            original_tokens=verdict["tokens"],
+            compressed_tokens=max(0, verdict["tokens"] - verdict["removed"]),
+            quality_preserved=True, verified=False, tier="opportunity",
+            detail="holdout_control",
+        )
+    except Exception:
+        pass

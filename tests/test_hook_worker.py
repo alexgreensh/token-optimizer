@@ -94,6 +94,9 @@ class Rig:
         shutil.copytree(REPO / "skills/token-optimizer/scripts", self.root / "skills/token-optimizer/scripts", ignore=ignore)
         shutil.copytree(REPO / ".claude-plugin", self.root / ".claude-plugin")
         (self.root / "hooks/posttooluse_runner.py").write_text(PROBE)
+        # The short route for tool results goes straight to the probe too.
+        (self.root / "skills/token-optimizer/scripts/hook_posttool_fast.py").write_text(
+            "import sys\n\n\ndef main(hooks_dir):\n    sys.path.insert(0, hooks_dir)\n    import posttooluse_runner\n")
         self.edit("hooks/hook_worker.py", "CHECK_S = 15.0", "CHECK_S = 0.3")
         self.dir = self.home / ".cache/token-optimizer/hook-worker"
         manifest = json.loads((REPO / "hooks/hooks.json").read_text())["hooks"]["PostToolUse"]

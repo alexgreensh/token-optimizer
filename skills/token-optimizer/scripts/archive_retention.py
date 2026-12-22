@@ -14,15 +14,11 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat as stat_mod
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
-from hook_runtime import LeaseLock
-from plugin_env import resolve_snapshot_dir
 from refetch_fingerprint import (
     ARGS_HASH_KEY,
     matches_archive,
@@ -57,6 +53,12 @@ _MAX_READ_ENTRY_BYTES = 8 * 1024 * 1024
 _SMALL_JSON_CHECK_BYTES = 262_144
 
 
+def LeaseLock(*args: Any, **kwargs: Any) -> Any:
+    """Loaded on first use: most hook calls never need a lock from here."""
+    from hook_runtime import LeaseLock as _LeaseLock
+    return _LeaseLock(*args, **kwargs)
+
+
 def int_env(name: str, default: int) -> int:
     """Read a non-negative integer from the environment without heavy imports."""
     try:
@@ -69,6 +71,7 @@ def int_env(name: str, default: int) -> int:
 def effective_snapshot_dir(default_dir: Path) -> Path:
     """Resolve the active snapshot dir, honoring per-call env overrides."""
     if os.environ.get("TOKEN_OPTIMIZER_SNAPSHOT_DIR", "").strip():
+        from plugin_env import resolve_snapshot_dir
         return resolve_snapshot_dir()
     return default_dir
 
@@ -425,6 +428,7 @@ def prune_session_entries(
         if not lines:
             manifest.unlink()
             return
+        import tempfile
         fd, tmp_path = tempfile.mkstemp(
             prefix=".manifest.", suffix=".tmp", dir=str(session_dir), text=True
         )
@@ -517,6 +521,7 @@ def cleanup_old_archives(
                     if lock.acquire():
                         try:
                             if not session_is_active(session_dir):
+                                import shutil
                                 shutil.rmtree(session_dir, ignore_errors=True)
                                 if not session_dir.exists():
                                     if drop_index_fn is not None:
@@ -553,6 +558,7 @@ def cleanup_old_archives(
         try:
             if session_is_active(session_dir):
                 continue
+            import shutil
             shutil.rmtree(session_dir, ignore_errors=True)
             if not session_dir.exists():
                 if drop_index_fn is not None:
@@ -715,6 +721,7 @@ def cleanup_archives_if_due(
 def _rollback_entry(entry_path: Path, prior_bytes: Optional[bytes], had_prior: bool) -> None:
     try:
         if had_prior and prior_bytes is not None:
+            import tempfile
             fd, tmp_path = tempfile.mkstemp(
                 prefix=f".{entry_path.name}.", suffix=".rb", dir=str(entry_path.parent)
             )

@@ -28,21 +28,27 @@ import sys
 import time
 from pathlib import Path, PurePath
 
-try:
-    from utf8_io import enforce_utf8_io  # noqa: PLC0415
-except Exception:  # pragma: no cover
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
+if getattr(sys.flags, "utf8_mode", 0) and __name__ == "__main__":
     def enforce_utf8_io() -> None:
         pass
+else:
+    try:
+        from utf8_io import enforce_utf8_io  # noqa: PLC0415
+    except Exception:  # pragma: no cover
+
+        def enforce_utf8_io() -> None:
+            pass
 
 
-_CONVERSATION_ID_RE = None
-try:
-    import re as _re
+_HEX_DASH = frozenset("0123456789abcdef-")
 
-    _CONVERSATION_ID_RE = _re.compile(r"^[0-9a-f-]{1,64}$")
-except Exception:  # pragma: no cover
-    pass
+
+def _is_valid_conversation_id(value: str) -> bool:
+    return bool(value) and len(value) <= 64 and all(ch in _HEX_DASH for ch in value)
 
 _STDIN_MAX_BYTES = 4 * 1024 * 1024  # 4 MB (R15)
 _RESTORE_MAX_BYTES = 16 * 1024  # 16 KB (R11)
@@ -55,6 +61,20 @@ _SURFACES = ("antigravity-cli", "antigravity", "antigravity-ide")
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _MEASURE_LOCATOR = _SCRIPT_DIR / "measure-path"
+
+
+_IS_MAIN = __name__ == "__main__"
+
+
+def _antigravity_home_fast() -> Path:
+    if _IS_MAIN:
+        raw = os.environ.get("TOKEN_OPTIMIZER_ANTIGRAVITY_HOME", "").strip()
+        if not raw:
+            fallback = Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".gemini"
+            if not fallback.is_symlink():
+                return fallback
+    from runtime_env import antigravity_home
+    return antigravity_home()
 
 
 def _to_dir(home: Path) -> Path:
@@ -352,10 +372,10 @@ def _workspace_id_matches(ident: str, payload: dict) -> bool:
 
 def handle_session_start(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    return _restore_reply(antigravity_home(), payload)
+    return _restore_reply(home, payload)
 
 
 def _session_start_hook_installed(home: Path) -> bool:
@@ -408,7 +428,7 @@ def _live_fill(surface_dir: Path, conversation_id: str) -> float | None:
 
 def _current_fill_from_payload(home: Path, payload: dict) -> float | None:
     conversation_id = str(payload.get("conversationId") or "")
-    if not _CONVERSATION_ID_RE or not _CONVERSATION_ID_RE.match(conversation_id):
+    if not _is_valid_conversation_id(conversation_id):
         return None
     surface_dir = _surface_dir_for_transcript(home, payload.get("transcriptPath") or "")
     if surface_dir is None:
@@ -481,6 +501,21 @@ def _release_file_lock(handle) -> None:
         pass
 
 
+def _atomic_write_nudge_json(path: Path, state: dict) -> None:
+    tmp = str(path.parent / f".nudge.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(json.dumps(state).encode("utf-8"))
+        os.replace(tmp, str(path))
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _claim_nudge(home: Path, conversation_id: str, threshold: str) -> bool:
     """Atomically check-and-record a nudge threshold under flock.
 
@@ -505,23 +540,11 @@ def _claim_nudge(home: Path, conversation_id: str, threshold: str) -> bool:
         if state.get(threshold):
             return False
         state[threshold] = True
-        import tempfile
-        tmp = None
         try:
-            fd, tmp = tempfile.mkstemp(prefix=".nudge.", suffix=".tmp", dir=str(path.parent))
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(state, fh)
-            os.replace(tmp, str(path))
-            tmp = None
-            return True
+            _atomic_write_nudge_json(path, state)
         except OSError:
             return False
-        finally:
-            if tmp is not None:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+        return True
     finally:
         _release_file_lock(handle)
 
@@ -560,9 +583,7 @@ def _invocation_num(payload: dict) -> int | None:
 
 def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
     conversation_id = str(payload.get("conversationId") or "")
-    has_id = bool(_CONVERSATION_ID_RE and _CONVERSATION_ID_RE.match(conversation_id))
-    # Without a valid id there is nothing to dedupe on; live agy payloads
-    # always carry conversationId, so that path is legacy/synthetic only.
+    has_id = _is_valid_conversation_id(conversation_id)
     if has_id and _nudge_already_sent(home, conversation_id, "restore"):
         return {}
     reply = _restore_reply(home, payload)
@@ -576,14 +597,10 @@ def _fallback_restore(home: Path, payload: dict, invocation_num: int) -> dict:
 
 def handle_pre_invocation(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    home = antigravity_home()
 
-    # Fallback restore for installs whose hooks.json predates SessionStart.
-    # agy 1.5.18 numbers the first invocation 0; older builds used 1. Accept
-    # both, and dedupe per conversation so a 0 followed by a 1 injects once.
     invocation_num = _invocation_num(payload)
     if invocation_num in (0, 1) and not _session_start_hook_installed(home):
         restored = _fallback_restore(home, payload, invocation_num)
@@ -600,8 +617,6 @@ def handle_pre_invocation(payload: dict) -> dict:
     conversation_id = str(payload.get("conversationId") or "")
 
     if fill >= 0.85:
-        if _nudge_already_sent(home, conversation_id, "85"):
-            return {}
         if not _claim_nudge(home, conversation_id, "85"):
             return {}
         return _inject_system_message(
@@ -609,8 +624,6 @@ def handle_pre_invocation(payload: dict) -> dict:
             "changes; start a fresh conversation soon to avoid truncation."
         )
     if fill >= 0.70:
-        if _nudge_already_sent(home, conversation_id, "70"):
-            return {}
         if not _claim_nudge(home, conversation_id, "70"):
             return {}
         return _inject_system_message(
@@ -718,12 +731,66 @@ def _claim_rollup_lease(home: Path) -> bool:
         _release_file_lock(handle)
 
 
+def _spawn_coalesced_stop(measure_py: Path, env: dict, home: Path | None = None) -> bool:
+    """Coalesce nudge-state sweep + rollup + dashboard into ONE detached process."""
+    sweep_dir = str(_to_dir(home) / "nudge-state") if home is not None else ""
+    code = (
+        "import os, runpy, sys, time\n"
+        "p = sys.argv[1]\n"
+        "sdir = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if sdir and os.path.isdir(sdir):\n"
+        "    cut = time.time() - 604800\n"
+        "    try:\n"
+        "        for e in os.scandir(sdir):\n"
+        "            if e.name.endswith('.json'):\n"
+        "                try:\n"
+        "                    if e.stat(follow_symlinks=False).st_mtime < cut:\n"
+        "                        os.unlink(e.path)\n"
+        "                except OSError:\n"
+        "                    pass\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "d = os.path.dirname(os.path.abspath(p))\n"
+        "sys.path[:] = [x for x in sys.path if x not in ('', '.')]\n"
+        "if d not in sys.path:\n"
+        "    sys.path.insert(0, d)\n"
+        "for cmd in (['antigravity-rollup', '--quiet'], ['dashboard', '--quiet']):\n"
+        "    try:\n"
+        "        sys.argv = [p, *cmd]\n"
+        "        runpy.run_path(p, run_name='__main__')\n"
+        "    except SystemExit:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    py = sys.executable or "python3"
+    argv = [py, "-S", "-I", "-X", "utf8", "-c", code, str(measure_py), sweep_dir]
+    merged_env = {**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"}
+    if os.name == "posix" and hasattr(os, "posix_spawn"):
+        try:
+            devnull = os.open(os.devnull, os.O_RDWR)
+            try:
+                actions = [
+                    (os.POSIX_SPAWN_DUP2, devnull, 0),
+                    (os.POSIX_SPAWN_DUP2, devnull, 1),
+                    (os.POSIX_SPAWN_DUP2, devnull, 2),
+                ]
+                if devnull > 2:
+                    actions.append((os.POSIX_SPAWN_CLOSE, devnull))
+                os.posix_spawn(py, argv, merged_env, file_actions=actions, setsid=True)
+                return True
+            finally:
+                os.close(devnull)
+        except (OSError, AttributeError, TypeError):
+            pass
+    return False
+
+
 def handle_stop(payload: dict) -> dict:
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         return {}
-    home = antigravity_home()
     if _rollup_lease_held(home):
         return {}
 
@@ -737,38 +804,34 @@ def handle_stop(payload: dict) -> dict:
         # under concurrent stop hooks only one contender may claim the window.
         return {}
 
-    try:
-        import subprocess
-        from spawn_utils import spawn_detached
-    except Exception:
-        return {}
-
     env = {
         **os.environ,
         "TOKEN_OPTIMIZER_RUNTIME": "antigravity",
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
     }
+    if _IS_MAIN and _spawn_coalesced_stop(measure_py, env, home):
+        return {}
+
     try:
-        spawn_detached(
-            [sys.executable, str(measure_py), "antigravity-rollup", "--quiet"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        import subprocess
+        from spawn_utils import spawn_detached
     except Exception:
-        pass
-    try:
-        spawn_detached(
-            [sys.executable, str(measure_py), "dashboard", "--quiet"],
-            env={**env, "TOKEN_OPTIMIZER_INTERACTIVE": "1"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
+        return {}
+    for cmd, extra in (
+        (["antigravity-rollup", "--quiet"], {}),
+        (["dashboard", "--quiet"], {"TOKEN_OPTIMIZER_INTERACTIVE": "1"}),
+    ):
+        try:
+            spawn_detached(
+                [sys.executable, str(measure_py), *cmd],
+                env={**env, **extra},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
     return {}
 
 
@@ -797,14 +860,14 @@ def main(argv=None) -> int:
     pre_tool = event == "pre-tool-use"
 
     try:
-        from runtime_env import antigravity_home
+        home = _antigravity_home_fast()
     except Exception:
         if pre_tool:
             _emit(_pre_tool_reply({}))
         return 0
 
     try:
-        if not _consent_ok(antigravity_home()):
+        if not _consent_ok(home):
             _emit(_pre_tool_reply({}) if pre_tool else {})
             return 0
 

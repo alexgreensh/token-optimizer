@@ -111,25 +111,41 @@ def _bytecode_cache_dir() -> Path:
 
 
 def _bytecode_prefix_for(plugin_root: Path) -> str | None:
-    """Where Python bytecode for the plugin should go, or None for "beside the
-    scripts" (the default, unchanged on a normal desktop install).
-
-    Bytecode is moved out of the plugin tree when the tree sits inside a git
-    work tree (a plugin vendored into a repo, a dev checkout) or when running
-    in a hosted VM. Otherwise every hook drops ``__pycache__`` dirs into the
-    user's repo: untracked files that Claude Code cloud's own Stop hook then
-    nags the model to commit. A cache PREFIX keeps the warm-start speedup
-    (module_runner's whole point); disabling bytecode would lose it. An
-    existing PYTHONPYCACHEPREFIX is the user's choice and is left alone.
-    """
+    """Bytecode cache prefix: honor PYTHONPYCACHEPREFIX (even under -I), or
+    redirect out of git work trees and hosted VMs into per-user cache."""
     try:
-        if os.environ.get(_PYCACHE_PREFIX_ENV, "").strip():
-            return None
+        explicit = os.environ.get(_PYCACHE_PREFIX_ENV, "").strip()
+        if explicit:
+            return explicit if getattr(sys.flags, "isolated", 0) else None
         if not (_remote_vm_env() or _inside_git_work_tree(plugin_root)):
             return None
         return str(_bytecode_cache_dir())
     except Exception:
         return None
+
+
+def _preserve_stdlib_pyc() -> None:
+    """Keep precompiled stdlib .pyc active when sys.pycache_prefix is set."""
+    _be = sys.modules.get("_frozen_importlib_external")
+    if _be is None or getattr(_be, "_to_stdlib_pyc_wrapped", False):
+        return
+    orig = _be.cache_from_source
+    stdlib_root = os.path.dirname(os.__file__) + os.sep
+    def _cfs(path, *args, **kwargs):
+        if sys.pycache_prefix and isinstance(path, str) and path.startswith(stdlib_root):
+            saved, sys.pycache_prefix = sys.pycache_prefix, None
+            try:
+                cand = orig(path, *args, **kwargs)
+            finally:
+                sys.pycache_prefix = saved
+            if os.path.isfile(cand):
+                return cand
+        return orig(path, *args, **kwargs)
+    _be._to_stdlib_pyc_wrapped = True
+    _be.cache_from_source = _cfs
+    _iu = sys.modules.get("importlib.util")
+    if _iu is not None:
+        _iu.cache_from_source = _cfs
 
 
 def _apply_bytecode_prefix(prefix: str | None, child_env: dict | None = None) -> None:
@@ -138,6 +154,7 @@ def _apply_bytecode_prefix(prefix: str | None, child_env: dict | None = None) ->
     if not prefix:
         return
     try:
+        _preserve_stdlib_pyc()
         sys.pycache_prefix = prefix
         if child_env is not None:
             child_env[_PYCACHE_PREFIX_ENV] = prefix
@@ -646,6 +663,7 @@ def _background_job(script_rel, args, runtime):
 _INLINE = {
     "hooks/posttooluse_runner.py", "hooks/sessionstart_runner.py",
     "hooks/userpromptsubmit_runner.py", "hooks/stop_runner.py",
+    "hooks/precompact_runner.py",
     "skills/token-optimizer/scripts/read_cache.py",
     "skills/token-optimizer/scripts/refetch_guard.py",
     "skills/token-optimizer/scripts/codemap_hint.py",
@@ -675,7 +693,6 @@ def _dispatch_here(cmd, env):
             os._exit(0)
 
     try:
-        import runpy
         signal.signal(signal.SIGTERM, cancel)
         signal.signal(signal.SIGINT, cancel)
         for key in ("TOKEN_OPTIMIZER_HOOK_PARENT_START", "TOKEN_OPTIMIZER_HOOK_PARENT_PID"):
@@ -683,8 +700,12 @@ def _dispatch_here(cmd, env):
                 os.environ.pop(key, None)
         os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
         sys.argv = cmd[1:]
-        sys.path.insert(0, os.path.dirname(cmd[1]))
-        runpy.run_module("module_runner", run_name="__main__", alter_sys=True)
+        hooks_dir = os.path.dirname(cmd[1])
+        sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        import module_runner
+        module_runner.main()
     except SystemExit:
         pass  # the supervisor always exited zero, even for a failed handler
     except BaseException as exc:
@@ -692,12 +713,21 @@ def _dispatch_here(cmd, env):
     return True
 
 
+def _mcp_preflight_stamp(allow: bool) -> None:
+    try:
+        if sys.argv[1:] == ["skills/token-optimizer/scripts/refetch_guard.py", "--quiet"]:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import mcp_preflight_cache as cache
+            (cache.record_allow if allow else cache.clear_allow)(Path(sys.argv[0]).parent.parent)
+    except Exception:
+        pass
+
+
 def main() -> int:
     global subprocess
     if len(sys.argv) < 2:
         return 0
-    # Bytecode location first, before this process imports anything from the
-    # plugin's scripts dir (the consent check and runtime detection below do).
+    # Bytecode location first, before the first import from the scripts dir.
     _pycache_prefix = None
     try:
         _pr = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
@@ -714,8 +744,10 @@ def main() -> int:
     if __name__ == "__main__":
         os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"] = repr(_STARTED_WALL)
     if _plugin_disabled_by_host():
+        _mcp_preflight_stamp(False)
         return 0
     if _cowork_copy_should_stand_down():
+        _mcp_preflight_stamp(False)
         return 0
 
     script_rel = sys.argv[1]
@@ -759,60 +791,31 @@ def main() -> int:
     except (OSError, ValueError):
         return 0
 
-    # Use the interpreter that ran this wrapper so we inherit the correct
-    # Python across macOS/Linux/Windows without relying on PATH.
-    #
-    # Dispatch through module_runner.py rather than running script_path
-    # directly: CPython never caches __pycache__ bytecode for a script run as
-    # __main__, only for imported modules, so a direct `python script_path`
-    # recompiles the target from source on every single hook invocation. For
-    # measure.py (~2.7 MB) that is 1.7 s on a fast Mac and 20+ s on some
-    # Windows machines (#264), paid on every call. module_runner.py runs it as
-    # a module instead, so the import system's normal bytecode cache applies,
-    # and moves the one cold compile off the hook's deadline. See
-    # module_runner.py.
+    # Dispatch through module_runner.py so CPython caches __pycache__ bytecode
+    # for the target module instead of recompiling it as __main__ every call.
     module_runner = Path(__file__).resolve().parent / "module_runner.py"
     cmd = [sys.executable, str(module_runner), str(script_path.parent), script_path.stem, *script_args]
 
     # Consent gate: skip data collection until acknowledged.
-    # EXEMPT: ensure-health and consent commands bootstrap the consent flag itself.
-    # Blocking them creates a deadlock (config.json exists without flags -> ensure-health
-    # can't run -> flags never written -> plugin permanently inert).
+    # EXEMPT: ensure-health and consent write the consent flag. Blocked, they could
+    # never write it, and the plugin would stay off for good.
     exempt_commands = {"ensure-health", "consent", "v5"}
     is_exempt = any(arg in exempt_commands for arg in script_args[:2])
-    # The consolidated UserPromptSubmit runner is dispatched as
-    # `run.py hooks/userpromptsubmit_runner.py` with NO trailing args, so
-    # script_args=[] and the exempt_commands check above never matches it. The
-    # runner contains the ensure-health bootstrap itself, so it MUST be let
-    # through this consent gate even when consent is False; the runner then
-    # makes the per-subcommand consent decision internally (ensure-health
-    # bootstraps the flags, the other five skip until consent is True). Without
-    # this exemption the runner is never dispatched when consent is False ->
-    # ensure-health never fires -> v5_welcome_shown / enterprise_consent_shown
-    # never written -> consent False FOREVER -> all six subcommands permanently
-    # dead. Latent on native Claude Code (SessionStart bootstraps consent
-    # out-of-band), FATAL on Cowork (no SessionStart hook).
-    # Same reasoning for the consolidated SessionStart dispatcher. Before
-    # consolidation the `ensure-health --once-mark` SessionStart entry matched
-    # exempt_commands on its literal arg and bootstrapped the consent flags;
-    # the runner is dispatched as `run.py hooks/sessionstart_runner.py` with no
-    # args, so it must be let through here and makes the per-subcommand consent
-    # decision internally (ensure-health bootstraps, the other four skip until
-    # consent is True).
+    # These two runners hold ensure-health and check consent for each other part.
     if script_rel in ("hooks/userpromptsubmit_runner.py",
                       "hooks/sessionstart_runner.py"):
         is_exempt = True
-    # The passive recorder runs before either bootstrap runner, so it
-    # must observe an existing opt-out even on those two exempt entries.
+    # The passive recorder runs first, so there an existing opt-out still counts.
     if is_exempt and script_path.stem in ("sessionstart_runner", "userpromptsubmit_runner") and _sampling():
         is_exempt = False
     if not is_exempt and not _check_consent(root_resolved):
+        _mcp_preflight_stamp(False)
         return 0
+    if not _sampling():
+        _mcp_preflight_stamp(True)
 
-    # Force UTF-8 in every dispatched script regardless of the host locale, so
-    # non-ASCII session paths / transcript content (Hebrew, CJK, accented names)
-    # never crash a hook with UnicodeDecode/EncodeError. PYTHONUTF8 also makes the
-    # child's default open() encoding UTF-8; PYTHONIOENCODING covers its std streams.
+    # UTF-8 whatever the locale, so Hebrew or CJK paths never crash a hook:
+    # PYTHONUTF8 for open(), PYTHONIOENCODING for the standard streams.
     child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                  "TOKEN_OPTIMIZER_HOOK_STARTED_WALL": repr(_STARTED_WALL)}
     if script_path.stem == "stop_runner" or script_args[:1] == ["session-end-flush"]:

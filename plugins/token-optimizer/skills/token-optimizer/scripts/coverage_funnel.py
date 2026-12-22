@@ -23,7 +23,6 @@ path pays nothing for the replay code.
 from __future__ import annotations
 
 import os
-import random
 import re
 import sqlite3
 from datetime import datetime, timedelta
@@ -241,7 +240,7 @@ def record(gate: str, reason: str = "", pattern: str = "", tokens: int = 0,
             (datetime.now().isoformat(), _session_uuid(session_id), gate,
              reject_category(reason) if reason else "", _REASON_SAFE.sub("_", pattern.lower())[:40],
              max(0, int(tokens)), max(0, int(removed))))
-        if random.randrange(_PRUNE_ODDS) == 0:
+        if (int.from_bytes(os.urandom(2), "little") % _PRUNE_ODDS) == 0:
             cutoff = (datetime.now() - timedelta(days=_RETENTION_DAYS)).isoformat()
             conn.execute("DELETE FROM bash_coverage WHERE timestamp < ?", (cutoff,))
         conn.commit()

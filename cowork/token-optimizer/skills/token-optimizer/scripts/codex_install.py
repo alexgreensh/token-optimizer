@@ -356,18 +356,7 @@ def _hook_command(script: str, *args: str, redirect_quiet: bool = False,
             f'set "{k}={v}" && ' for k, v in extra_env.items()
         )
         if _SEMVER_DIR_RE.match(root.name):
-            # CMD needs a Windows-native counterpart to the POSIX runtime
-            # resolver below. cmd.exe parses a /C command line ONCE, before
-            # anything on it runs, so neither %VAR% nor a same-line !VAR!
-            # (setlocal does not apply outside batch files) can carry the
-            # resolved version into the runner path (issue #180). The command
-            # instead invokes the readable launcher file installed next to the
-            # version dirs by quoted path (issue #183: the base64 -c bootstrap
-            # tripped generic-loader antivirus signatures) -- the launcher
-            # resolves the newest semver install in the Python process we are
-            # already launching, which removes the nested-quoting and
-            # console-codepage problems entirely. Audit by reading the file;
-            # legacy base64 commands still decode via --decode-launcher.
+            # Marketplace root: invoke readable windows-launcher.py next to version dirs.
             return _windows_launcher_command(
                 root, script, args, extra_env, silent=redirect_quiet)
         # Development checkout (non-semver root): run the checkout's own
@@ -391,40 +380,35 @@ def _hook_command(script: str, *args: str, redirect_quiet: bool = False,
     redirect = " >/dev/null 2>&1" if redirect_quiet else ""
     _posix_env = " ".join(f"{k}={shlex.quote(v)}" for k, v in extra_env.items())
     _posix_env_prefix = f"{_posix_env} " if _posix_env else ""
+    _direct_py = (
+        'if [ -z "${TOKEN_OPTIMIZER_PYTHON:-}${PYTHONPATH:-}${PYTHONSTARTUP:-}${WINDIR:-}${SYSTEMROOT:-}${MSYSTEM:-}" ] '
+        '&& [ -r "$F" ]; then '
+        '_i=$IFS; _p=""; IFS=:; for _d in ${PATH:-}; do [ -n "$_d" ] || _d=.; '
+        '[ -x "$_d/python3" ] && [ ! -d "$_d/python3" ] && _p="$_d/python3" && break; done; IFS=$_i; '
+        'case "$_p" in /usr/bin/python3|/usr/local/bin/python3|/opt/homebrew/bin/python3|/home/linuxbrew/.linuxbrew/bin/python3) '
+        f'[ -f "$_p" ] && [ -s "$_p" ] && TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}PYTHONUTF8=1 PYTHONIOENCODING=utf-8 '
+        f'exec "$_p" -S -I -X utf8 "$F" "$P" {command_args}{redirect} ;; esac; fi; '
+    )
     if _SEMVER_DIR_RE.match(root.name):
-        # Marketplace install: root is .../token-optimizer/<X.Y.Z>/, which is
-        # deleted when Codex installs a newer version. Pinning it here makes
-        # hooks.json point at a missing directory after every upgrade, so each
-        # Codex tool call fails. Resolve the newest installed version at
-        # runtime from the stable parent dir, falling back to the baked path.
         base = shlex.quote(str(root.parent))
+        ptr = shlex.quote(str(root.parent / ".token-optimizer-current"))
         fallback = shlex.quote(str(root) + "/")
-        # Only consider semver-named subdirs so a stray sibling (latest/, backup/,
-        # __pycache__/) can't be picked by `sort -V | tail` over the real version.
-        # $0 is set to the resolved bash binary (passed as the first arg after
-        # `-c`), so `exec "$0"` re-execs the same bash without needing PATH.
-        inner = (
-            f'R="$(ls -d {base}/*/ 2>/dev/null | grep -E \'/[0-9]+[.][0-9]+[.][0-9]+/$\' '
-            f'| sort -V | tail -n 1)"; '
-            f'[ -n "$R" ] || R={fallback}; '
-            # bash READS the launcher script (exec "$0" = bash "$T" ...), so it
-            # only needs to be readable, not executable; -x would wrongly no-op a
-            # readable-but-not-+x launcher (e.g. after an extraction dropped the bit).
-            f'T="${{R}}hooks/python-launcher.sh"; P="${{R}}hooks/run.py"; '
-            f'[ -r "$T" ] && [ -r "$P" ] || exit 0; exec "$0" "$T" "$P" {command_args}{redirect}'
-        )
         command = (
-            f"{_BASH_RESOLVER_PREFIX}"
-            f'TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" -c {shlex.quote(inner)} "$b"'
-            f"{_BASH_RESOLVER_SUFFIX}"
+            f'R=""; [ -r {ptr} ] && IFS= read -r R < {ptr}; '
+            f'[ -n "$R" ] && [ -r "${{R}}hooks/python-launcher.sh" ] && [ -r "${{R}}hooks/run.py" ] || '
+            f'R="$(ls -d {base}/*/ 2>/dev/null | grep -E \'/[0-9]+[.][0-9]+[.][0-9]+/$\' | sort -V | tail -n 1)"; '
+            f'[ -n "$R" ] || R={fallback}; '
+            f'T="${{R}}hooks/python-launcher.sh"; P="${{R}}hooks/run.py"; F="${{R}}hooks/fast_dispatch.py"; '
+            f'[ -r "$T" ] && [ -r "$P" ] || exit 0; {_direct_py}'
+            f'{_BASH_RESOLVER_PREFIX}TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" "$T" "$P" {command_args}{redirect}{_BASH_RESOLVER_SUFFIX}'
         )
     else:
         launcher = shlex.quote(str(root / "hooks" / "python-launcher.sh"))
         runner = shlex.quote(str(root / "hooks" / "run.py"))
+        fast = shlex.quote(str(root / "hooks" / "fast_dispatch.py"))
         command = (
-            f"{_BASH_RESOLVER_PREFIX}"
-            f'[ -r {launcher} ] && [ -r {runner} ] || exit 0; TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" {launcher} {runner} {command_args}'
-            f"{redirect}{_BASH_RESOLVER_SUFFIX}"
+            f'T={launcher}; P={runner}; F={fast}; [ -r "$T" ] && [ -r "$P" ] || exit 0; {_direct_py}'
+            f'{_BASH_RESOLVER_PREFIX}TOKEN_OPTIMIZER_RUNTIME=codex {_posix_env_prefix}exec "$b" "$T" "$P" {command_args}{redirect}{_BASH_RESOLVER_SUFFIX}'
         )
     return command
 
@@ -838,14 +822,14 @@ def install(
     }
     root = _repo_root()
     if sys.platform == "win32" and _SEMVER_DIR_RE.match(root.name):
-        # The baked commands invoke the launcher by path; it must exist
-        # before hooks.json points at it. A failed write aborts the install
-        # loudly instead of leaving hooks that cannot start.
         details["windows_launcher"] = (
             f"would install: {_windows_launcher_install_path(root)}"
             if dry_run
             else _install_windows_launcher(root)
         )
+    elif _SEMVER_DIR_RE.match(root.name) and not dry_run:
+        import install_pointer
+        details["version_pointer"] = install_pointer.refresh_version_pointer(root)
     if dry_run and not skip_compact_prompt:
         details["compact_prompt"] = codex_compact_prompt.plan_install(force=force_compact_prompt)
     if dry_run and enable_status_line:

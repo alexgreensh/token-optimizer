@@ -107,6 +107,8 @@ class Home:
         text = re.sub(rf"\b{self.inode}\b", "<INODE>", text)
         text = re.sub(r"(?<![0-9a-zA-Z])u?[0-9a-f]{12,64}\b", "<HEX>", text)
         text = re.sub(r"\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?", "<TIME>", text)
+        # One cleanup job per minute: a play that crosses a minute queues it twice.
+        text = re.sub(r"-\d{8}(?=\.pending|\")", "-<MINUTE>", text)
         text = re.sub(r"\b\d{8}[-_T]?\d{6}(-?\d+)?\b", "<TIME>", text)
         text = re.sub(r"\b1[789]\d{8}(\.\d+)?\b|\b1[789]\d{11}\b|\b1[789]\d{17}\b", "<EPOCH>", text)
         text = re.sub(r'("(?:pid|ppid|pgid|sid|dev|ino|inode|[a-z_]*(?:_ms|_ns|duration|elapsed|seconds|latency)[a-z_]*)": ?)[-\d.]+(e-?\d+)?', r"\1<N>", text)
@@ -170,7 +172,7 @@ RECORD = """    if os.environ.get("PARITY_RECORD_SPAWNS"):
             env.pop(own, None)
         with open(os.environ["PARITY_RECORD_SPAWNS"], "a") as out:
             out.write(json.dumps([list(map(str, argv)), sorted(env.items()), str(kwargs.get("cwd") or os.getcwd())]) + "\\n")
-        argv = ["/usr/bin/true"]
+        argv = ["true"]
 """
 
 
@@ -201,7 +203,7 @@ def _plugin(base, plant=()):
 def _start_worker(home, base):
     """Start it from a config folder that is not part of the comparison."""
     aside = base / "aside"
-    aside.mkdir(exist_ok=True)
+    shutil.copytree(home.home / ".claude/token-optimizer", aside / "token-optimizer", dirs_exist_ok=True)
     subprocess.run(["/bin/sh", "-c", HOOKS["CwdChanged"][0]["hooks"][0]["command"]], cwd="/",
                    env={**home.env, "CLAUDE_CONFIG_DIR": str(aside)}, input=b"{}", capture_output=True)
     end = time.monotonic() + 90
@@ -210,10 +212,11 @@ def _start_worker(home, base):
     assert any(p.is_socket() for p in home.dir.iterdir()), "no worker"
 
 
-def _session_effects(base, worker):
+def _session_effects(base, worker, **env):
     """Play the session in base/home. Every play uses that same path, because
     ids derived from the path would otherwise differ between any two homes."""
     home = Home(base, worker)
+    home.env.update(env)
     try:
         if worker:
             _start_worker(home, base)
@@ -226,27 +229,25 @@ def _session_effects(base, worker):
         home.home.rename(base / f"home-{len(list(base.iterdir()))}")
 
 
-def _play(tmp_path, workers):
-    (said_a, a), (said_b, b) = (_session_effects(tmp_path, worker) for worker in workers)
+def _play(tmp_path, workers, **env):
+    (said_a, a), (said_b, b) = (_session_effects(tmp_path, worker, **env) for worker in workers)
     difference = [(n, x[0], x[1], (x[2], y[2])) for n, (x, y) in enumerate(zip(said_a, said_b)) if x != y]
     difference += [(name, a.get(name), b.get(name)) for name in sorted(set(a) | set(b)) if a.get(name) != b.get(name)]
     return difference, a
 
 
 @pytest.mark.parametrize("worker", [False, True])
-def test_session_end_starts_its_background_job(tmp_path, worker):
-    """The job itself is a separate ordinary process on both paths. The hook's
-    part is starting it, detached, so that it outlives the hook."""
-    home = Home(tmp_path, worker, record=False)
+def test_session_end_hands_over_its_background_job(tmp_path, worker):
+    """The job runs in a separate process on both paths. The hook's part is
+    starting exactly one, for this session's end."""
+    home = Home(tmp_path, worker)
     try:
         if worker:
             _start_worker(home, tmp_path)
         assert all(code == 0 and not err for code, _, err in home.fire("SessionEnd", "other", dict(reason="other"), 1))
-        done = home.home / ".claude/_backups/token-optimizer/.last-session-end-refresh"
-        end = time.monotonic() + 60
-        while time.monotonic() < end and not done.exists():
-            time.sleep(0.1)
-        assert done.exists()
+        started = [json.loads(line)[0] for line in (home.home / "spawned.jsonl").read_text().splitlines()]
+        (flush,) = [argv for argv in started if "session-end-flush-worker" in argv]
+        assert flush[flush.index("--trigger") + 1] == "end" and SESSION in flush
     finally:
         home.stop()
 
@@ -261,8 +262,10 @@ def test_the_ordinary_path_matches_itself(tmp_path):
     assert len(effects) > 10 and any(isinstance(v, dict) and any(v.values()) for v in effects.values())
 
 
-def test_the_worker_matches_the_ordinary_path(tmp_path):
-    difference, _ = _play(tmp_path, (False, True))
+# With PYTHONPATH set the launcher starts run.py, not the shorter fast_dispatch.py.
+@pytest.mark.parametrize("env", [{}, {"PYTHONPATH": "/nowhere"}], ids=["short_route", "long_route"])
+def test_the_worker_matches_the_ordinary_path(tmp_path, env):
+    difference, _ = _play(tmp_path, (False, True), **env)
     assert not difference, _show(difference)
 
 

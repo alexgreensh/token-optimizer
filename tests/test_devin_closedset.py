@@ -363,8 +363,10 @@ def test_v3_repo_name_policy_covers_current_sources_and_dependencies():
                 # pipeline analyzer and compression log sit inside try/except and degrade to no-ops.
                 # bash_compress.py: the go/cargo/node test compressor is optional; on ImportError the
                 # generic pytest-style summary path runs instead.
-                lazy={'bash_compress.py':{'archive_result','measure','go_cargo_test_compress','command_compress_extra','visibility_rule','emit_safety_gate'},
+                lazy={'bash_compress.py':{'archive_result','measure','go_cargo_test_compress','command_compress_extra','visibility_rule','emit_safety_gate','hook_state_markers'},
                       'bash_search_results.py':{'visibility_rule'},
+                      'credential_patterns.py':{'hook_state_markers'},
+                      'refetch_fingerprint.py':{'hook_state_markers'},
                       'preserved_reinject.py':{'visibility_rule'},
                       'post_run_classify.py':{'build_output_compress','pipeline_analyzer','compression_log'}}
                 assert module in devin_source.ALLOWED_MODULES or module in lazy.get(name,())

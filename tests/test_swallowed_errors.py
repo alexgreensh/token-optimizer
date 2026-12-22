@@ -18,10 +18,10 @@ exist (a rename that missed a call site).
 
 THE CHECK
 ---------
-``tests/fixtures/raise_monitor/sitecustomize.py`` rides PYTHONPATH into every
-Python process a real hook command starts (the exact ``hooks/hooks.json``
-command string -> bash -> python-launcher.sh -> run.py -> module_runner -> the
-script, plus any worker those spawn). It records every exception RAISED inside
+``tests/fixtures/raise_monitor/sitecustomize.py`` gets into every Python process
+a real hook command starts, on both of the launcher's routes: through PYTHONPATH
+on the long one, through a copy of the plugin whose entry scripts load it first
+on the default one, which ignores PYTHONPATH (see tests/_hook_harness.py). It records every exception RAISED inside
 the repo, swallowed or not. Each test drives one hooks.json entry on a
 consented install with a realistic transcript, then fails on any
 programming-error raise.
@@ -47,8 +47,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _hook_harness import (  # noqa: E402
-    REPO, consented_home as _consented_home, hook_entries as _hook_entries,
-    payload as _payload, read_log, run_hook, transcript as _transcript)
+    REPO, consented_home as _consented_home, hook_entries as _hook_entries, hook_route,  # noqa: F401
+    monitor_in_place, monitored_copy, payload as _payload, read_log, run_hook, transcript as _transcript)
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="drives the hooks.json command through /bin/sh, which native Windows lacks")
 
@@ -97,7 +97,7 @@ def _fmt(recs):
 
 
 @pytest.mark.parametrize("event, matcher, command", _hook_entries())
-def test_hook_raises_no_programming_error(tmp_path, event, matcher, command):
+def test_hook_raises_no_programming_error(tmp_path, tmp_path_factory, hook_route, event, matcher, command):  # noqa: F811
     """Every hooks.json entry, through its real command string, on a consented
     install: no NameError / signature / missing-module-attribute raise in any
     process it starts, swallowed or not."""
@@ -106,7 +106,8 @@ def test_hook_raises_no_programming_error(tmp_path, event, matcher, command):
     project.mkdir()
     transcript = _transcript(project, home)
     log = tmp_path / "raises.jsonl"
-    proc = run_hook(command, REPO, _payload(event, matcher, transcript, project), home, log)
+    root = monitored_copy(tmp_path_factory) if hook_route == "short" else REPO
+    proc = run_hook(command, root, _payload(event, matcher, transcript, project), home, log)
     assert proc.returncode == 0, proc.stderr[-2000:]
     recs = read_log(log, settle=4.0)
     if os.environ.get("TO_TEST_RAISE_DUMP"):
@@ -133,7 +134,7 @@ def _copy_tree(dst: Path) -> Path:
     return dst
 
 
-def test_monitor_catches_planted_swallowed_name_error(tmp_path):
+def test_monitor_catches_planted_swallowed_name_error(tmp_path, hook_route):  # noqa: F811
     """Plant #246's shape in a copy: a NameError inside try/except Exception: pass
     at the top of the UserPromptSubmit runner. The hook still exits 0 with the
     same output (that is the bug: fail-open hides it), and the monitor reports it."""
@@ -151,6 +152,8 @@ def test_monitor_catches_planted_swallowed_name_error(tmp_path):
     planted = planted.replace("if __name__ == \"__main__\":", "_planted_threshold()\n\nif __name__ == \"__main__\":", 1)
     assert planted.count("_planted_threshold()") == 2, "could not wire the planted call"
     target.write_text(planted, encoding="utf-8")
+    if hook_route == "short":
+        monitor_in_place(root)
 
     entry = next(p for p in _hook_entries() if p.values[0] == "UserPromptSubmit")
     command = entry.values[2]
@@ -202,7 +205,7 @@ def test_cli_command_raises_no_programming_error(tmp_path, argv):
     shims = _no_op_openers(tmp_path)
     script = REPO / "skills" / "token-optimizer" / "scripts" / "measure.py"
     command = f'PATH="{shims}:$PATH" exec "{sys.executable}" "{script}" ' + " ".join(argv)
-    proc = run_hook(command, REPO, {"cwd": str(project)}, home, log, timeout=180)
+    proc = run_hook(command, REPO, {"cwd": str(project)}, home, log, timeout=180, route="long")
     recs = read_log(log, settle=2.0)
     if os.environ.get("TO_TEST_RAISE_DUMP"):
         with open(os.environ["TO_TEST_RAISE_DUMP"], "a", encoding="utf-8") as fh:

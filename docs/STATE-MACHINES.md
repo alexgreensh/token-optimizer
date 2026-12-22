@@ -61,6 +61,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20o | MCP cache stability | `mcp_cache_stability.py` | `mcp_stability_state.json`, savings rows |
 | 20p | Setup trims | `_measure/structural_ledger.py`, `_measure/trim_truth.py` | `structural_trims.jsonl`, `prefix_history.jsonl`, `structural_baseline.json` |
 | 20q | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
+| 20r | Warm hook worker | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `~/.cache/token-optimizer/hook-worker/`: socket, `.lock`, `.try`, `off` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -291,6 +292,22 @@ token estimate; older checkpoints merge in via `_merge_earlier_checkpoint_contex
 
 ---
 
+**Which save wins.** Hooks save under a generation (`hook_state_markers.claim_capture_generation`),
+on both launcher routes and with the same full `compact_capture`:
+
+| From | Event | To |
+|---|---|---|
+| `none` | hook claims generation N | `claimed(N)` |
+| `claimed(N)` | a newer generation is already committed | `dropped`: nothing written, or the files removed again |
+| `claimed(N)` | save finished, nothing newer committed | `committed(N)` |
+| `claimed(N)` | process killed | stays `claimed`; the next hook claims N+1 |
+
+* I7.4 A save that started earlier never replaces one that started later (an async PreCompact against a Stop).
+* I7.5 The launcher's two routes make the same saves and say the same (`tests/test_hook_routes_agree.py`).
+  Invalid state: a route with a save or refresh of its own.
+
+---
+
 ## 8. Context-reset coordination
 
 `/clear` and compaction empty the model's context while the session id lives on. Two
@@ -409,6 +426,20 @@ answers the common case with one `stat()` and no measure.py import.
 
 Long-lived artifacts (`.qlease` tombstones etc.) are reclaimed by machine #3 under the
 24h `_QLEASE_SWEEP_MARKER` throttle.
+
+**Where the computation starts reading** (`_measure/quality_resume.py`, `quality-resume-<sid>.json`
+beside the cache, written only under the cache's lease):
+
+| State | Event | Guard | To |
+|---|---|---|---|
+| `none` | scan reaches the end, or its time bound stops it | position is a line end | `stored(offset)` |
+| `stored(offset)` | refresh | version, device, inode, size and the 4 KB before `offset` match | reads on from `offset`; stored again after 64 KB of new lines |
+| `stored(offset)` | refresh | any of them differs, or the file is damaged | `none`: scan from the start |
+| any | cleanup of old session files | age | `none` |
+
+* I13.1 A resumed scan returns what a scan from the start returns.
+* I13.2 `offset` is never inside a line. Invalid state: a stored half line, whose rest would be misread.
+* Known limit: an edit in place further back than those 4 KB is not noticed. Hosts only append.
 
 ---
 
@@ -1042,6 +1073,22 @@ file can give up its copy, only after the person approves.
 others and is applied only when named with `--only`; text in a comment is never removed;
 symlinked files are never written. Tests: `tests/test_dedupe_live_copies.py`,
 `tests/test_instruction_audit.py`.
+
+---
+
+## 20r. Warm hook worker (`hook_client.pl` + `hook_worker.py`)
+
+One firing, seen from the client: `CONNECTING -> ASKED -> OFFERED -> COMMITTED -> DONE`. From each of
+the first three, any failure goes to `ORDINARY`, the path without a worker. After `COMMITTED` only
+an answer that nothing ran leads there.
+
+* I20r.1 A hook never runs on both paths. Invalid transition: `COMMITTED -> ORDINARY` without that answer.
+* I20r.2 No module of the plugin survives from one firing into the next.
+* I20r.3 The worker starts the entry file the launcher would have started (short or long route).
+  Invalid state: a worker that always takes one of them.
+
+Transitions, crash behaviour at each step, the worker's own lifetime and its limits:
+[state-machines/hook-worker.md](state-machines/hook-worker.md).
 
 ---
 

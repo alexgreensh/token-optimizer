@@ -13,8 +13,22 @@ import re
 from typing import List, Tuple
 
 _VALUE = r"(?!-)(?!\[CREDENTIAL REDACTED:)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"
-_P_VALUE = re.compile(r"(?<!\S)(?-i:-p)\s*" + _VALUE, re.I)
-_A_VALUE = re.compile(r"(?<!\S)(?-i:-a)\s+" + _VALUE, re.I)
+_P_VALUE = None
+_A_VALUE = None
+_LINE_STARTS = None
+
+
+def _get_line_starts():
+    global _P_VALUE, _A_VALUE, _LINE_STARTS
+    if _LINE_STARTS is None:
+        _P_VALUE = re.compile(r"(?<!\S)(?-i:-p)\s*" + _VALUE, re.I)
+        _A_VALUE = re.compile(r"(?<!\S)(?-i:-a)\s+" + _VALUE, re.I)
+        _LINE_STARTS = (
+            (re.compile(r"sshpass\b", re.I), _P_VALUE),
+            (re.compile(r"mariadb\b|mysql\s", re.I), _P_VALUE),
+            (re.compile(r"redis-cli\b", re.I), _A_VALUE),
+        )
+    return _LINE_STARTS
 
 
 def restore_placeholders(text, sentinel, placeholders):
@@ -42,33 +56,41 @@ def restore_placeholders(text, sentinel, placeholders):
 
 
 class LinePattern:
-    """The mysql, sshpass / mariadb -p and redis-cli -a patterns: the same matches, linear.
+    """The mysql, sshpass / mariadb -p and redis-cli -a patterns: the same matches, linear."""
 
-    Run alone, the pattern rescans the rest of the line from every command name.
-    Here the next flag that has a value is found once and reused by every name
-    before it, and the pattern itself runs only where it is known to match, so
-    the Match objects are its own. Other attributes are the wrapped pattern's.
-    """
-    _starts = ((re.compile(r"sshpass\b", re.I), _P_VALUE), (re.compile(r"mariadb\b|mysql\s", re.I), _P_VALUE),
-               (re.compile(r"redis-cli\b", re.I), _A_VALUE))
+    def __init__(self, full, name=r"(?:sshpass|redis-cli|mariadb)\b", flags: int = 0):
+        self._full_spec = full if isinstance(full, str) else None
+        self._full_flags = flags
+        self._full_compiled = None if isinstance(full, str) else full
+        self._name_spec = name
+        self._name_compiled = None
 
-    def __init__(self, full: "re.Pattern[str]", name=r"(?:sshpass|redis-cli|mariadb)\b"):
-        self._full = full
-        self._name = re.compile(name, re.I)
+    def _get_full(self):
+        if self._full_compiled is None:
+            self._full_compiled = re.compile(self._full_spec, self._full_flags)
+        return self._full_compiled
+
+    def _get_name(self):
+        if self._name_compiled is None:
+            self._name_compiled = re.compile(self._name_spec, re.I)
+        return self._name_compiled
 
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
-        return getattr(self._full, name)
+        return getattr(self._get_full(), name)
 
     def finditer(self, text, pos=0):
+        starts = _get_line_starts()
+        name_re = self._get_name()
+        full_re = self._get_full()
         flags = {}  # flag pattern -> start of its next hit, -1 for none
         eol = -1
         while True:
-            m = self._name.search(text, pos)
+            m = name_re.search(text, pos)
             if m is None:
                 return
-            flag = next(f for name, f in self._starts if name.match(text, m.start()))
+            flag = next(f for name, f in starts if name.match(text, m.start()))
             pos = m.end()
             if flag not in flags or -1 < flags[flag] < pos:
                 hit = flag.search(text, pos)
@@ -76,7 +98,7 @@ class LinePattern:
             if eol < pos:
                 eol = text.find("\n", pos)
                 eol = len(text) if eol == -1 else eol
-            found = self._full.match(text, m.start()) if -1 < flags[flag] <= eol else None
+            found = full_re.match(text, m.start()) if -1 < flags[flag] <= eol else None
             if found is not None:
                 yield found
                 pos = found.end()
@@ -95,56 +117,68 @@ class LinePattern:
 
 
 class UserinfoPattern(LinePattern):
-    """scheme://user:password@ : the same matches, linear. Every scheme used to scan to
-    the next "@" or space by itself; here that position is found once and reused."""
-    _end = re.compile(r"[@\s]")
+    """scheme://user:password@ : the same matches, linear."""
+    _end = None
 
     def __init__(self, scheme: str, user: str):
-        super().__init__(re.compile(scheme + "://" + user + ":[^@\\s]+@", re.I))
-        self._head = re.compile(scheme + "://" + user + ":", re.I)
+        super().__init__(scheme + "://" + user + ":[^@\\s]+@", flags=re.I)
+        self._head_spec = scheme + "://" + user + ":"
+        self._head_compiled = None
 
     def finditer(self, text, pos=0):
+        if UserinfoPattern._end is None:
+            UserinfoPattern._end = re.compile(r"[@\s]")
+        if self._head_compiled is None:
+            self._head_compiled = re.compile(self._head_spec, re.I)
+        end_re = UserinfoPattern._end
+        head_re = self._head_compiled
+        full_re = self._get_full()
         end = -1
         while True:
-            m = self._head.search(text, pos)
+            m = head_re.search(text, pos)
             if m is None:
                 return
             if end < m.end():
-                hit = self._end.search(text, m.end())
+                hit = end_re.search(text, m.end())
                 end = hit.start() if hit else len(text)
             found = None
             if m.end() < end < len(text) and text[end] == "@":
-                found = self._full.match(text, m.start())
+                found = full_re.match(text, m.start())
             pos = m.start() + 1 if found is None else found.end()
             if found is not None:
                 yield found
 
 
-# (label, compiled_regex) pairs, in the exact order they held inside
-# credential_patterns.CREDENTIAL_PATTERNS.
-URL_CREDENTIAL_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
-    ("Database URI",            UserinfoPattern(r"(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis)", r"[^:\s/]+")),
-    ("HTTP basic auth URL",     UserinfoPattern(r"https?", r"[^:\s/@]+")),
-    # Token-only userinfo (https://TOKEN@host): how git embeds PATs in remote
-    # URLs (https://ghp_xxx@github.com/org/repo). No colon, so the basic-auth
-    # shape above misses it. The 8-char floor keeps ordinary short usernames
-    # out; userinfo on an http(s) URL is almost never benign (G1).
-    ("HTTP token userinfo URL", re.compile(r"https?://[^:\s/@]{8,}@", re.I)),
-    # Credentials passed as URL query/matrix parameters OR OAuth-implicit-flow
-    # fragment params (e.g. ?token=..., ?api_key=..., ;password=..., #access_token=...).
-    # The named `keep` group captures the "?name="/"#name=" prefix so redaction
-    # preserves the parameter name and blanks only the value (see redact_credentials).
-    # The value class stops at the next delimiter (& # ; whitespace quote < >) but
-    # otherwise matches EVERYTHING — including brackets — so a secret that itself
-    # contains a `[` (common in passwords) is redacted whole, not leaked past the
-    # bracket. To still avoid re-wrapping an already-inserted "[CREDENTIAL REDACTED:
-    # ...]" placeholder (when the value is itself another credential shape an earlier
-    # pattern redacted, e.g. ?token=<Bearer ...>), a negative lookahead skips a value
-    # that begins with the placeholder rather than excluding brackets from real values.
-    ("URL auth param",          re.compile(
+# Pure-data specs in exact order; compiled lazily per pattern on first use.
+URL_CREDENTIAL_SPECS = (
+    ("Database URI", "userinfo", (r"(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis)", r"[^:\s/]+"), ("://",)),
+    ("HTTP basic auth URL", "userinfo", (r"https?", r"[^:\s/@]+"), ("://",)),
+    ("HTTP token userinfo URL", "regex", (r"https?://[^:\s/@]{8,}@", re.I), ("://",)),
+    ("URL auth param", "regex", (
         r"(?P<keep>[?&#;](?:authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret"
         r"|session[_-]?token|id[_-]?token|api[_-]?key|sessionid|session|password|passwd|signature"
         r"|secret|bearer|token|auth|sig|pwd|key|jwt)=)(?!\[CREDENTIAL REDACTED:)[^&#;\s\"'<>]+",
         re.I,
-    )),
-]
+    ), ("=",)),
+)
+
+
+def compile_url_spec(kind: str, args):
+    if kind == "userinfo":
+        return UserinfoPattern(*args)
+    return re.compile(*args)
+
+
+_URL_CREDENTIAL_PATTERNS_CACHE = None
+
+
+def __getattr__(name: str):
+    global _URL_CREDENTIAL_PATTERNS_CACHE
+    if name == "URL_CREDENTIAL_PATTERNS":
+        if _URL_CREDENTIAL_PATTERNS_CACHE is None:
+            _URL_CREDENTIAL_PATTERNS_CACHE = [
+                (label, compile_url_spec(kind, args))
+                for label, kind, args, _ in URL_CREDENTIAL_SPECS
+            ]
+        return _URL_CREDENTIAL_PATTERNS_CACHE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

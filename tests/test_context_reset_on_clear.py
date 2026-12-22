@@ -43,6 +43,8 @@ _CLEARED_TABLE_COUNTS = {
     "hint_serves": "SELECT COUNT(*) FROM hint_serves",
 }
 OTHER_SESSION = "99999999-2222-3333-4444-555555555555"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _hook_harness import hook_route  # noqa: E402,F401
 
 
 def _env(root: Path, **extra) -> dict:
@@ -305,6 +307,7 @@ def test_reset_waits_out_a_short_write_lock(tmp_path):
 
 # --- the hooks.json wiring ---------------------------------------------------
 
+@pytest.mark.usefixtures("hook_route")
 @pytest.mark.skipif(os.name == "nt", reason="drives the hooks.json command through /bin/sh")
 def test_hooks_json_session_start_resets_on_clear(tmp_path, monkeypatch):
     # A fresh HOME has no bytecode cache; wait for the one-time compile instead

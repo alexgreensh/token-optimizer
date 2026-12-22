@@ -12,6 +12,11 @@ CLIENT = "hooks/hook_client.pl"
 SAME_VIEW = T + "test_a_hook_sees_exactly_what_the_ordinary_path_shows_it"
 
 MUTATIONS = [
+    ("hook worker: always takes the short route",
+     ["tests/test_hook_worker_parity.py::test_the_worker_matches_the_ordinary_path[long_route]"],
+     WORKER,
+     [('"fast_dispatch.py" if _short_route() else "run.py"', '"fast_dispatch.py"')]),
+
     ("hook worker: a hook that was killed is run again on the ordinary path",
      [T + "test_a_child_killed_after_commit_is_not_replayed"],
      CLIENT,

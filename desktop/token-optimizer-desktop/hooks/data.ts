@@ -203,7 +203,7 @@ export async function claudeDir(io: DataIo, home: string): Promise<string> {
 }
 
 /** Token Optimizer's data folders: each plugin install's, then the legacy `~/.claude/token-optimizer`. */
-async function dataDirs(io: DataIo, claude: string): Promise<string[]> {
+export async function dataDirs(io: DataIo, claude: string): Promise<string[]> {
   const dataRoot = `${claude}/plugins/data`
   const entries = await attempt(() => io.list(dataRoot), [])
   const dirs = entries

@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings, skill_listing_savings, tool_loading, structural_ledger, trim_truth
+from . import _compat, lever_savings, shared_prefix_savings, skill_listing_savings, tool_loading, structural_ledger, trim_truth
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -432,6 +432,7 @@ def _materialize_job_in_tx(
         project = structural_ledger.encode_project(project)
 
     l2 = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
+    l_shared = {"inserted": 0}
     l_skill = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
     if not is_subagent:
         try:
@@ -461,6 +462,7 @@ def _materialize_job_in_tx(
             transcript_records=rec_rows,
             commit=False,
         )
+        l_shared = shared_prefix_savings.record_from_transcript(facade, conn, session_uuid=sid, path=tp)
 
     l5 = {"inserted": 0} if is_subagent else tool_loading.materialize(facade, conn, session_uuid=sid, transcript=tp)
 
@@ -519,6 +521,7 @@ def _materialize_job_in_tx(
     return STATE_APPLIED, {
         "lever2_inserted": int(l2.get("inserted") or 0),
         "lever3_inserted": int(l3.get("inserted") or 0),
+        "shared_prefix_inserted": int(l_shared.get("inserted") or 0),
         "skill_listing_inserted": int(l_skill.get("inserted") or 0),
         "invoked_shortened": list(l_skill.get("invoked_shortened") or ()),
         "subagent_inserted": sub_inserted,

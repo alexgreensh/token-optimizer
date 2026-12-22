@@ -921,7 +921,7 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
 
 @pytest.mark.parametrize("mode", ["net_negative_workload", "capacity_units_disagree"])
 def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
-    """Worst-case 15-line combination collapses lower-priority lines first; all 6 lever lines survive <= 12."""
+    """Worst-case 15-line combination collapses lower-priority lines first; all 8 lever lines survive <= 12."""
     lever_payload = {
         "carry_result_shrink": {"key": "carry_result_shrink", "label": "Lossless tool-result shrink",
                                 "pilot_label": "Tool-result shrink", "tier": "measured", "status": "ok",
@@ -967,12 +967,14 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert lines[-6:] == [
+    assert lines[-8:] == [
         "Tool-result shrink: $1.40 [measured]",
         "Tools on demand: $0.90 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
         "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",
+        "Shared session listings: not measured yet",
+        "Unused prompt guesses: not measured yet",
         "Skill-listing policy: not measured yet",
     ]
     joined = "\n".join(lines)

@@ -27647,6 +27647,8 @@
     "consent_inherited",
     "lever_savings",
     "lever_materialize",
+    "shared_prefix_savings",
+    "suggestion_savings",
     "skill_listing_savings", "tool_loading",
     "instruction_reach",
     "trim_truth",

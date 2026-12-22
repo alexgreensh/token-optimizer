@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 
+from .shared_prefix_savings import is_moved, shared_skills
 from .structural_value import _price
 
 _FIELDS = {"deferred_tools_delta": "addedLines", "mcp_instructions_delta": "addedBlocks"}
@@ -26,8 +27,8 @@ def _update(state, attachment, component):
         return False
     if component == "skill_listing":
         text = attachment.get("content")
-        if not isinstance(text, str):
-            return False
+        if not isinstance(text, str) or is_moved(attachment):
+            return False  # Sent in the system prompt, and that text is not on record: no observation.
         state["listing"] = text
         return True
     names = attachment.get("addedNames", [])
@@ -175,6 +176,10 @@ def measure_sessions(before_rows, sessions, change_ts, component, estimate, card
 
 def read_transcript(path):
     """Yield parseable JSONL records without exposing transcript contents."""
+    yield from shared_skills(_records(path))
+
+
+def _records(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:

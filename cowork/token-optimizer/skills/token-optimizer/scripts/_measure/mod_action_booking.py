@@ -156,6 +156,9 @@ def record(facade, event):
         if isinstance(event, dict) and event.get('action') in ('clean', 'clean-first'):
             from . import mod_compaction_booking
             return mod_compaction_booking.record(facade, event)
+        if isinstance(event, dict) and event.get('action') == 'suggestions-skipped':
+            from . import suggestion_savings
+            return suggestion_savings.record(facade, event)
         if not isinstance(event, dict) or event.get('action') not in ('warm', 'warm-prepare', 'warm-cancel', 'warm-unproved'):
             return {'ok': False, 'reason': 'unsupported-action'}
         if any(key in event and type(event[key]) is not bool for key in ('auto', 'proof')):

@@ -16,6 +16,8 @@ import os
 import statistics
 from itertools import chain
 
+from .shared_prefix_savings import is_moved, shared_skills
+
 LISTING_COMPONENTS = ("skills", "commands", "plugin_skills", "plugin_commands")
 MIN_SESSIONS = 3
 LOOKBACK_S = 7 * 86400
@@ -30,19 +32,27 @@ def first_listing_chars(path):
 
 def _read_listing(path):
     """Characters of the first initial skill_listing attachment, or None."""
+    moved = None
     try:
         with open(path, "rb") as fh:
             for i, line in enumerate(chain.from_iterable(chunk.splitlines(keepends=True) if b'\r' in chunk else (chunk,) for chunk in fh)):
                 if i > MAX_LINES:
                     return None
-                if b'"skill_listing"' not in line:
+                if b'"skill_listing"' not in line and not (moved and b'"prompt_snapshot"' in line):
                     continue
                 try:
-                    a = (json.loads(line.decode("utf-8", errors="replace")).get("attachment") or {})
+                    row = json.loads(line.decode("utf-8", errors="replace"))
                 except ValueError:
                     continue
+                a = row.get("attachment") or {}
+                if moved and a.get("type") == "prompt_snapshot":
+                    # The list went out in the system prompt: its size is its size there.
+                    a = next(iter(shared_skills([moved, row])))["attachment"]
+                    return None if is_moved(a) else len(a["content"])
                 if a.get("type") == "skill_listing" and a.get("isInitial"):
-                    return len(a.get("content") or "")
+                    if not is_moved(a):
+                        return len(a.get("content") or "")
+                    moved = row
     except OSError:
         return None
     return None

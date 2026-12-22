@@ -25,6 +25,10 @@ Levers:
      (parity with `scripts/oracle_cache_ttl.py::_eval_keepwarm`).
   5. `tool_loading` (measured): schemas of hardly used built-in tools kept behind
      ToolSearch, net of every cost; recorded by `_measure/tool_loading.py`.
+  6. `shared_prefix` (estimated): session listings read from the shared system
+     prompt instead of rewritten (see `shared_prefix_savings`).
+  7. `suggestion_pause` (estimated): next-prompt guesses not made for a person who
+     never uses them (see `suggestion_savings`).
 
 Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
@@ -50,7 +54,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import carry_netting, skill_listing_savings, structural_ledger, structural_value
+from . import carry_netting, shared_prefix_savings, skill_listing_savings, structural_ledger, structural_value, suggestion_savings
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -71,14 +75,17 @@ EVENT_SKILL_LISTING_REVERSAL = skill_listing_savings.EVENT_REVERSAL
 # Popped out of raw _net_realized_savings measured totals so carry_result_shrink
 # never double-counts compression_events + counted_reread, unused_setup_trim never
 # double-counts structural_savings, and cache_* stay in the estimated tier.
+EVENT_SHARED_PREFIX = shared_prefix_savings.EVENT
+EVENT_SUGGESTION = suggestion_savings.EVENT
 POPPED_EVENT_TYPES = (
     EVENT_CARRY_SHRINK, EVENT_UNUSED_SETUP, EVENT_CACHE_TTL, EVENT_CACHE_BREAK,
+    EVENT_SHARED_PREFIX, EVENT_SUGGESTION,
     EVENT_SKILL_LISTING_OBSERVED, EVENT_SKILL_LISTING_ESTIMATED, EVENT_SKILL_LISTING_REVERSAL,
 )
 # tool_schema_deferral is counted nowhere else, so it stays in the measured total.
 LEVER_EVENT_TYPES = POPPED_EVENT_TYPES + (EVENT_TOOL_LOADING,)
 CORE_LEVER_ORDER = ("carry_result_shrink", "tool_loading", "unused_setup", "cache_write_policy", "keepwarm")
-LEVER_ORDER = CORE_LEVER_ORDER + ("skill_listing_policy",)
+LEVER_ORDER = CORE_LEVER_ORDER + ("shared_prefix", "suggestion_pause", "skill_listing_policy",)
 MEASURED_BY_DEFAULT = ("carry_result_shrink", "tool_loading", "skill_listing_policy")
 LEVER_LABELS = {
     "carry_result_shrink": "Lossless tool-result shrink",
@@ -86,6 +93,8 @@ LEVER_LABELS = {
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write policy & breaks",
     "keepwarm": "Keep-warm across breaks",
+    "shared_prefix": shared_prefix_savings.LABEL,
+    "suggestion_pause": suggestion_savings.LABEL,
     "skill_listing_policy": "Skill-listing policy",
 }
 PILOT_LABELS = {
@@ -94,6 +103,8 @@ PILOT_LABELS = {
     "unused_setup": "Unused-setup trims",
     "cache_write_policy": "Cache-write & breaks",
     "keepwarm": "Keep-warm",
+    "shared_prefix": shared_prefix_savings.LABEL,
+    "suggestion_pause": suggestion_savings.LABEL,
     "skill_listing_policy": "Skill-listing policy",
 }
 NOT_MEASURED = "not measured yet"
@@ -952,6 +963,10 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
             cost_saved_usd=_finite_float((kw or {}).get("cost_saved_usd")) if kw_ev > 0 else None,
             extra=kw_extra or None,
         ),
+        **{key: _lever_entry(
+            key, tier="estimated", events=agg[et]["events"], tokens_saved=agg[et]["tokens"],
+            cost_saved_usd=agg[et]["usd"] if agg[et]["events"] > 0 else None,
+        ) for key, et in (("shared_prefix", EVENT_SHARED_PREFIX), ("suggestion_pause", EVENT_SUGGESTION))},
         "skill_listing_policy": skill_listing_savings.summarize(facade, conn, cutoff),
     }
 

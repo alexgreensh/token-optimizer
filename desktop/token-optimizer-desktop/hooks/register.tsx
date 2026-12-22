@@ -46,6 +46,10 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
+import { dataIo, LIMITS_KEY, toast } from './host.ts'
+import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
+import { registerSkillHold } from './skill-hold.ts'
+import { noteTyped, registerSuggestionPause, settleSkipped } from './suggestions.ts'
 import { canKeepWarm, initialClock, planDefault, reduceClock, view, type ClockEvent, type ClockState } from '../src/clock.ts'
 import { LIGHT, clawdSvg } from '../src/clawd.ts'
 import type { CacheView, Snapshot } from '../src/contracts.ts'
@@ -59,11 +63,9 @@ import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } 
 import {
   QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
   bookModAction, cleanId, findTokenOptimizerRoot, gather, logForkFailure, mergeStored, readHome, runMeasure,
-  sameShown, toolPolicy, transcripts, type DataIo, type GatherOptions,
+  sameShown, toolPolicy, transcripts, type GatherOptions,
 } from './data.ts'
 
-/** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
-const LIMITS_KEY = 'rate-limits'
 const sessionAtom = atom({ plugin: 'token-optimizer', key: 'session' } as const, null)
 const handoffAtom = atom({ plugin: 'token-optimizer', key: 'handoff' } as const, null)
 const clockAtom = atom({ plugin: 'token-optimizer', key: 'clock' } as const, null)
@@ -125,33 +127,6 @@ let compactionsLanded = 0; let modCompactEvidence: { usage?: unknown; before?: n
 let timeOpts = timeOptions(undefined)
 
 // ---- data ----
-
-/** The gatherer's port over `$` (data.ts never sees `$`). */
-function dataIo($: EngineInterface): DataIo {
-  return {
-    now: () => $.clock.now(),
-    sessionId: () => $.session.id(),
-    cwd: () => $.session.cwd(),
-    envHome: () => $.env.get('HOME'),
-    envUserProfile: () => $.env.get('USERPROFILE'),
-    envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
-    envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
-    usage: () => $.session.usage(),
-    savedLimits: () => $.store.get(LIMITS_KEY),
-    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
-    list: path => $.fs.list(path),
-    stat: path => $.fs.stat(path),
-    read: async path => {
-      const text = await $.fs.read(path)
-      return typeof text === 'string' ? text : ''
-    },
-    run: (argv, init) => $.process.run(argv, init),
-    pluginRoot: () => $.plugin.root,
-    log: async text => {
-      await $.ui.log(text, { to: 'debug' })
-    },
-  }
-}
 
 /** Gather and store the session's figures, then let the cache clock learn from them. */
 async function refresh($: EngineInterface, options: GatherOptions = {}): Promise<void> {
@@ -443,14 +418,6 @@ async function releaseCall($: EngineInterface, mine: { kind: 'compact' | 'clear'
 }
 
 // ---- buttons ----
-
-function toast($: EngineInterface, text: string): void {
-  try {
-    $.ui.toast(text)
-  } catch {
-    // A toast that cannot show is not worth failing a press over.
-  }
-}
 
 async function setUi($: EngineInterface, fn: (ui: UiState) => UiState): Promise<void> {
   await attempt(() => update($, uiAtom, cur => fn(cur ?? initialUi())), undefined)
@@ -1079,8 +1046,13 @@ function saveReceipt($: EngineInterface): void {
 
 export const register: Register = on => {
   enabled = animate = hoverCards = savingsChip = true
+  registerSharedPrefix(on)
+  registerSuggestionPause(on)
+  registerSkillHold(on)
   on('session.start', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING'))
+    void primeSharedPrefix($)
+    if (e.isInteractive) void settleSkipped($, dataIo($))
     const result = await next(e)
     active = enabled && e.isInteractive && e.surface !== 'terminal' && e.surface !== 'vscode'
     // After the band is live: a wait before that would drop a turn ending meanwhile.
@@ -1155,6 +1127,7 @@ export const register: Register = on => {
 
   // The hand-off joins the first prompt the person sends, once.
   on('prompt.submit', async ($, e, next) => {
+    void noteTyped($, e)
     if (!active || !attachesHandoff(e.origin?.kind) || takingHandoff) return next(e)
     // One prompt at a time takes it here, even if two are submitted at once.
     takingHandoff = true

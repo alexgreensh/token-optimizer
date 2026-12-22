@@ -415,7 +415,8 @@ def record_session(
     lever_savings.ensure_schema(conn)
 
     meta = dict(session_meta) if isinstance(session_meta, Mapping) else slp.load_session_meta(snap, session_uuid)
-    records_list = list(transcript_records or ())
+    from .shared_prefix_savings import shared_skills  # noqa: PLC0415
+    records_list = list(shared_skills(transcript_records or ()))
 
     # Overrides were NOT in force in settings.json for this session -> capture pre-policy baseline, credit 0.
     if not meta or meta.get("state") != slp.STATE_APPLIED or meta.get("applied_in_settings") is not True:

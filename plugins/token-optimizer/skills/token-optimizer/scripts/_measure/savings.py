@@ -1298,7 +1298,7 @@ def _net_realized_savings(rows, reprice_deltas):
     for name in ("tool_archive_refetch_block", "setup_optimization", "mcp_cap", "hint_followed", "verbosity_steer",
                  "resume_lean", "checkpoint_restore", "verbosity_steer_measured",
                  "codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",
-                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal", "postcompact_restore_lean", "postcompact_reread_guided"):
+                 "carry_result_shrink", "unused_setup_trim", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized", "task_boundary_restart", "attachment_waste_reduction", "skill_listing_policy_observed", "skill_listing_policy_estimated", "skill_listing_policy_reversal", "postcompact_restore_lean", "postcompact_reread_guided"):
         entry = popped[name] = by_category.pop(name, None)
         if entry:
             total_tokens -= int(entry.get("tokens_saved", 0) or 0)
@@ -1419,7 +1419,7 @@ def _get_savings_summary(days=None, since=None):
                 else None
             ),
             "cache_prefix_stabilized_estimated": popped["cache_prefix_stabilized"],
-            "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"],
+            "cache_break_avoided_estimated": popped["cache_break_avoided_estimated"], "shared_prefix_estimated": popped["shared_prefix_estimated"], "suggestion_skipped_estimated": popped["suggestion_skipped_estimated"],
             "lever_savings": _lever_summary,
             "task_boundary_restart_estimated": dict(popped['task_boundary_restart'], label='Task-boundary clean restarts') if popped['task_boundary_restart'] else None,
             "attachment_waste_estimated": dict(popped['attachment_waste_reduction'], label='Attachment waste avoided') if popped['attachment_waste_reduction'] else None, "postcompact_restore_savings": _pcr_summary, "postcompact_reread_savings": _prr_summary,
@@ -1476,7 +1476,7 @@ def _get_savings_summary(days=None, since=None):
             "repriced_to_session_mix": False,
             "reprice_detail": None,
             "cache_ttl_policy_estimated": None,
-            "cache_break_avoided_estimated": None,
+            "cache_break_avoided_estimated": None, "shared_prefix_estimated": None, "suggestion_skipped_estimated": None,
             "lever_savings": lever_savings.summarize(_measure_facade, None, "", keepwarm_pool=None, reconcile=False), "postcompact_restore_savings": None, "postcompact_reread_savings": None,
         }
 
@@ -6029,7 +6029,7 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated", "postcompact_restore_savings", "postcompact_reread_savings"):
+    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated", "postcompact_restore_savings", "postcompact_reread_savings"):
         if summary.get(key) is not None and (key not in ("postcompact_restore_savings", "postcompact_reread_savings") or int(summary[key].get("events") or 0) > 0):
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
@@ -6240,7 +6240,7 @@ def _get_merged_savings(days=None, since=None):
         "one_time_setup": savings.get("one_time_setup"), "keepwarm_estimated": savings.get("keepwarm_estimated"), "autocompact_window_estimated": savings.get("autocompact_window_estimated"), "mod_fresh_estimated": savings.get("mod_fresh_estimated"), "mod_compaction_actions": savings.get("mod_compaction_actions"),
         "cache_ttl_policy_estimated": savings.get("cache_ttl_policy_estimated"),
         "cache_prefix_stabilized_estimated": savings.get("cache_prefix_stabilized_estimated"),
-        "cache_break_avoided_estimated": savings.get("cache_break_avoided_estimated"),
+        "cache_break_avoided_estimated": savings.get("cache_break_avoided_estimated"), "shared_prefix_estimated": savings.get("shared_prefix_estimated"), "suggestion_skipped_estimated": savings.get("suggestion_skipped_estimated"),
         "task_boundary_restart_estimated": savings.get("task_boundary_restart_estimated"),
         "attachment_waste_estimated": savings.get("attachment_waste_estimated"), "postcompact_restore_savings": savings.get("postcompact_restore_savings"), "postcompact_reread_savings": savings.get("postcompact_reread_savings"),
         "lever_savings": lever_savings.enrich_from_merged(savings.get("lever_savings") or {}, {"structural_detail": structural}),

@@ -148,6 +148,11 @@ _RELEVANT_TYPE = re.compile(r'"type"\s*:\s*"(?:assistant|user|attachment)"')
 
 
 def transcript(path):
+    from .shared_prefix_savings import shared_skills
+    yield from shared_skills(_records(path))
+
+
+def _records(path):
     with open(path, encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if '\\u' not in line and not _RELEVANT_TYPE.search(line):

@@ -57,6 +57,8 @@ function leverSavingsHtml(data) {
     { key: 'unused_setup', label: 'Unused-setup trims', defTier: 'estimated' },
     { key: 'cache_write_policy', label: 'Cache-write policy & breaks', defTier: 'estimated' },
     { key: 'keepwarm', label: 'Keep-warm across breaks', defTier: 'estimated' },
+    { key: 'shared_prefix', label: 'Shared session listings', defTier: 'estimated' },
+    { key: 'suggestion_pause', label: 'Unused prompt guesses', defTier: 'estimated' },
     { key: 'skill_listing_policy', label: 'Skill-listing policy', defTier: 'measured' }
   ];
   var pcrItem = raw.postcompact_restore || s.postcompact_restore_savings;

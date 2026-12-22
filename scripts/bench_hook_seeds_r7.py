@@ -42,7 +42,7 @@ def ensure_scripts_on_path(root: Path | None = None) -> None:
         sys.path.insert(0, scripts)
 
 
-def write_transcript(path: Path, size: bool | str, runtime: str = "claude") -> None:
+def write_transcript(path: Path, size: bool | str, runtime: str = "claude", *, cwd: str = "/work/fixture") -> None:
     """Write a native JSONL transcript in small, large, or unique-large shape."""
     if isinstance(size, bool):
         mode = "large" if size else "small"
@@ -63,7 +63,7 @@ def write_transcript(path: Path, size: bool | str, runtime: str = "claude") -> N
     if runtime == "codex":
         meta = json.dumps({
             "type": "session_meta", "timestamp": stamp,
-            "payload": {"id": SID, "cwd": "/work/fixture", "originator": "codex_cli_rs"},
+            "payload": {"id": SID, "cwd": cwd, "originator": "codex_cli_rs"},
         })
         turns = [
             json.dumps({"type": "response_item", "timestamp": stamp,

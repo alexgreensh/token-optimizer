@@ -39,7 +39,9 @@
 | `RECOVERY_PENDING` | `PreToolUse:Read` unchanged | `post_delta_full_read_required(entry) == True` | Allow immediate `full_retry`, stage `pending_read` | `PENDING_READ` |
 | `READ_IN_CONTEXT` | `PreToolUse:Read` unchanged | Non-recovery row with `consecutive_denials + 1 >= MAX_CONSECUTIVE_DENIALS` (3) | Reset `consecutive_denials=0`, guarded upsert, allow read | `ESCAPED` |
 | `READ_IN_CONTEXT` | `PreToolUse:Read` changed file | `mtime_ns`/`content_hash` differs | Serve delta (sets `recovery`/`delta_debit_tokens`) or allow full read (`PENDING_READ`) | `RECOVERY_PENDING` / `PENDING_READ` |
-| `READ_IN_CONTEXT` | `PostToolUse:Edit/Write/...` | `handle_invalidate` | Clear `ranges_seen`/unchanged `recovery`, refresh snapshot under `_invalidate_epoch` | `INVALIDATED` |
+| `READ_IN_CONTEXT` | `PostToolUse:Edit/Write/...` | `read_evidence.edit_explains`: the stored copy plus this edit equals the file on disk | Clear `ranges_seen`/unchanged `recovery`, refresh snapshot under `_invalidate_epoch` | `INVALIDATED` |
+| `READ_IN_CONTEXT` | `PostToolUse:Edit/Write/...` | Anything else on disk (a formatter ran, edit text missing) | Same, but delete the stored copy, so the next Read is whole and not a diff | `INVALIDATED` |
+| `READ_IN_CONTEXT` / `RECOVERY_PENDING` | `PreToolUse:Read` | `read_evidence.rewound`: a later prompt hangs off a row older than the stored result | `reset_context_state()`, then treat as a first read | `RESET_CLEARED` -> `PENDING_READ` |
 | Any | `PreCompact` / `CwdChanged` / `SessionStart(compact\|clear)` / `_scan_for_compaction` positive | Reset executes | `reset_context_state()` deletes `file_reads` + `cached_content`, bumps `reset_epoch` | `RESET_CLEARED` |
 
 ## State Diagram
@@ -68,6 +70,8 @@ stateDiagram-v2
 - **I-RC4 (Compaction scan safety)**: If `_scan_for_compaction` hits its 15 ms time bound before EOF (`pos + len(carry) < size`), it returns `None`, signaling the caller not to trust cached entries as still in context; cursor updates happen only AFTER `reset()`.
 - **I-RC5 (Redaction before storage)**: `cached_content` stores only `_redact_for_storage(text)` (fail-closed `None` if redactor unavailable).
 - **I-RC6 (Fail-closed cohort tripwire)**: A corrupt `cohort_tripwire.json` resolves to `_AllCohortsDemoted` so first-read active substitution disables safely.
+- **I-RC8 (Credit ceiling)**: A refused or shortened Read is credited with at most what the host would have returned (25,000 tokens; nothing above 256 KB), and an ignored file once per session.
+- **I-RC9 (Outlines never mislead)**: An outline whose braces do not balance is not served, and one that was cut says how many entries are missing.
 - **I-RC7 (Subagent isolation)**: Subagents (`agent_id` present) read/write an agent-scoped store so clearing a subagent never wipes the main agent's ledger.
 
 ## Crash Behavior at Each Write Step

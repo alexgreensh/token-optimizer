@@ -112,8 +112,8 @@ Session began with: Investigate intermittent 503 retries in client.py.
 - /work/proj/net/extra_e.py
 
 ## Agent State
-- Explore: finished scanning legacy transport modules (completed)
-- Explore: completed checking config loaders
+- Explore: scanning legacy transport modules [finished]
+- Explore: checking config loaders [finished]
 - Implementer: active updating client retry integration
 
 ## Archived Tool Results
@@ -269,7 +269,8 @@ def test_lean_restore_cuts_stale_and_duplicate_bloat_versus_legacy(m, monkeypatc
     assert "toolu_arch_001" not in lean_out
     assert "5 archived tool outputs" in lean_out
     assert "Session began with:" not in lean_out
-    assert "## Continuation" not in lean_out
+    # Nothing else in the restore says what comes next, so this line is not bloat.
+    assert "Next we will finish client.py and run tests." in lean_out
     # Duplicate decision already verbatim in HOST_SUMMARY was deduped
     assert "Use full jitter capped at 8 seconds per attempt for 503 responses." not in lean_out
     # Host-restored file & already-modified files dropped from Recently Read

@@ -31,6 +31,7 @@ TOOL_ALIASES = {
 }
 
 READ_CMD_RE = re.compile(r"\b(?:cat|sed|nl|head|tail|less|rg|grep)\b")
+_FIX_RE = re.compile(r"\b(fix|fixed|instead|switched|resolved|retry|rerun|passing)\b", re.IGNORECASE)
 PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)
 _ERROR_RE = re.compile(r"\b(error|failed|traceback|exception|permission denied|not found)\b", re.IGNORECASE)
 
@@ -818,13 +819,12 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
     decisions: list[str] = []
     open_questions: list[str] = []
     agent_state: list[tuple[str, str]] = []
-    error_context: list[tuple[str, str]] = []
+    fixes = checkpoint_state.FixLog()
+    note_file = checkpoint_state.note_file
     todos: list[tuple[str, str]] = []
     active_plan = None
     last_user_msg = ""
     last_assistant_msg = ""
-    seen_files: set[str] = set()
-    recent_errors: list[str] = []
     # Same task-state shape as the Claude extractor.
     user_texts: list[tuple[str, Any]] = []
     assistant_texts: list[tuple[str, Any]] = []
@@ -863,9 +863,8 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                 if len(assistant_texts) > 60:
                     assistant_texts.pop(0)
                 _append_decisions(text, decisions)
-                if recent_errors and _looks_like_fix(text):
-                    error_context.append((recent_errors[-1][:200], text[:200]))
-                    recent_errors = []
+                if fixes.recent and _FIX_RE.search(text):
+                    fixes.claim(text)
             if checkpoint_direction.has_question(text):
                 _append_question(text, open_questions)
 
@@ -891,18 +890,18 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                 cmd = str(args.get("cmd") or args.get("command") or "")
                 if READ_CMD_RE.search(cmd):
                     for path in _extract_shell_paths(cmd):
-                        _append_file_path(path, "read", "", active_files, recent_reads, seen_files, max_files)
+                        note_file(path, "read", "", active_files, recent_reads)
                         if _is_plan_path(path):
                             active_plan = path
                 for path in _extract_probable_write_paths(cmd):
-                    _append_file_path(path, "modified", "", active_files, recent_reads, seen_files, max_files)
+                    note_file(path, "modified", "", active_files, recent_reads)
                     if _is_plan_path(path):
                         active_plan = path
             elif name == "apply_patch":
                 patch = str(args.get("patch") or "")
                 for path in PATCH_FILE_RE.findall(patch):
                     clean_path = path.strip()
-                    _append_file_path(clean_path, "modified", "", active_files, recent_reads, seen_files, max_files)
+                    note_file(clean_path, "modified", "", active_files, recent_reads)
                     if _is_plan_path(clean_path):
                         active_plan = clean_path
             elif name == "spawn_agent":
@@ -927,8 +926,9 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                     "text": checkpoint_state.result_excerpt(text)})
                 if len(tool_results) > 200:
                     tool_results.pop(0)
+            fixes.result(False, None, text)
             if _looks_like_error_text(text):
-                recent_errors.append(text[:300].strip())
+                fixes.error(text)
         elif payload_type in {"exec_command_end", "patch_apply_end"}:
             text = _ingest_redact(_event_output_text(payload))
             exit_code = payload.get("exit_code")
@@ -942,8 +942,9 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
                     "text": checkpoint_state.result_excerpt(text)})
                 if len(tool_results) > 200:
                     tool_results.pop(0)
+            fixes.result("error" in status, exit_code, text)
             if exit_code not in (None, 0) or "error" in status or _looks_like_error_text(text):
-                recent_errors.append(text[:300].strip())
+                fixes.error(text)
 
     # Objective head-scan: the FIRST real user message. The tail deque loses
     # it on long sessions; _iter_json_records is lazy so this early-exits.
@@ -989,7 +990,7 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
         "decisions": decisions[-10:],
         "open_questions": open_questions[-5:],
         "agent_state": agent_state[-10:],
-        "error_context": error_context[-5:],
+        "error_context": fixes.items()[-5:],
         "todos": todos,
         "active_plan": active_plan,
         "current_step": {
@@ -998,34 +999,6 @@ def extract_session_state(filepath: str | Path, tail_lines: int = 500, max_files
         },
         "task_state": task_state,
     }
-
-
-def _append_file_path(
-    path: str,
-    action: str,
-    line_range: str,
-    active_files: list[tuple[str, str, str]],
-    recent_reads: list[str],
-    seen_files: set[str],
-    max_files: int,
-) -> None:
-    if not path:
-        return
-    if path in seen_files:
-        if action == "modified" and all(existing[0] != path for existing in active_files):
-            if len(active_files) < max_files:
-                active_files.append((path, action, line_range))
-            try:
-                recent_reads.remove(path)
-            except ValueError:
-                pass
-        return
-    seen_files.add(path)
-    if action == "modified":
-        if len(active_files) < max_files:
-            active_files.append((path, action, line_range))
-    else:
-        recent_reads.append(path)
 
 
 def _append_decisions(text: str, decisions: list[str]) -> None:
@@ -1056,10 +1029,6 @@ def _extract_probable_write_paths(command: str) -> list[str]:
 
 def _is_plan_path(path: str) -> bool:
     return "/docs/plans/" in path and path.endswith(".md")
-
-
-def _looks_like_fix(text: str) -> bool:
-    return bool(re.search(r"\b(fix|fixed|instead|switched|resolved|retry|rerun|passing)\b", text, re.IGNORECASE))
 
 
 def _extract_shell_paths(command: str) -> list[str]:

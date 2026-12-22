@@ -657,9 +657,9 @@ def test_current_direction_redaction_and_latest_constraints(m):
     records += [_user('Never modify protected file number 9.', uuid='newest'), _user('yes')]
     state = mod._extract_session_state(str(_transcript(tmp, records)), tail_lines=2)
     ts = state['task_state']
-    assert len(ts['user_constraints']) == 8
+    assert len(ts['user_constraints']) == 10 and not ts['user_constraints_left_out']
     assert any(c['source']['id'] == 'newest' for c in ts['user_constraints'])
-    assert all('file number 0' not in c['text'] for c in ts['user_constraints'])
+    assert sum('file number 9' in c['text'] for c in ts['user_constraints']) == 1
     assert 'sk-ant-api03-' not in str(ts)
     rendered = mod._render_checkpoint_sections(mod._checkpoint_sections(state), budget=400)
     assert '## Current direction' in rendered
@@ -673,7 +673,8 @@ def test_direction_redacts_before_clipping_and_stays_bounded(m):
     state = mod._extract_session_state(str(_transcript(tmp, records)))
     direction = state['task_state']['current_direction'][0]['text']
     assert secret not in direction
-    assert len(direction) <= 400
+    from _measure import checkpoint_direction
+    assert len(direction) <= checkpoint_direction._NEWEST_CHARS + 20
     rendered = mod._render_checkpoint_sections(mod._checkpoint_sections(state))
     sections = mod._checkpoint_sections(state)
     old_sections = [s for s in sections if s['title'] not in ('Current direction', 'Session began')]

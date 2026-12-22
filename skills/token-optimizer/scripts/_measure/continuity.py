@@ -130,9 +130,9 @@ def _extract_session_state(filepath, tail_lines=None):
     recent_reads = []  # paths of recently-Read files (pointer-only)
     decisions = []     # text snippets
     open_questions = []  # text snippets
-    agent_state = []   # (agent_type, status_hint)
-    error_context = [] # (error_text, fix_text)
-    todos = []         # last TodoWrite snapshot
+    agents = _measure_facade.checkpoint_state.AgentLog()
+    fixes = _measure_facade.checkpoint_state.FixLog()
+    tasks = _measure_facade.checkpoint_state.TaskLog()
     active_plan = None  # most-recently-referenced docs/plans/*.md path
     last_user_msg = ""
     last_assistant_msg = ""
@@ -161,14 +161,13 @@ def _extract_session_state(filepath, tail_lines=None):
     if not records:
         return None
 
-    seen_files = set()
-    recent_errors = []
-    file_count = 0
-
     for record in records:
         if not isinstance(record, dict) or record.get("isSidechain"):
             continue
         rec_type = record.get("type")
+        if rec_type in ("queue-operation", "attachment"):
+            _att = record.get("attachment")
+            agents.notice(record.get("content") or (_att.get("prompt") if isinstance(_att, dict) else None))
 
         # User messages
         if rec_type == "user":
@@ -182,15 +181,22 @@ def _extract_session_state(filepath, tail_lines=None):
             # outcome half of each tool call/result pair for task_state.
             _msg = record.get("message", {})
             _content = _msg.get("content") if isinstance(_msg, dict) else None
+            agents.notice(_content)
             if isinstance(_content, list):
                 for _block in _content:
+                    if isinstance(_block, dict) and _block.get("type") == "text":
+                        agents.notice(_block.get("text"))
                     if isinstance(_block, dict) and _block.get("type") == "tool_result":
-                        tool_results.append({
+                        _res = {
                             "tool_use_id": str(_block.get("tool_use_id") or ""),
                             "is_error": bool(_block.get("is_error")),
                             "text": _measure_facade.checkpoint_state.result_excerpt(
                                 _ingest_redact(_measure_facade._tool_result_text(_block.get("content")))),
-                        })
+                        }
+                        tool_results.append(_res)
+                        tasks.result(_res["tool_use_id"], _res["is_error"], _res["text"])
+                        agents.result(_res["tool_use_id"], _res["is_error"], _res["text"])
+                        fixes.result(_res["is_error"], None, _res["text"])
                         if len(tool_results) > 200:
                             tool_results.pop(0)
             # Check for questions
@@ -251,40 +257,26 @@ def _extract_session_state(filepath, tail_lines=None):
                                 tool_calls.pop(0)
 
                         # Track file modifications + reads
-                        if tool_name in ("Edit", "Write", "Read") and file_count < _measure_facade._CHECKPOINT_MAX_FILES:
-                            path = inp.get("file_path", "")
-                            if path and path not in seen_files:
-                                seen_files.add(path)
-                                action = "read" if tool_name == "Read" else "modified"
-                                line_range = ""
-                                if inp.get("offset"):
-                                    line_range = f"line {inp['offset']}"
-                                    if inp.get("limit"):
-                                        line_range += f"-{inp['offset'] + inp['limit']}"
-                                if action == "modified":
-                                    active_files.append((path, action, line_range))
-                                    file_count += 1
-                                else:
-                                    recent_reads.append(path)
-                                # Detect active plan document
-                                if "/docs/plans/" in path and path.endswith(".md"):
-                                    active_plan = path
+                        if tool_name in ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit"):
+                            path = inp.get("file_path") or inp.get("notebook_path") or ""
+                            action = "read" if tool_name == "Read" else "modified"
+                            line_range = ""
+                            if inp.get("offset"):
+                                line_range = f"line {inp['offset']}"
+                                if inp.get("limit"):
+                                    line_range += f"-{inp['offset'] + inp['limit']}"
+                            _measure_facade.checkpoint_state.note_file(
+                                path, action, line_range, active_files, recent_reads)
+                            # Detect active plan document
+                            if "/docs/plans/" in path and path.endswith(".md"):
+                                active_plan = path
 
                         # Track agent dispatches
                         if tool_name in ("Task", "Agent"):
                             agent_type = inp.get("subagent_type", inp.get("description", "unknown"))
-                            desc = _ingest_redact(inp.get("description", ""))[:100]
-                            agent_state.append((agent_type, desc))
+                            agents.start(_tuid, agent_type, _ingest_redact(inp.get("description", ""))[:100])
 
-                        # Track TodoWrite state (keep the latest snapshot only)
-                        if tool_name == "TodoWrite":
-                            todo_list = inp.get("todos", [])
-                            if isinstance(todo_list, list):
-                                todos = [
-                                    (_ingest_redact(t.get("content", ""))[:120], t.get("status", ""))
-                                    for t in todo_list
-                                    if isinstance(t, dict)
-                                ]
+                        tasks.call(tool_name, inp, _tuid, _ingest_redact)
 
             if assistant_text.strip():
                 last_assistant_msg = assistant_text.strip()
@@ -294,16 +286,16 @@ def _extract_session_state(filepath, tail_lines=None):
 
             # Check for error patterns
             if "error" in assistant_text.lower() or "failed" in assistant_text.lower():
-                recent_errors.append(assistant_text[:300].strip())
-            elif recent_errors:
-                # Previous was error, this might be the fix
+                fixes.error(assistant_text)
+            elif fixes.recent:
+                # Previous was error, this might be the fix. The next result decides.
                 if "fix" in assistant_text.lower() or "instead" in assistant_text.lower() or "switched" in assistant_text.lower():
-                    error_context.append((recent_errors[-1][:200], assistant_text[:200].strip()))
-                    recent_errors = []
+                    fixes.claim(assistant_text)
 
     _obj_text, _obj_id = _measure_facade._first_task_user_message(filepath)
     objective = {"text": _ingest_redact(_obj_text), "source": {"kind": "user_message", "id": _obj_id}} if _obj_text else None
-    _, direction, constraints = checkpoint_direction.scan(
+    todos = tasks.items()
+    rules_left_out, direction, constraints = checkpoint_direction.scan(
         filepath, _measure_facade._task_user_text, _ingest_redact,
         _measure_facade.checkpoint_state, _measure_facade.codex_session.MAX_JSONL_LINE_CHARS)
 
@@ -319,14 +311,15 @@ def _extract_session_state(filepath, tail_lines=None):
 
     task_state["current_direction"] = direction
     task_state["user_constraints"] = constraints
+    task_state["user_constraints_left_out"] = rules_left_out
 
     return {
         "active_files": active_files[-_measure_facade._CHECKPOINT_MAX_FILES:],
         "recent_reads": recent_reads[-_measure_facade._CHECKPOINT_MAX_FILES:],
         "decisions": decisions[-10:],  # Cap at 10 most recent
         "open_questions": open_questions[-5:],  # Cap at 5
-        "agent_state": agent_state[-10:],
-        "error_context": error_context[-5:],
+        "agent_state": agents.items()[-10:],
+        "error_context": fixes.items()[-5:],
         "todos": todos,
         "active_plan": active_plan,
         "current_step": {
@@ -588,6 +581,9 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
     con_lines = ["## User Constraints"] + [
         f"- {c.get('text', '')}" for c in constraints
         if isinstance(c, dict) and c.get("text")]
+    if len(con_lines) > 1 and ts_task.get("user_constraints_left_out"):
+        con_lines.append("- … older rules from this session are not listed here (omitted for size). "
+                         "Look them up in the transcript before assuming none applies.")
     if len(con_lines) > 1:
         # Hard tier: no per-section cap — a stated constraint is never
         # expendable, however many the user gave.
@@ -613,6 +609,8 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
     reqs = ts_task.get("requirements") or []
     req_lines = ["## Requirements"]
     _todo_marker = {"completed": "[x]", "in_progress": "[~]", "pending": "[ ]"}
+    if ts_task.get("requirements_left_out"):  # first, so no later cut can drop it
+        req_lines.append(f"- … {ts_task['requirements_left_out']} more open items are not listed here")
     for r in reqs:
         if not isinstance(r, dict) or not r.get("text"):
             continue
@@ -621,7 +619,7 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
         req_lines.append(f"- {mark} {r['text']}" + (f" ({st})" if st and st not in _todo_marker else ""))
     if len(req_lines) == 1 and state.get("todos"):
         # Defensive fallback: a state dict without task_state still lists todos.
-        for content, status in state["todos"][:12]:
+        for content, status in _measure_facade.checkpoint_state.pick_requirements(state["todos"], 12)[0]:
             mark = _todo_marker.get(status, "[?]")
             req_lines.append(f"- {mark} {content}")
     if len(req_lines) > 1:
@@ -702,7 +700,8 @@ def _checkpoint_sections(state, quality_summary=None, archive_entries=None):
         ec_lines = ["## Error Context"]
         for err, fix in state["error_context"]:
             ec_lines.append(f"- Error: {err[:150]}")
-            ec_lines.append(f"  Fix: {fix[:150]}")
+            tried = fix.startswith(_measure_facade.checkpoint_state.FixLog.UNCONFIRMED)
+            ec_lines.append(f"  {fix[:150].capitalize()}" if tried else f"  Fix: {fix[:150]}")
         sections.append(_measure_facade._checkpoint_section("Error Context", ec_lines, "optional", None, cut=60))
     if state["agent_state"]:
         ag_lines = ["## Agent State"] + [
@@ -837,7 +836,11 @@ def compact_capture(transcript_path=None, session_id=None, trigger=None, cwd=Non
     _sid = _measure_facade.sanitize_session_id(session_id or filepath.stem)
     _cached = checkpoint_direction.previous_state(_measure_facade.CHECKPOINT_DIR, _sid, cwd)
     _task = state.get("task_state") or {}
-    _task["user_constraints"] = checkpoint_direction.merge_constraints(_task.get("user_constraints"), _cached.get("user_constraints"))
+    _recent, _older = _task.get("user_constraints"), _cached.get("user_constraints")
+    _task["user_constraints"] = checkpoint_direction.merge_constraints(_recent, _older)
+    _task["user_constraints_left_out"] = bool(
+        _task.get("user_constraints_left_out") or _cached.get("user_constraints_left_out")
+        or checkpoint_direction.rules_left_out(_recent, _older, _task["user_constraints"]))
     if not _task.get("current_direction"):
         _task["current_direction"] = _cached.get("current_direction") or []
 
@@ -2834,7 +2837,11 @@ def _continuity_prompt_hint(prompt_text=None, session_id=None, cwd=None, max_age
     if text.startswith(_measure_facade._HARNESS_TASK_PREFIXES):
         return ""
     sid_safe = _measure_facade.sanitize_session_id(str(session_id)) if session_id else None
-    resume = bool(_measure_facade._resume_intent(text) or _measure_facade._extract_session_id_from_prompt(text))
+    named = _measure_facade._extract_session_id_from_prompt(text) or context_delivery.names_other_session(text)
+    # "continue with the next one" in a working session means that session. Read
+    # as a resume, it pushed in another session and credited that one's context.
+    resume = bool(named or (_measure_facade._resume_intent(text)
+                            and not context_delivery.has_own_work(_measure_facade, session_id)))
     if not resume and (not sid_safe or sid_safe == "unknown"):
         return ""  # No durable key for unsolicited hints.
     if not context_delivery.consume_hint_window(_measure_facade, session_id, resume=resume):

@@ -48,6 +48,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20b | Shared session listings | `desktop/token-optimizer-desktop/src/prefix.ts`, `_measure/shared_prefix_savings.py` | module store `shared-prefix`, savings rows |
 | 20c | Prompt-guess pause | `desktop/token-optimizer-desktop/src/suggestions.ts`, `_measure/suggestion_savings.py` | module store, savings rows |
 | 20d | Skill-list hold | `desktop/token-optimizer-desktop/src/skill-hold.ts` | module store `skill-hold`; reads `skill-listing-policy/policy.json` |
+| 20j | Shorter MCP guides | `_measure/listing_trim.py`, `desktop/token-optimizer-desktop/src/listing-trim.ts` | `listing-trim.json`, `listing-trim-receipts/`, trends.db `listing_trim_sessions` + savings rows |
 | 20h | Skill-list policy | `skill_listing_apply.py`, `skill_listing_policy.py`, `skill_listing_settings.py` | `skill-listing-policy/policy.json`, `opt_out.json`, `skillOverrides` in `~/.claude/settings.json` |
 | 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 
@@ -271,6 +272,10 @@ token estimate; older checkpoints merge in via `_merge_earlier_checkpoint_contex
 * I7.2 A checkpoint's identity (sid + local timestamp + trigger) is unique per capture;
   concurrent captures for one session cannot overwrite each other (second-granularity
   stamp + trigger suffix; atomic write).
+* I7.2a What was left out for size is announced (older rules, open items), never dropped silently.
+* I7.2b "Finished" and "fixed" come from recorded results, never from wording: an agent without a
+  result is `[no result yet]`, an error whose fix was not proved is `tried, not confirmed`.
+* I7.2c Another session's save is offered to a session with work of its own only when it is asked for.
 * I7.3 `_trusted_transcript` (internal callers only) is the only bypass of hook-path
   confinement.
 
@@ -330,7 +335,8 @@ Modes (`READ_CACHE_MODES`): `shadow -> warn -> soft_block (default) -> block`, f
 | PreToolUse:Read, no entry | allow; record entry with `tool_use_id` |
 | same `tool_use_id` again (double-fired hook) | allow (F1b idempotency: double registration must not deny the user's first actual read) |
 | entry present, unchanged, eligible code file | soft_block: deny + inject structure map |
-| `record_file_edit` / PostToolUse invalidate | entry removed; next read is fresh |
+| `record_file_edit` / PostToolUse invalidate | the stored copy moves on only when the edit alone explains the file on disk; otherwise it is dropped and the next read is whole |
+| the turn that held the read was removed by /rewind | same reset as a compaction; the read is allowed |
 | compaction scan positive | machine #8 reset |
 
 ---
@@ -666,6 +672,42 @@ skill used lately is never cut; cutting twice changes nothing; a changed list si
 rewritten description or a damaged book leaves the host's text alone. It books nothing
 itself: the skill-list meter reads the shorter text Claude Code recorded.
 **Kill switch:** `TOKEN_OPTIMIZER_SKILL_HOLD=0`.
+
+---
+
+## 20j. Shorter MCP guides (`_measure/listing_trim.py` + `desktop/.../listing-trim.ts`)
+
+A server this person hardly uses is announced with its opening sentence. Its whole guide
+arrives with the first of its tools that is loaded or called.
+
+**Server, in the policy:** `WHOLE <-> SHORT`
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | used in at most 5% of 20 or more sessions that offered it, or in none of 10 or more | SHORT |
+| SHORT | used in more than 10% of them, or under 10 such sessions left in the window | WHOLE |
+
+**Guide, per session:** `WHOLE -> HELD -> GIVEN`, never backwards
+
+| From | Guard | Next |
+|---|---|---|
+| WHOLE | the policy names the server, the cut is worth making, the end of its text is certain, and the receipt holding the whole text is written | HELD |
+| WHOLE | any of those fails, or the policy is absent, malformed or older than 45 days | stays WHOLE |
+| HELD | first load or call of one of its tools | GIVEN: the whole text is handed over, once |
+| GIVEN | announced again after a compaction | stays GIVEN, announced whole |
+
+**Saving, per session:** `NONE -> RECORDED`, one row under a stable key, positive or negative
+
+| Guard | Effect |
+|---|---|
+| no receipt, or the exact short text is not in Claude Code's own record | stays NONE |
+| both halves present | RECORDED once; a guide handed over is charged |
+
+**Invalid:** HELD without a receipt; HELD again after GIVEN; a fork earning a saving (it takes the
+text from the newest receipts and writes none); a subagent's listing or an agent description cut.
+**Invariants:** every line the policy does not name goes through untouched; any failure to read,
+parse or write leaves Claude Code's own text.
+**Kill switch:** `TOKEN_OPTIMIZER_LISTING_TRIM=0`. Texts shortened before it was set still arrive.
 
 ---
 

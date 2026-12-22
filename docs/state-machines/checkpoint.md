@@ -59,6 +59,9 @@ stateDiagram-v2
 - **I-CP4 (Sanitized trigger naming)**: `_sanitize_trigger` constrains trigger suffix to safe characters (fallback `auto`), preventing path traversal.
 - **I-CP5 (Atomic checkpoint publish)**: `_write_checkpoint_atomic` writes via `mkstemp` + `os.replace`.
 - **I-CP6 (Unique temp file for resumable flag)**: `_write_resumable_flag` stages writes via `tempfile.mkstemp` in `QUALITY_CACHE_DIR` before `Path.replace`, avoiding fixed temp collisions. (**Fixed in D6.**)
+- **I-CP7 (Recorded results only)**: An agent is `[finished]` or `[failed]` only from its own result; without one it is `[no result yet]` and is never folded into "completed agents". An error is resolved only when a later result shows it; otherwise it reads `tried, not confirmed`.
+- **I-CP8 (Nothing dropped silently)**: Rules and open items that do not fit are counted in the save (`user_constraints_left_out`, `requirements_left_out` in the sidecar) and announced in the restore. A continuation line is dropped only when the restore already says it.
+- **I-CP9 (Own work first)**: A resume phrase in a session with work of its own does not bring in another session, unless the prompt names one. Paths outside the project are withheld from a save this project owns; they do not disqualify it.
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `_write_checkpoint_atomic` before `os.replace`**: Temp file unlinked or orphaned; no torn `.md` published. Temp file and parent dir are `os.fsync`ed around `os.replace` (**Fixed in D14**).

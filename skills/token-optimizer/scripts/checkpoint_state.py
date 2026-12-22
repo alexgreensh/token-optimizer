@@ -114,6 +114,142 @@ def result_excerpt(text: str) -> str:
     return text[:500] + "\n…\n" + text[-1500:]
 
 
+class TaskLog:
+    """The session's open work, from TodoWrite snapshots or TaskCreate/TaskUpdate."""
+
+    _CREATED = re.compile(r"Task #(\S+) created")
+
+    def __init__(self) -> None:
+        self._todos: list[tuple[str, str]] = []
+        self._tasks: dict[str, list[str]] = {}  # task id -> [text, status]
+        self._creating: dict[str, list[str]] = {}  # call id -> the same row
+
+    def call(self, name: str, inp: Any, call_id: Any, redact: Any) -> None:
+        if not isinstance(inp, dict):
+            return
+        if name == "TodoWrite" and isinstance(inp.get("todos"), list):
+            self._todos = [(redact(str(t.get("content") or ""))[:120], str(t.get("status") or ""))
+                           for t in inp["todos"] if isinstance(t, dict)]
+        elif name == "TaskCreate":
+            text = redact(str(inp.get("subject") or inp.get("description") or ""))[:120]
+            if text:
+                row = [text, "pending"]
+                self._tasks[f"call:{call_id}"] = self._creating[str(call_id)] = row
+        elif name == "TaskUpdate" and inp.get("taskId") is not None:
+            tid = str(inp["taskId"])
+            status = str(inp.get("status") or "")
+            if status == "deleted":
+                self._tasks.pop(tid, None)
+                return
+            # Created before the part of the transcript that was read.
+            row = self._tasks.setdefault(tid, [f"task #{tid} (created earlier, see the task list)", "pending"])
+            if inp.get("subject"):
+                row[0] = redact(str(inp["subject"]))[:120]
+            if status:
+                row[1] = status
+
+    def result(self, call_id: Any, is_error: Any, text: str) -> None:
+        """The host assigns the task id in the result, not in the call."""
+        row = self._creating.pop(str(call_id), None)
+        if row is None:
+            return
+        self._tasks.pop(f"call:{call_id}", None)
+        made = self._CREATED.search(text or "")
+        if not is_error:
+            self._tasks[made.group(1) if made else f"call:{call_id}"] = row
+
+    def items(self) -> list[tuple[str, str]]:
+        return self._todos + [(text, status) for text, status in self._tasks.values()]
+
+
+def pick_requirements(todos: list[tuple[str, str]], limit: int) -> tuple[list[tuple[str, str]], int]:
+    """Open items first, then done ones, and how many open items did not fit."""
+    unfinished = [t for t in todos if str(t[1]).lower() not in _DONE_STATUSES]
+    finished = [t for t in todos if str(t[1]).lower() in _DONE_STATUSES]
+    return (unfinished + finished)[:limit], max(0, len(unfinished) - limit)
+
+
+class FixLog:
+    """Pair an error with the fix that followed, and say whether it worked."""
+
+    UNCONFIRMED = "tried, not confirmed: "
+    _WORKED = re.compile(r"\b(?:fixed|resolved|switched|works|worked|passing|passes|passed)\b", re.IGNORECASE)
+
+    def __init__(self) -> None:
+        self.recent: list[str] = []
+        self._pairs: list[dict[str, Any]] = []
+
+    def error(self, text: str) -> None:
+        self.recent.append(text[:300].strip())
+
+    def claim(self, text: str) -> None:
+        self._pairs.append({"error": self.recent[-1][:200], "fix": text[:200].strip(), "worked": None})
+        self.recent = []
+
+    def result(self, is_error: Any, exit_code: Any, text: str) -> None:
+        """The first clear pass or failure after the claim decides it."""
+        if self._pairs and self._pairs[-1]["worked"] is None:
+            outcome, explicit = _check_outcome(is_error, exit_code, text)
+            if outcome == "failed" or explicit:
+                self._pairs[-1]["worked"] = explicit
+
+    def items(self) -> list[tuple[str, str]]:
+        rows = []
+        for p in self._pairs:
+            worked = p["worked"] if p["worked"] is not None else bool(self._WORKED.search(p["fix"]))
+            rows.append((p["error"], p["fix"] if worked else self.UNCONFIRMED + p["fix"]))
+        return rows
+
+
+class AgentLog:
+    """Agents started, each with the status the host recorded for it."""
+
+    FINISHED = " [finished]"
+    _NOTICE = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>", re.DOTALL)
+
+    def __init__(self) -> None:
+        self._rows: dict[str, list[str]] = {}
+
+    def start(self, call_id: Any, kind: Any, desc: str) -> None:
+        self._rows[str(call_id or f"n{len(self._rows)}")] = [str(kind or "unknown"), desc, " [no result yet]"]
+
+    def result(self, call_id: Any, is_error: Any, text: str) -> None:
+        row = self._rows.get(str(call_id))
+        if row and is_error:
+            row[2] = " [failed]"
+        elif row and not (text or "").lstrip().startswith("Async agent launched"):
+            row[2] = self.FINISHED
+
+    def notice(self, text: Any) -> None:
+        """A background agent ends in a <task-notification>, not in its result."""
+        if not isinstance(text, str) or "<task-notification>" not in text:
+            return
+        for call_id, status in self._NOTICE.findall(text):
+            row = self._rows.get(call_id.strip())
+            if row:
+                status = _clip(status, 20)
+                row[2] = self.FINISHED if status == "completed" else f" [{status}]"
+
+    def items(self) -> list[tuple[str, str]]:
+        return [(kind, desc + status) for kind, desc, status in self._rows.values()]
+
+
+def note_file(path: str, action: str, line_range: str,
+              active: list[tuple[str, str, str]], reads: list[str]) -> None:
+    """Record a file touch, newest last. An edit outranks any read of the file."""
+    if not path:
+        return
+    changed = next((i for i, row in enumerate(active) if row[0] == path), None)
+    if action == "modified":
+        if changed is not None:
+            active.pop(changed)
+        active.append((path, action, line_range))
+        if path in reads:
+            reads.remove(path)
+    elif changed is None and path not in reads:
+        reads.append(path)
+
+
 def _check_outcome(is_error: Any, exit_code: Any, text: str) -> tuple[str, bool]:
     """(outcome, explicit_success) for one tool call/result pair.
 
@@ -214,10 +350,11 @@ def build_task_state(
             break
 
     # --- requirements: latest todo snapshot, with explicit status.
+    picked, open_left_out = pick_requirements(todos, _MAX_REQUIREMENTS)
     requirements = [
         {"text": text, "status": status or "unknown",
          "source": _src("todo_snapshot")}
-        for text, status in todos[:_MAX_REQUIREMENTS]
+        for text, status in picked
     ]
 
     # --- checks: pair each tool call with its result, in transcript order.
@@ -324,7 +461,7 @@ def build_task_state(
     changed = [
         {"path": _clip(p, 400), "op": _clip(op, 40) or "modified",
          "source": _src("tool_use")}
-        for p, op in list(changed_files)[:_MAX_CHANGED_FILES]
+        for p, op in list(changed_files)[-_MAX_CHANGED_FILES:]
         if _clip(p, 400)
     ]
 
@@ -379,6 +516,7 @@ def build_task_state(
         "objective": objective_obj,
         "user_constraints": constraints,
         "requirements": requirements,
+        "requirements_left_out": open_left_out,
         "verified_facts": verified_facts,
         "assumptions": assumptions,
         "changed_files": changed,

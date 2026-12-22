@@ -109,6 +109,7 @@ function computeDelta(oldContent, newContent) {
         body,
         bytes: body.length,
         fallback: false,
+        truncated: emitted.length !== ops.length,
     };
 }
 //# sourceMappingURL=delta-diff.js.map

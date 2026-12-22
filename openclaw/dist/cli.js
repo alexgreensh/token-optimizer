@@ -73,7 +73,7 @@ Usage:
   token-optimizer drift        [--snapshot]            Config drift detection
   token-optimizer validate     [--days N] [--strategy auto|halves] [--json]  Before/after impact comparison
   token-optimizer detect                               Check if OpenClaw is installed
-  token-optimizer doctor       [--json]               Check checkpoint health and plugin status
+  token-optimizer doctor       [--json] [--strict]    Require recent checkpoint activity in strict mode
   token-optimizer checkpoint-stats [--days N] [--json]  Summarize local checkpoint telemetry
   token-optimizer v5 status    [--json]               Show v5 Active Compression status
   token-optimizer v5 info FEAT                         Describe a v5 feature
@@ -227,13 +227,17 @@ function cmdDetect(json) {
 }
 function cmdDoctor(json) {
     const report = (0, index_1.doctor)();
+    const complete = report.ok === true && Number(report.recentCheckpointEvents) > 0;
+    report.status = report.ok !== true ? "failed" : complete ? "healthy" : "incomplete";
+    if (!complete && process.argv.includes("--strict"))
+        process.exitCode = 1;
     if (json) {
         console.log(JSON.stringify(report, null, 2));
         return;
     }
     console.log(`\nCheckpoint Doctor`);
     console.log("=".repeat(50));
-    console.log(`Status: ${report.ok ? "healthy" : "needs attention"}`);
+    console.log(`Status: ${report.status}`);
     console.log(`Checkpoint root: ${report.checkpointRoot ?? "unknown"}`);
     console.log(`Sessions: ${report.sessionCount ?? 0}`);
     console.log(`Checkpoint files: ${report.checkpointCount ?? 0}`);

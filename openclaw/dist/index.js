@@ -246,12 +246,9 @@ function generateDashboard(days = 30) {
     };
     const contextAudit = (0, context_audit_1.auditContext)(openclawDir);
     const qualityReport = (0, quality_1.scoreQuality)(runs, contextAudit);
-    // Build coach data
-    const activeSkillNames = contextAudit.skills
-        .filter((s) => !s.isArchived)
-        .map((s) => s.name);
-    const skillUsage = (0, context_audit_1.getSkillUsageHistory)(runs);
-    const unusedSkillFindings = (0, waste_detectors_1.detectUnusedSkills)(activeSkillNames, skillUsage);
+    const activeSkillNames = contextAudit.skills.filter((s) => !s.isArchived).map((s) => s.name);
+    const skillCov = (0, context_audit_1.getSkillUsageCoverage)(runs, days);
+    const unusedSkillFindings = (0, waste_detectors_1.detectUnusedSkills)(activeSkillNames, skillCov.usageMap, { coverageComplete: skillCov.hasSufficientHistory, hasOpaqueGenericSkillTool: skillCov.hasOpaqueGenericSkillTool });
     const agentCosts = (0, dashboard_1.buildAgentCostBreakdown)(runs);
     // Collect costly prompts from the 10 most recent sessions
     const recentSessions = [...runs]
@@ -593,7 +590,7 @@ exports.default = definePluginEntry({
                 return;
             if ((0, host_tools_1.isReadTool)(event.toolName)) {
                 const result = (0, read_cache_1.handleReadBefore)({
-                    toolName: event.toolName,
+                    toolName: event.toolName, toolCallId: event.toolCallId,
                     toolInput: (event.params ?? {}),
                     agentId: context?.agentId ?? "unknown",
                     sessionId: sessionId ?? "unknown",
@@ -612,15 +609,16 @@ exports.default = definePluginEntry({
                 captureDecisionCheckpoint(decision, snapshot, api);
             }
         });
-        // Read Cache: invalidate on file writes (PostToolUse equivalent)
+        // Confirm the bytes returned by Read and invalidate on writes.
         safeOn(api, "after_tool_call", (...args) => {
             const event = args[0];
             const context = args[1];
             const sessionId = context?.sessionId ?? context?.sessionKey;
             if (!event?.toolName)
                 return;
-            (0, read_cache_1.handleWriteAfter)({
-                toolName: event.toolName,
+            const after = (0, host_tools_1.isReadTool)(event.toolName) ? read_cache_1.handleReadAfter : read_cache_1.handleWriteAfter;
+            after({
+                toolName: event.toolName, result: event.result, error: event.error, toolCallId: event.toolCallId,
                 toolInput: (event.params ?? {}),
                 agentId: context?.agentId ?? "unknown",
                 sessionId: sessionId ?? "unknown",

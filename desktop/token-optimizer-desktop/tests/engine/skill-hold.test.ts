@@ -29,17 +29,17 @@ function world(on: On, box: Box): void {
 const box = (over: Partial<Box> = {}): Box => ({ env: {}, files: {}, store: new Map(), ...over })
 const APPLIED = { [POLICY]: JSON.stringify({ state: 'applied', owned_keys: ['old'], used_skills: ['last'] }) }
 
-async function sent($: Engine, text: string, agentId?: string): Promise<string | null> {
+async function sent($: Engine, text: string, agentId?: string, settles = false): Promise<string | null> {
   const ask = () => $.prompt.attachment({ type: 'skill_listing', text, origin: { kind: 'engine' }, ...(agentId ? { agentId } : {}) } as never)
   const answer = await ask()
-  // Learning runs behind the request: a few host round trips let it land.
-  for (let i = 0; i < 6; i++) await $.prompt.attachment({ type: 'todo_reminder', text: 'x', origin: { kind: 'engine' } } as never)
+  // Learning runs behind the request, and only while no policy is in force: a few host round trips let it land.
+  if (settles) for (let i = 0; i < 6; i++) await $.prompt.attachment({ type: 'todo_reminder', text: 'x', origin: { kind: 'engine' } } as never)
   return answer.text
 }
 
 /** Learns the list as it was, then turns the policy on. */
 async function learned($: Engine, b: Box): Promise<void> {
-  expect(await sent($, BEFORE)).toBe(BEFORE)
+  expect(await sent($, BEFORE, undefined, true)).toBe(BEFORE)
   b.files = APPLIED
 }
 
@@ -54,11 +54,11 @@ test('learned first, then held at what was shown before, for subagents too', asy
 test('a subagent teaches nothing', async ($, on) => {
   const b = box()
   world(on, b)
-  await sent($, BEFORE, 'agent-1')
+  await sent($, BEFORE, 'agent-1', true)
   expect(b.store.size).toBe(0)
 })
 
-test('the off switch, a new list size, a policy not in force and a broken store each leave the text alone', async ($, on) => {
+test('a new list size, a policy not in force and a broken store each leave the text alone', async ($, on) => {
   const b = box()
   world(on, b)
   await learned($, b)
@@ -77,6 +77,6 @@ test('switched off, it neither learns nor cuts', async ($, on) => {
   world(on, b)
   expect(await sent($, REFILLED)).toBe(REFILLED)
   b.files = {}
-  await sent($, BEFORE)
+  await sent($, BEFORE, undefined, true)
   expect(b.store.size).toBe(0)
 })

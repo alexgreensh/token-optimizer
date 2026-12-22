@@ -92,8 +92,8 @@ test('the policy file: in force only with names of ours, damaged reads as none',
   assert.equal(parsePolicy('{'), null)
   assert.equal(parsePolicy('null'), null)
   assert.equal(parsePolicy('{"owned_keys":[]}'), null)
-  const p = parsePolicy('{"owned_keys":["a"],"pending_add_keys":["b"],"used_skills":["u"],"protected_skills":["p",3]}')!
-  assert.deepEqual([...p.mine, ...p.keep], ['a', 'b', 'u', 'p'])
+  const p = parsePolicy('{"owned_keys":["a"],"pending_add_keys":["b"],"used_skills":["u",3],"recently_used_since_apply":["r"],"protected_skills":["p"],"ambiguous_skills":["q"]}')!
+  assert.deepEqual([...p.mine, ...p.keep], ['a', 'b', 'u', 'r'])
 })
 
 test('a listing is put back together exactly', () => {

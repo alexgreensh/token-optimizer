@@ -14,7 +14,8 @@
 //
 // Invariants:
 //   I1  An entry sent is either the host's own text or, byte for byte, what the book saw.
-//   I2  A skill the person used lately, or a protected one, is never cut.
+//   I2  A skill the person used lately is never cut. One that is only protected from being
+//       listed by name goes back to its earlier text, which is what it had anyway.
 //   I3  Room that would have been free anyway (a skill removed, or one the host itself
 //       shows shorter) stays with the host: that much regrowth is let through.
 //   I4  Cutting the sent text again changes nothing (idempotent).
@@ -26,7 +27,7 @@ export const REFRESH_MS = 14 * 86_400_000
 /** What one skill showed: whole size, characters before the cut, their fingerprint, and how it was shown. */
 type Seen = readonly [size: number, kept: number, print: string, kind: 'full' | 'cut' | 'bare']
 export interface Book { v: 1; at: number; total: number; budget: string; note: string; seen: Readonly<Record<string, Seen>> }
-/** What Token Optimizer's own policy file says: names it shortened, and names that must keep their text. */
+/** What Token Optimizer's own policy file says: names it shortened, and names in use, which keep their text. */
 export interface Policy { mine: ReadonlySet<string>; keep: ReadonlySet<string> }
 
 interface Entry { name: string; text: string }
@@ -81,7 +82,7 @@ export function parsePolicy(raw: string): Policy | null {
   const list = (key: string): string[] => (Array.isArray(doc?.[key]) ? (doc[key] as unknown[]).filter((x): x is string => typeof x === 'string') : [])
   const mine = [...list('owned_keys'), ...list('pending_add_keys')]
   if (mine.length === 0) return null
-  return { mine: new Set(mine), keep: new Set([...list('used_skills'), ...list('protected_skills'), ...list('ambiguous_skills'), ...list('recently_used_since_apply')]) }
+  return { mine: new Set(mine), keep: new Set([...list('used_skills'), ...list('recently_used_since_apply')]) }
 }
 
 /** The book after a listing that carries none of our name-only entries; the same object when nothing is learned. */

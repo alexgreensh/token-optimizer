@@ -460,6 +460,12 @@ def _child(listener, state, notify, life, learn):
         request = _offer(conn, state, notify)
         if request is None or not _take_streams(conn):
             return
+        try:
+            code = state["code"]()
+        except (OSError, SyntaxError, ValueError, EOFError):
+            conn.sendall(b"X")  # an update is replacing the file; nothing ran
+            return
+        state["code"] = lambda: code
         os.close(notify)
         os.close(life)
         _streams(state["errors"])

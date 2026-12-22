@@ -240,8 +240,7 @@ def _pipeline(payload: dict, notices: list) -> None:
             shadow(command, tool_response, payload, _thrash_store_id)
         return
 
-    # Keep the native response shape on every pass-through, especially
-    # string failures whose prefix is not part of stdout.
+    # Keep the native response shape on every pass-through, string failures included.
     def _nudge_only():
         warning = _pending_redaction_warning()
         envelope = {}
@@ -250,7 +249,8 @@ def _pipeline(payload: dict, notices: list) -> None:
             envelope["hookSpecificOutput"] = {"hookEventName": "PostToolUse"}
             if _nudge:
                 envelope["hookSpecificOutput"]["additionalContext"] = _nudge
-            if (isinstance(tool_response, dict) and exit_code in (None, 0)
+            # Past 30,000 characters Claude Code shows its own preview; handing the text back could undo that.
+            if (isinstance(tool_response, dict) and exit_code in (None, 0) and len(str(stdout)) <= 30_000
                     and not payload.get("is_error") and not os.environ.get("TOKEN_OPTIMIZER_NO_UPDATED_TOOL_OUTPUT", "").strip()):
                 envelope["hookSpecificOutput"]["updatedToolOutput"] = tool_response
                 if hasattr(tool_response, "delivered"):

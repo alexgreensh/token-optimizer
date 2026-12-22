@@ -172,3 +172,23 @@ def test_room_refilled_by_the_host_is_not_credited(lever):
     # All of it went back: nothing was saved, nothing is credited.
     _start(lever, "all-refilled")
     assert lever["record"]("all-refilled", turns, [listing("", DESC * 2)])["inserted"] == 0
+
+
+def test_first_automatic_apply_waits_until_a_full_listing_was_recorded(lever):
+    """Shortening before any listing was seen leaves no "before": no credit, for good."""
+    measure, settings = lever["measure"], lever["user_settings"]
+    waiting = slp.maybe_daily_apply(measure, cwd=lever["work_dir"])
+    assert (waiting["changed"], waiting.get("reason")) == (False, "waiting_for_first_listing")
+    assert settings.read_text(encoding="utf-8") == RAW
+
+    # The next session that ends leaves its listing behind, and the same call goes through.
+    turns = [_turn(30, first=True), _turn(29)]
+    lever["record"]("first", turns, [_listing(31, full=OWNED)])
+    assert slp.maybe_daily_apply(measure, cwd=lever["work_dir"])["owned_keys"] == list(OWNED)
+
+    _start(lever, "second")
+    assert lever["record"]("second", turns, [_listing(31, short=OWNED)])["tokens_saved"] > 0
+
+
+def test_explicit_apply_does_not_wait(lever):
+    assert slp.apply_policy(lever["measure"], automatic=False, cwd=lever["work_dir"])["owned_keys"] == list(OWNED)

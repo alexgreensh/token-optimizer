@@ -390,6 +390,13 @@ def test_crash_mid_write_leaves_valid_file_and_recovers_without_orphans(tmp_path
     assert settings.read_bytes() == raw.encode("utf-8")
 
 
+def _record_first_listing(snap):
+    """The first automatic apply waits for a full listing from before any change."""
+    assert skill_listing_savings.save_baseline_listing(
+        snap, listing_chars=400, listing_tokens=120, observed_at="2026-12-01T00:00:00+00:00", session_uuid="before",
+        entries={"legacy-invoice-formatter": 60, "quarterly-chart-renderer": 60})
+
+
 def test_daily_cadence_and_used_skill_restored_on_next_apply(tmp_path, monkeypatch):
     """Automatic apply runs at most once per 24h; a skill used since last apply
     is restored to complete on the next apply."""
@@ -400,6 +407,7 @@ def test_daily_cadence_and_used_skill_restored_on_next_apply(tmp_path, monkeypat
     snap = env["snap_dir"]
 
     t0 = datetime.now(timezone.utc)
+    _record_first_listing(snap)
     r0 = slp.maybe_daily_apply(measure, now=t0, cwd=env["work_dir"])
     assert r0["state"] == slp.STATE_APPLIED and r0["changed"] is True
     assert set(r0["owned_keys"]) == {"legacy-invoice-formatter", "quarterly-chart-renderer"}
@@ -457,6 +465,7 @@ def test_cli_commands_and_one_time_plain_notice_cli_and_sessionstart(tmp_path, m
 
     # Off-hot-path automatic first apply -> notice delivered ONCE on next SessionStart!
     env2 = _make_env(tmp_path / "auto", monkeypatch, raw_settings=raw)
+    _record_first_listing(env2["snap_dir"])
     r_auto = slp.maybe_daily_apply(env2["measure"], cwd=env2["work_dir"])
     assert r_auto["changed"] is True and r_auto["notice"] is None  # not printed in background
     ss1 = slp.session_start_observe({"session_id": "s1"}, env2["snap_dir"], facade=env2["measure"])

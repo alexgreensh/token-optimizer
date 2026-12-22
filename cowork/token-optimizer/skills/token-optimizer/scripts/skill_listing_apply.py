@@ -121,6 +121,15 @@ def apply_policy(
                             "reason": "daily_rate_limited", "notice": None,
                             "generation": prev_gen}
 
+            # Without a full listing from before the first change there is nothing to
+            # compare with, so the saving could never be shown. Wait for one.
+            if automatic and not force and not (doc["owned_keys"] or doc.get("pending_add_keys")):
+                from _measure.skill_listing_savings import load_baseline_listing  # noqa: PLC0415
+                if load_baseline_listing(snap) is None:
+                    return {"state": prev_state, "changed": False, "applied_in_settings": False,
+                            "owned_keys": [], "reason": "waiting_for_first_listing", "notice": None,
+                            "generation": prev_gen}
+
             ext_overrides, ext_err = _sls.read_external_skill_overrides(cwd=cwd)
             if ext_err is not None:
                 return {"state": prev_state, "changed": False,

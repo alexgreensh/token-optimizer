@@ -73,6 +73,7 @@ stateDiagram-v2
 - **I-RC8 (Credit ceiling)**: A refused or shortened Read is credited with at most what the host would have returned (25,000 tokens; nothing above 256 KB), and an ignored file once per session.
 - **I-RC9 (Outlines never mislead)**: An outline whose braces do not balance is not served, and one that was cut says how many entries are missing.
 - **I-RC7 (Subagent isolation)**: Subagents (`agent_id` present) read/write an agent-scoped store so clearing a subagent never wipes the main agent's ledger.
+- **I-RC10 (Hosts pass the edit text)**: A host adapter must hand over the edit's own text (`old_string`/`new_string` or `content`). Without it no edit can be explained and every read after an edit is a whole file: safe, but the saving is gone.
 
 ## Crash Behavior at Each Write Step
 1. **Crash during `upsert_file_entry`**: Single `BEGIN IMMEDIATE` transaction rolls back; prior row (or absence) stays intact.

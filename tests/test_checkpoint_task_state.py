@@ -693,11 +693,11 @@ def test_bounded_direction_scan_keeps_recent_and_skips_oversized_lines(m):
                _user('Build the latest release.'), _user('continue')]
     path = _transcript(tmp, records)
     start = time.perf_counter()
-    first, direction, constraints = checkpoint_direction.scan(
+    left_out, direction, constraints = checkpoint_direction.scan(
         path, mod._task_user_text, redact_credentials, checkpoint_state,
         mod.codex_session.MAX_JSONL_LINE_CHARS)
     assert time.perf_counter() - start < 3.0
-    assert first is None
+    assert left_out is False
     assert direction[-1]['text'] == 'Build the latest release.'
     assert not constraints
 

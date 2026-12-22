@@ -1077,6 +1077,10 @@ def test_resume_prompt_injects_context_under_the_userpromptsubmit_event(harness,
     warm(sandbox, harness)
     _prior_session(sandbox, harness)
     e = pick(harness_entries(harness, sandbox), "UserPromptSubmit")
+    # A new session: nothing done yet, so "continue" can only mean the prior one.
+    # With work of its own the same words mean this session (test_review_fixes_restore).
+    path = sandbox.transcript_for(harness, SID)
+    path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True)[:1]), encoding="utf-8")
     r = fire_entry(sandbox, e, harness_env(harness, sandbox),
                    prompt="continue where we left off on the wire contract bug in app.py")
     assert r.rc == 0, r
@@ -1084,6 +1088,29 @@ def test_resume_prompt_injects_context_under_the_userpromptsubmit_event(harness,
     problem = stdout_problem(harness, "UserPromptSubmit", r.out)
     assert problem is None, f"{problem}\n{r}"
     assert "wire contract" in additional_context(r.out), r
+
+
+@pytest.mark.parametrize("harness", TALKATIVE)
+def test_continue_in_a_session_with_its_own_work_stays_in_that_session(harness, sandbox):
+    warm(sandbox, harness)
+    _prior_session(sandbox, harness)
+    e = pick(harness_entries(harness, sandbox), "UserPromptSubmit")
+    r = fire_entry(sandbox, e, harness_env(harness, sandbox), prompt="continue where we left off")
+    assert r.rc == 0, r
+    # Cowork may still tell the person that another checkpoint exists. The model gets nothing.
+    context = (json.loads(r.out).get("hookSpecificOutput") or {}).get("additionalContext", "") if r.out.strip() else ""
+    assert OTHER_SID[:8] not in context and "wire contract" not in context, r
+
+
+def test_continue_early_in_a_session_does_not_pull_in_another_one(sandbox):
+    """One prompt and one tool call in, the hint window is still open."""
+    warm(sandbox, "claude")
+    _prior_session(sandbox, "claude")
+    path = sandbox.transcript_for("claude", SID)
+    path.write_text("".join(path.read_text(encoding="utf-8").splitlines(True)[:3]), encoding="utf-8")
+    e = pick(harness_entries("claude", sandbox), "UserPromptSubmit")
+    r = fire_entry(sandbox, e, harness_env("claude", sandbox), prompt="continue where we left off")
+    assert r.rc == 0 and OTHER_SID[:8] not in r.out and "wire contract" not in r.out, r
 
 
 @pytest.mark.parametrize("harness", TALKATIVE)

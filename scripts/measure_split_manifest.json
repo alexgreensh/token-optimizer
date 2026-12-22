@@ -27648,7 +27648,9 @@
     "lever_savings",
     "lever_materialize",
     "skill_listing_savings",
-    "instruction_reach"
+    "instruction_reach",
+    "trim_truth",
+    "carry_netting"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

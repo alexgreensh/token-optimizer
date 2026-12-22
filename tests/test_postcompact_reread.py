@@ -363,17 +363,17 @@ def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(t
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_hit), offset=0, limit=0, mode="soft_block", tool_use_id="h1") is not None
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_hit), offset=60, limit=110, mode="soft_block", tool_use_id="h2") is None
 
-    # widened: steered -> ranged Read -> full Read (MUST earn $0!)
+    # widened: steered -> ranged Read -> full Read (earns nothing and cost one request)
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_widened), offset=0, limit=0, mode="soft_block", tool_use_id="w1") is not None
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_widened), offset=60, limit=110, mode="soft_block", tool_use_id="w2") is None
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_widened), offset=0, limit=0, mode="soft_block", tool_use_id="w3") is None
 
-    # insisted: steered -> immediate full Read (MUST earn $0!)
+    # insisted: steered -> immediate full Read (earns nothing and cost one request)
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_insisted), offset=0, limit=0, mode="soft_block", tool_use_id="i1") is not None
     assert prr.check_pretool_read(snap, session_id=sid, file_path=str(f_insisted), offset=0, limit=0, mode="soft_block", tool_use_id="i2") is None
 
     res1 = prrs.resolve(facade, snapshot_dir=snap, projects_dir=proj_dir, conn=conn, now=t_now + 900)
-    assert res1["inserted"] == 1
+    assert res1["inserted"] == 3
     assert res1["resolved_estimated"] == 1
     assert res1["resolved_zero"] == 2
 
@@ -381,8 +381,12 @@ def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(t
     res2 = prrs.resolve(facade, snapshot_dir=snap, projects_dir=proj_dir, conn=conn)
     assert res2["inserted"] == 0
 
-    rows = conn.execute("SELECT event_type, tokens_saved, cost_saved_usd, detail FROM savings_events").fetchall()
-    assert len(rows) == 1
+    rows = conn.execute("SELECT event_type, tokens_saved, cost_saved_usd, detail FROM savings_events "
+                        "ORDER BY cost_saved_usd DESC").fetchall()
+    assert len(rows) == 3
+    for lost in rows[1:]:  # the two stops that saved nothing are booked as what they cost
+        assert lost[1] == 0
+        assert lost[2] == pytest.approx(-json.loads(lost[3])["overhead_usd"]) and lost[2] < 0.0
     assert rows[0][0] == prr.EVENT_TYPE
     assert rows[0][1] > 0
     assert rows[0][2] > 0.0
@@ -400,7 +404,8 @@ def test_savings_resolution_estimated_tier_honest_zero_on_widen_and_idempotent(t
     summary = prrs.summarize_from_db(facade, conn, "2020-01-01")
     assert summary["status"] == "ok"
     assert summary["tier"] == "estimated"
-    assert summary["events"] == 1
+    assert summary["events"] == 3
+    assert summary["cost_saved_usd"] == pytest.approx(sum(r[2] for r in rows), abs=1e-4)
     assert "[estimated]" in summary["display_value"]
     pilot = prrs.pilot_entry({prr.SUMMARY_KEY: summary})
     assert "Post-compact re-read guide:" in prrs.format_pilot_line(pilot)

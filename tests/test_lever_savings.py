@@ -28,6 +28,8 @@ import dashboard_assets  # noqa: E402
 import scripts.oracle_cache_ttl as oracle_cache_ttl  # noqa: E402
 import scripts.oracle_prefix_carry as oracle_prefix_carry  # noqa: E402
 import scripts.oracle_workload_billing as oracle_billing  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("aged_by_mtime")  # fixtures age files with os.utime
 import scripts.oracle_workload_session as oracle_session  # noqa: E402
 
 

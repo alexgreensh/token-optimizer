@@ -456,6 +456,7 @@
 "tests/test_message_count_direction.py": 0.01,
 "tests/test_message_rule_recount.py": 2.2,
 "tests/test_message_stamp_bounds.py": 3.68,
+"tests/test_meter_review.py": 17,
 "tests/test_milestone_compact_shadow.py": 3.5,
 "tests/test_milestone_compact_shadow_regressions.py": 2.5,
 "tests/test_milestone_oracle.py": 2.2,

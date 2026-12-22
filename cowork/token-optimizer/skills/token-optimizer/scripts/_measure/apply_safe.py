@@ -645,7 +645,8 @@ def _apply_locked(facade, selected_ids, token):
                 row.update(applied=True, archive=added.pop())
                 new_trims = [trim for trim in structural_ledger.load_trims(facade.SNAPSHOT_DIR)
                              if trim['id'] not in prior_trims and trim.get('component') == 'skills' and trim.get('item') == name]
-                if len(new_trims) != 1:
+                hidden = not new_trims and structural_ledger.trim_truth.is_hidden(facade.Path(row['archive']) / 'SKILL.md')
+                if len(new_trims) != 1 and not hidden:
                     row.update(ok=False, error='structural-trim-not-verified')
             elif row['ok']:
                 row.update(ok=False, error='archive-not-verified')

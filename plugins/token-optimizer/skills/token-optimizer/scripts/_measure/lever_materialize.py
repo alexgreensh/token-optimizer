@@ -38,7 +38,7 @@ import sys
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-from . import _compat, lever_savings, skill_listing_savings
+from . import _compat, lever_savings, skill_listing_savings, structural_ledger, trim_truth
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
@@ -228,7 +228,9 @@ def enqueue_from_flush_args(facade, args: Sequence[str]) -> Optional[str]:
             _ctl.bind_from_env(Path(facade.SNAPSHOT_DIR), session_id=sid, env=os.environ)
         except Exception:
             pass
-    project = parsed.get("cwd", "")
+    # Credits are stored under Claude's folder name for the project, not the raw path.
+    cwd = parsed.get("cwd", "")
+    project = tp.parent.name if tp is not None else (structural_ledger.encode_project(cwd) if cwd else "")
     return enqueue_session(
         Path(facade.SNAPSHOT_DIR),
         session_uuid=sid,
@@ -380,6 +382,25 @@ def _record_terminal_receipt(
     )
 
 
+def own_turns(facade, conn: sqlite3.Connection, session_uuid: str, turns: Sequence[Mapping[str, Any]]) -> list:
+    """Turns this session paid for. A forked session's transcript starts with a copy of its
+    parent's requests; each request is credited to the first session that claims it."""
+    conn.execute("CREATE TABLE IF NOT EXISTS lever_request_claims ("
+                 "request_hash INTEGER PRIMARY KEY, session_uuid TEXT NOT NULL)")
+    mine = []
+    for turn in turns:
+        key = turn.get("request_id") if isinstance(turn, Mapping) else None
+        if key:
+            digest = facade._stable_hash63(str(key))
+            conn.execute("INSERT OR IGNORE INTO lever_request_claims VALUES (?, ?)", (digest, session_uuid))
+            owner = conn.execute(
+                "SELECT session_uuid FROM lever_request_claims WHERE request_hash = ?", (digest,)).fetchone()
+            if owner is None or owner[0] != session_uuid:
+                continue
+        mine.append(turn)
+    return mine
+
+
 def _materialize_job_in_tx(
     facade,
     conn: sqlite3.Connection,
@@ -396,6 +417,10 @@ def _materialize_job_in_tx(
     if not turns:
         return STATE_CANCELED, {"reason": "no_usage_turns"}
 
+    turns = own_turns(facade, conn, sid, turns)
+    if not turns:
+        return STATE_CANCELED, {"reason": "requests_counted_in_another_session"}
+
     ts_vals = [
         x for x in (lever_savings._parse_iso_epoch(t.get("timestamp")) for t in turns if isinstance(t, Mapping))
         if x is not None
@@ -403,10 +428,21 @@ def _materialize_job_in_tx(
     sess_start = min(ts_vals) if ts_vals else None
     is_subagent = bool(job.get("is_subagent"))
     project = str(job.get("project") or "")
+    if "/" in project or "\\" in project:      # queued by an older version with the raw path
+        project = structural_ledger.encode_project(project)
 
     l2 = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
     l_skill = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0}
     if not is_subagent:
+        try:
+            from .setup_attachment_counter import read_transcript
+            rec_rows = list(read_transcript(tp))
+        except OSError:
+            rec_rows = []
+        trims = trim_truth.trims_that_hold(
+            facade, structural_ledger.load_trims(facade.SNAPSHOT_DIR),
+            trim_truth.servers_seen(rec_rows, turns), project, sess_start,
+        )
         l2 = lever_savings.record_unused_setup_session(
             facade,
             conn,
@@ -414,13 +450,9 @@ def _materialize_job_in_tx(
             turns=turns,
             project=project,
             session_start_epoch=sess_start,
+            trims=trims,
             commit=False,
         )
-        try:
-            from .setup_attachment_counter import read_transcript
-            rec_rows = list(read_transcript(tp))
-        except OSError:
-            rec_rows = []
         l_skill = skill_listing_savings.record_session(
             facade,
             conn,

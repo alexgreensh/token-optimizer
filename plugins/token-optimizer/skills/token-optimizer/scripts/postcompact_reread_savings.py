@@ -145,8 +145,6 @@ def _price_reread_savings(
         if priced_turns > 0 and first_card is not None:
             overhead_usd = _extra_turn_usd(first_card, first_prefix) if used_steer_turn else 0.0
             net_usd = total_usd - overhead_usd
-            if net_usd <= 0.0:
-                return None
             return {
                 "tier": "estimated",
                 "tokens_saved": total_tok,
@@ -167,8 +165,6 @@ def _price_reread_savings(
     gross_usd = arrival_tokens_saved * float(card["input"]) / 1e6
     overhead_usd = _extra_turn_usd(card, prefix_tokens) if used_steer_turn else 0.0
     net_usd = gross_usd - overhead_usd
-    if net_usd <= 0.0:
-        return None
     return {
         "tier": "estimated",
         "tokens_saved": arrival_tokens_saved,
@@ -179,6 +175,22 @@ def _price_reread_savings(
         "model": fallback_model or "unknown",
         "basis": "postcompact_reread_arrival_floor_net",
     }
+
+
+def _steer_loss(facade, entry, turns, fallback_model, prefix_tokens, recorded_at) -> Optional[dict[str, Any]]:
+    """The extra request (and the notice) of a stop that saved nothing, as a negative saving."""
+    tier_name = facade._load_pricing_tier()
+    tier_data = facade.PRICING_TIERS.get(tier_name, facade.PRICING_TIERS.get("anthropic", {}))
+    first = turns[0] if turns else {}
+    model = str(first.get("model") or fallback_model or "")
+    prefix = int(first.get("prompt_tokens") or 0) or prefix_tokens
+    card = _card_for(facade, model, tier_data, prefix or None,
+                     as_of=_utc_naive(first.get("timestamp")) or _utc_naive(recorded_at))
+    if card is None:
+        return None
+    usd = _extra_turn_usd(card, prefix) + int(entry.get("steer_tokens") or 0) * float(card["input"]) / 1e6
+    return {"tokens_saved": 0, "arrival_tokens": 0, "turns_counted": 0, "overhead_usd": round(usd, 6),
+            "cost_saved_usd": round(-usd, 6), "model": model or "unknown", "basis": "postcompact_reread_steer_loss"}
 
 
 def _ensure_receipt_schema(conn: sqlite3.Connection) -> None:
@@ -322,83 +334,21 @@ def resolve(
             fallback_model = str(data.get("model") or "")
             prefix_tok = int(data.get("prefix_tokens") or 0)
 
-            for pk, entry in list(files.items()):
-                if not isinstance(entry, dict):
-                    continue
-                fstate = str(entry.get("file_state") or "")
-                if fstate in (_prr.FILE_RESOLVED_ESTIMATED, _prr.FILE_RESOLVED_ZERO, _prr.FILE_ELIGIBLE):
-                    continue
+            def _set_state(pk, fstate, new_state, **extra) -> bool:
+                with _prr._session_lock(snapshot_dir, sid):
+                    cur = _prr.read_ledger(snapshot_dir, sid)
+                    ce = (cur.get("files") or {}).get(pk)
+                    if cur.get("state") != _prr.SESSION_ACTIVE or not isinstance(ce, dict) or ce.get("file_state") != fstate:
+                        return False
+                    _prr.validate_file_transition(fstate, new_state)
+                    pgen = int(cur.get("generation") or 0)
+                    _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
+                    nf = dict(cur["files"])
+                    nf[pk] = dict(ce, file_state=new_state, **extra)
+                    _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
+                    return True
 
-                # Zero-credit states (insisted full, widened full, changed, small) settle to RESOLVED_ZERO.
-                if fstate in (
-                    _prr.FILE_INSISTED_FULL, _prr.FILE_WIDENED_FULL,
-                    _prr.FILE_PASSTHROUGH_CHANGED, _prr.FILE_PASSTHROUGH_SMALL,
-                ):
-                    with _prr._session_lock(snapshot_dir, sid):
-                        cur = _prr.read_ledger(snapshot_dir, sid)
-                        ce = (cur.get("files") or {}).get(pk)
-                        if cur.get("state") == _prr.SESSION_ACTIVE and isinstance(ce, dict) and ce.get("file_state") == fstate:
-                            _prr.validate_file_transition(fstate, _prr.FILE_RESOLVED_ZERO)
-                            pgen = int(cur.get("generation") or 0)
-                            _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
-                            nf = dict(cur["files"])
-                            nf[pk] = dict(ce, file_state=_prr.FILE_RESOLVED_ZERO)
-                            _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
-                            out["resolved_zero"] += 1
-                    continue
-
-                # Only turns after the read carried the smaller text. Settle once the read is old
-                # enough that a widen or insist would have shown up; with a transcript that never
-                # got another request, wait a day and then credit nothing.
-                acted = _parse_iso_epoch(entry.get("acted_at"))
-                age = (now_ts - acted) if acted is not None else 0.0
-                turns = [t for t in epoch_turns if acted is not None and (_parse_iso_epoch(t.get("timestamp")) or 0.0) >= acted]
-                stale_enough = age >= (_ESTIMATE_FALLBACK_AGE_S if tp is None else _pcs._NO_TURN_GIVE_UP_S)
-                if not (allow_estimated_fallback or stale_enough or (turns and age >= _ESTIMATE_FALLBACK_AGE_S)):
-                    continue
-
-                arr_saved = _compute_arrival_tokens_saved(entry)
-                if arr_saved <= 0:
-                    with _prr._session_lock(snapshot_dir, sid):
-                        cur = _prr.read_ledger(snapshot_dir, sid)
-                        ce = (cur.get("files") or {}).get(pk)
-                        if cur.get("state") == _prr.SESSION_ACTIVE and isinstance(ce, dict) and ce.get("file_state") == fstate:
-                            _prr.validate_file_transition(fstate, _prr.FILE_RESOLVED_ZERO)
-                            pgen = int(cur.get("generation") or 0)
-                            _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
-                            nf = dict(cur["files"])
-                            nf[pk] = dict(ce, file_state=_prr.FILE_RESOLVED_ZERO)
-                            _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
-                            out["resolved_zero"] += 1
-                    continue
-
-                priced = _price_reread_savings(
-                    facade,
-                    arrival_tokens_saved=arr_saved,
-                    turns=turns,
-                    fallback_model=fallback_model,
-                    recorded_at=str(entry.get("recorded_at") or data.get("recorded_at") or ""),
-                    via=str(entry.get("via") or "restore_hint"),
-                    prefix_tokens=prefix_tok,
-                    allow_estimated_fallback=bool(tp is None and (allow_estimated_fallback or stale_enough)),
-                )
-                if priced is None:
-                    if stale_enough or allow_estimated_fallback:
-                        with _prr._session_lock(snapshot_dir, sid):
-                            cur = _prr.read_ledger(snapshot_dir, sid)
-                            ce = (cur.get("files") or {}).get(pk)
-                            if cur.get("state") == _prr.SESSION_ACTIVE and isinstance(ce, dict) and ce.get("file_state") == fstate:
-                                _prr.validate_file_transition(fstate, _prr.FILE_RESOLVED_ZERO)
-                                pgen = int(cur.get("generation") or 0)
-                                _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
-                                nf = dict(cur["files"])
-                                nf[pk] = dict(ce, file_state=_prr.FILE_RESOLVED_ZERO)
-                                _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
-                                out["resolved_zero"] += 1
-                    continue
-                if db_conn is None:
-                    continue
-
+            def _book(entry, pk, priced) -> int:
                 n_ins = record_event_idempotent(
                     db_conn,
                     session_id=sid,
@@ -426,21 +376,70 @@ def resolve(
                 )
                 if own_conn:
                     db_conn.commit()
-                with _prr._session_lock(snapshot_dir, sid):
-                    cur = _prr.read_ledger(snapshot_dir, sid)
-                    ce = (cur.get("files") or {}).get(pk)
-                    if cur.get("state") == _prr.SESSION_ACTIVE and isinstance(ce, dict) and ce.get("file_state") == fstate:
-                        _prr.validate_file_transition(fstate, _prr.FILE_RESOLVED_ESTIMATED)
-                        pgen = int(cur.get("generation") or 0)
-                        _prr.validate_session_transition(_prr.SESSION_ACTIVE, _prr.SESSION_ACTIVE, pgen, pgen + 1)
-                        nf = dict(cur["files"])
-                        nf[pk] = dict(
-                            ce,
-                            file_state=_prr.FILE_RESOLVED_ESTIMATED,
-                            resolved_tier="estimated",
-                            resolved_usd=priced["cost_saved_usd"],
-                        )
-                        _prr._atomic_write_json(path, dict(cur, generation=pgen + 1, files=nf))
+                return n_ins
+
+            def _settle_without_saving(entry, pk, fstate, turns) -> None:
+                """A stopped read that saved nothing still cost one extra request: book the loss."""
+                if entry.get("via") == "pretool_steer":
+                    cost = _steer_loss(facade, entry, turns, fallback_model, prefix_tok,
+                                       str(entry.get("recorded_at") or data.get("recorded_at") or ""))
+                    if cost is not None:
+                        if db_conn is None:
+                            return      # settle it when the loss can be written down
+                        out["inserted"] += _book(entry, pk, cost)
+                if _set_state(pk, fstate, _prr.FILE_RESOLVED_ZERO):
+                    out["resolved_zero"] += 1
+
+            for pk, entry in list(files.items()):
+                if not isinstance(entry, dict):
+                    continue
+                fstate = str(entry.get("file_state") or "")
+                if fstate in (_prr.FILE_RESOLVED_ESTIMATED, _prr.FILE_RESOLVED_ZERO, _prr.FILE_ELIGIBLE):
+                    continue
+
+                # Zero-credit states (insisted full, widened full, changed, small) settle to RESOLVED_ZERO.
+                if fstate in (
+                    _prr.FILE_INSISTED_FULL, _prr.FILE_WIDENED_FULL,
+                    _prr.FILE_PASSTHROUGH_CHANGED, _prr.FILE_PASSTHROUGH_SMALL,
+                ):
+                    _settle_without_saving(entry, pk, fstate, epoch_turns)
+                    continue
+
+                # Only turns after the read carried the smaller text. Settle once the read is old
+                # enough that a widen or insist would have shown up; with a transcript that never
+                # got another request, wait a day and then credit nothing.
+                acted = _parse_iso_epoch(entry.get("acted_at"))
+                age = (now_ts - acted) if acted is not None else 0.0
+                turns = [t for t in epoch_turns if acted is not None and (_parse_iso_epoch(t.get("timestamp")) or 0.0) >= acted]
+                stale_enough = age >= (_ESTIMATE_FALLBACK_AGE_S if tp is None else _pcs._NO_TURN_GIVE_UP_S)
+                if not (allow_estimated_fallback or stale_enough or (turns and age >= _ESTIMATE_FALLBACK_AGE_S)):
+                    continue
+
+                arr_saved = _compute_arrival_tokens_saved(entry)
+                if arr_saved <= 0:
+                    _settle_without_saving(entry, pk, fstate, turns)
+                    continue
+
+                priced = _price_reread_savings(
+                    facade,
+                    arrival_tokens_saved=arr_saved,
+                    turns=turns,
+                    fallback_model=fallback_model,
+                    recorded_at=str(entry.get("recorded_at") or data.get("recorded_at") or ""),
+                    via=str(entry.get("via") or "restore_hint"),
+                    prefix_tokens=prefix_tok,
+                    allow_estimated_fallback=bool(tp is None and (allow_estimated_fallback or stale_enough)),
+                )
+                if priced is None:
+                    if stale_enough or allow_estimated_fallback:
+                        _settle_without_saving(entry, pk, fstate, turns)
+                    continue
+                if db_conn is None:
+                    continue
+
+                n_ins = _book(entry, pk, priced)
+                _set_state(pk, fstate, _prr.FILE_RESOLVED_ESTIMATED,
+                           resolved_tier="estimated", resolved_usd=priced["cost_saved_usd"])
                 out["inserted"] += n_ins
                 out["resolved_estimated"] += 1
     finally:
@@ -541,6 +540,10 @@ def print_savings_line(summary: Mapping[str, Any], est_cents: Mapping[str, int],
                        per: str, money_fn) -> None:
     row = summary.get(SUMMARY_KEY) if isinstance(summary, Mapping) else None
     if not isinstance(row, Mapping) or int(row.get("events") or 0) <= 0:
+        return
+    usd = float(row.get("cost_saved_usd") or 0.0)
+    if usd < 0:
+        print(f"  - est. {LABEL}: {_format_display_value(usd)}")
         return
     cents = int(est_cents.get(SUMMARY_KEY) or 0)
     if cents <= 0:

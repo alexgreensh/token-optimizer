@@ -19,8 +19,8 @@ Storage is append-only JSONL in the data dir, so history is never rewritten:
                            written once (O_EXCL) and never recaptured
 
 Sources and tiers:
-  audit_action  TO archived or rewrote the item; a backup path is the evidence.
-                Tier "measured".
+  audit_action  TO archived or rewrote the item; a backup made for that change
+                is the evidence (see backup_evidence). Tier "measured".
   detected      the item shrank between two snapshots and no TO backup holds
                 it. Tier "unattributed": shown, never summed (TO may not have
                 caused it, integrity rule 3).
@@ -39,7 +39,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import _compat
+from . import _compat, trim_truth
 
 SCHEMA = 1
 TRIMS_FILE = "structural_trims.jsonl"
@@ -119,7 +119,8 @@ def itemize(components, claude_dir, estimate_fm):
     detail = (components or {}).get("skills_detail") or {}
     skills = {}
     for name in ((components or {}).get("skills") or {}).get("names") or []:
-        skills[name] = int((detail.get(name) or {}).get("frontmatter_tokens") or 0)
+        hidden = trim_truth.is_hidden(os.path.join(claude_dir, "skills", str(name), "SKILL.md"))
+        skills[name] = 0 if hidden else int((detail.get(name) or {}).get("frontmatter_tokens") or 0)
     out["skills"] = {"scope": "global", "items": skills}
     for comp, sub in (("commands", "commands"), ("agents", "agents")):
         items = {}
@@ -263,35 +264,49 @@ def last_history_epoch(data_dir):
 
 # ---------------------------------------------------------------- evidence
 
-def backup_evidence(claude_dir, component, item, scope=""):
-    """Path of a TO-written backup that holds this item, or "" when none does."""
+def backup_evidence(claude_dir, component, item, scope="", before=0, since=None):
+    """Path of a TO-written backup proving that TO removed this item, or "".
+
+    An archive folder counts when the item was moved there after the last
+    snapshot. An audit's copy counts only under trim_truth.audit_copy's rules.
+    """
+    from . import instruction_reach  # it imports this module
     base = os.path.join(str(claude_dir), "_backups")
     try:
         dirs = sorted(os.listdir(base), reverse=True)
     except OSError:
         return ""
-    names = [item, item + ".md", item + ".SKILL.md"]
-    if component == "memory_md" and scope.startswith("project:"):
-        names = ["MEMORY-" + scope[len("project:"):] + ".md"]
     for d in dirs:
         if not d.startswith(TO_BACKUP_PREFIXES):
             continue
         root = os.path.join(base, d)
+        if d.startswith("token-optimizer-"):
+            found = trim_truth.audit_copy(root, claude_dir, component, item, scope, before)
+            if found:
+                return found
+            continue
+        if component not in ("skills", "commands"):
+            continue
         for sub in ("", "skill-descriptions", "commands"):
-            for n in names:
+            for n in (item, item + ".md", item + ".SKILL.md"):
                 p = os.path.join(root, sub, n)
-                if os.path.exists(p) or os.path.islink(p):
+                try:
+                    moved = instruction_reach.changed_at(os.lstat(p))
+                except OSError:
+                    continue
+                if since is None or moved >= since:
                     return p
     return ""
 
 
 # ---------------------------------------------------------------- detection
 
-def detect_trims(prev_view, new_snapshot, ts, claude_dir, open_keys=()):
+def detect_trims(prev_view, new_snapshot, ts, claude_dir, open_keys=(), data_dir=None):
     """Trim events for items that shrank between the latest view and a new
     snapshot. Only itemized components, only matching (component, scope)
     pairs (a project component missing because the cwd changed is not a
-    trim), never a rename (an item gone while a same-size item appeared)."""
+    trim), never a rename (an item gone while a same-size item appeared), never
+    what an approved change already booked for the same file."""
     out = []
     open_keys = set(open_keys)
     for comp, entry in new_snapshot.items():
@@ -310,7 +325,13 @@ def detect_trims(prev_view, new_snapshot, ts, claude_dir, open_keys=()):
                 continue
             if item not in new_items and any(abs(v - before) <= max(10, before // 10) for v in appeared):
                 continue  # renamed, not trimmed
-            ev = backup_evidence(claude_dir, comp, item, scope)
+            since = to_epoch(prev[0])
+            if data_dir is not None:
+                left = before - trim_truth.booked_tokens(data_dir, claude_dir, comp, item, scope, since)
+                if left - after < MIN_TRIM_TOKENS:
+                    continue
+                before = left
+            ev = backup_evidence(claude_dir, comp, item, scope, before, since)
             src = "audit_action" if ev else "detected"
             out.append(make_trim(comp, item, scope, before, after, ts, src, evidence=ev,
                                  origin="snapshot_diff"))
@@ -361,7 +382,7 @@ def tick(data_dir, snapshot, claude_dir, ts=None, force=False):
             close_trim(data_dir, t["id"], ts, "item restored")
             res["closed"].append(t["id"])
     keys = {(t["component"], t["item"], t["scope"]) for t in open_trims if t["id"] not in res["closed"]}
-    for t in detect_trims(view, snapshot, ts, claude_dir, open_keys=keys):
+    for t in detect_trims(view, snapshot, ts, claude_dir, open_keys=keys, data_dir=data_dir):
         if record_trim(data_dir, t):
             res["opened"].append(t["id"])
     rows = _read_jsonl(os.path.join(data_dir, HISTORY_FILE))
@@ -385,11 +406,15 @@ def session_start_tick(f=None, force=False):
     try:
         if f.detect_runtime() != "claude":
             return None
+        # Never throttled: a change put back by hand must stop earning at once.
+        settled = trim_truth.settle(f)
         last = last_history_epoch(f.SNAPSHOT_DIR)
         have_base = os.path.exists(os.path.join(str(f.SNAPSHOT_DIR), BASELINE_FILE))
         if have_base and not force and last is not None and time.time() - last < SNAPSHOT_INTERVAL_S:
             return None
-        return tick(f.SNAPSHOT_DIR, facade_snapshot(f), f.CLAUDE_DIR, force=force)
+        res = tick(f.SNAPSHOT_DIR, facade_snapshot(f), f.CLAUDE_DIR, force=force)
+        res["closed"] = settled + res["closed"]
+        return res
     except Exception:
         return None
 
@@ -405,7 +430,7 @@ def record_skill_action(action, name, path, f=None):
             if not os.path.isfile(skill_md) and os.path.isfile(marker):
                 with open(marker, encoding="utf-8") as fh:
                     skill_md = os.path.join(fh.read().strip(), "SKILL.md")
-            before = int(f.estimate_tokens_from_frontmatter(skill_md))
+            before = trim_truth.listed_tokens(f, name, skill_md)
             if before >= 1:
                 record_trim(f.SNAPSHOT_DIR, make_trim("skills", name, "global", before, 0, ts,
                                                       "audit_action", evidence=str(path),

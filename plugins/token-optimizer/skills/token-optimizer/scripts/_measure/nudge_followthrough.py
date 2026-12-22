@@ -126,6 +126,12 @@ def _requests(rows):
                 break
     return requests
 
+def _automatic(row):
+    """Did Claude Code start this compaction by itself? Older transcripts do not say."""
+    meta = row.get('compactMetadata')
+    return isinstance(meta, dict) and meta.get('trigger') == 'auto'
+
+
 def classify(rows, emitted, new_rows=None):
     """Return status, action timestamp and observed post-action requests."""
     stamp = _epoch(emitted)
@@ -138,6 +144,8 @@ def classify(rows, emitted, new_rows=None):
             continue
         if action is None:
             if row.get('type') == 'system' and row.get('subtype') == 'compact_boundary':
+                if _automatic(row):
+                    return 'ignored', None, []   # the window filled up; nobody followed the nudge
                 action = row.get('timestamp')
                 continue
             message = _message(row)

@@ -48,7 +48,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import skill_listing_savings, structural_ledger, structural_value
+from . import carry_netting, skill_listing_savings, structural_ledger, structural_value
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -849,9 +849,7 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
     agg: dict[str, dict[str, Any]] = {
         et: {"events": 0, "tokens": 0, "usd": 0.0, "tiers": set()} for et in POPPED_EVENT_TYPES
     }
-    cohort_ttl_events = 0
-    cohort_ttl_usd = 0.0
-    cohort_ttl_tokens = 0
+    cohort_ttl_events, cohort_ttl_usd, cohort_ttl_tokens = 0, 0.0, 0
     import cache_ttl_launch as _launch
     if conn is not None:
         try:
@@ -887,6 +885,8 @@ def summarize(facade, conn: Optional[sqlite3.Connection], cutoff: str, *,
                         cohort_ttl_events += 1
                         cohort_ttl_tokens += int(tok or 0)
                         cohort_ttl_usd += float(usd or 0.0)
+            back_tok, back_usd = carry_netting.fetched_back(facade, conn, EVENT_CARRY_SHRINK, cutoff)
+            agg[EVENT_CARRY_SHRINK]["tokens"] -= back_tok; agg[EVENT_CARRY_SHRINK]["usd"] -= back_usd
         except sqlite3.Error:
             pass
 

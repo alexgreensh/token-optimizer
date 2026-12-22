@@ -859,10 +859,16 @@ def book_post_apply_savings(
     booked = idemp = tot_tok = 0
     tot_usd = 0.0
     last_by_key: dict[tuple[str, bool], dict[str, Any]] = {}
+    warm_before: dict[tuple[tuple[str, bool], str], list[int]] = {}
     for cur in snaps:
         key = (str(cur["model"]), bool(cur["is_subagent"]))
         prev, ts = last_by_key.get(key), cur.get("first_ts")
         if prev is not None and ts is not None and prev.get("last_ts") is not None:
+            if 0.0 <= float(ts) - float(prev["last_ts"]) <= TTL_1H_SECONDS:
+                both = set(cur.get("all_mcp_servers") or ()) | set(prev.get("all_mcp_servers") or ())
+                for a in active_apps:
+                    if float(ts) < a["applied_ts"] and a["server"] in both:
+                        warm_before.setdefault((key, a["server"]), []).append(int(cur.get("first_cr") or 0))
             gap = float(ts) - float(prev["last_ts"])
             if 0.0 <= gap <= TTL_1H_SECONDS and int(cur.get("first_cr") or 0) > 0:
                 matched = [
@@ -870,8 +876,12 @@ def book_post_apply_savings(
                     if float(ts) > a["applied_ts"]
                     and a["server"] not in (cur.get("all_mcp_servers") or ())
                     and a["server"] not in (prev.get("all_mcp_servers") or ())
+                    and (key, a["server"]) in warm_before
                 ]
-                reused = min(int(cur["first_cr"]), cap) if cap > 0 else int(cur["first_cr"])
+                # Only what follow-on starts reuse beyond what they reused with the server on.
+                usual = max((sum(w) // len(w) for w in (warm_before[(key, a["server"])] for a in matched)), default=0)
+                reused = int(cur["first_cr"]) - usual
+                reused = min(reused, cap) if cap > 0 else reused
                 if matched and reused > 0:
                     usd = pricer(str(cur["model"]), reused, reused, 0)
                     srvs = ",".join(sorted({a["server"] for a in matched})[:3])

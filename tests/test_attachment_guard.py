@@ -89,7 +89,7 @@ def test_explicit_state_machine_all_eligible_states_and_rollback_guard() -> None
 
 
 def test_scan_evaluate_resolve_savings_and_replay_idempotency(tmp_path: Path) -> None:
-    """End-to-end CLEAN -> DETECTED -> SUGGESTED -> RESOLVED_SAVED lifecycle with exact idempotency."""
+    """End-to-end CLEAN -> DETECTED -> SUGGESTED -> APPLIED -> RESOLVED_SAVED lifecycle with exact idempotency."""
     snap = tmp_path / "state"
     projects = tmp_path / "projects"
     pdir = projects / "-work-user-secret-proj"
@@ -131,7 +131,11 @@ def test_scan_evaluate_resolve_savings_and_replay_idempotency(tmp_path: Path) ->
     ev2 = ag.evaluate({"session_id": SID}, snapshot_dir=snap, now=t0 + 41, env={ag.ENV_MODE_KEY: "warn"})
     assert ev2 == {"kind": "pass"}
 
-    # 3. User acts: later turns after t0 + 40 have ZERO edited_text_file re-attachments!
+    # 3. User acts, and says so: later turns after t0 + 40 have ZERO edited_text_file re-attachments!
+    assert ag.record_action(
+        snapshot_dir=snap, session_id=SID, att_class="file_edited_snapshot",
+        baseline_per_turn_tokens=rec["baseline_per_turn_tokens"], project_name=pdir.name, now=t0 + 42,
+    )["state"] == ag.STATE_APPLIED
     rows.extend([
         _asst_row(t0 + 100),
         _asst_row(t0 + 140),

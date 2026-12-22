@@ -910,7 +910,9 @@ def resolve(
         baseline_rate = float(marker.get("baseline_per_turn_tokens") or 0.0)
         next_state, saved_tokens, saved_usd = STATE_RESOLVED_NO_CHANGE, 0, 0.0
 
-        if pdir is not None and sid and att_class in CONTROLLABLE_CLASSES and baseline_rate > 0:
+        # A notice alone earns nothing: attachments also stop when the work moves on.
+        if (cur_state == STATE_APPLIED and pdir is not None and sid
+                and att_class in CONTROLLABLE_CLASSES and baseline_rate > 0):
             after_scan = _scan_transcript_attachment_stats(pdir / f"{sid}.jsonl", since_ts=anchor_ts)
             after_turns = int(after_scan["turns"])
             if after_turns >= 2:

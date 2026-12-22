@@ -234,6 +234,19 @@ def test_the_line_shows_only_once_something_was_booked(facade, conn, tmp_path):
     assert (entry["events"], entry["tier"]) == (1, "measured") and entry["cost_saved_usd"] > 0
 
 
+@pytest.mark.parametrize("entry, shown", [
+    (None, False), ({"events": 0, "status": "not_measured"}, False),
+    ({"events": 1, "status": "ok", "tier": "measured", "cost_saved_usd": -0.02, "tokens_saved": 900}, True)])
+def test_the_dashboard_has_no_line_for_a_feature_nobody_switched_on(entry, shown):
+    from test_lever_savings import _node_eval
+    code = (REPO / "skills/token-optimizer/assets/lever_savings.js").read_text(encoding="utf-8")
+    head = ("const esc = s => String(s), num = v => Number(v) || 0; const data = JSON.parse(process.argv[2]);\n")
+    html = _node_eval(head + code + "\nprocess.stdout.write(leverSavingsHtml(data));",
+                      {"savings": {"lever_savings": {} if entry is None else {"skill_bodies": entry}}})
+    assert 'data-lever="tool_loading"' in html  # the list itself was drawn
+    assert ('data-lever="skill_bodies"' in html) is shown
+
+
 def test_both_sides_agree_on_names_limits_and_the_note():
     ts = (REPO / "desktop/token-optimizer-desktop/src/skill-bodies.ts").read_text(encoding="utf-8")
     assert f"POLICY_FILE = '{skill_bodies.POLICY_FILE}'" in ts and f"RECEIPT_DIR = '{skill_bodies.RECEIPT_DIR}'" in ts

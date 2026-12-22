@@ -261,3 +261,78 @@ def test_a_row_booked_for_a_folder_with_a_similar_name_is_voided(measure, tmp_pa
     with db(measure) as conn:
         assert conn.execute("SELECT event_id, reason FROM savings_voids").fetchall() == [
             (rows[2], "the session ran in another folder")]        # not 3: nobody knows where it ran
+
+
+# ---------------------------------------------------------------- long outputs
+
+LONG = "x" * 30001
+
+
+def shortened_output(m, n, stored="b1c2d3e4f.txt", text=LONG, version="2.1.300", calls=1, keep=True, tokens=9091):
+    """A Bash output an older version shortened. stored: the file Claude Code itself kept of it, or None."""
+    command = "cat build.log | tail -n 5000"
+    rows = []
+    for i in range(calls):
+        rows += [{"type": "assistant", "timestamp": at(3, 200).isoformat(), "message": {"role": "assistant", "content": [
+                     {"type": "tool_use", "id": "toolu_%d" % i, "name": "Bash", "input": {"command": command}}]}},
+                 {"type": "user", "timestamp": at(3, 210).isoformat(), "version": version, "message": {
+                     "role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_%d" % i, "content": "short"}]}}]
+    path = session(m, n, 3, extra=rows)
+    if stored:
+        kept = path.with_suffix("") / "tool-results" / stored
+        kept.parent.mkdir(parents=True)
+        kept.write_text(text, encoding="utf-8")
+        os.utime(kept, (at(3, 209).timestamp(),) * 2)
+    if not keep:
+        path.unlink()
+    m._init_trends_db().close()
+    with db(m) as conn:
+        return conn.execute(
+            "INSERT INTO compression_events(timestamp,session_id,session_uuid,feature,command_pattern,original_tokens,"
+            "compressed_tokens,verified,model) VALUES(?,?,?,'bash_compress_pipeline',?,?,1000,1,?)",
+            (at(3, 210).astimezone().replace(tzinfo=None).isoformat(), sid(n), sid(n), command[:20], tokens, MODEL)).lastrowid
+
+
+def counted_shrinks(m):
+    conn = m._init_trends_db()
+    try:
+        return [r[0] for r in conn.execute("SELECT id FROM " + m._counted_table(conn, "compression_events") + " ORDER BY id")]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("change", [
+    {"stored": None},                          # Claude Code kept no file, or it was cleaned up
+    {"stored": "toolu_01abc.txt"},             # another tool's output
+    {"text": "x" * 30000},                     # exactly at the limit: shown in full
+    {"text": "\u00e9" * 29999},                # over 30,000 bytes, not over 30,000 characters
+    {"version": "2.1.246"},                    # that version may have shown the long text
+    {"calls": 2},                              # two calls fit, nobody can tell
+    {"keep": False},                           # transcript gone
+    {"tokens": 8000}])                         # a shorter output
+def test_a_shortened_output_goes_only_with_proof(measure, change):  # noqa: F811
+    proven, unproven = shortened_output(measure, 1), shortened_output(measure, 2, **change)
+    assert counted_shrinks(measure) == [proven, unproven]
+    assert booked_correction.run_once(measure)["done"] is True
+    assert voids(measure) == {proven: booked_correction.LONG_OUTPUT}
+    assert counted_shrinks(measure) == [unproven]
+    with db(measure) as conn:                              # the row itself stays, and undo counts it again
+        assert conn.execute("SELECT COUNT(*) FROM compression_events").fetchone() == (2,)
+        assert booked_correction.undo(measure, conn) == 1
+    assert counted_shrinks(measure) == [proven, unproven]
+
+
+def test_long_outputs_go_on_where_the_time_ran_out(measure, monkeypatch):  # noqa: F811
+    rows = [shortened_output(measure, n) for n in (1, 2, 3)]
+    clock = iter([0, 0, 0, booked_correction.SCAN_SECONDS + 1])
+    with monkeypatch.context() as slow:
+        slow.setattr(booked_correction.time, "monotonic", lambda: next(clock))
+        assert booked_correction.run_once(measure)["done"] is False
+    assert set(voids(measure)) == set(rows[:2])
+    done = booked_correction.run_once(measure)
+    assert done["done"] is True and set(voids(measure)) == set(rows)
+    with db(measure) as conn:
+        before = conn.execute("SELECT * FROM savings_voids").fetchall()
+    assert booked_correction.run_once(measure) == done     # nothing is looked at twice
+    with db(measure) as conn:
+        assert conn.execute("SELECT * FROM savings_voids").fetchall() == before

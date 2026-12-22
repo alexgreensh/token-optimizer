@@ -602,7 +602,7 @@ def _ensure_counted_views(conn):
             conn.create_function('archive_proof_current', 5, archive_void_evidence.proof_current)
             statements[0] += " AND NOT EXISTS (SELECT 1 FROM main.archive_void_evidence_v2 v WHERE v.event_id=e.id AND archive_proof_current(v.path,v.size,v.mtime_ns,v.parent,v.fingerprint)=1)"
         if booked_correction.has_table(conn):
-            statements[0] += " AND " + booked_correction.view_filter("e")
+            statements[0] += " AND " + booked_correction.view_filter("e"); statements[1] += booked_correction.shrink_view_filter("c")
         import archive_verify
         proof = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (archive_verify.TABLE,)).fetchone()
         columns = {r[1] for r in conn.execute("PRAGMA table_info(savings_events)")}

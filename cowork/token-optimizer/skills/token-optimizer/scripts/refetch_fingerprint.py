@@ -272,7 +272,7 @@ def learned(root, tool, *, legacy_pair=None):
             args, response = legacy_pair
             row = conn.execute("SELECT digest FROM seen WHERE tool=? AND args=?", (tool, args)).fetchone()
             return row is not None and row[0] != _response_digest(response)
-    except (sqlite3.Error, OSError, ValueError):
+    except (ImportError, sqlite3.Error, OSError, ValueError):
         return True  # Uncertain state must never cause a denial.
 
 

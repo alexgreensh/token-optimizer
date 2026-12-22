@@ -664,6 +664,7 @@
 "tests/test_setup_connector_booking.py": 0.2,
 "tests/test_setup_hook_uninstall.py": 0.01,
 "tests/test_setup_step.py": 0.22,
+"tests/test_shared_listing_readers.py": 0.3,
 "tests/test_shared_prefix_savings.py": 5.4,
 "tests/test_shipped_comments_private.py": 1.15,
 "tests/test_signed_ledger.py": 1.77,

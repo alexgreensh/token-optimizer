@@ -34,7 +34,7 @@ Runs off the hook hot paths, inside lever_materialize's transaction. Python 3.9+
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 EVENT = "shared_prefix_estimated"
 LEVER_KEY = "shared_prefix"
@@ -144,39 +144,58 @@ def read_session(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "requests": requests, "stale": stale}
 
 
-def with_shared_skills(records: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The records, with the skill list written back where the module sent it in the system prompt.
+def shared_skills(records: Iterable[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
+    """The records in order, with the skill list written back where the module sent it in the
+    system prompt.
 
-    There the listing row holds no entries, so a meter that reads the row would see a session
-    without skills. The skill list is the section's last text. A row that carries its own
-    entries, or names a skill the section does not list, comes back unchanged. Nothing given
-    is modified.
+    There the listing row holds no entries, so a meter that reads the row would see a list that
+    shrank to nothing. Claude Code records the prompt a few rows later: only those rows are held
+    back, up to the first reply. A row that carries its own entries, or names a skill the prompt
+    does not list, comes through as it was. Nothing given is modified.
     """
-    rows = list(records)
-    section = ""
-    for record in rows:
-        attachment = record.get("attachment") if isinstance(record, Mapping) else None
-        if isinstance(attachment, Mapping) and attachment.get("type") == "prompt_snapshot" and not record.get("isSidechain"):
+    section, held = "", []
+    for record in records:
+        attachment = record.get("attachment") if isinstance(record, Mapping) and not record.get("isSidechain") else None
+        kind = attachment.get("type") if isinstance(attachment, Mapping) else None
+        if kind == "prompt_snapshot":
             blocks = attachment.get("systemPrompt")
-            section = next((b for b in blocks if isinstance(b, str) and b.startswith(SECTION_HEAD)), "") if isinstance(blocks, list) else ""
+            found = [b for b in blocks if isinstance(b, str) and b.startswith(SECTION_HEAD)] if isinstance(blocks, list) else []
+            section = found[0] if found else section
+            if found:
+                yield from (_written_back(row, section) for row in held)
+                held = []
+        elif held and isinstance(record, Mapping) and record.get("type") == "assistant":
+            yield from held
+            held = []
+        elif kind == "skill_listing" and is_moved(attachment):
             if section:
-                break
-    if not section:
-        return rows
-    for at, record in enumerate(rows):
-        attachment = record.get("attachment") if isinstance(record, Mapping) else None
-        if not isinstance(attachment, Mapping) or attachment.get("type") != "skill_listing" or record.get("isSidechain"):
-            continue
-        names, content = attachment.get("names"), attachment.get("content")
-        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
-            continue
-        if isinstance(content, str) and _listed(content) & set(names):
-            continue
-        start = max(section.rfind(f"\n- {names[0]}: "), (section + "\n").rfind(f"\n- {names[0]}\n"))
-        text = section[start + 1:] if start >= 0 else ""
-        if set(names) <= _listed(text):
-            rows[at] = {**record, "attachment": {**attachment, "content": text}}
-    return rows
+                record = _written_back(record, section)
+            elif not held:
+                held = [record]
+                continue
+        if held:
+            held.append(record)
+        else:
+            yield record
+    yield from held
+
+
+def is_moved(attachment: Mapping[str, Any]) -> bool:
+    """Whether a skill_listing row names skills but holds none of their entries."""
+    names, content = attachment.get("names"), attachment.get("content")
+    return (isinstance(names, list) and bool(names) and all(isinstance(n, str) and n for n in names)
+            and not (isinstance(content, str) and _listed(content) & set(names)))
+
+
+def _written_back(record: Mapping[str, Any], section: str) -> Mapping[str, Any]:
+    attachment = record.get("attachment") if isinstance(record, Mapping) else None
+    if not isinstance(attachment, Mapping) or attachment.get("type") != "skill_listing" or not is_moved(attachment):
+        return record
+    names = attachment["names"]
+    # The skill list is the section's last text, so its first entry is the last such line.
+    start = max(section.rfind(f"\n- {names[0]}: "), (section + "\n").rfind(f"\n- {names[0]}\n"))
+    text = section[start + 1:] if start >= 0 else ""
+    return {**record, "attachment": {**attachment, "content": text}} if set(names) <= _listed(text) else record
 
 
 def _listed(text: str) -> set[str]:

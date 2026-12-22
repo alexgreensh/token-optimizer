@@ -29,6 +29,8 @@ import stat
 import tempfile
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
+from . import booked_rows
+
 EVENT_OBSERVED = "skill_listing_policy_observed"
 # Retained as a constant so legacy rows from the dead overlay path can be purged/ignored.
 EVENT_ESTIMATED = "skill_listing_policy_estimated"
@@ -36,6 +38,7 @@ EVENT_REVERSAL = "skill_listing_policy_reversal"
 ALL_EVENT_TYPES = (EVENT_OBSERVED, EVENT_ESTIMATED, EVENT_REVERSAL)
 
 LEVER_KEY = "skill_listing_policy"
+REVERSAL_PREFIX = "lever:skill_listing:reversal:"
 LEVER_LABEL = "Skill-listing policy"
 PILOT_LABEL = "Skill-listing policy"
 BASELINE_FILE = "baseline_listing.json"
@@ -269,38 +272,18 @@ def _insert_verified(
     detail: Mapping[str, Any],
     model: str,
     idempotency_key: str,
-) -> int:
-    """Insert one savings_events row idempotently and verify via read-back."""
+) -> str:
+    """Write or bring up to date one row (`booked_rows.book`); a reversed row stays as it was."""
     from . import lever_savings  # noqa: PLC0415
 
-    if not idempotency_key:
-        raise ValueError("idempotency_key is required")
     lever_savings.ensure_schema(conn)
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO savings_events "
-        "(timestamp, event_type, tokens_saved, cost_saved_usd, session_id, "
-        "session_uuid, detail, model, unjoinable, origin, backfill_key) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-        (
-            timestamp,
-            event_type,
-            int(tokens_saved),
-            round(float(cost_saved_usd), 6),
-            session_id,
-            session_uuid,
-            json.dumps(detail, sort_keys=True, separators=(",", ":")),
-            model or "unknown",
-            ORIGIN,
-            idempotency_key,
-        ),
-    )
-    if int(cur.rowcount or 0) != 1:
-        return 0
-    row = conn.execute(
-        "SELECT 1 FROM savings_events WHERE backfill_key = ?",
-        (idempotency_key,),
-    ).fetchone()
-    return 1 if row is not None else 0
+    reversed_already = conn.execute(
+        "SELECT 1 FROM savings_events WHERE backfill_key = ?", (REVERSAL_PREFIX + idempotency_key,)).fetchone()
+    return booked_rows.book(
+        conn, timestamp=timestamp, event_type=event_type, tokens_saved=tokens_saved,
+        cost_saved_usd=cost_saved_usd, session_id=session_id, session_uuid=session_uuid,
+        detail=detail, model=model, idempotency_key=idempotency_key, origin=ORIGIN,
+        frozen=reversed_already is not None)
 
 
 def _price_turns(
@@ -507,7 +490,7 @@ def record_session(
         "saved_usd_gross": round(priced["saved_usd"], 6),
         "reference_units": round(priced["net_ref_units"], 4),
     }
-    inserted = _insert_verified(
+    booked = _insert_verified(
         conn,
         timestamp=lever_savings._local_naive_iso(priced["last_ts"]),
         event_type=EVENT_OBSERVED,
@@ -519,11 +502,12 @@ def record_session(
         model=priced["model"],
         idempotency_key=idem_key,
     )
+    inserted = int(booked == booked_rows.INSERTED)
     if commit:
         conn.commit()
 
     # Falsifier tripwire: net-negative observed session quarantines AND reverts TO-owned entries.
-    if quarantine_on_net_loss and inserted > 0 and priced["net_usd"] < 0:
+    if quarantine_on_net_loss and booked != booked_rows.SAME and priced["net_usd"] < 0:
         try:
             slp.quarantine_policy(snap, reason=f"net_loss_session:{session_uuid}", facade=facade)
         except Exception:
@@ -570,8 +554,8 @@ def record_reversal(
         except ValueError:
             pass
 
-    rev_key = f"lever:skill_listing:reversal:{original_key}"
-    inserted = _insert_verified(
+    rev_key = REVERSAL_PREFIX + original_key
+    booked = _insert_verified(
         conn,
         timestamp=datetime.now().isoformat(),
         event_type=EVENT_REVERSAL,
@@ -589,6 +573,7 @@ def record_reversal(
         model=str(model or "unknown"),
         idempotency_key=rev_key,
     )
+    inserted = int(booked == booked_rows.INSERTED)
     if commit:
         conn.commit()
     return {"inserted": inserted, "reversal_key": rev_key, "tier": orig_tier}

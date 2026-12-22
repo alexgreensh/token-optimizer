@@ -651,10 +651,6 @@ def test_savings_dashboard_and_pilot_line_end_to_end(m) -> None:
         story_s = tr.full()
         story_s["postcompact_restore_savings"] = pcr_s
         story_s["lever_savings"] = s_after["lever_savings"]
-        story_s["action_savings"]["estimates_usd"]["postcompact_restore_savings"] = pcr_s["cost_saved_usd"]
-        story_s["action_savings"]["estimated_usd"] = round(
-            float(story_s["action_savings"]["estimated_usd"]) + float(pcr_s["cost_saved_usd"]), 6
-        )
         esc = (
             "const esc = x => String(x == null ? '' : x).replace(/[&<>\"']/g, "
             "c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
@@ -671,9 +667,9 @@ def test_savings_dashboard_and_pilot_line_end_to_end(m) -> None:
         out = json.loads(proc.stdout)
         assert 'data-lever="postcompact_restore"' in out["card"]
         assert "[measured]" in out["card"]
-        assert "Lean post-compact restore" in out["story"]
-        legacy_html = tr.render_savings(story_s, with_story=False)
-        assert "Lean post-compact restore" in legacy_html
+        assert "not in the total" in out["card"]
+        assert "so it is not in the total" in out["story"]
+        assert "Lean post-compact restore" not in tr.render_savings(story_s, with_story=False)
 
     # Pilot report line + <=12 line cap
     report = {
@@ -687,7 +683,7 @@ def test_savings_dashboard_and_pilot_line_end_to_end(m) -> None:
     }
     lines = pilot_report.render(report)
     assert len(lines) <= 12
-    assert any(ln.startswith("Lean post-compact restore: $") and "[measured]" in ln for ln in lines), lines
+    assert any(ln.startswith("Lean post-compact restore: $") and ln.endswith("[measured], not in the total") for ln in lines), lines
 
 
 # ---------------------------------------------------------------------------

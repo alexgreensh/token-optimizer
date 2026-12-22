@@ -5983,8 +5983,8 @@ def _action_savings_components(summary, reread=None):
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
-    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated", "postcompact_restore_savings", "postcompact_reread_savings"):
-        if summary.get(key) is not None and (key not in ("postcompact_restore_savings", "postcompact_reread_savings") or int(summary[key].get("events") or 0) > 0):
+    for key in ("nudge_followed", "cold_guard_estimated", "cache_ttl_policy_estimated", "cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized_estimated", "task_boundary_restart_estimated", "attachment_waste_estimated", "postcompact_reread_savings"):
+        if summary.get(key) is not None and (key != "postcompact_reread_savings" or int(summary[key].get("events") or 0) > 0):
             estimates[key] = float(summary[key].get("cost_saved_usd") or 0)
     overhead = ((summary.get("session_effect") or {}).get("overhead") or {}); estimates["mod_fresh_estimated"] = mod_fresh_booking.additive(summary.get("mod_fresh_estimated"), summary.get("handover_rerun"))
     estimates["expand_overhead"] = -max(0.0, float(overhead.get("expand_usd") or 0))

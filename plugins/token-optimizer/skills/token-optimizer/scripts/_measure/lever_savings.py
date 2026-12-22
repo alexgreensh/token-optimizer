@@ -38,8 +38,8 @@ Explicit state machine per lever event key (`backfill_key` / `pause_key`):
   UNOBSERVED -> APPLIED_PENDING_SESSIONS -> RECORDED -> SUPERSEDED_OR_UNDONE
   - UNOBSERVED / APPLIED_PENDING_SESSIONS: no row in `savings_events`; UI shows
     "not measured yet" (never 0, never fabricated).
-  - RECORDED: one immutable row per unique key via `INSERT OR IGNORE` on the
-    partial unique index (`idx_savings_events_backfill_key` / `pause_key`).
+  - RECORDED: one row per unique key (`idx_savings_events_backfill_key` / `pause_key`).
+    A session counted while open is brought up to date by its fuller count (`booked_rows`).
   - SUPERSEDED_OR_UNDONE: structural trims closed on undo stop accruing in
     later sessions while preserving prior realized rows.
 
@@ -58,7 +58,7 @@ import sqlite3
 import tempfile
 from typing import Any, Mapping, Optional, Sequence
 
-from . import carry_netting, shared_prefix_savings, skill_listing_savings, structural_ledger, structural_value, suggestion_savings
+from . import booked_rows, carry_netting, shared_prefix_savings, skill_listing_savings, structural_ledger, structural_value, suggestion_savings
 
 ORIGIN = "lever_savings"
 CARRY_FEATURES = frozenset({
@@ -239,20 +239,12 @@ def _insert_event_idempotent(
     detail: dict[str, Any], model: Optional[str], idempotency_key: str,
     unjoinable: int = 0, origin: str = ORIGIN,
 ) -> int:
-    """Insert one savings_events row idempotently. Returns 1 if inserted, 0 if replay."""
-    if not idempotency_key:
-        raise ValueError("idempotency_key is required")
+    """Returns 1 for a new row, 0 for a replay or an open session's fuller count (`booked_rows`)."""
     ensure_schema(conn)
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO savings_events "
-        "(timestamp, event_type, tokens_saved, cost_saved_usd, session_id, "
-        "session_uuid, detail, model, unjoinable, origin, backfill_key) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (timestamp, event_type, int(tokens_saved), round(float(cost_saved_usd), 6),
-         session_id, session_uuid, json.dumps(detail, sort_keys=True, separators=(",", ":")),
-         model or "unknown", int(unjoinable), origin, idempotency_key),
-    )
-    return int(cur.rowcount or 0)
+    return int(booked_rows.INSERTED == booked_rows.book(
+        conn, timestamp=timestamp, event_type=event_type, tokens_saved=tokens_saved,
+        cost_saved_usd=cost_saved_usd, session_id=session_id, session_uuid=session_uuid,
+        detail=detail, model=model, idempotency_key=idempotency_key, unjoinable=unjoinable, origin=origin))
 
 
 # ------------------------------------------------------------------ Lever 1
@@ -593,6 +585,7 @@ def record_cache_policy_session(
                 "saved_usd": round(ttl_res["saved_usd"], 6), "premium_usd": round(ttl_res["premium_usd"], 6),
                 "read_5_60_tokens": ttl_res["read_5_60_tokens"], "write_1h_tokens": ttl_res["write_1h_tokens"],
                 "write_5m_tokens": ttl_res["write_5m_tokens"], "reference_units": round(ttl_res["net_ref_units"], 4),
+                "requests": len(turns),
             }
             if policy_kind == "cohort_5m" and launch_receipt is not None:
                 det.update(
@@ -645,7 +638,7 @@ def record_cache_policy_session(
                         "tier": "estimated", "lever": "cache_write_policy", "sub_lever": "avoidable_cache_breaks",
                         "baseline_id": base_id, "baseline_rebuilt_tokens": round(base_rebuilt, 2),
                         "actual_rebuilt_tokens": int(actual_rebuilt),
-                        "actual_break_events": int(br.get("break_events") or 0),
+                        "actual_break_events": int(br.get("break_events") or 0), "requests": len(turns),
                         "reference_units": round(br_ref_u, 4),
                     },
                 )

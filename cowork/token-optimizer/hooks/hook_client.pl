@@ -26,6 +26,8 @@ my $mac = $^O eq 'darwin';
 my $WAIT = 0.1;    # longest silence accepted before committing, seconds
 
 sub launcher {
+    # Bash ends 127 on a missing file, which the host shows as a hook error.
+    exit 0 unless -r "$root/hooks/python-launcher.sh";
     $SIG{PIPE} = $pipe;    # an ignored signal would survive exec
     for my $b (qw(bash /bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash)) {
         exec {$b} $b, "$root/hooks/python-launcher.sh", "$root/hooks/run.py", @_;
@@ -35,17 +37,18 @@ sub launcher {
 
 sub direct { launcher(@hook) }
 
-# The system call number of sendmsg, or 0 where it is not known.
-sub sendmsg_number {
-    return 28 if $mac;
-    return 0 unless $^O eq 'linux';
+# The system call numbers of sendmsg and gettimeofday, or none where they are
+# not known.
+sub call_numbers {
+    return (28, 116) if $mac;
+    return unless $^O eq 'linux';
     require Config;
-    return 46 if $Config::Config{archname} =~ /^x86_64/;
-    return 211 if $Config::Config{archname} =~ /^aarch64/;
-    return 0;
+    return (46, 96) if $Config::Config{archname} =~ /^x86_64/;
+    return (211, 169) if $Config::Config{archname} =~ /^aarch64/;
+    return;
 }
 
-my $sendmsg = sendmsg_number();
+my ($sendmsg, $gettimeofday) = call_numbers();
 my $base = $ENV{XDG_CACHE_HOME} || '';
 $base = ($ENV{HOME} || '') . '/.cache' unless $base =~ m{^/};
 my $dir = "$base/token-optimizer/hook-worker";
@@ -103,27 +106,47 @@ sub dial {
         $path = $name;
     }
     my $sock;
+    # F_SETFL, O_NONBLOCK: no call on this socket ever waits by itself. A frozen
+    # worker would hold a write, and on Linux a full queue holds the connect.
     my $ok = socket($sock, 1, 1, 0)
+        && fcntl($sock, 4, $mac ? 4 : 2048)
         && connect($sock, $mac ? pack('CCa104', 106, 1, $path) : pack('Sa108', 1, $path));
     if ($here) { chdir $here or chdir $cwd or exit 0 }
     return $ok ? $sock : undef;
 }
 
 sub ready {
-    my ($sock, $write) = @_;
+    my ($sock, $write, $limit) = @_;
     my $bits = '';
     vec($bits, fileno($sock), 1) = 1;
-    return 0 < ($write ? select(undef, $bits, undef, $WAIT) : select($bits, undef, undef, $WAIT));
+    return 0 < ($write ? select(undef, $bits, undef, $limit) : select($bits, undef, undef, $limit));
 }
 
+# Seconds with their fraction. Time::HiRes would cost a module load per hook.
+sub now {
+    my $time = "\0" x 16;
+    syscall($gettimeofday, $time, 0, 0);    # macOS writes through a third pointer too
+    my ($s, $us) = unpack 'ql', $time;
+    return $s + $us / 1e6;
+}
+
+# Not there yet: interrupted, or the call would have had to wait. By number,
+# because %! loads a module. 35 is macOS, 11 is Linux.
+sub again { return $! == 4 || $! == ($mac ? 35 : 11) }
+
+# All of it within $WAIT, whatever its size and however slowly it is taken.
 sub put {
     my ($sock, $data) = @_;
-    my $at = 0;
+    my ($at, $end) = (0);
     while ($at < length $data) {
-        return unless ready($sock, 1);
         my $n = syswrite($sock, $data, length($data) - $at, $at);
-        return unless $n;
-        $at += $n;
+        if ($n) { $at += $n; next }
+        return unless !defined $n && again();
+        my $now = now();
+        $end ||= $now + $WAIT;
+        my $left = $end - $now;
+        return if $left <= 0 || $left > 2 * $WAIT;    # over, or the clock was set back
+        ready($sock, 1, $left);
     }
     return 1;
 }
@@ -181,7 +204,7 @@ my $ask = join "\0", 'TOHW3', $root, $cwd, $$, getppid, umask, getpriority(0, 0)
     $pythons, scalar(@hook), @hook, map { "$_=$ENV{$_}" } keys %ENV;
 direct() unless put($sock, pack('N', length $ask) . $ask);
 my $answer = '';
-direct() unless ready($sock, 0) && sysread($sock, $answer, 1) && $answer eq 'R';
+direct() unless ready($sock, 0, $WAIT) && sysread($sock, $answer, 1) && $answer eq 'R';
 
 # From here a signal ends this process, which the child sees and acts on the
 # way a hook acts on the signal itself.
@@ -189,8 +212,9 @@ $SIG{TERM} = $SIG{INT} = sub { exit 0 };
 $main::committed = 1;    # the loader in hooks.json starts nothing from here on
 unless (commit($sock)) { direct() }
 while (1) {
+    ready($sock, 0, undef);
     my $n = sysread $sock, my $word, 1;
-    next if !defined $n && $! == 4;    # EINTR, by number: %! loads a module
+    next if !defined $n && again();
     direct() if $n && $word eq 'X';    # the child ran nothing and read nothing
     exit 0;
 }

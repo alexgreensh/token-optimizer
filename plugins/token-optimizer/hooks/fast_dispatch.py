@@ -140,10 +140,44 @@ def _plugin_disabled_claude(claude_dir: str) -> bool:
     return found_any
 
 
+def _plugin_folder_choice(base: str) -> bool | None:
+    """What run._own_runtime_choice would find in another runtime's plugin data folder:
+    False for a recorded "no", True when nothing there can change the answer, None when
+    only run.py can tell."""
+    try:
+        with os.scandir(os.path.join(base, "plugins", "data")) as entries:
+            folders = [e.path for e in entries if e.name.startswith("token-optimizer-")]
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return None
+    if not folders:
+        return True
+    path = os.path.join(folders[0], "config", "config.json")
+    if len(folders) > 1 or os.path.islink(folders[0]) or os.path.islink(path):
+        return None
+    cfg = _read_json_small(path)
+    if isinstance(cfg, dict) and cfg.get("enterprise_consent_shown") is False:
+        return False
+    return True if isinstance(cfg, dict) or not os.path.exists(path) else None
+
+
 def _fast_consent_ok(runtime: str) -> bool | None:
     """Return True if consent is clearly granted, False if clearly denied, None to fall back."""
     base = _runtime_base_dir(runtime)
-    cfg = _read_json_small(os.path.join(base, "token-optimizer", "config.json"))
+    path = os.path.join(base, "token-optimizer", "config.json")
+    if runtime == "claude":
+        return _recorded_choice(path)
+    # `consent --reset` writes to the plugin's own folder where there is one.
+    own = _plugin_folder_choice(base)
+    if own is not True:
+        return own
+    # An opt-out here can be older than a grant there, and a link is no choice.
+    return True if _recorded_choice(path) and not os.path.islink(path) else None
+
+
+def _recorded_choice(path: str) -> bool | None:
+    cfg = _read_json_small(path)
     if not isinstance(cfg, dict):
         return None
     if cfg.get("opted_out") is True:

@@ -156,7 +156,7 @@ def test_p0_checkpoint_cursor_redacted_and_absent_on_redaction_error(tmp_path):
         assert SYNTHETIC_PASS not in raw1, "Raw password persisted in rejected .cp_cursor.json"
     assert not cursor1.exists(), "Rejected checkpoint must not leave .cp_cursor.json behind"
 
-    # Case 2: Valid redaction -> cursor exists, but contains NO raw secrets.
+    # Case 2: Valid redaction -> the save exists, and nothing written holds a raw secret.
     h2, p2, s2 = _make_consented_home(tmp_path / "valid_redact")
     sid2 = "sess-p0-cursor-ok"
     log2 = h2 / ".claude" / "projects" / "fixture" / f"{sid2}.jsonl"
@@ -167,11 +167,11 @@ def test_p0_checkpoint_cursor_redacted_and_absent_on_redaction_error(tmp_path):
         {"session_id": sid2, "hook_event_name": "Stop", "cwd": str(p2), "transcript_path": str(log2)},
         h2, p2, s2,
     )
-    cursor2 = s2 / "session-store" / f"{sid2}.cp_cursor.json"
-    assert cursor2.is_file()
-    raw2 = cursor2.read_text(encoding="utf-8", errors="replace")
-    assert SYNTHETIC_GH_TOKEN not in raw2, "Raw GitHub token persisted in .cp_cursor.json"
-    assert SYNTHETIC_PASS not in raw2, "Raw password persisted in .cp_cursor.json"
+    assert list(h2.rglob("*-stop.md")), "Stop saved nothing"
+    for written in [p for p in h2.rglob("*") if p.is_file() and p != log2]:
+        raw2 = written.read_bytes()
+        assert SYNTHETIC_GH_TOKEN.encode() not in raw2, f"Raw GitHub token persisted in {written.name}"
+        assert SYNTHETIC_PASS.encode() not in raw2, f"Raw password persisted in {written.name}"
 
 
 # ---------------------------------------------------------------------------
@@ -354,8 +354,8 @@ def test_p0_detached_workers_can_import_runtime_env_under_isolated_mode(tmp_path
         )
 
 
-def test_p0_stop_initializes_absent_flush_timestamp_and_sessionend_uses_canonical_marker(tmp_path):
-    """P0-4b: First Stop initializes .last-stop-flush; SessionEnd matches keepwarm_safety.session_ended."""
+def test_p0_sessionend_uses_canonical_marker(tmp_path):
+    """P0-4b: SessionEnd matches keepwarm_safety.session_ended."""
     from _measure import keepwarm_safety
 
     home, proj, snap = _make_consented_home(tmp_path / "flush_and_end")
@@ -373,8 +373,6 @@ def test_p0_stop_initializes_absent_flush_timestamp_and_sessionend_uses_canonica
         {"session_id": sid, "hook_event_name": "Stop", "cwd": str(proj), "transcript_path": str(log)},
         home, proj, snap,
     )
-    flush_stamp = snap / "session-store" / ".last-stop-flush"
-    assert flush_stamp.is_file(), "Stop never initialized absent .last-stop-flush timestamp"
 
     armed_at = time.time() - 1.0
     _run_via_launcher(

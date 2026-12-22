@@ -709,7 +709,7 @@ def handle_stop_failure(runtime: str = "claude") -> int:
     return 0
 
 
-def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_id=None, trigger="auto"):
+def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_id=None, trigger="auto", **project):
     """Run canonical ``facade.compact_capture`` under an atomic ordering generation.
 
     Honors ``--ordering-generation`` (auto-claims a monotonic generation) or
@@ -735,7 +735,7 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
         )
     if ord_gen is None or ord_gen <= 0:
         return facade.compact_capture(
-            transcript_path=transcript_path, session_id=session_id, trigger=trigger
+            transcript_path=transcript_path, session_id=session_id, trigger=trigger, **project
         )
     state = hook_state_markers.read_capture_state(snap, eff_sid)
     try:
@@ -744,7 +744,7 @@ def run_ordered_compact_capture(facade, args, *, transcript_path=None, session_i
     except (TypeError, ValueError):
         pass
     result = facade.compact_capture(
-        transcript_path=transcript_path, session_id=session_id, trigger=trigger
+        transcript_path=transcript_path, session_id=session_id, trigger=trigger, **project
     )
     if not result:
         return result

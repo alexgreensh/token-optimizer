@@ -28,7 +28,7 @@ _hook = ContextVar("report_hook", default=False)
 _process = ContextVar("report_process", default=(None, None))
 _MARKER = re.compile(
     r"(?:once-(?:ensure-health|compact-restore-new-session|quality-cache-force)"
-    r"|prompt-cache|resumable|quality-cache)-[a-zA-Z0-9_-]{1,160}\.json"
+    r"|prompt-cache|resumable|quality-cache|quality-resume)-[a-zA-Z0-9_-]{1,160}\.json"
 )
 
 

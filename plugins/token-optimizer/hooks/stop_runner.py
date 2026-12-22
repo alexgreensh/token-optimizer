@@ -273,7 +273,10 @@ def _sub_compact_capture_stop(hook_input: dict) -> None:
     transcript = hook_input.get("transcript_path")
     sid = hook_input.get("session_id")
     project = {"cwd": hook_input["cwd"]} if hook_input.get("cwd") else {}
-    measure.compact_capture(transcript_path=transcript, session_id=sid, trigger="stop", **project)
+    # Ordered, so an async PreCompact save that started earlier cannot replace this one.
+    import hook_checkpoint_fast  # noqa: PLC0415
+    hook_checkpoint_fast.run_ordered_compact_capture(
+        measure, ["--ordering-generation"], transcript_path=transcript, session_id=sid, trigger="stop", **project)
     # --quiet: no print. The dispatch only prints when result is truthy AND
     # --quiet is NOT in args; the Stop path always has --quiet, so no print.
     # Non-quiet output (if ever needed) would go through the stdout buffer.

@@ -172,7 +172,7 @@ RECORD = """    if os.environ.get("PARITY_RECORD_SPAWNS"):
             env.pop(own, None)
         with open(os.environ["PARITY_RECORD_SPAWNS"], "a") as out:
             out.write(json.dumps([list(map(str, argv)), sorted(env.items()), str(kwargs.get("cwd") or os.getcwd())]) + "\\n")
-        argv = ["/usr/bin/true"]
+        argv = ["true"]
 """
 
 
@@ -238,15 +238,16 @@ def _play(tmp_path, workers, **env):
 
 @pytest.mark.parametrize("worker", [False, True])
 def test_session_end_hands_over_its_background_job(tmp_path, worker):
-    """The job runs in a separate ordinary process later on both paths. The
-    hook's part is leaving it in the durable queue before it returns."""
-    home = Home(tmp_path, worker, record=False)
+    """The job runs in a separate process on both paths. The hook's part is
+    starting exactly one, for this session's end."""
+    home = Home(tmp_path, worker)
     try:
         if worker:
             _start_worker(home, tmp_path)
         assert all(code == 0 and not err for code, _, err in home.fire("SessionEnd", "other", dict(reason="other"), 1))
-        queue = home.home / ".claude/_backups/token-optimizer/session-store/.bg-queue"
-        assert len(list(queue.glob("flush-end-*.pending"))) == 1
+        started = [json.loads(line)[0] for line in (home.home / "spawned.jsonl").read_text().splitlines()]
+        (flush,) = [argv for argv in started if "session-end-flush-worker" in argv]
+        assert flush[flush.index("--trigger") + 1] == "end" and SESSION in flush
     finally:
         home.stop()
 

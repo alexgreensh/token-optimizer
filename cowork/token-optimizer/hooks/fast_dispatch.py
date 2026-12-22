@@ -525,93 +525,11 @@ def main() -> int:
         except BaseException:
             return 0
 
-    # 2b. Lean PostCompact / quality-cache --force --quiet (no measure import)
-    if (
-        script_rel == "skills/token-optimizer/scripts/measure.py"
-        and script_args[:1] == ["quality-cache"]
-        and "--force" in script_args
-        and "--quiet" in script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_QUALITY_CACHE", "") != "1"
-    ):
-        try:
-            import hook_quality_fast
-            return int(hook_quality_fast.handle_cli(script_args[1:]) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
-
-    # 2c. Lean SessionStart & UserPromptSubmit routers (Claude & Codex, no measure import)
-    if (
-        script_rel == "hooks/sessionstart_runner.py"
-        and not script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_LIFECYCLE", "") != "1"
-    ):
-        try:
-            import hook_lifecycle_fast
-            return int(hook_lifecycle_fast.handle_session_start(hooks_dir, runtime=runtime) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
-
-    if (
-        script_rel == "hooks/userpromptsubmit_runner.py"
-        and not script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_LIFECYCLE", "") != "1"
-    ):
-        try:
-            import hook_lifecycle_fast
-            return int(hook_lifecycle_fast.handle_user_prompt_submit(hooks_dir, runtime=runtime) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
-
-    # 2d. Lean Stop, SessionEnd, and StopFailure handlers (Claude & Codex, no measure import)
-    if (
-        script_rel == "hooks/stop_runner.py"
-        and not script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1"
-    ):
-        try:
-            import hook_checkpoint_fast
-            return int(hook_checkpoint_fast.handle_stop_or_session_end(scripts_dir, hooks_dir, runtime=runtime) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
-
-    if (
-        script_rel == "skills/token-optimizer/scripts/measure.py"
-        and script_args[:1] == ["compact-capture"]
-        and "--trigger" in script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1"
-    ):
-        try:
-            import hook_checkpoint_fast
-            if "stop-failure" in script_args:
-                return int(hook_checkpoint_fast.handle_stop_failure(runtime=runtime) or 0)
-            if "--quiet" in script_args:
-                return int(hook_checkpoint_fast.handle_compact_capture_cli(script_args[1:], runtime=runtime) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
-
-    if (
-        script_rel == "skills/token-optimizer/scripts/measure.py"
-        and script_args[:1] == ["checkpoint-trigger"]
-        and "--quiet" in script_args
-        and os.environ.get("TOKEN_OPTIMIZER_LEGACY_CHECKPOINT", "") != "1"
-    ):
-        try:
-            import hook_checkpoint_fast
-            return int(hook_checkpoint_fast.handle_checkpoint_trigger(script_args[1:], runtime=runtime) or 0)
-        except SystemExit:
-            return 0
-        except BaseException:
-            return 0
+    # SessionStart, UserPromptSubmit, Stop, SessionEnd, PreCompact, PostCompact,
+    # StopFailure and the save before an agent take step 4, the ordinary runners.
+    # Shorter versions of them lived here. They were quick because they left work
+    # out: messages, saves between turns, most of a checkpoint.
+    # tests/test_hook_routes_agree.py compares the routes.
 
     # 3. Codex SubagentStart / SubagentStop (lean O(delta) path, no runtime_env/measure import)
     if (

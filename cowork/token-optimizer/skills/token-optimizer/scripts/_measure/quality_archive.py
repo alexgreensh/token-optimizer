@@ -466,7 +466,7 @@ def _rec_track_tool_result(rec, block, idx, ts):
 
 def _parse_jsonl_for_quality(filepath, checkpoint=None):
     """Extract quality signals and compaction markers from a JSONL session."""
-    from . import quality_checkpoint, transcript_stream
+    from . import quality_checkpoint, quality_resume, transcript_stream
     _measure_facade = _compat.facade()
     if _measure_facade._use_codex_session_adapter(filepath):
         try:
@@ -522,9 +522,37 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
     saved_checkpoint = None
     parsed_offset = 0
     window_offset = 0
+    slot = quality_resume.active()
+
+    def _store_scan(handle):
+        if slot is not None:
+            slot.save(handle, _rec, dict(
+                reads=reads, writes=writes, tool_results=tool_results, tool_result_meta=tool_result_meta,
+                tool_name_by_id=tool_name_by_id, system_reminders=system_reminders, messages=messages,
+                agent_dispatches=agent_dispatches, decisions=decisions, context_tokens=context_tokens,
+                safe_pause=safe_pause, window_offset=window_offset,
+            ), idx=idx, compactions=compactions, tool_calls=tool_calls, model=current_model,
+                first_ts=_rec_first_ts, last_ts=_rec_last_ts, cwd=_rec_cwd,
+                boundary=saved_checkpoint["offset"] if saved_checkpoint else None)
+
     try:
         with open(filepath, "rb") as f:
-            if checkpoint:
+            state = slot.restore(f) if slot is not None else None
+            if state is not None:
+                _rec, _window = state["rec"], state["window"]
+                reads, writes, tool_results, tool_result_meta, tool_name_by_id = (
+                    _window[k] for k in ("reads", "writes", "tool_results", "tool_result_meta", "tool_name_by_id"))
+                system_reminders, messages, agent_dispatches, decisions = (
+                    _window[k] for k in ("system_reminders", "messages", "agent_dispatches", "decisions"))
+                context_tokens, safe_pause, window_offset = (
+                    _window[k] for k in ("context_tokens", "safe_pause", "window_offset"))
+                idx, compactions, tool_calls, current_model = (
+                    state[k] for k in ("idx", "compactions", "tool_calls", "model"))
+                _rec_first_ts, _rec_last_ts, _rec_cwd, parsed_offset = (
+                    state[k] for k in ("first_ts", "last_ts", "cwd", "offset"))
+                if checkpoint and checkpoint.get("offset") == state["boundary"]:
+                    saved_checkpoint = checkpoint
+            elif checkpoint:
                 resumed = quality_checkpoint.restore(f, checkpoint)
                 if resumed is not None:
                     _rec = resumed
@@ -537,7 +565,8 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                     _rec_cwd = checkpoint["cwd"]
                     parsed_offset = checkpoint["offset"]
                     window_offset = parsed_offset
-            for line_offset, line, record in quality_checkpoint.records(f, transcript_stream.LINE_BYTES):
+            for line_offset, line, record in quality_resume.keep_partial(
+                    quality_checkpoint.records(f, transcript_stream.LINE_BYTES), lambda: _store_scan(f)):
                 rec_type = record.get("type")
                 ts = record.get("timestamp", "")
                 if rec_type == "tool_result" and not record.get("isSidechain"):
@@ -755,6 +784,7 @@ def _parse_jsonl_for_quality(filepath, checkpoint=None):
                 idx += 1
             if f.tell() - window_offset > _measure_facade.codex_session.MAX_PARSE_FILE_BYTES:
                 return quality_checkpoint.ParseFailure("too_large")
+            _store_scan(f)
     except (PermissionError, OSError):
         return quality_checkpoint.ParseFailure("unreadable")
 
@@ -941,6 +971,11 @@ def detect_bloated_results(quality_data):
 
     bloated = []
     estimated_waste_tokens = 0
+    import bisect
+    # Start at the result's own place. Walking up to it from the first message
+    # every time took over a second on a long session.
+    positions = [message[0] for message in messages]
+    in_order = all(a <= b for a, b in zip(positions, positions[1:]))
 
     for ridx, tool_id, result_size, _ in tool_results:
         if result_size < BLOAT_THRESHOLD_CHARS:
@@ -950,7 +985,8 @@ def detect_bloated_results(quality_data):
         # (simplified heuristic: if the next few messages are substantive,
         # the result was probably used)
         was_referenced = False
-        for midx, role, text_len, is_substantive in messages:
+        for at in range(bisect.bisect_right(positions, ridx) if in_order else 0, len(messages)):
+            midx, role, _text_len, is_substantive = messages[at]
             if midx > ridx and role == "assistant" and is_substantive:
                 was_referenced = True
                 break
@@ -5472,8 +5508,10 @@ def quality_cache(throttle_seconds=None, warn_threshold=None, quiet=None, sessio
         except Exception:
             prev_result = {}
         checkpoint = prev_result.get("_quality_checkpoint")
-        quality_data = (_measure_facade._parse_jsonl_for_quality(filepath, checkpoint)
-                        if checkpoint else _measure_facade._parse_jsonl_for_quality(filepath))
+        from . import quality_resume
+        with quality_resume.beside(cache_path):
+            quality_data = (_measure_facade._parse_jsonl_for_quality(filepath, checkpoint)
+                            if checkpoint else _measure_facade._parse_jsonl_for_quality(filepath))
         parsed_compactions = 0
         if not quality_data:
             try:

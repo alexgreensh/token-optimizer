@@ -1,12 +1,14 @@
 """Drive Token Optimizer hooks the way the host does, for outcome tests.
 
 Every helper runs the EXACT hooks/hooks.json command string through /bin/sh
-(-> python-launcher.sh -> run.py -> module_runner -> the script) with a
+(-> python-launcher.sh -> fast_dispatch.py or run.py -> the script) with a
 sandboxed HOME, a consented install and a realistic transcript, so a test
 checks what a user gets, not what an inner function returns.
 
-``run_hook`` also loads tests/fixtures/raise_monitor/sitecustomize.py, which
-logs every exception raised inside the plugin tree (see test_swallowed_errors).
+``run_hook`` takes the launcher's default route. A test marked
+``@pytest.mark.usefixtures("hook_route")`` runs on both routes.
+tests/fixtures/raise_monitor/sitecustomize.py logs every exception raised inside
+the plugin tree (see test_swallowed_errors).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -132,11 +135,80 @@ def consented_home(root: Path) -> Path:
     return home
 
 
+# The launcher has two routes. SHORT (fast_dispatch.py under ``-S -I``) is what
+# nearly every user gets; LONG (run.py) is for a python3 outside these places or a
+# set PYTHONPATH/PYTHONSTARTUP/TOKEN_OPTIMIZER_PYTHON. This harness used to set
+# PYTHONPATH for the raise monitor, so it only ever ran LONG.
+_TRUSTED_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3",
+                    "/home/linuxbrew/.linuxbrew/bin/python3")
+_route = "short"
+
+
+@pytest.fixture(params=["short", "long"])
+def hook_route(request):
+    """Run the test's hooks on the default route, then on the other one."""
+    global _route
+    previous, _route = _route, request.param
+    yield request.param
+    _route = previous
+
+
+def _trusted_python() -> str:
+    for candidate in _TRUSTED_PYTHONS:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    message = "no python3 the launcher trusts, so the default hook route cannot run here"
+    if os.environ.get("CI"):
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+# Every script a hook starts with -I, which ignores PYTHONPATH.
+_ISOLATED_ENTRIES = ("hooks/fast_dispatch.py", "skills/token-optimizer/scripts/hook_bg_queue.py")
+_MONITORED = """# Test copy: load the raise monitor, then run the real file under its own name.
+import os as _os, sys as _sys
+if "_raise_monitor" not in _sys.modules:
+    _sys.modules["_raise_monitor"] = _sys
+    with open({monitor!r}, encoding="utf-8") as _fh:
+        exec(compile(_fh.read(), {monitor!r}, "exec"), {{"__name__": "sitecustomize", "__file__": {monitor!r}}})
+with open(__file__ + ".real", encoding="utf-8") as _fh:
+    _source = _fh.read()
+exec(compile(_source, __file__, "exec"), globals())
+"""
+_monitored_copies: dict[str, Path] = {}
+
+
+def monitor_in_place(root: Path) -> Path:
+    """Make a COPY of the plugin report raises from its isolated processes too."""
+    assert root.resolve() != REPO
+    for rel in _ISOLATED_ENTRIES:
+        entry = root / rel
+        entry.with_name(entry.name + ".real").write_text(entry.read_text(encoding="utf-8"), encoding="utf-8")
+        entry.write_text(_MONITORED.format(monitor=str(MONITOR_DIR / "sitecustomize.py")), encoding="utf-8")
+    # Compile now: a cold copy makes the first hooks skip their work (#264).
+    subprocess.run([_trusted_python(), "-S", "-I", "-m", "compileall", "-q", str(root / "hooks"),
+                    str(root / "skills" / "token-optimizer" / "scripts")], check=False, capture_output=True)
+    return root
+
+
+def monitored_copy(tmp_path_factory) -> Path:
+    if "root" not in _monitored_copies:
+        root = tmp_path_factory.mktemp("monitored") / "plugin"
+        for name in ("hooks", "skills", ".claude-plugin"):
+            shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        _monitored_copies["root"] = monitor_in_place(root)
+    return _monitored_copies["root"]
+
+
 def run_hook(command: str, plugin_root: Path, payload: dict, home: Path, log: Path,
-             timeout: float = 90.0) -> subprocess.CompletedProcess:
+             timeout: float = 90.0, route: str | None = None,
+             extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    """``log`` receives raises on the long route, and on the short one when
+    ``plugin_root`` is a monitored copy."""
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("CLAUDE_", "TOKEN_OPTIMIZER_", "CODEX_", "TO_TEST_"))
-           or k in ("TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S", "TOKEN_OPTIMIZER_HOOK_BUDGET_MS")}
+           if not k.startswith(("CLAUDE_", "TOKEN_OPTIMIZER_", "CODEX_", "TO_TEST_", "PYTHON"))
+           or k in ("TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S", "TOKEN_OPTIMIZER_HOOK_BUDGET_MS",
+                    "PYTHONDONTWRITEBYTECODE")}
     env.update({
         "HOME": str(home), "USERPROFILE": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache"),
@@ -144,10 +216,17 @@ def run_hook(command: str, plugin_root: Path, payload: dict, home: Path, log: Pa
         "CLAUDE_PLUGIN_ROOT": str(plugin_root),
         "CLAUDE_PROJECT_DIR": payload["cwd"],
         "TOKEN_OPTIMIZER_NO_PROC_SCAN": "1",
-        "PYTHONPATH": str(MONITOR_DIR),
+        # test_hook_worker_parity.py covers the warm worker; here it would
+        # outlive the test and hide which route answered.
+        "TOKEN_OPTIMIZER_HOOK_WORKER": "0",
         "TO_TEST_RAISE_LOG": str(log),
         "TO_TEST_RAISE_ROOT": str(plugin_root),
     })
+    if (route or _route) == "long":
+        env["PYTHONPATH"] = str(MONITOR_DIR)
+    else:
+        env["PATH"] = os.path.dirname(_trusted_python()) + os.pathsep + env.get("PATH", "")
+    env.update(extra_env or {})
     return subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), cwd=payload["cwd"],
                           env=env, capture_output=True, text=True, timeout=timeout)
 

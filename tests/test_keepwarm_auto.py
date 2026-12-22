@@ -74,7 +74,7 @@ def attempt(n, *, sid=SID, ts=NOW - 60, source='claude-code-mod', auto=True, sta
     ('small', {'context_tokens': 99_999, 'model': 'unpriced'}),
     ('unpriced', {'model': 'unpriced', 'five_hour_pct': 80}),
     ('limits', {'five_hour_pct': 80, 'week_pct': None}),
-    ('meters-unknown', {'week_pct': None}),
+    ('meters-unknown', {'five_hour_pct': None, 'week_pct': None}),
     ('cap-pause', {}),
     ('cap-session', {}),
     ('cap-day', {}),
@@ -128,11 +128,21 @@ def test_caps_are_shared_rolling_and_ignore_cancelled_or_manual_attempts(policy)
 
 def test_limits_and_kill_switch(policy):
     assert decide(policy, week_pct=90)['reason'] == 'limits'
-    assert decide(policy, five_hour_pct=None)['reason'] == 'meters-unknown'
+    assert decide(policy, five_hour_pct=None, week_pct=None)['reason'] == 'meters-unknown'
     policy.keepwarm_billing_mode = lambda **kw: 'api'
     assert decide(policy, five_hour_pct=None, week_pct=None)['action'] == 'ping'
     policy.os.environ['TOKEN_OPTIMIZER_KEEPWARM'] = 'OFF'.lower()
     assert decide(policy)['reason'] == 'off'
+
+
+def test_an_account_with_one_limit_window_is_kept_warm(policy):
+    """A real Max session reported only the weekly window (2026-12-22), and no ping ever went out."""
+    both = decide(policy)
+    for one in ({'five_hour_pct': None}, {'week_pct': None}):
+        got = decide(policy, **one)
+        assert (got['action'], got['dollars'], got['reserve_usd']) == ('ping', both['dollars'], both['reserve_usd'])
+    assert decide(policy, five_hour_pct=None, week_pct=90)['reason'] == 'limits'
+    assert decide(policy, five_hour_pct=80, week_pct=None)['reason'] == 'limits'
 
 
 def test_net_tripwire_starts_at_five_pings(policy, monkeypatch):

@@ -270,3 +270,18 @@ def test_returns_already_seen_are_booked_before_the_tripwire_looks(policy, monke
     auto.main(policy, ['--session', 's', '--context-tokens', '120000', '--idle-seconds', '3300',
                        '--model', 'x', '--lifetime', '3600', '--json'])
     assert order == ['book', 'decide'] and json.loads(capsys.readouterr().out)['action'] == 'stop'
+
+
+@pytest.mark.parametrize('missing', ['five_hour_pct', 'week_pct'])
+def test_the_booking_accepts_an_account_with_one_limit_window(terminal, missing):
+    """The gate and the booking read the limits separately: a yes from one must not meet a no from the other."""
+    terminal.request('s')
+    terminal.now += 55 * MIN
+    assert terminal.book('s', 'warm-prepare', **{missing: None})['ok']
+
+
+def test_the_booking_refuses_an_account_without_any_limit_reading(terminal):
+    terminal.request('s')
+    terminal.now += 55 * MIN
+    got = terminal.book('s', 'warm-prepare', five_hour_pct=None, week_pct=None)
+    assert got == {'ok': False, 'reason': 'meters-unknown'}

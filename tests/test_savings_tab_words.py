@@ -179,7 +179,6 @@ def test_cli_lines_have_singulars_and_separators(measure, monkeypatch, capsys):
         "checkpoint_restore_estimated": {"cost_saved_usd": 2.0, "events": 1},
         "hint_followed": {"cost_saved_usd": 2.0, "events": 1},
         "stale_reads_reclaimable": {"cost_usd": 2.0, "tokens": 5000, "sessions": 1},
-        "output_waste": {"cost_saved_usd": 2.0, "avoidable_writes": 1, "writes": 1},
         "structural_potential": {"cost_saved_usd": 2.0, "unused_skills": 1, "recoverable_tokens": 5000},
         "progressive_disclosure": {"archived": 1234, "reexpanded": 1, "net_collapsed_tokens": 5000},
         "cache_drop": {"drop_sessions": 1, "est_drops": 1, "prefix_tokens": 9000, "cost_saved_usd": 2.0},
@@ -196,7 +195,7 @@ def test_cli_lines_have_singulars_and_separators(measure, monkeypatch, capsys):
     found = [m.group(0) for m in PLURAL.finditer(out)]
     assert not found, found
     assert '(1 loop caught' in out and '1,234 tool results archived' in out and '(1 fresh start, ' in out
-    assert 'across 1 session' in out and '1 of 1 full-file Write could be a targeted Edit.' in out
+    assert 'across 1 session' in out and 'full-file' not in out
 
 
 def test_runway_session_counts_are_singular():

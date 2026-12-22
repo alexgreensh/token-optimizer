@@ -4445,7 +4445,6 @@ var DB = (function() {
     var mr  = s.model_routing       || {};
     var cd  = s.cache_drop          || {};
     var op  = s.oneshot_pricing     || {};
-    var ow  = s.output_waste        || {};
     var beh = s.behavioral_estimate || {};
     var sd  = s.structural_detail   || {};
     var sp  = s.structural_potential|| {};
@@ -4616,9 +4615,9 @@ var DB = (function() {
     var cdResume = cdShortTtl ? 'Resume within 5 minutes' : 'Resume within the hour';
     var cdRebuilds = Number(cd.est_drops) || 0;
     // The big opportunity number holds only evidence-backed items (unused skills,
-    // stale re-reads, full-file Writes). Routing rests on an assumed share of your
+    // stale re-reads). Routing rests on an assumed share of your
     // Opus work, so it gets its own line below the number and is never added in.
-    var opportunityMo = mo(sp.cost_saved_usd) + mo(recl.cost_usd) + mo(ow.cost_saved_usd);
+    var opportunityMo = mo(sp.cost_saved_usd) + mo(recl.cost_usd);
     // Round once: each item gets its floor in cents and the missing cents go to
     // the largest remainders, so the items shown add up to the number shown.
     var oppCents = (function(values) {
@@ -4632,8 +4631,8 @@ var DB = (function() {
         .sort(function(a, b) { return (exact[b] - floors[b]) - (exact[a] - floors[a]) || a - b; })
         .slice(0, Math.max(0, Math.min(left, exact.length)))
         .forEach(function(i) { floors[i] += 1; });
-      return { structural: floors[0], output: floors[1], reclaimable: floors[2], total: total };
-    })([mo(sp.cost_saved_usd), mo(ow.cost_saved_usd), mo(recl.cost_usd)]);
+      return { structural: floors[0], reclaimable: floors[1], total: total };
+    })([mo(sp.cost_saved_usd), mo(recl.cost_usd)]);
     var routingPotentialMo = mo(mr.potential_cost_usd);
     var cdCostMo = mo(cd.cost_saved_usd);
     var routingTokensMo = Number(mr.potential_tokens_monthly) > 0
@@ -4674,9 +4673,6 @@ var DB = (function() {
     }
     if (cdTokensMo > 0) {
       parts.push(cdResume + ', or batch related work before stepping away. ' + (Number(cd.drop_sessions) || 0).toLocaleString() + ' of your sessions idled past ' + cdCacheName + ' and re-wrote the prefix' + (cdRebuilds > 0 ? ' ' + cdRebuilds.toLocaleString() + ' time' + (cdRebuilds === 1 ? '' : 's') : '') + ', about ' + cdTokensMo.toLocaleString() + (cdTokensMo == 1 ? ' token' : ' tokens') + per + (cdCostMo > 0 ? ', worth about ' + money(cdCostMo) + per + ' at API rates' : '') + '.');
-    }
-    if ((Number(ow.cost_saved_usd) || 0) > 0) {
-      parts.push('Favor targeted Edits over full-file Writes. About ' + (Number(ow.avoidable_writes) || 0).toLocaleString() + ' of your Writes could have been ' + (Number(ow.avoidable_writes) === 1 ? 'an Edit' : 'Edits') + ', worth about ' + moneyCents(oppCents.output) + per + ' in output.');
     }
 
     // The detailed story needs session_effect. The stored total can render without it.

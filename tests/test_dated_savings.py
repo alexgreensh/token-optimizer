@@ -202,16 +202,6 @@ def test_rate_helpers(m, same):
     same(lambda: m._compression_row_rate(ARGON, 0, tier(m)), 2)
 
 
-def test_output_waste_has_no_day(m, same, monkeypatch):
-    monkeypatch.setattr(m, "_sum_tool_calls", lambda days=None: {"Write": 100, "Edit": 1})
-    monkeypatch.setattr(m, "_resolve_session_model", lambda *a: ARGON)
-    out = m._estimate_output_waste(days=30)
-    same(lambda: m._estimate_output_waste(days=30)["cost_saved_usd"], round(out["tokens_saved"] * 10 / 1e6, 4))
-    assert "cheaper" in out["price_basis"]
-    monkeypatch.setattr(m, "_resolve_session_model", lambda *a: OPUS)
-    assert "price_basis" not in m._estimate_output_waste(days=30)
-
-
 def test_structural_value(m, same):
     from _measure import structural_value as sv
     card = lambda: sv.card_resolver(m)  # noqa: E731

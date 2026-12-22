@@ -118,7 +118,7 @@ def _cached_summary(facade):
             summary = data.get('savings', data)
             if (-skew <= age < 86400 and isinstance(summary, dict)
                     and summary.get('period_days') == 30
-                    and any(k in summary for k in ('output_waste', 'stale_reads_reclaimable', 'model_routing'))):
+                    and any(k in summary for k in ('stale_reads_reclaimable', 'model_routing'))):
                 fresh.append((float(stamp), summary))
         except (OSError, ValueError, TypeError, OverflowError):
             continue
@@ -216,7 +216,6 @@ def _report(summary, as_of, plan, pool):
          plan.get('advice') if preview else 'Run /token-optimizer:apply-safe.'),
         ('skill_list', 'Trim the skill list', listing.get('cost_usd') if listing.get('available') else None, 'firm', 'Based on skill list growth and your calls in the last 30 days.', 'Review the skill list in the dashboard and choose what to archive.'),
         ('cold_fresh', 'Start fresh on cold big sessions', pool.get('cost_saved_usd', pool.get('cost_usd')), 'upper', 'Based on cold sessions in your last 30 days.', 'Start fresh when you return after an hour: /clear, then your message'),
-        ('writes', 'Use targeted edits', part('output_waste').get('cost_saved_usd'), 'upper', 'Based on full-file writes in your last 30 days.', 'Use targeted edits instead of rewriting whole files.'),
         ('stale_reads', 'Avoid stale re-reads', part('stale_reads_reclaimable').get('cost_usd'), 'upper', 'Based on stale re-reads in your last 30 days.', 'Avoid re-reading unchanged files or use .contextignore.'),
         ('routing', 'Review model routing', part('model_routing').get('potential_cost_usd'), 'upper', 'Based on your model usage in the last 30 days.', 'Open the routing section of the dashboard.'),
     ]

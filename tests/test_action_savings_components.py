@@ -30,7 +30,6 @@ def snapshot(hint_events=2, hint_cost=32):
         "resume_lean_estimated": {"cost_saved_usd": 64},
         "verbosity_steer": {"cost_saved_usd": 128, "events": 4},
         "structural_potential": {"cost_saved_usd": 20000},
-        "output_waste": {"cost_saved_usd": 30000},
         "cache_drop": {"cost_saved_usd": 40000},
         "stale_reads_reclaimable": {"cost_usd": 50000},
         "one_time_setup": {"cost_saved_usd": 60000},

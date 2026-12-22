@@ -31,11 +31,11 @@ class NextActionsTest(unittest.TestCase):
 
     def test_order_decline_and_restore(self):
         result = next_actions.build(self.f, show_all=True)
-        self.assertEqual([x['id'] for x in result['actions']], ['skill_list', 'writes', 'stale_reads', 'routing'])
-        self.assertEqual(next_actions.main(self.f, ['decline', 'writes']), 0)
-        self.assertNotIn('writes', [x['id'] for x in next_actions.build(self.f)['actions']])
-        self.assertEqual(next_actions.main(self.f, ['restore', 'writes']), 0)
-        self.assertIn('writes', [x['id'] for x in next_actions.build(self.f)['actions']])
+        self.assertEqual([x['id'] for x in result['actions']], ['skill_list', 'stale_reads', 'routing'])
+        self.assertEqual(next_actions.main(self.f, ['decline', 'stale_reads']), 0)
+        self.assertNotIn('stale_reads', [x['id'] for x in next_actions.build(self.f)['actions']])
+        self.assertEqual(next_actions.main(self.f, ['restore', 'stale_reads']), 0)
+        self.assertIn('stale_reads', [x['id'] for x in next_actions.build(self.f)['actions']])
         self.assertNotEqual(next_actions.main(self.f, ['decline', 'invalid']), 0)
 
     def test_refresh_reuses_fresh_plan_and_rebuilds_expired_plan(self):
@@ -82,7 +82,7 @@ class NextActionsTest(unittest.TestCase):
              patch.object(cold_guard, 'pool', return_value={'cost_saved_usd': 50}):
             result = next_actions.build(self.f, show_all=True)
         self.assertEqual([action['id'] for action in result['actions']],
-                         ['apply_safe', 'writes', 'stale_reads', 'routing'])
+                         ['apply_safe', 'stale_reads', 'routing'])
         self.assertIn('/token-optimizer:apply-safe', result['actions'][0]['how'])
 
     def test_cli_without_full_report_can_show_a_ready_apply_plan(self):
@@ -189,7 +189,7 @@ class NextActionsTest(unittest.TestCase):
              patch.object(cold_guard, 'pool', return_value={'cost_saved_usd': 596}, create=True), \
              patch.object(counted_headline, 'build_overall', return_value={'display': {'short': 'Saved $1,083 since Mar 2026'}}):
             result = next_actions.build(self.f, True)
-            self.assertEqual([a['id'] for a in result['actions']], ['apply_safe', 'skill_list', 'writes', 'stale_reads', 'routing'])
+            self.assertEqual([a['id'] for a in result['actions']], ['apply_safe', 'skill_list', 'stale_reads', 'routing'])
             self.assertIn({'id': 'cold_fresh', 'why': 'overlap'}, result['hidden'])
             plan['items'] = []
             self.assertEqual(len(next_actions.build(self.f)['actions']), 5)
@@ -207,7 +207,7 @@ class NextActionsTest(unittest.TestCase):
              patch.object(cold_guard, 'pool', side_effect=RuntimeError, create=True), \
              patch.object(counted_headline, 'build_overall', side_effect=RuntimeError):
             self.assertEqual([x['id'] for x in next_actions.build(self.f, True)['actions']],
-                             ['skill_list', 'writes', 'stale_reads', 'routing'])
+                             ['skill_list', 'stale_reads', 'routing'])
             self.assertIsNone(next_actions.build(self.f)['counted'])
 
     def test_routing_marker_and_permissions(self):
@@ -244,7 +244,7 @@ class NextActionsTest(unittest.TestCase):
         path.write_text(json.dumps({'computed_at': time.time(), 'savings': self.summary}))
         self.f._get_merged_savings = lambda days: self.fail('fresh cache must be reused')
         self.assertTrue(next_actions.build(self.f)['cached'])
-        self.f._get_merged_savings = lambda days: {'period_days': 30, 'output_waste': {'cost_saved_usd': 99}}
+        self.f._get_merged_savings = lambda days: {'period_days': 30, 'stale_reads_reclaimable': {'cost_usd': 99}}
         path.write_text(json.dumps({'computed_at': time.time() - 86401, 'savings': self.summary}))
         result = next_actions.build(self.f)
         self.assertNotIn('cached', result)

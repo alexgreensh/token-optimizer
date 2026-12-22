@@ -7095,16 +7095,7 @@ set_pretool_baseline = _measure_compat.bind(_measure_providers['pricing'].set_pr
 _compute_model_routing_savings = _measure_compat.bind(_measure_providers['pricing']._compute_model_routing_savings, __name__, defaults=(30, None,))
 
 
-# Share of full-file Writes assumed avoidable via a targeted Edit, and the
-# output tokens a typical avoidable rewrite emits beyond an Edit. Conservative.
-_AVOIDABLE_WRITE_FRACTION = _float_env("TOKEN_OPTIMIZER_AVOIDABLE_WRITE_FRACTION", 0.3)
-_AVOIDABLE_WRITE_OUTPUT_TOKENS = _int_env("TOKEN_OPTIMIZER_AVOIDABLE_WRITE_TOKENS", 1500)
-
-
 _sum_tool_calls = _measure_compat.bind(_measure_providers['savings']._sum_tool_calls, __name__, defaults=(30,))
-
-
-_estimate_output_waste = _measure_compat.bind(_measure_providers['savings']._estimate_output_waste, __name__, defaults=(30,))
 
 
 _estimate_cache_drop_savings = _measure_compat.bind(_measure_providers['savings']._estimate_cache_drop_savings, __name__, defaults=(30,))

@@ -126,9 +126,12 @@ def test_lean_precompact_executes_with_unavailable_compiler_no_measure_import_an
     }
 
     # 1. Lean route: fresh HOME, empty pycache, broken compiler -> MUST emit populated guidance.
+    # Real hooks always set the start time. Without it the process list comes from `ps`,
+    # and Python itself sleeps 1 ms while it waits for that child.
     lean = subprocess.run(
-        [sys.executable, "-S", "-I", "-X", "utf8", "-c", driver],
-        cwd=proj, env=env, input=payload, capture_output=True, text=True, timeout=20,
+        [sys.executable, "-S", "-I", "-X", "utf8", "-c", driver], cwd=proj,
+        env=dict(env, TOKEN_OPTIMIZER_HOOK_STARTED_WALL=str(time.time())),
+        input=payload, capture_output=True, text=True, timeout=20,
     )
     assert lean.returncode == 0, lean.stderr
     assert lean.stdout.strip(), "Lean route returned silent empty stdout!"

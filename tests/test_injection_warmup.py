@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from test_keepwarm_auto import decide, m, policy, ready_install
+from test_keepwarm_auto import auto, decide, m, policy, ready_install
 
 
 def test_warmup_prices_the_reply_before_deciding(policy):
@@ -13,7 +13,9 @@ def test_warmup_prices_the_reply_before_deciding(policy):
     policy._get_model_cost = cost
     decision = decide(policy)
     assert decision["action"] == "stop" and decision["reason"] == "not-worth-it"
-    assert decision["ping_cost_usd"] > decision["p_return"] * decision["avoided_usd"]
+    # The bare read costs 1.0 and would clear the margin. The priced reply tips it.
+    expected = decision["p_return"] * decision["avoided_usd"]
+    assert auto.MARGIN * 1.0 <= expected < auto.MARGIN * decision["ping_cost_usd"]
 
 
 @pytest.mark.parametrize("source", ["project", "global", "scoped", "malformed"])

@@ -108,3 +108,29 @@ def test_prompts_an_older_build_cached_as_typed_are_wiped(session):
     _measure(home, "coach", "--json", cwd=project)
     left = b"".join(p.read_bytes() for p in path.parent.glob("report-inputs.db*"))
     assert OLD_KEY.encode() not in left
+
+
+@posix_only
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "readable-by-others-before"])
+def test_the_history_database_is_owner_only(session, existing):
+    home, project, _ = session
+    db = _store(home) / "trends.db"
+    if existing:
+        db.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE t(x)")
+        con.close()
+        db.chmod(0o644)
+    assert _measure(home, "collect", "--days", "3650", cwd=project).returncode == 0
+    for path in db.parent.glob("trends.db*"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path.name
+
+
+@posix_only
+def test_example_commands_are_saved_owner_only(tmp_path):
+    import deterministic_candidates as dc
+
+    assert dc.cache_store(tmp_path, "k", {"candidates": []}, now=1.0) is True
+    saved = tmp_path / dc.CACHE_NAME
+    assert json.loads(saved.read_text(encoding="utf-8"))["entries"]["k"]["result"] == {"candidates": []}
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600

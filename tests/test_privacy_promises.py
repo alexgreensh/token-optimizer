@@ -22,7 +22,6 @@ SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 sys.path[:0] = [str(SCRIPTS), str(REPO / "tests")]
 
 import _hook_harness as hh  # noqa: E402
-import postcompact_restore as pcr  # noqa: E402
 import test_skill_listing_delivery as delivery  # noqa: E402
 
 slp = delivery.slp
@@ -83,12 +82,12 @@ def test_a_key_typed_into_a_prompt_reaches_no_report(session, before):
     set_prompt(f"{before}{KEY} for the importer")
     assert _measure(home, "collect", "--quiet", cwd=project).returncode == 0
     shown = _measure(home, "coach", "--json", cwd=project)
-    built = _measure(home, "dashboard", "--quiet", cwd=project)
+    built = _measure(home, "dashboard", "--quiet", "--user", cwd=project)  # else it counts as a hook
     assert shown.returncode == built.returncode == 0, shown.stderr + built.stderr
     page = (_store(home) / "dashboard.html").read_text(encoding="utf-8")
     start = KEY[:12]  # the cut at 300 leaves only a part of the key
-    for name, text in {"screen": shown.stdout, "page": page, "cache": _cached(home)}.items():
-        assert start not in text, name
+    places = {"screen": shown.stdout, "page": page, "cache": _cached(home)}
+    assert [name for name, text in places.items() if start in text] == []
     # Control: the prompt itself is there, so the check looked at something.
     assert before[:10] in _cached(home)
 
@@ -158,27 +157,6 @@ def test_expand_says_that_secrets_were_removed(tmp_path, window):
     assert "Secrets are removed from saved copies: 1 place reads" in out.stderr
     # Control: nothing removed, nothing said.
     assert "Secrets are removed" not in _expand(tmp_path, "a\nb\nc\n", *window).stderr
-
-
-def test_the_short_restore_names_the_file_with_the_details(tmp_path):
-    class Facade:
-        SNAPSHOT_DIR = tmp_path
-        hook_input = None
-        _read_config_flag = staticmethod(lambda *_: None)
-
-    saved = tmp_path / "s1-20261220-100000.md"
-    saved.with_suffix(".json").write_text("{}", encoding="utf-8")
-    checks = "## Checks Run\n" + "\n".join(f"- pytest part {i}: passed" for i in range(4))
-
-    def restore(body):
-        return pcr.apply_in_compact_restore(Facade, body=body, pinned="", merged_body="", session_id=None,
-                                            checkpoint_path=saved)[0]
-
-    text = restore(checks)
-    assert "sidecar" in text
-    assert str(saved.with_suffix(".json")) in text.splitlines()[0]
-    # Control: nothing left out, no path to pay for.
-    assert "sidecar" not in restore("## Key Decisions\n- Use sqlite").lower()
 
 
 @pytest.mark.usefixtures("aged_by_mtime")

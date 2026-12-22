@@ -850,17 +850,6 @@ def record_restore_marker(
         return record
 
 
-def _name_sidecar(body: str, merged: str, checkpoint_path: Optional[Path]) -> str:
-    """Lines above say "in sidecar"; say which file that is. First in the body,
-    because the sender cuts a long body at its end."""
-    if checkpoint_path is None or "sidecar" not in f"{body}\n{merged}":
-        return body
-    sidecar = Path(checkpoint_path).with_suffix(".json")
-    if not sidecar.is_file():
-        return body
-    return f"Sidecar with the details left out here: {sidecar} (earlier saves: same folder)\n{body}"
-
-
 def apply_in_compact_restore(
     facade,
     *,
@@ -904,7 +893,7 @@ def apply_in_compact_restore(
                     lean_tokens=raw_tok, tokens_saved=0, payload_sha256=cp_sha,
                     checkpoint_sha256=cp_sha, model=eff_model,
                 )
-            return _name_sidecar(body, merged_body, checkpoint_path), pinned, merged_body
+            return body, pinned, merged_body
 
         res = build_lean_restore(
             body, pinned=pinned, merged_body=merged_body,
@@ -924,9 +913,7 @@ def apply_in_compact_restore(
                     lean_body = f"{lean_body}\n\n{range_hints}".strip()
             except Exception:
                 pass
-        lean_body = _name_sidecar(lean_body, res["lean_merged"], checkpoint_path)
-        if session_id:
-            # Recorded last so the range hints and the path this hook adds are charged against the saving.
+            # Recorded last so the range hints this hook adds are charged against the saving.
             raw_tok = _emitted_tokens(pinned, body, merged_body)
             lean_tok = _emitted_tokens(res["lean_pinned"], lean_body, res["lean_merged"])
             record_restore_marker(

@@ -9,6 +9,29 @@ from contextvars import ContextVar
 _collecting = ContextVar("collecting_history", default=False)
 
 
+def keep_private(path):
+    """Owner-only, like every other store: sqlite3 creates files with the umask's mode.
+
+    Never opens an existing database: closing any descriptor of it would drop
+    the locks this process holds through SQLite.
+    """
+    import os
+    if os.name == "nt":
+        return
+    for name in (str(path), f"{path}-wal", f"{path}-shm"):
+        try:
+            if os.stat(name).st_mode & 0o077:
+                os.chmod(name, 0o600)
+        except FileNotFoundError:
+            if name == str(path):
+                try:
+                    os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                except OSError:
+                    pass  # sqlite3 reports a folder it cannot write to
+        except OSError:
+            pass
+
+
 def connect(facade):
     from .upgrade_drain_control import CollectionConnection, SessionLogConnection
     fast = _collecting.get()

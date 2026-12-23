@@ -347,7 +347,7 @@ THRESHOLDS = [
         r"newest (\d+) per session",
     ]),
     ("prompt_excerpt_chars", "characters kept of an expensive prompt",
-     (_MEASURE, r"def _redacted_excerpt\(text, limit=(\d+)\)"), [
+     (_MEASURE, r"def redacted_excerpt\(text, limit=(\d+)\)"), [
         r"expensive prompts,? \(?up to (\d+) characters",
         r"the start \(up to (\d+) characters",
         r"prompt excerpts \(up to (\d+) characters",

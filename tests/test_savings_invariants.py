@@ -89,7 +89,7 @@ def test_since_install_is_at_least_the_last_30_days(m):
 def test_methodology_names_every_part_the_code_adds_up(m):
     doc = METHODOLOGY.read_text(encoding="utf-8")
     parts = m._action_savings_components({}, {})
-    estimate_keys = set(parts["estimates_usd"]) | {"hint_followed", "retrieval_serve"}
+    estimate_keys = set(parts["estimates_usd"])
     missing = sorted(k for k in estimate_keys if f"`{k}`" not in doc)
     assert not missing, f"docs/METHODOLOGY.md does not name: {missing}"
     for heading in ("Logged actions", "Model routing", "Repeat reads avoided", "Other estimates", "Since install"):

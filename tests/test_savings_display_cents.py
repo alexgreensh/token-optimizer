@@ -21,11 +21,10 @@ def snapshot():
         },
         "daily_avg_usd": 1.3278,
         "model_routing": {"realized_cost_usd": 393.2909, "evidence": "estimated"},
-        "behavioral_estimate": {"cost_saved_usd": 7.0506, "loop_events": 1, "prevented_iterations": 1},
+        "behavioral_estimate": {"cost_saved_usd": 7.0606, "loop_events": 1, "prevented_iterations": 1},
         "mcp_cap_estimated": {"cost_saved_usd": 0.075, "events": 1},
         "handover_rerun": {"cost_saved_usd": 0.4406},
         "resume_lean_estimated": {"cost_saved_usd": 27.9481, "events": 2},
-        "retrieval_serve": {"cost_saved_usd": 0.01, "served_sessions": 1},
     }
 
 
@@ -70,7 +69,7 @@ def test_text_lines_add_up_to_all_in(measure, monkeypatch, capsys):
     amounts = [cents(re.search(r"~\$([\d,.]+)/mo", ln).group(1)) for ln in lines]
     monthly = cents(re.search(r"Estimated monthly: \$([\d,.]+)", out).group(1))
     all_in = cents(re.search(r"ALL IN: ~\$([\d,.]+)/mo", out).group(1))
-    assert len(amounts) == 4
+    assert len(amounts) == 3
     assert monthly + sum(amounts) == all_in == 9506
     # The measured table adds up as well.
     table = out.split("Cost Saved")[1].split("TOTAL (measured)")[0]

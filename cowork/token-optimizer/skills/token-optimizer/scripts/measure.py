@@ -6939,9 +6939,6 @@ _unused_skill_overhead_tokens = _measure_compat.bind(_measure_providers['savings
 _compute_structural_potential = _measure_compat.bind(_measure_providers['savings']._compute_structural_potential, __name__, defaults=(30,))
 
 
-_estimate_uncaptured_runtime = _measure_compat.bind(_measure_providers['savings']._estimate_uncaptured_runtime, __name__, defaults=(30, None, None,))
-
-
 # How many extra iterations a caught loop would have run if not stopped. Used
 # only for the clearly-labelled behavioral estimate; configurable + conservative.
 _BEHAVIORAL_PREVENTED_LOOP_ITERATIONS = _int_env("TOKEN_OPTIMIZER_PREVENTED_LOOP_ITERATIONS", 3)
@@ -6966,11 +6963,6 @@ _estimate_behavioral_savings = _measure_compat.bind(_measure_providers['savings'
 
 _CONTAMINATION_COHORT_MIN = _int_env("TOKEN_OPTIMIZER_COHORT_MIN", 3)
 
-# U-D: conservative per-avoided-read token estimate and a per-session cap so the
-# avoided-search estimate stays grounded and can never run away.
-_AVG_EXPLORATORY_READ_TOKENS = _int_env("TOKEN_OPTIMIZER_AVG_READ_TOKENS", 2500)
-_RETRIEVAL_AVOIDED_READS_CAP = _int_env("TOKEN_OPTIMIZER_AVOIDED_READS_CAP", 8)
-
 
 _NUDGE_FIRED_SQL = _counted_sql(
     "compression_events",
@@ -6994,16 +6986,6 @@ _CHECKPOINT_RESTORED_SQL = _counted_sql(
 
 
 _estimate_handover_rerun_savings = _measure_compat.bind(_measure_providers['savings']._estimate_handover_rerun_savings, __name__, defaults=(30,))
-
-
-_RETRIEVAL_SERVED_SQL = _counted_sql(
-    "savings_events",
-    "SELECT DISTINCT session_uuid, session_id FROM {table} "
-    "WHERE event_type IN ('checkpoint_restore','tool_archive') "
-    "AND timestamp >= ?")
-
-
-_estimate_retrieval_serve_savings = _measure_compat.bind(_measure_providers['savings']._estimate_retrieval_serve_savings, __name__, defaults=(30,))
 
 
 _model_mix_shares = _measure_compat.bind(_measure_providers['pricing']._model_mix_shares, __name__, defaults=(14, None,))

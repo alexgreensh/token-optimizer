@@ -129,7 +129,6 @@ READERS = {
     "current model": lambda c, mp: measure._resolve_session_model(),
     # gated now
     "handover": lambda c, mp: measure._estimate_handover_rerun_savings(days=20),
-    "retrieval": lambda c, mp: measure._estimate_retrieval_serve_savings(days=20),
     "earliest day": lambda c, mp: baseline_provenance._earliest_session_day(measure),
     "call coverage": lambda c, mp: structural_value.call_coverage(c, _ago(30)),
     "activity coverage": lambda c, mp: run_memo.activity_coverage(measure, c),
@@ -149,7 +148,7 @@ def test_leaked_rows_change_no_figure(ledger, monkeypatch, runtime, name):
 
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
-@pytest.mark.parametrize("name", ["handover", "retrieval", "earliest day", "call coverage", "activity coverage"])
+@pytest.mark.parametrize("name", ["handover", "earliest day", "call coverage", "activity coverage"])
 def test_claude_and_codex_still_count_every_row(ledger, monkeypatch, runtime, name):
     conn = ledger("clean", runtime, False)
     clean = READERS[name](conn, monkeypatch)

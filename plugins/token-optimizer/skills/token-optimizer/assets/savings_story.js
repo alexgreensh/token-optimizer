@@ -135,7 +135,7 @@ function savingsStoryBands(data) {
   var estimated = [
     { key: 'setup_estimated', label: trimName('estimated'), usd: trimInEst, tok: trimEst.tokens_saved, on: trimInEst > 0 },
     { key: 'output_reread', label: 'Shorter answers, not re-read', usd: outputInEst, tok: orr.tokens_saved, on: outputInEst > 0, why: orr.control_net == null && orr.available ? 'Not yet compared against sessions without the nudge.' : '' }
-  ].concat(leverRows, [{ key: 'other', label: 'Other estimates', usd: otherEstUsd, tok: reloadTok, on: Math.abs(otherEstUsd) > 0, why: 'Loops stopped, sub-agent output, handovers and restores.' }]);
+  ].concat(leverRows, [{ key: 'other', label: 'Other estimates', usd: otherEstUsd, tok: reloadTok, on: Math.abs(otherEstUsd) > 0, why: 'Loops stopped, followed hints, handovers and resumes.' }]);
   function live(rows) {
     return rows.filter(function(r) { return r.on && num(r.usd) !== 0; })
       .sort(function(a, b) { return num(b.usd) - num(a.usd); });

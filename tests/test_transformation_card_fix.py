@@ -454,7 +454,6 @@ def test_breakdown_reconciles_when_estimated_pools_are_non_zero(measure):
         "behavioral_loops": {"cost_saved_usd": 45.0},
         "hint_followed": {"cost_saved_usd": 30.0},
         "handover_rerun": {"cost_saved_usd": 15.0},
-        "retrieval_serve": {"cost_saved_usd": 60.0},
     })
     assert res["session_weight_pool"] is not None
     total = sum(b["monthly_usd"] for b in res["breakdown"])

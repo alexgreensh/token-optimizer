@@ -2871,87 +2871,6 @@ def _compute_structural_potential(days=None):
         return zero
 
 
-def _estimate_uncaptured_runtime(days=None, compression=None, savings=None):
-    """Estimate runtime compression that happens but is never logged as an event.
-
-    The logged runtime savings are a FLOOR. Compression that runs inside
-    sub-agent dispatches is not attributed back to the parent session, so it
-    never lands in compression_events. Estimate it conservatively from the
-    measured per-session runtime savings times the sub-agent dispatch count
-    (each sub-agent carries its own context and compressors), at a 0.5
-    attribution haircut. Clearly labelled estimated; shown separately from the
-    measured runtime number, never merged into it. Never raises.
-
-    `compression`/`savings` may be passed in by the caller (_get_merged_savings
-    already computes both) to avoid re-querying. Never raises.
-
-    Returns {tokens_saved, cost_saved_usd, subagent_dispatches, evidence}.
-    """
-    _measure_facade = _compat.facade()
-    zero = {"tokens_saved": 0, "cost_saved_usd": 0.0, "subagent_dispatches": 0, "evidence": "estimated"}
-    try:
-        if not _measure_facade.TRENDS_DB.exists():
-            return zero
-        cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
-        conn = _measure_facade._init_trends_db()
-        _measure_facade.ensure_activity_view(conn)
-        try:
-            # Quality filter removed (quality-filter audit 2026-08-29): the
-            # filter shrinks session_count on ledgers with many short sessions,
-            # making per_session too high. measured_tokens comes from
-            # unfiltered compression events, so the denominator must match.
-            session_count = conn.execute(
-                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE date >= ? "
-                "AND input_tokens IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade) +
-                "AND COALESCE(is_sidechain, 0) = 0",
-                (cutoff,),
-            ).fetchone()[0] or 0
-            rows = conn.execute(
-                "SELECT subagents_json FROM session_activity "
-                "WHERE date >= ? AND subagents_json IS NOT NULL AND subagents_json != '' "
-                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
-                (cutoff,),
-            ).fetchall()
-        finally:
-            conn.close()
-        subagent_dispatches = 0
-        for (sj,) in rows:
-            try:
-                sd = _measure_facade.json.loads(sj) if sj else {}
-                if isinstance(sd, dict):
-                    for v in sd.values():
-                        try:
-                            subagent_dispatches += int(v)
-                        except (TypeError, ValueError):
-                            continue
-            except (_measure_facade.json.JSONDecodeError, TypeError):
-                continue
-        if session_count <= 0 or subagent_dispatches <= 0:
-            return zero
-
-        # Measured runtime tokens/session as the per-context compression proxy.
-        # Reuse the caller's summaries when provided to avoid duplicate queries.
-        if compression is None:
-            compression = _measure_facade._get_compression_summary(days=days)
-        if savings is None:
-            savings = _measure_facade._get_savings_summary(days=days)
-        measured_tokens = int(compression.get("total_tokens", 0) or 0) + int(savings.get("total_tokens", 0) or 0)
-        per_session = measured_tokens / session_count
-        attribution = 0.5  # conservative: sub-agents do less of the heavy bash/structure work
-        est_tokens = int(subagent_dispatches * per_session * attribution)
-        if est_tokens <= 0:
-            return zero
-        cost_per_mtok = _measure_facade._window_input_rate_per_mtok(days=days)
-        return {
-            "tokens_saved": est_tokens,
-            "cost_saved_usd": round(est_tokens * cost_per_mtok / 1_000_000, 4),
-            "subagent_dispatches": subagent_dispatches,
-            "evidence": "estimated",
-        }
-    except Exception:
-        return zero
-
-
 def _estimate_behavioral_savings(days=None):
     """Estimate savings from behavioral coaching that cannot be directly metered.
 
@@ -3156,98 +3075,6 @@ def _estimate_handover_rerun_savings(days=None):
             "restored_sessions": n_restored,
             "baseline_sessions": n_baseline,
             "delta_tokens_per_session": int(delta),
-            "confidence": confidence,
-            "evidence": "estimated",
-        }
-    except Exception:
-        return zero
-
-
-def _estimate_retrieval_serve_savings(days=None):
-    """U-D: avoided exploratory search when a TO retrieval / continuity serve
-    points the model straight at the right context (ESTIMATED tier).
-
-    The user's example: a proactive hint or an archived-result serve sends an
-    agent directly to the answer instead of grep-diving through many files. That
-    avoided search is real tokens, but it is a counterfactual ("would have
-    searched"), so it lives in the estimated tier, never the hard counted total.
-
-    Method (mirrors the accepted B7 cohort approach): the served cohort is
-    sessions that received a TO retrieval/continuity serve (a checkpoint_restore
-    or tool_archive savings event); the baseline cohort is sessions without one.
-    Compare Read-tool counts (session_log.tool_calls_json): a session steered to
-    the answer does fewer exploratory reads. The per-session read delta x a
-    conservative average-read-token estimate is the avoided search. Distinct from
-    B7 handover_rerun, which measures avoided *stale re-reads*; this measures
-    avoided *exploratory first reads*. Capped per session, sample-gated, labelled
-    estimated, never summed into realized. Selection bias is possible (served
-    sessions may differ), so it is shown with its cohort sizes, not as a hard
-    number. Never raises.
-    """
-    _measure_facade = _compat.facade()
-    zero = {"tokens_saved": 0, "cost_saved_usd": 0.0, "served_sessions": 0,
-            "baseline_sessions": 0, "avoided_reads_per_session": 0,
-            "confidence": "insufficient", "evidence": "estimated"}
-    try:
-        if not _measure_facade.TRENDS_DB.exists():
-            return zero
-        cutoff_dt = _measure_facade.datetime.now() - _measure_facade.timedelta(days=days)
-        conn = _measure_facade._init_trends_db()
-        _measure_facade.ensure_activity_view(conn)
-        try:
-            served = conn.execute(
-                _measure_facade._RETRIEVAL_SERVED_SQL[_measure_facade._counted_table(conn, "savings_events")],
-                (cutoff_dt.isoformat(),),
-            ).fetchall()
-            sl = conn.execute(
-                "SELECT jsonl_path, tool_calls_json FROM session_activity "
-                "WHERE date >= ? AND tool_calls_json IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade),
-                (cutoff_dt.strftime("%Y-%m-%d"),),
-            ).fetchall()
-        finally:
-            conn.close()
-        # reads_by_sid is keyed by the JSONL stem (= session UUID), so the served
-        # cohort must be matched by session_uuid (the join key), not the raw
-        # session_id -- many savings rows carry short agent-ids that never match a
-        # UUID stem, which would misclassify served sessions as baseline and
-        # OVER-state the avoided-read delta. Include both keys to be safe.
-        served_ids = set()
-        for su, si in served:
-            if su:
-                served_ids.add(su)
-            if si:
-                served_ids.add(si)
-        reads_by_sid = {}
-        for path, tj in sl:
-            try:
-                sid = _measure_facade.Path(path).stem
-                calls = _measure_facade.json.loads(tj)
-                reads_by_sid[sid] = int(calls.get("Read", 0) or 0)
-            except (TypeError, ValueError, _measure_facade.json.JSONDecodeError):
-                continue
-        if not reads_by_sid:
-            return zero
-        served_vals = [r for s, r in reads_by_sid.items() if s in served_ids]
-        baseline_vals = [r for s, r in reads_by_sid.items() if s not in served_ids]
-        n_served, n_baseline = len(served_vals), len(baseline_vals)
-        if n_served < _measure_facade._CONTAMINATION_COHORT_MIN or n_baseline < _measure_facade._CONTAMINATION_COHORT_MIN:
-            z = dict(zero)
-            z["served_sessions"], z["baseline_sessions"] = n_served, n_baseline
-            return z
-        avg_served = sum(served_vals) / n_served
-        avg_baseline = sum(baseline_vals) / n_baseline
-        # Avoided reads per served session, conservatively capped.
-        avoided = min(max(0.0, avg_baseline - avg_served), float(_measure_facade._RETRIEVAL_AVOIDED_READS_CAP))
-        est_tokens = int(avoided * n_served * _measure_facade._AVG_EXPLORATORY_READ_TOKENS)
-        smaller = min(n_served, n_baseline)
-        confidence = "high" if smaller >= 15 else "medium" if smaller >= 5 else "low"
-        cost_per_mtok = _measure_facade._window_input_rate_per_mtok(days=days)
-        return {
-            "tokens_saved": est_tokens,
-            "cost_saved_usd": round(est_tokens * cost_per_mtok / 1_000_000, 4),
-            "served_sessions": n_served,
-            "baseline_sessions": n_baseline,
-            "avoided_reads_per_session": round(avoided, 2),
             "confidence": confidence,
             "evidence": "estimated",
         }
@@ -5277,20 +5104,16 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # but is deliberately absent from the transformation counterfactual.
         if estimated_pools is None:
             estimated_pools = {
-                "uncaptured_runtime": _measure_facade._estimate_uncaptured_runtime(days=days),
                 "behavioral_loops": _measure_facade._estimate_behavioral_savings(days=days),
                 "hint_followed": (comp or {}).get("hint_followed_estimated") or {},
                 "handover_rerun": _measure_facade._estimate_handover_rerun_savings(days=days),
-                "retrieval_serve": _measure_facade._estimate_retrieval_serve_savings(days=days),
                 "checkpoint_restore": (comp or {}).get("checkpoint_restore_estimated") or {},
                 "codemap_lookup": (comp or {}).get("codemap_lookup_estimated") or {},
             }
         pool_labels = {
-            "uncaptured_runtime": "Compressed subagent context (estimated)",
             "behavioral_loops": "Prevented loop continuations (estimated)",
             "hint_followed": "Followed context hints (estimated)",
             "handover_rerun": "Continuity handovers (estimated)",
-            "retrieval_serve": "Direct context retrieval (estimated)",
             "checkpoint_restore": "Checkpoint restores (estimated)",
             "codemap_lookup": "Code map lookups (estimated)",
         }
@@ -5975,7 +5798,7 @@ def _action_savings_components(summary, reread=None):
     """Sum action savings for one period without changing the measured ledger.
 
     Repeat reads add only their later benefit, never initial removals again.
-    Observed hints replace the retrieval estimate as soon as a hint fires.
+    Followed hints count only when the read after the hint was seen.
     Opportunity and the separate whole-workload comparison are not additive.
     """
     from . import mod_fresh_booking, savings_story
@@ -5985,8 +5808,7 @@ def _action_savings_components(summary, reread=None):
     estimates = {
         key: (0.0 if key in ("verbosity_steer", "verbosity_output_estimated", "resume_lean_estimated", "checkpoint_restore_estimated") else float((((summary.get("structural_detail") or {}).get("estimated") if key == "structural_estimated" else summary.get(key)) or {}).get("cost_saved_usd", 0) or 0))
         for key in (
-            "behavioral_estimate", "uncaptured_runtime",
-            "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
+            "behavioral_estimate", "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
@@ -5998,10 +5820,7 @@ def _action_savings_components(summary, reread=None):
     extra = float(overhead.get("usd") or 0) + estimates["expand_overhead"]
     if extra > 0:
         estimates["injected_context"] = -extra
-    hints = summary.get("hint_followed") or {}
-    avoided_source = "hint_followed" if int(hints.get("events") or 0) > 0 else "retrieval_serve"
-    estimates[avoided_source] = float(
-        (summary.get(avoided_source) or {}).get("cost_saved_usd", 0) or 0)
+    estimates["hint_followed"] = float((summary.get("hint_followed") or {}).get("cost_saved_usd", 0) or 0)
     logged = float(summary.get("total_cost_usd", 0) or 0) - savings_story.verbosity_logged(summary)
     routing_data = summary.get("model_routing") or {}
     routing = savings_story.routing_value(routing_data)
@@ -6026,7 +5845,6 @@ def _action_savings_components(summary, reread=None):
         "reread_pricing_note": (reread or {}).get("reread_pricing_note", ""),
         "estimates_usd": estimates,
         "estimated_usd": estimated,
-        "avoided_search_source": avoided_source,
         "net_total_usd": net_total,
         "total_usd": net_total,
         "total_clamped": False,
@@ -6095,11 +5913,9 @@ def _get_merged_savings(days=None, since=None):
     # sum across measured / estimated / opportunity tiers. The dashboard and CLI
     # render these as separate, clearly-labelled lines.
     potential = _measure_facade._compute_structural_potential(days=days)
-    uncaptured = _measure_facade._estimate_uncaptured_runtime(days=days, compression=compression, savings=savings)
     behavioral = _measure_facade._estimate_behavioral_savings(days=days)
     contamination_exit = _measure_facade._estimate_contamination_exit_savings(days=days)
     handover_rerun = _measure_facade._estimate_handover_rerun_savings(days=days)
-    retrieval_serve = _measure_facade._estimate_retrieval_serve_savings(days=days)
     model_routing = _measure_facade._compute_model_routing_savings(days=days, since=since)
     model_routing["baseline_provenance"] = baseline_provenance.routing(_measure_facade, model_routing)
     model_routing["realized_cost_usd"] = savings_story.routing_value(model_routing)
@@ -6107,11 +5923,9 @@ def _get_merged_savings(days=None, since=None):
     import large_transcripts
     cache_drop = {**_measure_facade._estimate_cache_drop_savings(days=days), **large_transcripts.count(_measure_facade.CLAUDE_DIR, days)}
     before_after = _measure_facade._estimate_before_after_savings(days=days, since=since, estimated_pools={
-        "uncaptured_runtime": uncaptured,
         "behavioral_loops": behavioral,
         "hint_followed": savings.get("hint_followed_estimated") or {},
         "handover_rerun": handover_rerun,
-        "retrieval_serve": retrieval_serve,
         "resume_lean": savings.get("resume_lean_estimated") or {},
         "checkpoint_restore": savings.get("checkpoint_restore_estimated") or {},
     }, model_routing=model_routing) if not savings_story.skip_comparison() else None
@@ -6169,7 +5983,6 @@ def _get_merged_savings(days=None, since=None):
         "reprice_detail": savings.get("reprice_detail"),
         "structural_detail": structural,
         "structural_potential": potential,
-        "uncaptured_runtime": uncaptured,
         "behavioral_estimate": behavioral,
         "model_routing": model_routing,
         "cache_drop": cache_drop,
@@ -6178,10 +5991,6 @@ def _get_merged_savings(days=None, since=None):
         "contamination_exit": contamination_exit,
         # B7: handover/continuity avoided-rework (estimated tier, same method).
         "handover_rerun": handover_rerun,
-        # U-D: avoided exploratory search when a retrieval/continuity serve points
-        # the model straight at the answer (estimated tier, cohort-grounded, capped).
-        # Never summed into the realized counted total.
-        "retrieval_serve": retrieval_serve,
         # THE headline before/after transformation: current activity priced at the
         # user's pre-TO per-session weight + mix vs actual. Comprehensive (volume +
         # structural + routing + sub-agents). Estimated tier, counterfactual, grounded
@@ -6782,14 +6591,6 @@ def savings_report(days=None, as_json=None):
     if rr.get("reread_pricing_note"):
         print("  i  " + rr["reread_pricing_note"])
 
-    # Estimated tier — uncaptured runtime (sub-agent compression not attributed).
-    uncaptured = summary.get("uncaptured_runtime") or {}
-    unc_cost = float(uncaptured.get("cost_saved_usd", 0.0) or 0.0)
-    if unc_cost > 0:
-        unc_monthly = _money(_est_cents["uncaptured_runtime"])
-        print(f"  + est. uncaptured runtime: ~${unc_monthly}{per} "
-              f"(sub-agent compression, {savings_story.n(uncaptured.get('subagent_dispatches'), 'dispatch', 'dispatches')}) [estimated]")
-
     # Estimated tier — behavioral coaching (loops prevented, etc.) that never bills.
     behavioral = summary.get("behavioral_estimate") or {}
     beh_cost = float(behavioral.get("cost_saved_usd", 0.0) or 0.0)
@@ -6828,17 +6629,9 @@ def savings_report(days=None, as_json=None):
               f"({hr.get('restored_sessions', 0):,} restored vs {hr.get('baseline_sessions', 0):,} baseline, "
               f"confidence: {hr.get('confidence', '?')}) [estimated]")
 
-    avoided_source = summary["action_savings"]["avoided_search_source"]
-    avoided = summary.get(avoided_source) or {}
-    avoided_cost = summary["action_savings"]["estimates_usd"][avoided_source]
-    if avoided_cost > 0:
-        if avoided_source == "hint_followed":
-            detail = savings_story.n(avoided.get('events'), 'hint used', 'hints used')
-            label = "hints"
-        else:
-            detail = savings_story.n(avoided.get('served_sessions'), 'served session')
-            label = "retrieval"
-        print(f"  + est. avoided search ({label}): ~${_money(_est_cents[avoided_source])}{per} "
+    if summary["action_savings"]["estimates_usd"]["hint_followed"] > 0:
+        detail = savings_story.n((summary.get("hint_followed") or {}).get('events'), 'hint used', 'hints used')
+        print(f"  + est. avoided search (hints): ~${_money(_est_cents['hint_followed'])}{per} "
               f"({detail}) [estimated]")
     cold_guard.print_estimate(summary, _est_cents, _money, per)
     for _k, _lbl, _u in (("attachment_waste_estimated", "Attachment waste avoided", "event"), ("task_boundary_restart_estimated", "Task-boundary clean restarts", "fresh start")):

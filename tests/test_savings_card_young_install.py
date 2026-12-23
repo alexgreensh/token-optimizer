@@ -154,7 +154,6 @@ def _full_fixture(hint_events):
         "contamination_exit": {"cost_saved_usd": 8.0},
         "handover_rerun": {"cost_saved_usd": 16.0},
         "hint_followed": {"cost_saved_usd": 32.0, "events": hint_events},
-        "retrieval_serve": {"cost_saved_usd": 64.0, "served_sessions": 2},
         # Opportunity tier: must NEVER enter the estimated sum.
         "cache_drop": {"cost_saved_usd": 999.0},
     }
@@ -168,14 +167,6 @@ def test_since_install_sums_every_category_hint_wins(measure, monkeypatch):
     assert si["excluded_usd"]["routing"] == 2.0
     # 3 + 8 + 16 + 32; the unsupported MCP-cap estimate is excluded.
     assert si["estimated_usd"] == 59.0
-
-
-def test_since_install_avoided_search_falls_back_to_retrieval(measure, monkeypatch):
-    monkeypatch.setattr(measure, "_install_date", lambda: "2026-07-01")
-    monkeypatch.setattr(measure, "_get_merged_savings", lambda days: _full_fixture(hint_events=0))
-    si = measure._savings_since_install()
-    # 3 + 8 + 16 + 64 (no hint fired yet -> cohort estimate, never both).
-    assert si["estimated_usd"] == 91.0
 
 
 def test_since_install_survives_missing_estimate_blocks(measure, monkeypatch):

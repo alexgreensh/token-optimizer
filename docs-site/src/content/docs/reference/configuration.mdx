@@ -306,8 +306,6 @@ These controls change estimates, cohort gates, collection bounds, or cache behav
 | `TOKEN_OPTIMIZER_COMPONENTS_CACHE_TTL` | 60 seconds | In-process TTL for repeated component scans |
 | `TOKEN_OPTIMIZER_LOOP_CONTINUATION_FACTOR` | 1.0 | Multiplier applied to measured looped volume for the separately labelled avoided-continuation estimate |
 | `TOKEN_OPTIMIZER_COHORT_MIN` | 3 | Minimum size for each compared cohort in contamination and retrieval estimates |
-| `TOKEN_OPTIMIZER_AVG_READ_TOKENS` | 2500 | Per-avoided-read token estimate used by retrieval savings |
-| `TOKEN_OPTIMIZER_AVOIDED_READS_CAP` | 8 | Per-session cap on avoided reads in the retrieval estimate |
 | `TOKEN_OPTIMIZER_ROUTABLE_OPUS_FRACTION` | 0.3 | Fraction of Opus work treated as routable in the model-routing opportunity calculation |
 | `TOKEN_OPTIMIZER_BASELINE_OPUS_SHARE` | 0.0 (unset) | Explicit pre-Token-Optimizer Opus share; values outside `(0, 1]` fall back to measured history |
 | `TOKEN_OPTIMIZER_BASELINE_ONBOARDING_DAYS` | 1 | Initial install-period days excluded from baseline construction |

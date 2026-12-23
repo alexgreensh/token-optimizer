@@ -47,7 +47,7 @@ def test_attested_realized_setup_is_included_once_in_action_total(measure):
 
 @pytest.mark.parametrize("hint_events,hint_cost,reread,expected", [
     (2, 32, 23, 182),
-    (0, 32, 23, 662),
+    (0, 0, 23, 150),
     (2, 0, 23, 150),
     (2, 32, -23, 136),
     (2, 32, -500, -341),
@@ -70,9 +70,7 @@ def test_same_snapshot_cli_json_dashboard(
     cli = capsys.readouterr().out
     assert f"= ALL IN: ~${max(0, expected):.2f}/mo" in cli
     assert "+ est. concise output nudges:" not in cli
-    if hint_cost or not hint_events:
-        label = "hints" if hint_events else "retrieval"
-        assert f"+ est. avoided search ({label})" in cli
+    assert ("+ est. avoided search (hints)" in cli) == bool(hint_cost)
     if reread < 0:
         assert "+ repeat reads avoided: ~$0.00/mo" in cli
         assert "Costs are already taken off the total." in cli
@@ -91,7 +89,7 @@ def test_same_snapshot_cli_json_dashboard(
     assert components["logged_usd"] == 100
     assert components["routing_usd"] == 7
     assert components["reread_usd"] == reread
-    estimated = 27 + (hint_cost if hint_events else 512)
+    estimated = 27 + hint_cost
     assert components["estimated_usd"] == estimated
     assert components["net_total_usd"] == 100 + reread + estimated
     assert components["total_clamped"] is False

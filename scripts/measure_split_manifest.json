@@ -12117,17 +12117,6 @@
       "sha256": "d79524c714c45547554195ac642fac4b421d3319820ec9cec3810efb67e69a19"
     },
     {
-      "name": "_estimate_retrieval_serve_savings",
-      "module": "savings",
-      "lane": 3,
-      "start": 54855,
-      "end": 54943,
-      "kind": "FunctionDef",
-      "signature": "def _estimate_retrieval_serve_savings(days=30):",
-      "global_declarations": [],
-      "sha256": "b4e298bcbf73a3d26ee4b3eb21855ab7fc1005138109f42cbde5480a816d97ec"
-    },
-    {
       "name": "_model_mix_shares",
       "module": "pricing",
       "lane": 1,
@@ -13977,7 +13966,6 @@
     "_ARCHIVE_RETENTION_HOURS",
     "_ARCHIVE_THRESHOLD",
     "_AUTOCOMPACT_PCT_LOW_NOTE",
-    "_AVG_EXPLORATORY_READ_TOKENS",
     "_BASELINE_EARLY_WINDOW_DAYS",
     "_BASELINE_KNOWN_VERSIONS",
     "_BASELINE_MAX_BYTES",
@@ -14349,8 +14337,6 @@
     "_RESUME_NAMED_TOPIC_BAR",
     "_RESUME_RECENCY_CAP_MIN",
     "_RESUME_TOPIC_STOPWORDS",
-    "_RETRIEVAL_AVOIDED_READS_CAP",
-    "_RETRIEVAL_SERVED_SQL",
     "_ROUTABLE_OPUS_FRACTION",
     "_ROUTING_BILLABLE_CLASSES",
     "_ROUTING_CLASSES",
@@ -14820,7 +14806,6 @@
     "_estimate_messages_until_compact",
     "_estimate_quality_from_fill",
     "_estimate_quality_with_curve",
-    "_estimate_retrieval_serve_savings",
     "_estimate_stale_reads_reclaimable",
     "_estimate_tokens",
     "_exempt",

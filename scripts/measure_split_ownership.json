@@ -4363,7 +4363,6 @@
         "_estimate_before_after_savings",
         "_estimate_behavioral_savings",
         "_estimate_handover_rerun_savings",
-        "_estimate_retrieval_serve_savings",
         "_get_merged_savings",
         "_get_savings_summary",
         "_mix_from_session_rows",
@@ -8688,17 +8687,6 @@
           "signature": "def _estimate_handover_rerun_savings(days=30):",
           "global_declarations": [],
           "sha256": "d79524c714c45547554195ac642fac4b421d3319820ec9cec3810efb67e69a19"
-        },
-        {
-          "name": "_estimate_retrieval_serve_savings",
-          "module": "savings",
-          "lane": 3,
-          "start": 54855,
-          "end": 54943,
-          "kind": "FunctionDef",
-          "signature": "def _estimate_retrieval_serve_savings(days=30):",
-          "global_declarations": [],
-          "sha256": "b4e298bcbf73a3d26ee4b3eb21855ab7fc1005138109f42cbde5480a816d97ec"
         },
         {
           "name": "_sum_tool_calls",

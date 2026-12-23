@@ -22,6 +22,11 @@ import hook_fast_reset  # noqa: E402
 import session_store  # noqa: E402
 
 
+# Compiling measure.py cold takes 10 to 30 s on Windows. Past its limits a hook answers with
+# nothing, and there would be no text to compare.
+NO_TIME_LIMITS = {"TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S": "600", "TOKEN_OPTIMIZER_HOOK_BUDGET_MS": "0"}
+
+
 def _run_hook(script_rel: str, args: list[str], payload: dict, home: Path, proj: Path, snap: Path) -> subprocess.CompletedProcess:
     env = {
         "PATH": os.environ["PATH"],
@@ -31,6 +36,7 @@ def _run_hook(script_rel: str, args: list[str], payload: dict, home: Path, proj:
         "CLAUDE_PROJECT_DIR": str(proj),
         "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snap),
         "TMPDIR": str(home),
+        **NO_TIME_LIMITS,
     }
     return subprocess.run(
         [sys.executable, "-S", "-I", "-X", "utf8", str(REPO / "hooks" / "run.py"), script_rel, *args],
@@ -91,13 +97,14 @@ def test_precompact_consolidated_matches_oracle_bit_for_bit_and_resets(tmp_path)
         "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snap1),
         "TMPDIR": str(home1),
         "TOKEN_OPTIMIZER_LEGACY_DYNAMIC_COMPACT": "1",
+        **NO_TIME_LIMITS,
     }
     oracle = subprocess.run(
         [sys.executable, "-S", "-I", "-X", "utf8", str(REPO / "hooks" / "run.py"),
          "skills/token-optimizer/scripts/measure.py", "dynamic-compact-instructions", "--quiet"],
         cwd=proj1, env=env_oracle,
         input=json.dumps({"session_id": bhf.SID, "hook_event_name": "PreCompact"}).encode("utf-8"),
-        capture_output=True, timeout=30, check=True,
+        capture_output=True, timeout=120, check=True,
     )
 
     # Candidate: consolidated precompact_runner.py

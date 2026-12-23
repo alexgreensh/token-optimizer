@@ -4,8 +4,8 @@ import json
 import pytest
 
 from test_hook_wire_contract import (  # noqa: F401  shared fixtures
-    OTHER_SID, SID, TALKATIVE, _prior_session, fire_entry, harness_entries, harness_env, pick, sandbox, warm,
-    wire_shared)
+    OTHER_SID, SID, TALKATIVE, _prior_session, fire_entry, harness_entries, harness_env, pick, pytestmark, sandbox,
+    warm, wire_shared)
 
 
 @pytest.mark.parametrize("harness", TALKATIVE)

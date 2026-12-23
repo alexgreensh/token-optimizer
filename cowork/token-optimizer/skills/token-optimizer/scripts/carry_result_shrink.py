@@ -236,7 +236,8 @@ def _save_index(store_id: str, state: dict[str, Any]) -> None:
         payload = json.dumps(state, separators=(",", ":"))
         fd, tmp = tempfile.mkstemp(prefix=".carry-", suffix=".tmp", dir=str(path.parent))
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(payload)
                 fh.flush()

@@ -8,7 +8,7 @@ grow to several GB, pushing the machine into swap. The child now:
   * leaves a backoff marker so hooks stop relaunching it for a day.
 A history too big for one round is finished in several: a round that ran out of
 time but stored results it did not have before is followed by the next one after
-15 minutes. After 8 rounds in 24 hours it rests for a day like any other stop.
+15 minutes. After 4 rounds in 24 hours it rests for a day like any other stop.
 A user-opened dashboard is not affected: only the background heal is bounded.
 """
 import json
@@ -21,12 +21,13 @@ import time
 
 BACKOFF_NAME = "dashboard.heal.backoff"
 RESULTS_NAME = "report-inputs.db"
-MAX_ROUNDS = 8
+MAX_ROUNDS = 4
 ROUND_WINDOW_SECONDS = 24 * 3600
 RETRY_SECONDS = 15 * 60
 _MARKER = re.compile(r"[^\n]{1,200}\nround \d+ of \d+\nstarted((?: \d{1,12}){1,%d})\nwait (\d{1,6})\n" % MAX_ROUNDS)
 _round = {}
-_DEFAULT_MAX_SECONDS = 600
+# Reports work 0.4 of each second and rest (report_work), so this is 600 s of work.
+_DEFAULT_MAX_SECONDS = 1500
 _DEFAULT_MAX_MB = 1536
 _DEFAULT_BACKOFF_SECONDS = 24 * 3600
 _POLL_SECONDS = 2.0

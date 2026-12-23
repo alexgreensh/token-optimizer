@@ -17,7 +17,7 @@ from _measure import selfheal_guard as guard  # noqa: E402
 
 DAY = 24 * 3600
 QUARTER = 15 * 60
-TIME, MEMORY = "time 602s > 600s", "memory 1600MB > 1536MB"
+TIME, MEMORY = "time 1502s > 1500s", "memory 1600MB > 1536MB"
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +38,7 @@ def store(folder, name, changed):
 
 
 def begin(folder, page=None):
-    guard.start(folder, page, exit_fn=lambda code: None)
+    guard.start(folder, **({"page": page} if page else {}), exit_fn=lambda code: None)
 
 
 def later(folder, seconds):
@@ -72,7 +72,7 @@ def test_a_round_with_new_results_is_followed_after_15_minutes(tmp_path):
     store(tmp_path, "old", time.time() - 9 * DAY)
     assert a_round(tmp_path, new="more") == QUARTER
     lines = (tmp_path / guard.BACKOFF_NAME).read_text().splitlines()
-    assert lines[0] == TIME and lines[1] == "round 1 of 8" and lines[3] == "wait 900"
+    assert lines[0] == TIME and lines[1] == "round 1 of 4" and lines[3] == "wait 900"
 
 
 def test_a_first_round_without_a_store_file_counts_what_it_stored(tmp_path):
@@ -106,19 +106,19 @@ def test_an_unreadable_store_is_not_progress(tmp_path):
     assert a_round(tmp_path) == DAY
 
 
-def test_the_eighth_round_rests_a_day_and_then_it_starts_over(tmp_path):
-    for number in range(1, 8):
+def test_the_fourth_round_rests_a_day_and_then_it_starts_over(tmp_path):
+    for number in range(1, 4):
         assert a_round(tmp_path, new="n%d" % number) == QUARTER, number
         later(tmp_path, QUARTER + 600)
-    assert a_round(tmp_path, new="n8") == DAY
-    assert "round 8 of 8" in (tmp_path / guard.BACKOFF_NAME).read_text()
+    assert a_round(tmp_path, new="n4") == DAY
+    assert "round 4 of 4" in (tmp_path / guard.BACKOFF_NAME).read_text()
     later(tmp_path, DAY + 1)
     assert not guard.backoff_active(tmp_path)
-    assert a_round(tmp_path, new="n9") == QUARTER
-    assert "round 1 of 8" in (tmp_path / guard.BACKOFF_NAME).read_text()
+    assert a_round(tmp_path, new="n5") == QUARTER
+    assert "round 1 of 4" in (tmp_path / guard.BACKOFF_NAME).read_text()
 
 
-def test_never_more_than_eight_rounds_in_any_24_hours(tmp_path):
+def test_never_more_than_four_rounds_in_any_24_hours(tmp_path):
     """Also when hooks fire rarely, so that a fixed day would have ended in between."""
     clock, starts = 0, []
     for number in range(40):
@@ -127,12 +127,12 @@ def test_never_more_than_eight_rounds_in_any_24_hours(tmp_path):
         gap = wait + 600 + (20 * 3600 if number == 0 else 0)
         later(tmp_path, gap)
         clock += gap
-    assert max(sum(at <= other < at + DAY for other in starts) for at in starts) == 8
+    assert max(sum(at <= other < at + DAY for other in starts) for at in starts) == 4
 
 
 @pytest.mark.parametrize("text", [
-    "", "time 602s > 600s\n", "time\nround 1 of 8\nstarted 17664\n", "\x00\xff" * 50,
-    "time\nround 1 of 8\nstarted x\nwait 900\n", "time\nround 1 of 8\nstarted 1\nwait 900\nmore\n"])
+    "", "time 602s > 600s\n", "time\nround 1 of 4\nstarted 17664\n", "\x00\xff" * 50,
+    "time\nround 1 of 4\nstarted x\nwait 900\n", "time\nround 1 of 4\nstarted 1\nwait 900\nmore\n"])
 def test_an_old_or_damaged_marker_is_the_full_rest(tmp_path, text):
     (tmp_path / guard.BACKOFF_NAME).write_text(text, encoding="latin-1")
     assert blocked_for(tmp_path) == DAY
@@ -142,7 +142,7 @@ def test_a_clock_set_back_does_not_forget_the_rounds(tmp_path):
     a_round(tmp_path, new="one")
     later(tmp_path, -3 * DAY)
     a_round(tmp_path, new="two")
-    assert "round 2 of 8" in (tmp_path / guard.BACKOFF_NAME).read_text()
+    assert "round 2 of 4" in (tmp_path / guard.BACKOFF_NAME).read_text()
 
 
 def test_only_a_newly_written_page_ends_the_rounds(tmp_path):
@@ -190,12 +190,12 @@ BUILD = """
 def test_real_rounds_reach_the_page_or_stop_when_stuck(tmp_path, stuck):
     files = tmp_path / "files"
     files.mkdir()
-    for number in range(14):
+    for number in range(12):
         path = files / ("%02d.jsonl" % number)
         path.write_text("{}\n")
         os.utime(path, (time.time() - DAY, time.time() - DAY))
     waits = []
-    for _ in range(6):
+    for _ in range(4):
         done = run_child(tmp_path, BUILD % (str(files), stuck), TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL="1",
                          TOKEN_OPTIMIZER_SELFHEAL_MAX_SECONDS="1")
         folder = Path(done.stdout.splitlines()[0])
@@ -207,7 +207,7 @@ def test_real_rounds_reach_the_page_or_stop_when_stuck(tmp_path, stuck):
             break
         later(folder, QUARTER + 1)
     if stuck:
-        assert waits[0] == QUARTER and waits[-1] == DAY and len(waits) < 6
+        assert waits[0] == QUARTER and waits[-1] == DAY and len(waits) < 4
     else:
         assert done.returncode == 0 and waits and set(waits) == {QUARTER}
         assert not (folder / guard.BACKOFF_NAME).exists()

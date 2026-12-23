@@ -145,15 +145,10 @@ def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
     assert 'lower' not in head and '244.79' not in head and 'corrected' not in head
 
 
-def test_the_token_size_correction_has_its_own_line_and_its_cost_joins_ours():
-    size = 'Token size, measured per model'
-    entries = {'hint_followed': 5.0, 'token_size_measured': 30.0, 'token_size_cost': -4.0, 'injected_context': -25.0}
-    data = last_days(entries)
-    data['savings']['since_install']['all_in'].update(estimated_usd=6.0, total_usd=316.0, estimates_usd=entries)
-    for block in both(data)[1].split('Since you installed'):
-        *shown, saved, cost, stays = amounts(block)
-        assert cost == 29.0 and 30.0 in shown and 5.0 in shown and block.count(size + ' $30.00') == 1
-        assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays
-    assert both(data)[0].count(size + ': $30.00') == 2
-    for text in both(last_days({'hint_followed': 5.0})):
-        assert size not in text
+def test_the_since_install_number_names_what_was_saved_beside_it():
+    split = {'estimates_usd': {'resume_lean_verified': 128.0, 'injected_context': -216.04}}
+    head = re.sub(r'<[^>]+>', ' ', story(payload(estimated=-88.04, **split)).split('<details')[0])
+    assert 'Saved $1,016.22. Own notes and fetching back shortened results cost $216.04. $800.18 stays.' in head
+    # Without the split only the net is known, and without a cost there is nothing to name.
+    for data in (payload(estimated=-88.04), payload()):
+        assert ' stays.' not in story(data).split('<details')[0]

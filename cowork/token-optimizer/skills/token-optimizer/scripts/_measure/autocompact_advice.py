@@ -305,15 +305,27 @@ RECOMMENDED_WINDOW = 400000
 _SUMMARY_TOKENS = 20000
 
 
+def _env_window(settings):
+    """(set in the settings file's env block, set somewhere else that wins over it)."""
+    name = earlier_compaction.ENV_NAME
+    env = settings.get('env') if isinstance(settings, dict) else None
+    saved = env.get(name) if isinstance(env, dict) else None
+    here = os.environ.get(name)
+    return saved is not None, here is not None and (saved is None or str(here) != str(saved))
+
+
 def recommend(facade):
     """Recommend only when observed history and exact pricing support a net gain."""
     if getattr(facade, '_is_foreign_runtime', lambda: False)():
         return None
-    if os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW') is not None:
-        return {'blocked': 'env', 'text': 'The environment override controls the compact window.'}
     if os.environ.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None:
         return {'blocked': 'env', 'text': 'The existing percentage override changes the effective compact window.'}
     try:
+        settings, _ = facade._read_settings_json()
+        in_env, theirs = _env_window(settings)
+        if theirs:
+            return {'blocked': 'env', 'text': 'CLAUDE_CODE_AUTO_COMPACT_WINDOW is set outside your settings file, for example in your shell. '
+                                              'It controls the compact window, and Token Optimizer leaves it alone.'}
         sessions = _recent_sessions(facade)
         models = Counter(t.get('model') for turns, _ in sessions for t in turns if t.get('model'))
         if not models:
@@ -324,7 +336,6 @@ def recommend(facade):
         sessions = [([turn for turn in turns if turn.get('model') == model], boundaries)
                     for turns, boundaries in sessions]
         sessions = [(turns, boundaries) for turns, boundaries in sessions if turns]
-        settings, _ = facade._read_settings_json()
         if (settings.get('env') or {}).get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None:
             return {'blocked': 'env', 'text': 'The existing percentage override changes the effective compact window.'}
         current, _ = facade.effective_compact_window(model, env=os.environ, settings=settings)
@@ -371,8 +382,8 @@ def recommend(facade):
         net = gross - own_cost
         if net <= 0:
             return None
-        per_model = 'autoCompactWindow' in ((settings.get('modelSettings') or {}).get(model) or {})
-        return {'model': model, 'target': target, 'current': current, 'gross_usd_month': gross,
+        per_model = not in_env and 'autoCompactWindow' in ((settings.get('modelSettings') or {}).get(model) or {})
+        return {**({'in_env': True} if in_env else {}), 'model': model, 'target': target, 'current': current, 'gross_usd_month': gross,
                 'own_cost_usd_month': own_cost, 'net_usd_month': net, 'per_model': per_model,
                 'text': 'Compacting earlier keeps less history in context. Token Optimizer saves a checkpoint before each compaction.'}
     except Exception:
@@ -410,19 +421,23 @@ def apply_item(facade, item, before_write=None, *, expected_sha256=None):
         settings, ok = facade._read_settings_for_write()
         if not ok or not isinstance(settings, dict):
             return {'ok': False}
+        in_env, theirs = _env_window(settings)
+        if theirs or in_env is not bool(item.get('in_env')):
+            return {'ok': False}
         models = settings.get('modelSettings')
-        model_settings = models.get(model) if isinstance(models, dict) else None
+        model_settings = models.get(model) if isinstance(models, dict) and not in_env else None
         per_model = isinstance(model_settings, dict) and 'autoCompactWindow' in model_settings
         if 'per_model' in item and item['per_model'] is not per_model:
             return {'ok': False}
-        container = model_settings if per_model else settings
-        previous = container.get('autoCompactWindow')
-        existed = 'autoCompactWindow' in container
+        container = settings['env'] if in_env else model_settings if per_model else settings
+        key = earlier_compaction.ENV_NAME if in_env else 'autoCompactWindow'
+        previous = container.get(key)
+        existed = key in container
         receipt = {'ok': True, 'before': previous, 'before_exists': existed, 'after': target,
-                   'model': model if per_model else None}
+                   'model': model if per_model else None, **({'place': 'env'} if in_env else {})}
         if before_write is not None:
             before_write(receipt)
-        container['autoCompactWindow'] = target
+        container[key] = str(target) if in_env else target
         if not facade._write_settings_atomic_locked(settings, expect_identity=identity):
             return {'ok': False}
         return receipt
@@ -440,6 +455,12 @@ def undo_item(facade, receipt):
         if not ok or not isinstance(settings, dict):
             return False
         model = receipt.get('model')
+        if receipt.get('place') == 'env':
+            env = settings.get('env')
+            if not isinstance(env, dict) or str(env.get(earlier_compaction.ENV_NAME)) != str(receipt.get('after')) or not receipt.get('before_exists'):
+                return False
+            env[earlier_compaction.ENV_NAME] = receipt['before']
+            return bool(facade._write_settings_atomic_locked(settings, expect_identity=identity))
         if model is not None:
             models = settings.get('modelSettings')
             container = models.get(model) if isinstance(models, dict) else None

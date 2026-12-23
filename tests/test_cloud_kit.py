@@ -129,6 +129,28 @@ def test_packaged_hooks_json_is_the_plugin_one(tmp_path):
     assert not list(pkg.rglob("__pycache__"))
 
 
+def test_the_package_carries_every_module_the_page_is_built_from(tmp_path):
+    """5.13.88 shipped the page without seven of its cards: the list of modules was typed by hand."""
+    import build
+    import dashboard_assets
+
+    assets = REPO / "skills" / "token-optimizer" / "assets"
+    page = (assets / "dashboard.html").read_text(encoding="utf-8")
+    packed = build.stage(tmp_path) / "skills" / "token-optimizer" / "assets"
+    built = dashboard_assets.inline((packed / "dashboard.html").read_text(encoding="utf-8"), packed)
+    assert "/*@include " in page and "/*@include " not in built
+    assert built == dashboard_assets.inline(page, assets)
+
+
+def test_a_page_module_that_would_not_ship_stops_the_build(tmp_path, monkeypatch):
+    import build
+
+    monkeypatch.setattr(build, "tracked_files", lambda *a, **k: [
+        "skills/token-optimizer/assets/dashboard.html", "skills/token-optimizer/assets/savings_story.js"])
+    with pytest.raises(SystemExit, match="lever_savings.js"):
+        build.stage(tmp_path)
+
+
 def _git_repo_with_shipped_tree(tmp_path) -> Path:
     repo = tmp_path / "repo"
     for rel in ("hooks/run.py", "skills/token-optimizer/scripts/measure.py", "packaging/npm/README.md",

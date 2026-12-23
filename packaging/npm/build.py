@@ -9,7 +9,8 @@ The package is the Claude Code plugin's runtime as-is: hooks/, skills/ and
 .claude-plugin/ copied from the repo root, plus install-cloud.sh and the
 license files. Version = .claude-plugin/plugin.json. Left out: the media in
 skills/token-optimizer/assets (screenshots, demo gif/mp4, svg art), except
-dashboard.html, which `measure.py dashboard` renders from. Bytecode and OS
+dashboard.html and the modules its include markers name, which
+`measure.py dashboard` renders from. Bytecode and OS
 junk never ship, and nothing .gitignore
 excludes is copied. Separate from the private root package.json (the Pi build).
 
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -32,7 +34,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-KEEP_ASSETS = {"dashboard.html", "savings_story.js"}  # savings_story.js is inlined into the dashboard at generation
+ASSETS = "skills/token-optimizer/assets"
+INCLUDE = re.compile(r"/\*@include ([A-Za-z0-9_.-]+\.js)\*/")  # the marker scripts/dashboard_assets.py fills in
 SHIPPED_ROOTS = ("hooks", "skills", ".claude-plugin")
 # Everything git must report clean before --pack (SHIPPED_ROOTS plus what
 # stage() copies from elsewhere).
@@ -52,6 +55,12 @@ def dirty_paths(repo: Path = None) -> list:
     return [line for line in out.splitlines() if line.strip()]
 
 
+def page_assets() -> set:
+    """dashboard.html and every module it is built from, read from its own markers."""
+    page = REPO / ASSETS / "dashboard.html"
+    return {"dashboard.html"} | set(INCLUDE.findall(page.read_text(encoding="utf-8")) if page.is_file() else ())
+
+
 def tracked_files(*roots: str, include_untracked: bool = True) -> list:
     """Tracked files (plus, unless ``include_untracked`` is False, new
     not-ignored ones): anything .gitignore excludes (internal notes, caches)
@@ -60,12 +69,12 @@ def tracked_files(*roots: str, include_untracked: bool = True) -> list:
     if include_untracked:
         cmd += ["--others", "--exclude-standard"]
     out = subprocess.run(cmd + ["--", *roots], capture_output=True, check=True).stdout.decode("utf-8")
-    files = []
+    files, keep = [], page_assets()
     for rel in filter(None, out.split("\0")):
         parts = Path(rel).parts
         if any(p == "__pycache__" or p == ".DS_Store" or p.endswith((".pyc", ".pyo")) for p in parts):
             continue
-        if parts[:3] == ("skills", "token-optimizer", "assets") and parts[-1] not in KEEP_ASSETS:
+        if parts[:3] == ("skills", "token-optimizer", "assets") and parts[-1] not in keep:
             continue
         if (REPO / rel).is_file():
             files.append(rel)
@@ -86,7 +95,11 @@ def stage(out: Path, include_untracked: bool = True) -> Path:
     (pkg / "install-cloud.sh").chmod(0o755)
     for name in ("LICENSE", "LICENSE-SMALL-BUSINESS.md", "PRIVACY.md"):
         shutil.copy2(REPO / name, pkg / name)
-    for rel in tracked_files(*SHIPPED_ROOTS, include_untracked=include_untracked):
+    files = tracked_files(*SHIPPED_ROOTS, include_untracked=include_untracked)
+    missing = sorted(name for name in page_assets() if "%s/%s" % (ASSETS, name) not in files)
+    if missing:
+        raise SystemExit("the dashboard would be incomplete, not in the package: " + ", ".join(missing))
+    for rel in files:
         dest = pkg / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, dest)

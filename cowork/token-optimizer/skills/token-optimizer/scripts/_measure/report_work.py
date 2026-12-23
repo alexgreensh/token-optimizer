@@ -22,7 +22,7 @@ CPU_SECONDS = 0.4
 REST_SECONDS = 0.6
 # While someone waits at a terminal, a process works this long before it starts to rest.
 # Only the first build after an update on a large history needs more than a few seconds of it.
-WAITED_CPU_SECONDS = 300
+WAITED_CPU_SECONDS = 600
 TELL_AFTER_SECONDS = 5
 # Bump only for changed extraction rules. A release alone must not expire history.
 INPUT_VERSION = 1

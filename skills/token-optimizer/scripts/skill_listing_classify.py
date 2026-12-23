@@ -269,9 +269,7 @@ def classify_skills(
             "token-optimizer", "token-coach", "token-dashboard", "fleet-auditor", "resume-checkpoint",
         ))
     if referenced_check is None:
-        def referenced_check(doc_map, nm):
-            pat = r"(?<![\w-])" + re.escape(nm) + r"(?![\w-])"
-            return any(re.search(pat, txt, re.I) for owner, txt in doc_map.items() if owner != nm)
+        from _measure.cleanup_targets import _referenced as referenced_check  # noqa: PLC0415
 
     overrides: Dict[str, str] = {}
     entries: List[Dict[str, Any]] = []

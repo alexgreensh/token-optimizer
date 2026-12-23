@@ -135,12 +135,12 @@ def imported_text(path, text, seen, depth=5):
 
 
 def other_project_text(facade, *, strict=False, skip=()):
-    """Distinct instruction texts from every known project.
+    """Yield the distinct instruction texts of every known project, one at a time.
 
     ``strict`` raises when a file that exists cannot be read: a caller that
     acts by itself must not take "could not look" for "nobody names it".
     """
-    texts, paths, hashes = [], set(), set()
+    paths, hashes = set(), set()
     skip = {q for p in skip for q in (Path(p), Path(p).resolve())}
     for project in known_projects(facade, strict=strict):
         try:
@@ -158,10 +158,9 @@ def other_project_text(facade, *, strict=False, skip=()):
                 if digest in hashes:
                     continue  # worktrees of one repository carry the same files
                 hashes.add(digest)
-                texts.append(text)
+                yield text
                 if path.name.startswith("CLAUDE"):
-                    texts.extend(imported_text(real, text, paths))
+                    yield from imported_text(real, text, paths)
         except OSError:
             if strict:
                 raise
-    return texts

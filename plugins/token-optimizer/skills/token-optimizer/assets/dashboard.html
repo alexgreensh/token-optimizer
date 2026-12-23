@@ -4847,7 +4847,7 @@ var DB = (function() {
         '<div class="savings-amount">' + money(sia.total_usd) +
           (siaPending ? ' <span class="remeasuring-tag" style="font-size:0.45em;color:var(--c-text-dim);">so far</span>' : '') + '</div>' +
         (siaPending ? '<p class="plain-line remeasuring">Updating older history (' + siaLeft.toLocaleString() +
-          ' session' + (siaLeft === 1 ? '' : 's') + ' left). This total will grow when they finish.</p>' : '') +
+          ' session' + (siaLeft === 1 ? '' : 's') + ' left). This total can still go up or down.</p>' : '') +
         capacityLine(s.capacity_gain) +
         '<p class="plain-line">Same parts as the monthly total, added up since install.</p>' +
         fold('Breakdown and history',

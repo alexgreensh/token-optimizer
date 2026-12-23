@@ -225,15 +225,28 @@ def test_a_refused_rename_does_not_lose_the_note(tmp_path, monkeypatch):
         assert os.listdir(tmp_path / note.STATE_DIR) == []
 
 
-def test_a_note_that_cannot_be_put_away_is_told_twice_rather_than_never(tmp_path, monkeypatch):
-    _pending(tmp_path, "")
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_note_that_cannot_be_removed_is_not_told_by_every_hook(tmp_path, monkeypatch, locked):
+    """Emptied, it is told once. When even that is refused, the transcript stops the third one."""
+    log = _pending(tmp_path, "")
     real, path = os.unlink, note.pending_path(tmp_path, "s-1")
+
+    def fake(file, mode="r", **kwargs):
+        return _refuse() if locked and file == path and "w" in mode else open(file, mode, **kwargs)
+
     with monkeypatch.context() as patch:
         patch.setattr(os, "replace", _refuse)
         patch.setattr(os, "unlink", lambda p, **kw: _refuse() if str(p) == path else real(p, **kw))
-        text, claim = note.take(tmp_path, "s-1")
-        note.settle(claim)
-    assert MISSING in text and MISSING in note.take(tmp_path, "s-1")[0]
+        patch.setattr(note, "open", fake, raising=False)
+        told = []
+        for _ in range(2):
+            text, claim = note.take(tmp_path, "s-1", recover=True)
+            note.settle(claim)
+            told.append(MISSING in text)
+        assert told == [True, locked]
+        log.write_text(_rows(_boundary("b"), {"type": "attachment", "attachment": {
+            "type": "hook_additional_context", "content": [f"{note.HEAD} (auto checkpoint):"]}}), encoding="utf-8")
+        assert note.take(tmp_path, "s-1", recover=True) == ("", None)
 
 
 def test_a_note_that_cannot_be_read_waits_for_a_later_prompt(tmp_path, monkeypatch):

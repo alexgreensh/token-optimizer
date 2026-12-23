@@ -320,6 +320,9 @@ def _move(path, target):
             with open(target, "wb") as fh:
                 fh.write(data)
             _forget(path)
+            if os.path.exists(path):  # cannot be removed: empty, or every hook would tell it again
+                with contextlib.suppress(OSError):
+                    open(path, "wb").close()
         return target
     except OSError:
         _forget(target)  # ``path`` is still there for the next hook

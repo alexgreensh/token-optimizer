@@ -62,7 +62,9 @@ def test_a_million_tokens_are_the_same_dollars_everywhere(facade, log, tmp_path,
     """Written for five minutes, read twice, written again for an hour: 5 + 2 x 0.20 + 8 dollars."""
     dollars = FIVE + 2 * READ + HOUR
     assert dollars == pytest.approx(13.40)
-    assert log(kind, 1_000_000, SID, "made-up.py", compression=(1_000_100, 100, "Read:made-up.py"))
+    # As the hooks book them: these two leave a copy in the other ledger, the blocked reads do not.
+    copy = (1_000_100, 100, "Read:made-up.py") if kind in ("structure_map", "big_read_preview") else None
+    assert log(kind, 1_000_000, SID, "made-up.py", compression=copy)
     month, since = build(facade, tmp_path, rows)
     assert month == pytest.approx(dollars, abs=1e-3)
     assert since == pytest.approx(dollars, abs=0.0051)
@@ -73,9 +75,7 @@ def test_a_million_tokens_are_the_same_dollars_everywhere(facade, log, tmp_path,
     data = facade._dashboard_savings_data(days=30)
     row = data["by_category"][kind]
     assert row["events"] == 1 and row["tokens_saved"] == 1_000_000
-    page = data["action_savings"]
-    print(json.dumps({k: v for k, v in page.items() if isinstance(v, (int, float))}))
-    assert page["net_total_usd"] == pytest.approx(dollars, abs=1e-3)
+    assert data["action_savings"]["net_total_usd"] == pytest.approx(dollars, abs=1e-3)
 
 
 @pytest.mark.parametrize("retried", [False, True])

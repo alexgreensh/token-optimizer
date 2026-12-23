@@ -2,11 +2,12 @@
 import json
 import hashlib
 import re
+import sqlite3
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from . import session_effect, upgrade_drain_control
+from . import report_work, run_memo, session_effect, upgrade_drain_control
 
 # Every wording of the note a continued session receives, newest first. The writer takes
 # the first one, every reader takes all of them: a new wording goes in front, and none is
@@ -109,7 +110,74 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
     return {key: out[key] + (more[key] if key != 'unavailable' else 0) for key in out}
 
 
-def _search(conn, to_utc, max_files, deadline_seconds, older):
+# What the last complete search of a page build was for, and when. A new file from that
+# time is indexed now and then, so a build looks again after a day.
+_SEARCHED, AGAIN_SECONDS = 'older_resumes_searched', 86400
+WAITED_SECONDS = 10  # with a person in front of it; the background build finishes the rest
+
+
+def _any_older(conn, since=''):
+    return conn.execute("SELECT 1 FROM savings_events WHERE event_type='resume_lean'" + _ONLY_OLDER +
+                        ' AND timestamp>=? LIMIT 1', (since,)).fetchone() is not None
+
+
+def for_report(facade, conn):
+    """Search every transcript for the older rows, once, in a process that builds a report.
+
+    Collecting has seconds and gives its files to the rows logged today, so after an update
+    the notes of the older rows were charged and their savings never found. What a stopped
+    build has read stays read. A file that cannot be read, or that grows, holds nothing up.
+    """
+    from . import archive_proof
+    if report_work.building() not in archive_proof.REPORTS or conn.in_transaction or not _any_older(conn):
+        return None
+    generation, last = _older_generation(conn), archive_proof._read(conn, _SEARCHED)
+    if last.get('for') == generation and 0 <= time.time() - last.get('at', 0) < AGAIN_SECONDS:
+        return None
+    limit = WAITED_SECONDS if getattr(report_work.current(), 'brisk', False) else None
+    until = None if limit is None else time.monotonic() + limit
+    with conn:  # a ledger that is locked just now leaves no half write behind
+        out = _search(conn, facade._counted_event_utc, None, limit, older=True, keep=True)
+    if until is None or time.monotonic() < until:
+        archive_proof._write(conn, _SEARCHED, {'for': generation, 'at': time.time()})
+    run_memo.drop('lean_links')  # the totals of this build use what was just found
+    return out
+
+
+def open_sessions(conn, since=''):
+    """How many transcripts still have to be searched before the older rows from `since`
+    on can count. None once a build has been through all of them, whatever it found."""
+    if not isinstance(conn, sqlite3.Connection):
+        return 0
+    from . import archive_proof
+    try:
+        if not _any_older(conn, since):
+            return 0
+        generation = _older_generation(conn)
+        if archive_proof._read(conn, _SEARCHED).get('for') == generation:
+            return 0
+        times = [_epoch(stamp) for (stamp,) in conn.execute(
+            "SELECT timestamp FROM savings_events WHERE event_type='resume_lean'" + _ONLY_OLDER)]
+        try:
+            done = set(conn.execute('SELECT path,size,mtime_ns FROM lean_receiver_scans WHERE generation=?', (generation,)))
+        except sqlite3.Error:
+            done = set()  # nothing was searched yet
+        left, span = set(), _span(times)
+        for _sid, path, start in _session_rows(conn):
+            try:
+                st = Path(path).stat()
+            except OSError:
+                continue
+            if _in_span(start, st.st_mtime, span) and (path, st.st_size, st.st_mtime_ns) not in done:
+                left.add(path)
+        return len(left)
+    except sqlite3.Error:
+        return 0
+
+
+def _search(conn, to_utc, max_files, deadline_seconds, older, keep=False):
+    """`keep`: write down every file at once. The ledger is free while a build rests, and
+    a build that is stopped goes on where it was."""
     started = time.monotonic()
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_candidates (event_id INTEGER, receiver TEXT, path TEXT, size INTEGER, mtime_ns INTEGER, PRIMARY KEY(event_id,receiver,path,size,mtime_ns))')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_scans (path TEXT, size INTEGER, mtime_ns INTEGER, generation TEXT, PRIMARY KEY(path,size,mtime_ns,generation))')
@@ -120,6 +188,8 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
     newest = conn.execute("SELECT COALESCE(MAX(id),0) FROM savings_events WHERE event_type='resume_lean'" + _ONLY_OLDER * older).fetchone()[0]
     covered = _coverage(conn, older)
     conn.execute('INSERT OR REPLACE INTO lean_receiver_generations VALUES (?,?)', (event_generation, newest))
+    if keep:
+        conn.commit()
     pending_events = []
     for ident, stamp, sid, detail in conn.execute("SELECT id,timestamp,COALESCE(session_uuid,session_id),detail FROM savings_events WHERE event_type='resume_lean'"):
         dt = to_utc(stamp)
@@ -138,7 +208,6 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
         sessions[path], starts[path] = sid, start
     out = {'scanned': 0, 'matches': 0, 'pending': 0, 'unavailable': 0}
     span = _span([when for _ident, when in pending_events])
-    from . import report_work
     for path, receiver in sessions.items():
         report_work.checkpoint()
         try:
@@ -156,6 +225,8 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
         seen = max([covered.get(g, -1) for (g,) in conn.execute('SELECT generation FROM lean_receiver_scans WHERE path=? AND size=? AND mtime_ns=?', proof)] or [-1])
         if seen >= 0 and not any(ident > seen and _could_hold(starts.get(path), st.st_mtime, when) for ident, when in pending_events):
             conn.execute('INSERT OR IGNORE INTO lean_receiver_scans VALUES (?,?,?,?)', (*proof, event_generation))
+            if keep:
+                conn.commit()
             continue
         if (max_files is not None and out['scanned'] >= max_files) or (deadline_seconds is not None and time.monotonic() - started >= deadline_seconds):
             out['pending'] += 1
@@ -190,7 +261,7 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
             r = conn.execute('INSERT OR IGNORE INTO lean_receiver_candidates VALUES (?,?,?,?,?)', item)
             out['matches'] += max(0, r.rowcount)
         conn.execute('INSERT OR IGNORE INTO lean_receiver_scans VALUES (?,?,?,?)', (*proof, event_generation))
-        upgrade_drain_control.commit_drain_session(conn)
+        conn.commit() if keep else upgrade_drain_control.commit_drain_session(conn)
     if not older:
         conn.execute('INSERT OR REPLACE INTO lean_receiver_state VALUES (1, ?, ?)', (int(out['pending'] == 0), generation))
     conn.commit()

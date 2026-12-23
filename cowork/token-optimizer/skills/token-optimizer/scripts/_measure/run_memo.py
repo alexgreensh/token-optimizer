@@ -69,6 +69,13 @@ def forget():
         _run.tables.clear()
 
 
+def drop(table):
+    """Drop one table of remembered values, when this run has just changed what it says."""
+    run = _active()
+    if run is not None:
+        run.tables.pop(table, None)
+
+
 def _active():
     run = _run
     if run is not None and run.owner == (os.getpid(), threading.get_ident()):

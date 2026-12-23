@@ -63,6 +63,14 @@ def test_any_other_compaction_ends_the_credit(flat):
     assert row["cost_saved_usd"] == pytest.approx(107_000 / 1e6 - COST)
 
 
+def test_an_error_line_of_claude_code_does_not_end_the_credit(flat, monkeypatch):
+    priced = ec.limit_units._resolve_card
+    monkeypatch.setattr(ec.limit_units, "_resolve_card", lambda facade, model, **kw: None if model == "<synthetic>" else priced(facade, model, **kw))
+    turns = [turn(0, 267_000), turn(10, 100_000), turn(12, 100_000)]
+    clean = ec.replay(measure, turns, [event(5)])["b"]["cost_saved_usd"]
+    assert ec.replay(measure, turns + [dict(turn(11, 0), model="<synthetic>")], [event(5)])["b"]["cost_saved_usd"] == clean
+
+
 def test_a_window_just_above_ours_is_worth_about_nothing(flat):
     turns = [turn(0, 267_000), turn(10, 100_000)] + [turn(20 + n, 100_000 + 40_000 * n) for n in range(5)]
     row = ec.replay(measure, turns, [event(5, old=275_000)])["b"]

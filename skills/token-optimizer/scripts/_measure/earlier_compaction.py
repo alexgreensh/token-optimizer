@@ -72,17 +72,16 @@ def replay(facade, turns, events, stops=()):
 
     gap, row, pending, last, position = 0, None, None, None, 0
     left = wrote = summary = 0
-    for turn in sorted(turns, key=lambda t: t['stamp']):
+    # Claude Code writes its own error lines as turns too. They are no requests and end nothing.
+    for turn in sorted((t for t in turns if t['context']), key=lambda t: t['stamp']):
         while position < len(marks) and marks[position][0] < turn['stamp']:
             pending = marks[position][2]
             if pending is None or last is None:
                 gap, row, pending = 0, None, None
             position += 1
         card, context = card_for(turn), turn['context']
-        if card is None or not context:
-            if card is None:
-                gap, row, pending = 0, None, None
-            last = turn
+        if card is None:
+            gap, row, pending, last = 0, None, None, turn
             continue
         read, write = card['cache_read'], _write_rate(card, turn)
         idle = (turn['stamp'] - last['stamp']).total_seconds() if last else 0

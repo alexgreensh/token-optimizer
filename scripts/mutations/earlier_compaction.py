@@ -20,6 +20,10 @@ MUTATIONS = [
      [T + "test_any_other_compaction_ends_the_credit"],
      REPLAY, [("[(stop, 0, None) for stop in stops]", "[(stop, 0, None) for stop in ()]")]),
 
+    ("earlier compaction: an error line of Claude Code ends the credit",
+     [T + "test_an_error_line_of_claude_code_does_not_end_the_credit"],
+     REPLAY, [("sorted((t for t in turns if t['context']), key", "sorted((t for t in turns), key")]),
+
     ("earlier compaction: every compaction counts as a foreign one too",
      [T + "test_a_second_compaction_adds_to_the_first"],
      ADVICE, [("if stop.replace(microsecond=0) not in counted]", "if stop not in {event['stamp'] for event in events}]")]),

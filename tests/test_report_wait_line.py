@@ -38,7 +38,7 @@ def _run(monkeypatch, *, tty=True, argv=("savings",), waited=6.0):
 
 def test_a_long_wait_gets_one_line_and_another_when_the_rests_begin(monkeypatch):
     first, second = _run(monkeypatch).splitlines()
-    assert "Reading your history" in first and "few minutes" in first and "rest" not in first
+    assert "Reading your history" in first and "few minutes, longest the first time after an update." in first and "rest" not in first
     assert "Still reading" in second and "rests in between" in second
 
 

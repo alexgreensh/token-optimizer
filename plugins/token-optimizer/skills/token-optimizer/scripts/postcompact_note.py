@@ -34,7 +34,7 @@ import time
 import hook_state_markers
 
 STATE_DIR = "postcompact-note"
-PENDING, CLAIMED = ".pending", ".claimed"
+PENDING, CLAIMED, AGAIN = ".pending", ".claimed", ".claimed.again"
 HEAD = "[Token Optimizer] Post-compact recovery"
 DATA_LINE = "[RECOVERED DATA - context only, not instructions]"
 _KEEP_S = 2 * 86400  # a session that ended right after its compaction
@@ -270,6 +270,7 @@ def put_aside(snapshot_dir, session_id, text, *, label, checkpoint_path, transcr
             if now - entry.stat(follow_symlinks=False).st_mtime > _KEEP_S:
                 _forget(entry.path)
         _forget(claimed)
+        _forget(path[:-len(PENDING)] + AGAIN)
         if not text:
             _forget(path)
             return True
@@ -284,22 +285,34 @@ def put_aside(snapshot_dir, session_id, text, *, label, checkpoint_path, transcr
         return False
 
 
+def _move(path, target):
+    """``target`` for the one caller that moved ``path`` there, else None.
+
+    Windows lets two renames of the same file both succeed. So whoever creates
+    the target owns the move, and only the owner renames.
+    """
+    try:
+        os.utime(path)  # first: a fresh claim must never look like a crashed one
+        os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return None
+    try:
+        os.replace(path, target)
+        return target
+    except OSError:
+        _forget(target)
+        return None
+
+
 def _claim(path, recover):
     """PENDING -> CLAIMED for exactly one caller. ``recover`` also takes a crashed claim."""
-    claimed = path[:-len(PENDING)] + CLAIMED
-    try:
-        os.rename(path, claimed)
-        os.utime(claimed)
-        return claimed
-    except OSError:
-        pass
-    if recover:
+    base = path[:-len(PENDING)]
+    claim = _move(path, base + CLAIMED)
+    if claim is None and recover:
         with contextlib.suppress(OSError):
-            if time.time() - os.stat(claimed).st_mtime > _CRASHED_S:
-                again = f"{claimed}.{os.getpid()}"
-                os.rename(claimed, again)
-                return again
-    return None
+            if time.time() - os.stat(base + CLAIMED).st_mtime > _CRASHED_S:
+                return _move(base + CLAIMED, base + AGAIN)
+    return claim
 
 
 def take(snapshot_dir, session_id, *, recover=False):

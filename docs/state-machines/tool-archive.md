@@ -28,7 +28,7 @@
 4. `CONFLICT_OR_UNSAFE`: Symlink, hard-linked (`st_nlink > 1`), unreadable (`unknown`), or protected entry with different content; writer declines and serves raw.
 
 ### Proof of a credit (`archive_verifications.verdict`)
-1. `OPEN` (`NULL`): recorded, not judged yet. Never counted, and the total reads "still checking" while a row older than a day is open.
+1. `OPEN` (`NULL`): recorded, not judged yet. Never counted, and the total reads "still checking" while the last pass left one over.
 2. `pointer`: the transcript shows the short version. The only state that is counted.
 3. `full`: the transcript shows the whole result. Not counted.
 4. `absent`: every file of the session was read to the end and shows neither.

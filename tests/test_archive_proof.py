@@ -329,25 +329,25 @@ def test_a_file_unreadable_on_three_days_ends_uncounted(m, tmp_path, monkeypatch
         assert db.execute("SELECT COUNT(*) FROM counted_savings_events").fetchone() == (1,)
 
 
-def test_a_line_is_looked_at_once_however_many_rows_are_open(m, tmp_path):
-    """Time only grows with the lines: 4,000 open rows cost no more than a few."""
-    from _measure import archive_proof
-    path, quiet = tmp_path / "s.jsonl", _lines("toolu_x", "y" * 2000, days=9)
-    path.write_text(quiet * 1500 + _lines("toolu_7", SHORT))
-    stamp = _when(3).isoformat()
+def test_a_line_is_looked_at_once_however_many_rows_are_open(m, tmp_path, monkeypatch):
+    from _measure import archive_proof, transcript_stream
+    path, looks = tmp_path / "s.jsonl", []
 
-    def seconds(count):
-        called = [(stamp, f"toolu_{i}", 8000, 300, str(path), i) for i in range(count)]
-        older = [((_when(3) - timedelta(minutes=i)).isoformat(), i, f"{TOOL}{i}", 8000, 300, "", SID) for i in range(count)]
-        best = 9e9
-        for _ in range(3):
-            start = archive_proof.time.process_time()
-            found, _dated = archive_proof._search([path], called, older)
-            best = min(best, archive_proof.time.process_time() - start)
-        assert found == {"toolu_7": (300, False)}
-        return best
-    few = seconds(8)
-    assert seconds(4000) < few * 4 + 0.1  # one by one it was several hundred times
+    class Line(bytes):
+        def __contains__(self, part):
+            looks.append(part)
+            return bytes.__contains__(self, part)
+    real = transcript_stream._raw_binary_lines
+    monkeypatch.setattr(transcript_stream, "_raw_binary_lines", lambda handle: map(Line, real(handle)))
+    path.write_text(_lines("toolu_x", "y" * 200, days=9) * 20 + _lines("toolu_7", SHORT))
+
+    def count(rows):
+        looks.clear()
+        called = [(_when(3).isoformat(), f"toolu_{i}", 8000, 300, str(path), i) for i in range(rows)]
+        older = [((_when(3) - timedelta(minutes=i)).isoformat(), i, f"{TOOL}{i}", 8000, 300, "", SID) for i in range(rows)]
+        assert archive_proof._search([path], called, older)[0] == {"toolu_7": (300, False)}
+        return len(looks)
+    assert count(400) == count(8)
 
 
 def test_an_old_check_does_not_hide_a_host_that_stopped_replacing(m, tmp_path):

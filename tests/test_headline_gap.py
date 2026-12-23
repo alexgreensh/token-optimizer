@@ -178,6 +178,14 @@ def test_the_estimate_for_cheaper_models_is_named_beside_the_number(routing, wor
 def test_an_estimate_being_counted_again_is_still_named_beside_the_number(headline, shown):
     # The lines are 350.00 without the estimate. A headline equal to them holds none.
     head = story(payload(headline, routing_pending=True)).split('<details')[0]
-    assert ('Part of this is an estimate that is being counted again.' in head) is shown
+    assert ('This can include an estimate that is being counted again.' in head) is shown
     assert 'from cheaper models' not in head.split('saved since you installed')[1].split('st-tip-total')[0]
     assert 'being counted again' not in story(payload(headline)).split('<details')[0]
+
+
+def test_an_estimate_that_was_the_only_saving_is_named_while_it_is_counted_again():
+    data = payload(3800.0, estimated=0.0, routing_pending=True)
+    ai = data['savings']['since_install']['all_in']
+    ai.update(total_usd=0.0, routing_usd=0.0, estimates_usd={})
+    ai['components_usd'] = {k: 0.0 for k in ai['components_usd']}
+    assert 'This can include an estimate' in story(data).split('<details')[0]

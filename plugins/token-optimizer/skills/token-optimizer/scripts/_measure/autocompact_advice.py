@@ -18,7 +18,7 @@ def print_savings_line(summary, cents, period, money):
     pool = summary.get('autocompact_window_estimated') or {}
     value = cents.get('autocompact_window_estimated', 0)
     if pool.get('events') and value < 0:
-        print('  - est. {}, extra cost: ~${}{} [estimated]'.format(LABEL, money(-value), period))
+        print('  - own costs, est. {}: ~${}{} [estimated]'.format(LABEL, money(-value), period))
     elif pool.get('events'):
         print('  + est. {}: ~${}{} [estimated]'.format(LABEL, money(value), period))
 

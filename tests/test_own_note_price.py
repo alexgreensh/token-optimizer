@@ -59,9 +59,10 @@ def test_each_session_uses_its_own_model_and_a_compaction_ends_the_cost(m, tmp_p
     from _measure import session_effect
     size = session_effect._tokens(NOTE)
     boundary = _line({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-10-05T10:00:00Z"})
-    out = _cost(m, tmp_path, [_inject(NOTE), _ask("a", written=50000), boundary, _ask("b", written=9000)],
+    out = _cost(m, tmp_path, [_inject(NOTE), _ask("a", written=50000), boundary, _inject(NOTE),
+                              _ask("b", written=9000)],
                 [_inject(NOTE), _ask("d", CHEAP, written=50000, hour=False)])
-    assert out["usd"] == pytest.approx(size * (16 + 1.25) / 1e6, abs=1e-6)
+    assert out["usd"] == pytest.approx(size * (16 + 16 + 1.25) / 1e6, abs=1e-6)
 
 
 def test_only_a_request_without_a_price_card_uses_the_average(m, tmp_path):

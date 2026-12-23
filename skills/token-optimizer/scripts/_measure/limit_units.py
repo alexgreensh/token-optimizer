@@ -388,7 +388,7 @@ def reconcile_pending(facade, conn):
         pass  # An old or read-only store keeps the pending markers.
     from . import archive_proof
     try:
-        archive_proof.search(conn)
+        archive_proof.for_report(conn)
     except (sqlite3.Error, OSError, ValueError):
         pass  # They stay open, and the totals say so.
     archive_verify.reconcile(conn)

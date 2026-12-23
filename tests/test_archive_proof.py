@@ -62,6 +62,17 @@ def _an_hour_later(m, db):
         db.commit()
 
 
+def _in(m, name, call):
+    """call() inside the outermost report, collect or worker of that name."""
+    from _measure import report_work
+    assert callable(getattr(m, name))
+
+    def operation():
+        return call()
+    operation.__name__ = name
+    return report_work.guarded(operation)()
+
+
 def _search(m, **kw):
     from _measure import archive_proof
     with sqlite3.connect(m.TRENDS_DB) as db:
@@ -198,7 +209,7 @@ def test_one_read_per_file_and_one_build_never_reads_everything(m, tmp_path, mon
             _row(m, ident, path, days=3 + i, session=f"{SID[:-1]}{i}")
     read, real = [], transcript_stream._raw_binary_lines
     monkeypatch.setattr(transcript_stream, "_raw_binary_lines", lambda f: read.append(Path(f.name).name) or real(f))
-    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    monkeypatch.setattr(archive_proof.search, "__defaults__", (1, False))
     assert _search(m) == {"toolu_0": "pointer", "toolu_0b": "pointer", "toolu_1": None, "toolu_1b": None,
                           "toolu_2": None, "toolu_2b": None}
     assert read == ["s0.jsonl"]
@@ -209,7 +220,7 @@ def test_one_read_per_file_and_one_build_never_reads_everything(m, tmp_path, mon
     assert action["costs_pending"] and not action["costs_counted"]
     assert savings_story.so_far(action) == (
         ", so far\n  i  Still checking older sessions (2 sessions left). This total can still go up or down.")
-    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    monkeypatch.setattr(archive_proof.search, "__defaults__", (1, False))
     assert set(_search(m, everything=True).values()) == {"pointer"}
     assert sorted(read) == ["s0.jsonl", "s1.jsonl", "s2.jsonl"]
 
@@ -261,7 +272,7 @@ def test_one_bad_row_or_file_does_not_hold_up_the_sessions_behind_it(m, tmp_path
             raise PermissionError
         return real(files, *rows)
     monkeypatch.setattr(archive_proof, "_search", read)
-    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    monkeypatch.setattr(archive_proof.search, "__defaults__", (1, False))
     assert _search(m) == {"toolu_a": "pointer", "toolu_l": None}
 
 
@@ -273,9 +284,12 @@ def test_one_build_searches_once_however_many_totals_it_asks_for(m, tmp_path, mo
         _row(m, f"toolu_{i}", path, days=3 + i, session=f"{SID[:-1]}{i}")
     read, real = [], archive_proof._search
     monkeypatch.setattr(archive_proof, "_search", lambda files, *rows: read.append(files[0].name) or real(files, *rows))
-    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    monkeypatch.setattr(archive_proof.search, "__defaults__", (1, False))
 
     def build():
+        return _in(m, "generate_standalone_dashboard", totals)
+
+    def totals():
         with sqlite3.connect(m.TRENDS_DB) as db:
             m._update_counted_cumulative(db)
         pages = [m._get_merged_savings(days=30), m._get_merged_savings(days=7), m._get_merged_savings(days=30)]
@@ -289,6 +303,56 @@ def test_one_build_searches_once_however_many_totals_it_asks_for(m, tmp_path, mo
     assert build() == [1, 1, 1] and read == ["s0.jsonl", "s1.jsonl"]
     later[0] += archive_proof.PASS_SECONDS + 1  # the same process, a server
     assert build() == [0, 0, 0] and len(read) == 3
+
+
+def test_only_a_report_build_searches_in_full(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    calls = []
+    monkeypatch.setattr(archive_proof, "search", lambda conn, limit=archive_proof.PASS_BYTES, **kw: calls.append((limit, kw)))
+
+    def totals():
+        with sqlite3.connect(m.TRENDS_DB) as db:
+            m._update_counted_cumulative(db)
+        m._get_savings_summary(days=30)
+    assert "collect_sessions" not in archive_proof.REPORTS
+    for name in ("collect_sessions", "_get_merged_savings", "_live_savings_payload"):
+        _in(m, name, totals)
+    m._get_savings_summary(days=30)  # no report work at all: nothing would rest
+    m._get_merged_savings(days=30)
+    assert calls == []
+    _in(m, archive_proof.WORKER, totals)
+    assert {limit for limit, _kw in calls} == {archive_proof.SHORT_BYTES}
+    calls.clear()
+    for name in sorted(archive_proof.REPORTS):
+        _in(m, name, totals)
+    assert {limit for limit, _kw in calls} == {archive_proof.PASS_BYTES}
+
+
+def test_the_collect_pass_searches_only_in_the_drain(m, monkeypatch):
+    from _measure import archive_proof, transcript_backfill
+    calls = []
+    monkeypatch.setattr(archive_proof, "search", lambda conn, **kw: calls.append(kw))
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        for drain in (None, "inline"):
+            transcript_backfill.collect_pass(db, m, drain, {"counted_seconds": 1})
+        assert calls == []
+        transcript_backfill.collect_pass(db, m, "full", {})
+    assert calls == [{"everything": True}]
+
+
+def test_a_workers_short_pass_does_not_hold_up_the_next_report(m, tmp_path):
+    from _measure import archive_proof
+    for i in range(3):
+        path = tmp_path / f"s{i}.jsonl"
+        path.write_text(_lines(f"toolu_{i}", SHORT, days=3 + i))
+        _row(m, f"toolu_{i}", path, days=3 + i, session=f"{SID[:-1]}{i}")
+    left = []
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        for limit in (1, 1, archive_proof.PASS_BYTES):
+            archive_proof._searched.clear()  # each in a process of its own
+            archive_proof.search(db, limit=limit)
+            left.append(archive_proof.open_sessions(db))
+    assert left == [2, 2, 0]
 
 
 def test_with_nothing_left_the_next_pass_waits_an_hour(m, tmp_path, monkeypatch):

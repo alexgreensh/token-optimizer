@@ -20,6 +20,7 @@ BEAT_S = 60          # a running build signs its note this often
 SILENT_S = 180       # no sign for so long: it was killed
 BEHIND_S = 3600      # a build in the slow background gives no signs
 _NOTE = re.compile(rb"<!--to-renewal-->.*?<!--/to-renewal-->\n?", re.S)
+_WINDOWS = os.name == "nt"
 _DATA = "window.__TOKEN_DATA__ = "
 _HTML = """<!--to-renewal--><div id="to-renewal" role="status" style="position:sticky;top:0;z-index:9999;padding:12px 20px;font-size:16px;font-weight:600;text-align:center;background:var(--c-surface,#13151a);color:var(--c-text-main,#fff);border-bottom:2px solid var(--c-border-strong,#888)"></div><script>
 (function () {
@@ -140,19 +141,37 @@ class Shown:
             pass  # a note that is being written is the last one
 
 
+def swap(tmp, path, still=lambda: True):
+    """os.replace, while `still` holds. Windows refuses it while somebody has the page open,
+    which lasts for moments: then it is tried again for two seconds, not given up. A hook never waits."""
+    wait = _WINDOWS and not os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL")
+    for left in range(20, -1, -1):
+        if not still():
+            return
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if not wait or not left:
+                raise
+            time.sleep(0.1)
+
+
 def _write_note(path, stamp, state):
     with open(path, "rb") as fh:
-        page = _NOTE.sub(b"", fh.read())
+        shown = fh.read()
+    page = _NOTE.sub(b"", shown)
     head, end, tail = page.rpartition(b"</body>")
     if not end:
         return
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".dash-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(head + (_HTML % json.dumps(state)).encode("ascii") + end + tail)
+            note = (_HTML % json.dumps(state)).encode("ascii")
+            if len(head + note + end + tail) == len(shown):  # the note before this one was not written
+                note = (_HTML % json.dumps(dict(state, pad=state["pad"] + " "))).encode("ascii")
+            fh.write(head + note + end + tail)
         os.utime(tmp, ns=(stamp, stamp))
-        if os.stat(path).st_mtime_ns == stamp:  # a newer page has no need of a note
-            os.replace(tmp, path)
+        swap(tmp, path, lambda: os.stat(path).st_mtime_ns == stamp)  # a newer page has no need of a note
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

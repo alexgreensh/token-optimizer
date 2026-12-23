@@ -557,6 +557,7 @@ def test_real_pilot_commands_run_once_score_pause_and_restore(local):
               "--accepted", "1", "--required", "1")
     trial, = json.loads(pilot("--pairs", "--json"))
     assert trial["net_tokens"] == -1700 and trial["net_usd"] < 0
+    assert (trial["partial"], trial["crossovers"]) == (0, 0), trial  # either one means: no pause, on purpose
     assert trial["verdict"] == "harm" and trial["paused"] == "higher paired tokens"
     assert "paused" in pilot("--pairs")
 

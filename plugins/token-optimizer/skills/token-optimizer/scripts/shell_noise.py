@@ -72,7 +72,12 @@ def enabled():
 
 
 def _home():
-    return os.path.expanduser("~").rstrip("/")
+    """The home folder as the shell writes it: C:\\Users\\u is /c/Users/u in Git Bash."""
+    home = os.path.expanduser("~")
+    drive = re.match(r"([A-Za-z]):[\\/]", home)
+    if drive:
+        home = "/%s/%s" % (drive.group(1).lower(), home[3:].replace("\\", "/"))
+    return home.rstrip("/")
 
 
 def split_block(stdout):

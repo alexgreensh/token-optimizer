@@ -596,7 +596,7 @@ def test_cursor_bridge_uses_installed_measure_locator(hooks, monkeypatch, tmp_pa
     assert not hooks()
     (bridge / "measure-path").write_text(str(SCRIPTS / "measure.py") + "\n")
     argv = command(hooks())
-    assert argv[1:4] == [str(SCRIPTS / "measure.py"), "--runtime", "cursor"]
+    assert argv[1:4] == [(SCRIPTS / "measure.py").as_posix(), "--runtime", "cursor"]
     assert expand(argv[:-2]) == BODY
 
 
@@ -623,7 +623,7 @@ def test_cursor_payload_alone_can_replace_and_recover(tmp_path):
     assert not run()
     (bridge / cursor_install._MEASURE_LOCATOR_NAME).write_text(str(SCRIPTS / "measure.py") + "\n")
     argv = command(run())
-    assert argv[1:4] == [str(SCRIPTS / "measure.py"), "--runtime", "cursor"]
+    assert argv[1:4] == [(SCRIPTS / "measure.py").as_posix(), "--runtime", "cursor"]
     proc = subprocess.run(argv[:-2], text=True, env=env, capture_output=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == BODY

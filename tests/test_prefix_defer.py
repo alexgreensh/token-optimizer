@@ -39,7 +39,7 @@ def _setup_mac_shaped_profile(tmp_path: Path, monkeypatch, settings_obj: dict, *
 
     settings_path = claude_dir / "settings.json"
     raw_settings = json.dumps(settings_obj, indent=2) + "\n"
-    settings_path.write_text(raw_settings, encoding="utf-8")
+    settings_path.write_bytes(raw_settings.encode("utf-8"))  # text mode writes \r\n on Windows
     old_ts = time.time() - 40 * 86400
     os.utime(settings_path, (old_ts, old_ts))
 

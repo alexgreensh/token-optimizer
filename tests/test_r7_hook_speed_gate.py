@@ -272,6 +272,7 @@ def test_negative_fixtures_all_rejected():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX sh hook verifier")
+@pytest.mark.usefixtures("installer_python")
 def test_agent_task_real_pre_fanout_and_seeded_cooldown_and_postcompact_refresh(tmp_path):
     log = tmp_path / "claude.jsonl"
     r7f.write_transcript(log, "small", runtime="claude")

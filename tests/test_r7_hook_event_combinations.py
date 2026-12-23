@@ -27,6 +27,7 @@ def test_merge_intervals_ns_union_never_exceeds_sum():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX sh hook runner")
+@pytest.mark.usefixtures("installer_python")
 def test_event_combinations_execute_with_verified_effects(tmp_path):
     log = tmp_path / "claude.jsonl"
     r7f.write_transcript(log, "small", runtime="claude")

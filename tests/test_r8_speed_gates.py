@@ -122,12 +122,12 @@ def test_step1_short_bash_posttool_exits_without_heavy_imports(tmp_path):
 def test_step2_lazy_regex_zero_compiles_on_import_and_clean_text():
     """Importing credential_patterns and bash_compress must compile ZERO regexes; clean redact compiles ZERO."""
     code = (
-        "import json, re, sys, traceback\n"
+        "import json, re, sys\n"
         f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
         "orig = re.compile\n"
         "compiled = []\n"
         "def spy(p, flags=0):\n"
-        "    fn = traceback.extract_stack()[-2].filename\n"
+        "    fn = sys._getframe(1).f_code.co_filename\n"
         "    if fn.endswith(('credential_patterns.py', 'credential_url_patterns.py', 'bash_compress.py')):\n"
         "        compiled.append(str(p)[:40])\n"
         "    return orig(p, flags)\n"
@@ -150,7 +150,7 @@ def test_step2_lazy_regex_zero_compiles_on_import_and_clean_text():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX direct-exec launcher test")
-def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path):
+def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path, direct_route_path):
     """hooks.json skips bash on trusted POSIX PATH, and falls back to python-launcher.sh on override/PYTHONPATH/Windows/custom shim."""
     cfg = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     cmd = cfg["hooks"]["CwdChanged"][0]["hooks"][0]["command"]
@@ -165,7 +165,7 @@ def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path):
     launcher.write_text("#!/usr/bin/env bash\necho 'FALLBACK_LAUNCHER'\n", encoding="utf-8")
     launcher.chmod(0o755)
 
-    base_env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(plugin)}
+    base_env = {"PATH": direct_route_path, "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(plugin)}
 
     # 1. Clean trusted POSIX PATH -> takes DIRECT_FAST_DISPATCH without invoking bash!
     p1 = subprocess.run(["/bin/sh", "-c", cmd], env=base_env, capture_output=True, text=True, timeout=10)
@@ -192,7 +192,7 @@ def test_step3_hooks_json_direct_exec_and_fallbacks(tmp_path):
     shim_py = shim_dir / "python3"
     shim_py.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
     shim_py.chmod(0o755)
-    p5 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "PATH": f"{shim_dir}:{os.environ['PATH']}"},
+    p5 = subprocess.run(["/bin/sh", "-c", cmd], env={**base_env, "PATH": f"{shim_dir}:{direct_route_path}"},
                         capture_output=True, text=True, timeout=10)
     assert p5.returncode == 0 and p5.stdout.strip() == "FALLBACK_LAUNCHER"
 
@@ -301,13 +301,13 @@ def test_step6_lazy_emit_gate_pure_uri_and_single_open_codemap(tmp_path):
     zero shutil on POSIX recovery_command, and parity of whole-text critical pre-check."""
     db_probe = str((tmp_path / "my db#1?.sqlite3").resolve())
     code = (
-        "import json, os, pathlib, re, sys, traceback\n"
+        "import json, os, pathlib, re, sys\n"
         "before = set(sys.modules)\n"  # older Pythons load urllib.parse with pathlib
         f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
         "orig = re.compile\n"
         "esg_compiles = []\n"
         "def spy(p, flags=0):\n"
-        "    if traceback.extract_stack()[-2].filename.endswith('emit_safety_gate.py'):\n"
+        "    if sys._getframe(1).f_code.co_filename.endswith('emit_safety_gate.py'):\n"
         "        esg_compiles.append(str(p)[:30])\n"
         "    return orig(p, flags)\n"
         "re.compile = spy\n"

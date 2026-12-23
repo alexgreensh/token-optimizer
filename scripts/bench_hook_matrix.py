@@ -93,7 +93,10 @@ print(json.dumps({
         [sys.executable, "-B", "-c", code, str(scripts)],
         cwd=scratch,
         env=dict(HOME=str(scratch), PATH=os.environ["PATH"],
-                 TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(scratch / "setup")),
+                 TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(scratch / "setup"),
+                 # The installers refuse a Python others can write to; whoever
+                 # runs this from one names a trusted one.
+                 TOKEN_OPTIMIZER_PYTHON=os.environ.get("TOKEN_OPTIMIZER_PYTHON", "")),
     )
     for runtime, events in json.loads(result).items():
         for event, groups in events.items():

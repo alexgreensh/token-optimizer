@@ -256,20 +256,15 @@ def _subagent_log_path(session_id: str | None) -> Path:
 def _record_subagent_event(session_id: str | None, event: str) -> None:
     """Append a subagent lifecycle event.
 
-    Append-only with ``O_APPEND`` makes each small line write atomic on local
-    POSIX filesystems (the kernel holds the inode lock for the write), so
-    concurrent SubagentStart/Stop hook invocations never lose an increment the
-    way a read-modify-write counter would. (Not guaranteed on NFS/CIFS, which is
-    not a supported location for the cache dir.)
+    An append in one step (see ``append_line``) keeps every event of SubagentStart/Stop
+    hooks that run side by side, which a read-modify-write counter would lose. (Not
+    guaranteed on NFS/CIFS, which is not a supported location for the cache dir.)
     """
     path = _subagent_log_path(session_id)
     line = (json.dumps({"event": event, "ts": time.time()}) + "\n").encode("utf-8")
     try:
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
+        from hook_state_markers import append_line
+        append_line(path, line)
     except OSError as exc:
         print(f"[Token Optimizer] Codex subagent log failed: {exc}", file=sys.stderr)
 

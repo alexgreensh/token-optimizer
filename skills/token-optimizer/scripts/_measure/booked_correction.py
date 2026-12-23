@@ -29,7 +29,8 @@ from pathlib import Path
 
 TABLE = "savings_voids"
 META_KEY = "booked_correction_v1"
-SCAN_SECONDS = 20.0
+SCAN_SECONDS = 20.0                   # then what was found is stored; a page or report build goes on from there
+REST_BYTES = 4 * 1024 * 1024
 AUTO_COMPACTION = "Claude Code compacted this session by itself"
 LONG_OUTPUT = "Claude Code stored this output and shows a preview by itself"
 SHRINK = "compression:"               # event_type of a compression_events row in savings_voids
@@ -71,6 +72,19 @@ def receipt(conn):
     return value if isinstance(value, dict) else {}
 
 
+def _lines(path):
+    """The raw lines of a transcript, one in memory at a time, with the usual rests of a report."""
+    from . import report_work
+    read = REST_BYTES
+    with open(path, "rb") as stream:
+        for line in stream:
+            read += len(line)
+            if read >= REST_BYTES:
+                report_work.checkpoint()
+                read = 0
+            yield line
+
+
 def _now():
     from . import structural_ledger
     return structural_ledger.now_iso()
@@ -80,10 +94,12 @@ def _now():
 
 def _compacted_by_itself(path, action_ts):
     """True or False for the compaction at action_ts, None when nothing says."""
-    from . import nudge_followthrough
+    from . import nudge_followthrough, report_work
     if not path or not Path(path).is_file():
         return None
-    for row in nudge_followthrough._rows(Path(path)):
+    for n, row in enumerate(nudge_followthrough._rows(Path(path))):
+        if n % 1000 == 0:
+            report_work.checkpoint()
         if row.get("subtype") == "compact_boundary" and row.get("timestamp") == action_ts:
             return nudge_followthrough._automatic(row) if isinstance(row.get("compactMetadata"), dict) else None
     return False      # a /clear or a new session
@@ -124,7 +140,7 @@ def _loaded_again(facade, conn, trim, since, deadline):
     for changed, path in sorted(paths):
         if time.monotonic() > deadline:
             return since
-        if needle in path.read_bytes().lower():
+        if any(needle in line.lower() for line in _lines(path)):
             turns = facade.parse_session_turns(path) or []
             stamps = [lever_savings._parse_iso_epoch(t.get("timestamp")) for t in turns]
             stamps = [s for s in stamps + [nudge_followthrough._start(path)] if s is not None]
@@ -144,8 +160,7 @@ def _never_listed(trim):
 
 def _settle_trims(facade, conn, done, deadline):
     """Close what no longer holds, dated to when it stopped. Returns False when time ran out."""
-    from . import structural_ledger as ledger, trim_truth
-    trim_truth.settle(facade)
+    from . import structural_ledger as ledger
     scanned = done.setdefault("scanned", {})
     for trim in ledger.load_trims(facade.SNAPSHOT_DIR):
         if trim["reopened"]:
@@ -202,25 +217,24 @@ def _version(text):
 def _bash_calls(path):
     """[(asked, answered, command)] for the Bash calls of one transcript whose Claude Code shows a preview."""
     asked, calls = {}, []
-    with open(path, "rb") as stream:
-        for line in stream:
-            if b'"tool_use"' not in line and b'"tool_result"' not in line:
+    for line in _lines(path):
+        if b'"tool_use"' not in line and b'"tool_result"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            stamp, content = _epoch(row["timestamp"]), row["message"]["content"]
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            continue
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
                 continue
-            try:
-                row = json.loads(line)
-                stamp, content = _epoch(row["timestamp"]), row["message"]["content"]
-            except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
-                continue
-            for block in content if isinstance(content, list) else ():
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "tool_use" and block.get("name") == "Bash":
-                    given = block.get("input")         # an odd shape is a call without a name: it proves nothing
-                    asked[str(block.get("id"))] = stamp, str(given.get("command") or "") if isinstance(given, dict) else ""
-                elif block.get("type") == "tool_result" and str(block.get("tool_use_id")) in asked:
-                    start, command = asked.pop(str(block["tool_use_id"]))
-                    if _version(row.get("version")) >= PREVIEW_SINCE:
-                        calls.append((start, stamp, " ".join(command.split())))
+            if block.get("type") == "tool_use" and block.get("name") == "Bash":
+                given = block.get("input")         # an odd shape is a call without a name: it proves nothing
+                asked[str(block.get("id"))] = stamp, str(given.get("command") or "") if isinstance(given, dict) else ""
+            elif block.get("type") == "tool_result" and str(block.get("tool_use_id")) in asked:
+                start, command = asked.pop(str(block["tool_use_id"]))
+                if _version(row.get("version")) >= PREVIEW_SINCE:
+                    calls.append((start, stamp, " ".join(command.split())))
     return calls
 
 
@@ -282,7 +296,12 @@ def _long_outputs(facade, conn, done, deadline):
 # ------------------------------------------------------------------ run and undo
 
 def run_once(facade, conn=None):
-    """Correct this history if that has not been done. Never raises; a failed pass is tried again next time."""
+    """Correct this history if that has not been done. Never raises; a failed pass is tried again next time.
+
+    A page or report build goes on until it is done, storing every 20 seconds what it found, so a
+    stopped one loses little. Everything else makes one such pass. Until the receipt says done the
+    booked totals are too high and savings_story.costs_pending() says so."""
+    from . import archive_proof, report_work
     owned = conn is None
     try:
         if owned:
@@ -292,7 +311,13 @@ def run_once(facade, conn=None):
         done = receipt(conn)
         if done.get("done") or conn.in_transaction:
             return done
-        return _run(facade, conn, done)
+        nudges = _nudges(conn)
+        while True:
+            before = dict(done.get("scanned") or {}), done.get("outputs")
+            done = _run(facade, conn, done, nudges)
+            stuck = before == (done.get("scanned") or {}, done.get("outputs"))
+            if done["done"] or stuck or report_work.building() not in archive_proof.REPORTS:
+                return done
     except Exception as exc:
         from . import nudge_followthrough
         nudge_followthrough._diagnostic(facade, exc)
@@ -302,14 +327,17 @@ def run_once(facade, conn=None):
             conn.close()
 
 
-def _run(facade, conn, done):
-    from . import structural_ledger as ledger
+def _run(facade, conn, done, nudges):
+    from . import structural_ledger as ledger, trim_truth
     before = {t["id"]: t["closed_at"] for t in ledger.load_trims(facade.SNAPSHOT_DIR)}
+    claude = facade.detect_runtime() == "claude"
+    if claude:
+        trim_truth.settle(facade)
     deadline = time.monotonic() + SCAN_SECONDS
-    finished = facade.detect_runtime() != "claude" or _settle_trims(facade, conn, done, deadline)
+    finished = not claude or _settle_trims(facade, conn, done, deadline)
     outputs, all_read = _long_outputs(facade, conn, done, deadline)
     closed = [t["id"] for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"] != before.get(t["id"])]
-    nudges, unread = _nudges(conn)
+    nudges, unread = nudges
     trims, undated = _trim_rows(facade, conn)
     now = _now()
     try:

@@ -183,13 +183,14 @@ def _write_backoff(snapshot_dir, reason):
 def after_page(facade):
     """The session-end worker built a page. It has seconds, so it reads little of an
     old history: the background build reads the rest of the last 30 days."""
-    from . import archive_proof, report_work, session_effect
+    from . import archive_proof, booked_correction, report_work, session_effect
     left = session_effect.take_left()
     if left is None:
         return  # the page was fresh enough and nothing was counted
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
         left += archive_proof.open_sessions(conn, (facade.datetime.now() - facade.timedelta(days=30)).isoformat())
+        left += not booked_correction.receipt(conn).get("done")
     finally:
         conn.close()
     report_work.after_release(lambda: hand_over(facade, left))
@@ -214,7 +215,10 @@ def hand_over(facade, left, now=None):
         return False  # without the note it could not stop
     if facade._spawn_detached_dashboard_selfheal(force=True):
         return True
-    path.unlink()  # one is running or resting: nothing was handed over
+    try:
+        path.unlink()  # one is running or resting: nothing was handed over
+    except OSError:
+        pass  # then the next one waits a day
     return False
 
 

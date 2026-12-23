@@ -829,9 +829,12 @@ checks them again, once per history.
 | From | Guard | Next |
 |---|---|---|
 | PENDING | every row and trim checked | DONE: receipt with rows, dollars, reasons and what could not be checked |
-| PENDING | 20 seconds of transcript reading used up | PENDING: the next summary goes on from the last transcript read |
+| PENDING | 20 seconds of transcript reading used up | PENDING: what was found is stored. A page or report build goes on at once until DONE, with the usual rests; everything else leaves it to the next summary |
 | PENDING | any error, or the database is busy | PENDING: the summary shows the old figure |
 | DONE | - | DONE, no further work |
+
+**Invariant:** while PENDING, `costs_pending` is true: the page says "so far" and the short line shows no amount.
+What can never be checked is counted as unchecked and does not keep it PENDING.
 
 **Booked row:** `COUNTED -> VOID -> RESTORED`
 

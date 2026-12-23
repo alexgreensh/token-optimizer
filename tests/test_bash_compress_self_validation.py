@@ -29,6 +29,8 @@ def _load(name: str):
 def bc(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     bc = _load("bash_compress")
+    # Its first load asks ps which host runs us. Loaded here, or that counts as a started command.
+    _load("plugin_env")
     # Redirect any archive side effects into a scratch dir so the gate tests
     # stay hermetic if a command ever slips through.
     ar = _load("archive_result")

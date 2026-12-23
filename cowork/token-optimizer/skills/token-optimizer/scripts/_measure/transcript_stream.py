@@ -339,3 +339,18 @@ def sampled_records(path):
                     yield record
             except (ValueError, UnicodeError, RecursionError):
                 continue
+
+
+def redacted_excerpt(text, limit=300):
+    """What the dashboard and its cache may keep of a typed prompt.
+
+    Redact BEFORE cutting: a secret that straddles the cut is a prefix no
+    pattern recognises. Without the redactor nothing of the prompt is kept.
+    """
+    try:
+        from credential_patterns import redact_credentials
+        # Bounds the work on a huge paste. What this first cut splits lies
+        # 19,700 characters behind the end of the excerpt.
+        return redact_credentials(text[:20_000])[:limit]
+    except Exception:
+        return "[prompt text not kept]"

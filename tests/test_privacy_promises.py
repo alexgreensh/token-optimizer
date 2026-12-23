@@ -188,14 +188,15 @@ def test_undo_with_a_damaged_record_does_not_claim_success(tmp_path, monkeypatch
     assert slp.revert_policy(facade, reason="user_revert", user_initiated=True)["state"] == slp.STATE_REVERTED
 
 
-def test_the_data_notice_says_when_saved_output_goes_early(monkeypatch, capsys):
-    import archive_retention
-    import measure
-    from _measure import lifecycle
-
-    monkeypatch.setattr(measure, "_write_config_flag", lambda *_: None)
-    lifecycle._show_v5_welcome()
-    line = next(row for row in capsys.readouterr().out.splitlines() if "Tool output archives" in row)
-    assert archive_retention.RETENTION_MAX_FILES_DEFAULT == 1000 and "1,000 files" in line
-    assert archive_retention.RETENTION_MAX_BYTES_DEFAULT == 100 << 20 and "100 MiB" in line
-    assert archive_retention.RETENTION_HOURS_DEFAULT == 168 and "7 days" in line
+def test_the_data_notice_says_when_saved_output_goes_early(session):
+    home, project, _ = session
+    # Its own process: the split replay tests leave modules of an old release loaded.
+    code = ("import archive_retention as a, measure; measure._show_v5_welcome(); "
+            "print(a.RETENTION_HOURS_DEFAULT, a.RETENTION_MAX_FILES_DEFAULT, a.RETENTION_MAX_BYTES_DEFAULT)")
+    run = subprocess.run([sys.executable, "-B", "-c", code], cwd=project, capture_output=True, text=True, timeout=60,
+                         env={"HOME": str(home), "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(SCRIPTS)})
+    assert run.returncode == 0, run.stderr
+    rows = run.stdout.splitlines()
+    assert rows[-1] == f"168 1000 {100 << 20}"
+    line = next(row for row in rows if "Tool output archives" in row)
+    assert "7 days" in line and "1,000 files" in line and "100 MiB" in line

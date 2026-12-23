@@ -3023,17 +3023,6 @@ def _expand_bounded(data, response, tool_use_id, session_dir_name, spec):
     return f"{header}\n{body}{footer}\n", ranges
 
 
-def _note_removed_secrets(shown):
-    """Say that a saved copy differs from the original. On stderr, because
-    stdout is the stored text as stored."""
-    places = shown.count("[CREDENTIAL REDACTED:")
-    if places:
-        _measure_facade = _compat.facade()
-        print(f"[Token Optimizer] Secrets are removed from saved copies: {places} "
-              f"{'place reads' if places == 1 else 'places read'} [CREDENTIAL REDACTED: ...] here. "
-              "The original values are not stored.", file=_measure_facade.sys.stderr)
-
-
 def _aw_line_count(text):
     _measure_facade = _compat.facade()
     from archive_window import line_count
@@ -3048,6 +3037,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
     window_flags carries --lines/--start/--chars/--match, only the bounded
     window that was asked for.
     """
+    from . import archive_health
     _measure_facade = _compat.facade()
     archive_roots = []
     for snapshot_dir in _measure_facade.snapshot_dir_candidates():
@@ -3148,7 +3138,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     # No added newline: expand returns the stored text as stored.
                     _measure_facade.sys.stdout.write(response)
                     _measure_facade.sys.stdout.flush()
-                    _note_removed_secrets(response)
+                    archive_health.note_removed_secrets(_measure_facade, response)
                     if data.get("tool_name") == "Bash" and data.get("truncated") is False:
                         from . import savings_story
                         savings_story.record_full_bash_fetch(_measure_facade, sd.name, tool_use_id, response)
@@ -3173,7 +3163,7 @@ def expand_archived(tool_use_id=None, session_id=None, list_all=None, window_fla
                     pass
                 _measure_facade.sys.stdout.write(out)
                 _measure_facade.sys.stdout.flush()
-                _note_removed_secrets(out)
+                archive_health.note_removed_secrets(_measure_facade, out)
                 return
             else:
                 print(f"[Error] Archived entry found but response is empty: {entry_path}", file=_measure_facade.sys.stderr)

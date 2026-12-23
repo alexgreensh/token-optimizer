@@ -512,10 +512,10 @@ def _fast_confirm_read(snap: str, payload: dict[str, Any]) -> bool:
     try:
         with open(path, "rb") as fh:
             raw = fh.read(st.st_size + 1)
-            fst = os.fstat(fh.fileno())
+            fst, now = os.fstat(fh.fileno()), os.stat(path)  # ctime from the path: Windows' fstat has another
         if len(raw) != st.st_size or b"\0" in raw:
             return True
-        if (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, fst.st_ctime_ns) != (
+        if (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, now.st_ctime_ns) != (
             st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
         ):
             return True

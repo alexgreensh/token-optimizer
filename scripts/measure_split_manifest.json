@@ -27637,7 +27637,9 @@
     "instruction_reach",
     "trim_truth",
     "carry_netting",
-    "quality_resume"
+    "quality_resume",
+    "archive_proof",
+    "own_note_price"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

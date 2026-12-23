@@ -21,7 +21,8 @@ from . import _compat
 CPU_SECONDS = 0.4
 REST_SECONDS = 0.6
 # While someone waits at a terminal, a process works this long before it starts to rest.
-WAITED_CPU_SECONDS = 30
+# Only the first build after an update on a large history needs more than a few seconds of it.
+WAITED_CPU_SECONDS = 300
 TELL_AFTER_SECONDS = 5
 # Bump only for changed extraction rules. A release alone must not expire history.
 INPUT_VERSION = 1
@@ -116,14 +117,15 @@ def _someone_waits():
 
 
 def _say_working(work):
-    """One line on a terminal when a report takes long, so nobody watches a silent screen."""
+    """One line on a terminal when a report takes long, and one when it starts to rest."""
     if getattr(work, "told", True) or time.monotonic() - work.started < TELL_AFTER_SECONDS:
         return
     work.told = True
     try:
         if _someone_waits():
-            print("  Reading your history. The first time after an update this can take a few minutes; "
-                  "it rests in between so your computer stays cool.", file=sys.stderr, flush=True)
+            print("  Reading your history. The first time after an update this can take a few minutes."
+                  if getattr(work, "brisk", False) else "  Still reading your history. "
+                  "It now rests in between so your computer stays cool.", file=sys.stderr, flush=True)
     except (AttributeError, OSError, ValueError):
         pass  # no usable terminal: the report matters more than the line
 
@@ -138,7 +140,7 @@ def checkpoint():
         _say_working(work)
     if time.process_time() >= work.deadline:
         if brisk:
-            work.brisk = False
+            work.brisk = work.told = False
             _background()
         _say_working(work)
         time.sleep(REST_SECONDS)
@@ -147,7 +149,7 @@ def checkpoint():
 
 class Pass:
     def __init__(self, facade):
-        spent = time.process_time()  # of the whole process: several reports share the 30 seconds
+        spent = time.process_time()  # of the whole process: several reports share the time
         self.brisk = spent < WAITED_CPU_SECONDS and _someone_waits()
         self.deadline = WAITED_CPU_SECONDS if self.brisk else spent + CPU_SECONDS
         self.started, self.told = time.monotonic(), False

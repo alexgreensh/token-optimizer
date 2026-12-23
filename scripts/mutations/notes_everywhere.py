@@ -21,7 +21,7 @@ MUTATIONS = [
      [("in os.walk(folder)\n", "in list(os.walk(folder))[:1]\n")]),
     ("everywhere: a request a fork repeats is billed again", [T + "the_request_a_fork_repeats_is_billed_once"], E,
      [("        if _ASSISTANT_RE.search(line) and active:\n",
-       "        if _ASSISTANT_RE.search(line) and not active and '/subagents/' in str(path):\n"
+       "        if _ASSISTANT_RE.search(line) and not active and 'subagents' in os.path.normpath(path).split(os.sep):\n"
        "            out['days'].setdefault(day, [0, 0, 0, 0])[1] += 100\n"
        "        if _ASSISTANT_RE.search(line) and active:\n")]),
     ("everywhere: a file named twice is billed twice", [T + "a_file_named_by_two_rows_is_billed_once"], E,

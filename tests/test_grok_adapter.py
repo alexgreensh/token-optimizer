@@ -312,6 +312,10 @@ def test_pre_tool_use_emits_rewrite_contract(gb, monkeypatch, capsys):
     }
     gb.handle_pre_tool_use(payload)
     out = capsys.readouterr().out.strip()
+    if os.name == "nt":
+        # Grok runs PowerShell there, where the quoted program path is a syntax error.
+        assert out == ""
+        return
     assert out
     obj = json.loads(out)
 

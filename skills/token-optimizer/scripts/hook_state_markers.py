@@ -31,11 +31,15 @@ _SAFE_MARKETPLACE_NAME = _SafeMarketRe()
 
 
 def read_stdin_json(max_bytes: int = 65536) -> dict:
-    """Bounded non-blocking POSIX stdin JSON reader (0.5s idle, 5s total).
+    """Bounded non-blocking stdin JSON reader (0.5s idle, 5s total).
 
     Matches ``hook_io.read_stdin_hook_input`` bounds without importing
     ``runtime_env``, ``pathlib``, or ``typing`` on hot hook paths.
     """
+    # The dispatcher may have read stdin already (local A/B trial, empty_compaction).
+    ahead = getattr(sys.modules.get("hook_io"), "_prefetched", None)
+    if ahead is not None:
+        return dict(ahead)
     import select
     try:
         fd = sys.stdin.fileno()
@@ -43,6 +47,14 @@ def read_stdin_json(max_bytes: int = 65536) -> dict:
         return {}
     if os.isatty(fd):
         return {}
+    if sys.platform == "win32":
+        # select() takes only sockets there and refuses the hook's pipe.
+        try:
+            from hook_io import _read_stdin_windows
+            obj = json.loads(_read_stdin_windows(max_bytes=max_bytes))
+            return obj if isinstance(obj, dict) else {}
+        except (ImportError, ValueError):
+            return {}
     chunks = []
     total = 0
     cap = max_bytes + 1

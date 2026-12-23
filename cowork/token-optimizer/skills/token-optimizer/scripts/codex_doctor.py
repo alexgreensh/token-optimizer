@@ -116,6 +116,7 @@ SKILL_INSTALL_FILES = (
     "scripts/session_store_guard.py",
     "scripts/runtime_env.py",
     # Imported at load time by a file above (tests/test_payload_load_time_imports.py).
+    "scripts/archive_verify.py",
     "scripts/antigravity_session.py",
     "scripts/checkpoint_state.py",
     "scripts/codex_hook_provenance.py",

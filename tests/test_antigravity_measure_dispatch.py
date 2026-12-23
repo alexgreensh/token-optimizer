@@ -433,6 +433,35 @@ def test_existing_session_reprices_only_from_available_complete_generations(monk
     assert _rows(mod, snap)[0][3] == pytest.approx(expected, abs=1e-9)
 
 
+def test_a_session_stored_at_zero_gets_its_price_once(monkeypatch, tmp_path):
+    """Gemini 4 sessions were stored without a price. The next collection adds it, if the conversation is still there."""
+    mod, snap = _import_measure(monkeypatch, tmp_path)
+    _grant_consent(_patch_homes(monkeypatch, mod, tmp_path))
+    session_module = mod.antigravity_session
+
+    def conversation(conv_id):
+        raw = _session(conv_id, model="Gemini 4 Neon (Medium)", fresh=1000, output=500, cache_read=2000)
+        raw["generations"] = [{"model_display_name": "Gemini 4 Neon (Medium)", "input_tokens": 1000,
+                               "output_tokens": 500, "cache_read_tokens": 2000}]
+        return raw
+
+    kept, gone = conversation("kept"), conversation("gone")
+    _patch_sessions(monkeypatch, [kept, gone])
+    with monkeypatch.context() as before:  # the version that did not know the model
+        before.setattr(session_module, "model_id_for_display_name", lambda name: None)
+        assert mod._collect_antigravity_sessions(days=90, quiet=True) == 2
+    assert [row[2:4] for row in _rows(mod, snap)] == [("antigravity_no_cost_data", 0.0)] * 2
+
+    _patch_sessions(monkeypatch, [kept])
+    assert mod._collect_antigravity_sessions(days=90, quiet=True) == 1
+    price = mod._get_model_cost("gemini-4-neon", 1000, 500, cache_read=2000)
+    stored = {row[0].rsplit(":", 1)[-1]: row[2:4] for row in _rows(mod, snap)}
+    assert price > 0 and stored["kept"] == ("antigravity_list_price_estimate", pytest.approx(price, abs=1e-9))
+    assert stored["gone"] == ("antigravity_no_cost_data", 0.0)
+    assert mod._collect_antigravity_sessions(days=90, quiet=True) == 0
+    assert len(_rows(mod, snap)) == 2
+
+
 def test_cache_read_is_not_duplicated_in_routing_unsplit(monkeypatch, tmp_path):
     mod, snap = _import_measure(monkeypatch, tmp_path)
     _grant_consent(_patch_homes(monkeypatch, mod, tmp_path))

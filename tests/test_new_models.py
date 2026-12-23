@@ -21,7 +21,7 @@ import refresh_prices  # noqa: E402
 GROUPS = {
     "prices": ["test_bundled_prices", "test_dated_prices", "test_price_alias_exact", "test_price_history",
                "test_price_patch", "test_price_ratios", "test_pricing_coverage", "test_openclaw_dist_prices",
-               "test_effort_names"],
+               "test_effort_names", "test_antigravity_session"],
     "routing": ["test_routing_class_pricing", "test_savings_model_mix_reprice"],
     "own notes": ["test_own_price_card", "test_own_note_price"],
 }

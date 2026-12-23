@@ -28,4 +28,8 @@ MUTATIONS = [
     ("new models: the fallback test lets an older missing card pass",
      ["tests/test_bundled_prices.py::test_only_a_newer_generation_may_be_missing"], "tests/test_bundled_prices.py",
      [("return bool(known) and new[1] > max(known)", "return True")]),
+    ("new models: Antigravity keeps its own list of Gemini models",
+     ["tests/test_antigravity_session.py::test_every_priced_gemini_model_is_found_by_its_display_name",
+      "tests/test_antigravity_measure_dispatch.py::test_a_session_stored_at_zero_gets_its_price_once"],
+     _S + "antigravity_session.py", [("sorted({*listed, *_OLDER_GEMINI_IDS}", "sorted({*_OLDER_GEMINI_IDS}")]),
 ]

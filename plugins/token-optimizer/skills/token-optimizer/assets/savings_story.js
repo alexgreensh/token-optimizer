@@ -35,7 +35,7 @@ function savingsStoryFmt() {
       if (v >= 1e3) return Math.round(v / 1e3) + 'K';
       return Math.round(v).toLocaleString('en-US');
     },
-    pct: function(f) { return (num(f) * 100).toFixed(1).replace(/\.0$/, '') + '%'; },
+    pct: function(f) { return (Math.max(0, num(f)) * 100).toFixed(1).replace(/\.0$/, '') + '%'; },
     count: function(v) { return Math.round(num(v)).toLocaleString('en-US'); },
     day: function(iso) {
       if (!iso) return '';
@@ -89,7 +89,7 @@ function savingsBandCents(B, routing) {
   var rows = B.measured.concat(B.estimated);
   var c = savingsAllocate(rows.map(function(r) { return Number(r.usd) || 0; }).concat([routing]), 0.01);
   rows.forEach(function(r, i) { r.cents = c[i]; });
-  return { routing: c[rows.length], total: c.reduce(function(a, v) { return a + v; }, 0) };
+  return { routing: c[rows.length], total: c.reduce(function(a, v) { return a + v; }, 0), cost: c.reduce(function(a, v) { return a + Math.max(0, -v); }, 0) / 100 };
 }
 
 function savingsStoryBands(data) {
@@ -255,7 +255,7 @@ function savingsStoryHtml(data, extras) {
     }
     var logged = measured.filter(function(r) { return !r.modeled; }), modeled = measured.filter(function(r) { return r.modeled; });
     var method = (mr.routing_enabled === false ? '<p>Routing off</p>' : '') + '<p><strong>Last ' + savingsN(days, 'day') + ', ' + savingsCents(allCents / 100) + '</strong>: measured ' + savingsCents(cents(logged) / 100) +
-        (modeled.length ? ', modeled ' + savingsCents(cents(modeled) / 100) : '') + ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(bandCents.routing / 100) : '') + '.</p>' +
+        (modeled.length ? ', modeled ' + savingsCents(cents(modeled) / 100) : '') + ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(bandCents.routing / 100) : '') + '.' + savingsOwnCost(bandCents.cost) + '</p>' +
       table('Measured, counted event by event', logged) +
       table('Modeled, repeat reads after logged removals', modeled) +
       catBreakdown +
@@ -463,13 +463,15 @@ function savingsCents(v) {
   return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// A cost the lines above cannot show, named so that they add up to their total.
+function savingsOwnCost(cost) { return cost >= 0.005 ? ' Another ' + savingsCents(cost) + " comes off the total: what Token Optimizer's own notes and fetching back shortened results cost beyond the estimated savings." : ''; }
 // Why the since-install headline is above its own lines. Names the difference and never calls it proven.
 function savingsEarlierCounts(s, SI) {
   var o = s.overall_headline, ai = (s.since_install || {}).all_in || {}, gap = o ? savingsStoryFmt().num(o.usd) - SI.all : 0;
   var cost = Math.max(0, SI.measured) + Math.max(0, SI.estimated) + Math.max(0, SI.routing) - SI.all;
   return !(SI.all >= 0 && gap > 1) ? '' : '<p>' + savingsCents(gap) + ' more comes from earlier counts. ' +
     (o.rechecking || ai.remeasuring || ai.routing_pending ? 'They are being checked again.' : "Some of those session files are gone, so it can't be checked line by line.") +
-    (cost >= 0.005 ? " Token Optimizer's own cost took another " + savingsCents(cost) + ' off the total.' : '') + '</p>';
+    savingsOwnCost(cost) + '</p>';
 }
 // Since-install fold: the measured / estimated / routing split and its baseline.
 function savingsSinceInstallBody(data, SI) {
@@ -956,7 +958,7 @@ function savingsLedgerHtml(data) {
     B.measured.map(function(r) { return row(r.label + (r.modeled ? ' (modeled)' : ' (measured)'), r.cents / 100, r.tok); }).join('') +
     B.estimated.map(function(r) { return row(r.label + ' (estimated)', r.cents / 100, r.tok); }).join('') +
     (routing30 > 0 ? row('Model routing (estimated)', bandCents.routing / 100, 0) : '') +
-    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(bandCents.total / 100) + '</strong></span></li></ul>';
+    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(bandCents.total / 100) + '</strong></span></li></ul>' + (bandCents.cost ? '<p>' + savingsOwnCost(bandCents.cost) + '</p>' : '');
   var SI = savingsSinceInstall(data);
   if (SI) {
     out += '<h3 class="ts-section-label st-gap">Since you installed' + (SI.date ? ' on ' + esc(SI.date) : '') + ' (' + savingsN(SI.days, 'day') + ')</h3><ul class="st-rows">' +
@@ -969,8 +971,6 @@ function savingsLedgerHtml(data) {
   if (cp.pricing_note) out += '<p>' + esc(cp.pricing_note) + '</p>';
   return out;
 }
-
-
 // Setup cleanup rows: every valued trim grouped by day and evidence, plus the
 // observed listing/connector reductions, so the rows sum exactly to the
 // measured and estimated "Setup cleanup" lines of the 30-day breakdown.

@@ -52,6 +52,11 @@ def _old_row(conn, path, basis, *, version, index=0):
     conn.commit()
 
 
+def _page(m):
+    """Everything the page shows, without the time it was built."""
+    return {key: value for key, value in m._counted_cumulative_summary().items() if key != "period_end"}
+
+
 def test_an_edited_file_that_quotes_the_pointer_is_no_saving(m, tmp_path, monkeypatch):
     db, _ = _session(m, tmp_path, monkeypatch, _edit_reply())
     with sqlite3.connect(db) as conn:
@@ -133,12 +138,12 @@ def test_an_install_after_the_old_pass_reads_its_transcripts_once_more(m, tmp_pa
         first = m._counted_marker_backfill(conn, quiet=True)
         assert (first["rows_written"], first["done"]) == (1, True)
         rows = conn.execute("SELECT * FROM counted_reread").fetchall()
-        page = m._counted_cumulative_summary()
+        page = _page(m)
         # A second page build reads no transcript and changes nothing.
         second = m._counted_marker_backfill(conn, quiet=True)
         assert (second["files_scanned"], second["rows_written"], second["done"]) == (0, 0, True)
         assert conn.execute("SELECT * FROM counted_reread").fetchall() == rows
-        assert m._counted_cumulative_summary() == page and page["total_usd"] > 0
+        assert _page(m) == page and page["total_usd"] > 0
 
 
 def test_the_full_backfill_reports_no_coverage_for_old_rows(m, tmp_path, monkeypatch):

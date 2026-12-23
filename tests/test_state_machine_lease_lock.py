@@ -159,16 +159,21 @@ def test_concurrency_mutual_exclusion_and_single_reclaimer(tmp_path):
     """Two concurrent writers observe strict mutual exclusion (I-LL1) and single reclaim (I-LL2)."""
     lease_path = tmp_path / "race.lease"
     barrier = threading.Barrier(4)
+    # The winner holds on until all four have tried. After a fixed time a slow
+    # thread could come after the release and win a free lease fairly.
+    all_tried = threading.Barrier(4)
     winners = []
     lock_mu = threading.Lock()
 
     def worker():
         barrier.wait(timeout=5)
-        lk = LeaseLock(lease_path, acquire_timeout=0.0, lease_seconds=10.0)
-        if lk.acquire():
+        lk = LeaseLock(lease_path, acquire_timeout=0.0, lease_seconds=60.0)
+        won = lk.acquire()
+        if won:
             with lock_mu:
                 winners.append(lk.nonce)
-            time.sleep(0.03)
+        all_tried.wait(timeout=30)
+        if won:
             lk.release()
 
     threads = [threading.Thread(target=worker) for _ in range(4)]

@@ -50,6 +50,7 @@ def test_remaining_seven_host_registration_surfaces_are_nonempty():
         assert len(matches) >= 1, f"{name} registration surface has empty callback selection ({path})"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="runs the hook command through /bin/sh")
 def test_copilot_bridge_direct_timing_and_delay_injection_control(tmp_path):
     """Copilot hook commands run end-to-end; injecting a delay MUST trip the timing gate."""
     import copilot_install

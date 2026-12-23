@@ -219,5 +219,6 @@ def test_stdlib_pyc_preserved_and_macos_ancestor_avoids_subprocess(tmp_path):
         assert parts[1] == "False", f"macOS ancestor scan fell back to subprocess: {proc.stdout}"
     assert parts[2] == str(pyc)
     # Stdlib .pyc must NOT have been duplicated into pyc dir (only plugin files).
-    stdlib_dir = os.path.dirname(os.__file__).lstrip(os.sep)
+    # Python drops the drive letter too; with it, the join below would leave pyc on Windows.
+    stdlib_dir = os.path.splitdrive(os.path.dirname(os.__file__))[1].lstrip(os.sep)
     assert not (pyc / stdlib_dir).exists(), "stdlib .pyc was needlessly recompiled into pycache_prefix"

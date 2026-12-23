@@ -75,3 +75,22 @@ def test_windows_home_alias_follows_a_named_home_but_not_an_explicit_profile(tmp
     # HOME still the sandbox: nothing to alias.
     env = _home_guard.windows_home_alias({"HOME": sandbox, "USERPROFILE": sandbox}, sandbox)
     assert env["USERPROFILE"] == sandbox
+
+
+def test_a_bare_windows_env_gets_the_system_root_but_keeps_its_own(tmp_path, monkeypatch):
+    parent = {"SYSTEMROOT": r"C:\Windows"}
+    assert _home_guard.windows_system_root({"PATH": "x"}, parent) == {"PATH": "x", "SYSTEMROOT": r"C:\Windows"}
+    for own in ({"SystemRoot": r"D:\Win"}, {"SYSTEMROOT": ""}):
+        assert _home_guard.windows_system_root(dict(own), parent) == own
+    assert _home_guard.windows_system_root({"PATH": "x"}, {}) == {"PATH": "x"}
+    # The guard every child env goes through applies it on Windows, and only there.
+    bare = {"HOME": str(tmp_path), "PATH": "x"}
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    with monkeypatch.context() as at:
+        at.setattr(_home_guard.os, "name", "nt")
+        on_windows = _home_guard.sanitize_child_env(bare)
+    with monkeypatch.context() as at:
+        at.setattr(_home_guard.os, "name", "posix")
+        elsewhere = _home_guard.sanitize_child_env(bare)
+    assert on_windows["SYSTEMROOT"] == r"C:\Windows" and on_windows["USERPROFILE"] == str(tmp_path)
+    assert "SYSTEMROOT" not in elsewhere

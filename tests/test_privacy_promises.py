@@ -34,7 +34,7 @@ def _measure(home: Path, *args, cwd: Path):
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "CLAUDE_PROJECT_DIR": str(cwd),
            "TOKEN_OPTIMIZER_NO_PROC_SCAN": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), *args], env=env, cwd=cwd,
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
 
 
 @pytest.fixture
@@ -144,7 +144,7 @@ def _expand(tmp_path, body, *window):
     env = dict(os.environ, HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"), CLAUDE_SESSION_ID="s1",
                TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "snap"), TOKEN_OPTIMIZER_RUNTIME="claude")
     return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "expand", "k1", *window], env=env,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
 
 
 @pytest.mark.parametrize("window", [(), ("--lines", "1:2")], ids=["whole", "window"])
@@ -193,7 +193,7 @@ def test_the_data_notice_says_when_saved_output_goes_early(session):
     # Its own process: the split replay tests leave modules of an old release loaded.
     code = ("import archive_retention as a, measure; measure._show_v5_welcome(); "
             "print(a.RETENTION_HOURS_DEFAULT, a.RETENTION_MAX_FILES_DEFAULT, a.RETENTION_MAX_BYTES_DEFAULT)")
-    run = subprocess.run([sys.executable, "-B", "-c", code], cwd=project, capture_output=True, text=True, timeout=60,
+    run = subprocess.run([sys.executable, "-B", "-c", code], cwd=project, capture_output=True, text=True, encoding="utf-8", timeout=60,
                          env={"HOME": str(home), "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(SCRIPTS)})
     assert run.returncode == 0, run.stderr
     rows = run.stdout.splitlines()

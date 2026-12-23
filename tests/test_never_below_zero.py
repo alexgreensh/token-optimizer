@@ -140,10 +140,10 @@ def test_each_saving_line(capsys):
 
 def test_percentages_and_tokens(capsys):
     pilot_report.print_other_units({"session_weight_pool": {"other_units": [{"unit": "message", "capacity_pct": -12.0}]}})
-    assert "+0% work" in capsys.readouterr().out
-    assert "+0% per message" in pilot_report._unit_tail({"capacity_units": {"other_units": [{"unit": "message", "capacity_pct": -12}]}})
-    assert "+0% more work" in "\n".join(pilot_report.render({"capacity_pct": -9}))
-    assert "+0% more work" in "\n".join(pilot_report.render({"capacity_alt": {"capacity_pct": -9}}))
+    assert "no more work for the same budget" in capsys.readouterr().out
+    assert "no gain per message" in pilot_report._unit_tail({"capacity_units": {"other_units": [{"unit": "message", "capacity_pct": -12}]}})
+    assert "no more work from the same budget" in "\n".join(pilot_report.render({"capacity_pct": -9}))
+    assert "no more work for the same budget" in "\n".join(pilot_report.render({"capacity_alt": {"capacity_pct": -9}}))
     from _measure import session_effect
     assert session_effect._pct(-0.04) == "0.0%"
     line = headline.cli_headline({"total_tokens": -400, "removed_tokens": 0, "reread_tokens": 0, "reread_available": True,

@@ -27,8 +27,8 @@ def test_other_units_are_visible_with_the_headline():
         seg = html[html.index(part):]
         seg = seg[:seg.index('How this is calculated')]
         # owner rule 2026-12-01: other units are one sentence at text size, once per card, never a giant number.
-        assert seg.count('Counted another way: 40% less work per API call.') == 1, part
-        assert '\u221240%' not in seg, part
+        assert seg.count('Counted another way: no gain per API call.') == 1, part
+        assert '40%' not in seg, part
 
 
 def test_api_call_row_is_listed_even_when_it_agrees():

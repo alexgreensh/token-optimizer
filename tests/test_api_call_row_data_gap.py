@@ -28,7 +28,7 @@ def test_no_calls_at_all_says_the_row_is_missing():
 def test_pilot_report_prints_both_gaps():
     ba = {"transformation_state": "ok", "actual_monthly_usd": 100.0, "counterfactual_monthly_usd": 110.0,
           "session_weight_pool": {"work_unit": "message", "other_units": [{"unit": "api_call", "capacity_pct": -40.0, "partial": True}]}}
-    assert "-40% per API call (some days have no call counts)" in pilot_report._unit_tail({"capacity_units": pilot_report.unit_disclosure(ba)})
+    assert "no gain per API call (some days have no call counts)" in pilot_report._unit_tail({"capacity_units": pilot_report.unit_disclosure(ba)})
     ba["session_weight_pool"]["other_units"] = [{"unit": "api_call", "capacity_pct": None, "missing": True}]
     assert "per API call: not recorded in both periods" in pilot_report._unit_tail({"capacity_units": pilot_report.unit_disclosure(ba)})
 

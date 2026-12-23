@@ -78,15 +78,13 @@ def test_many_stays_plural():
 
 
 @pytest.mark.parametrize('story_on', [True, False])
-def test_negative_tokens_have_separators(story_on):
+def test_fetched_back_tokens_show_no_minus(story_on):
     s = ones()
     s['by_category'] = {'bash_archive_reexpand': {'events': 3, 'tokens_saved': -235734, 'cost_saved_usd': -1.0}}
     if not story_on:
         s.pop('session_effect')
     out = tr.render_savings(s)
-    assert '235734' not in out
-    if story_on:
-        assert '-235,734 tokens' in out
+    assert '235734' not in out and '-235,734' not in out
 
 
 def test_positive_token_rounding_is_unchanged():

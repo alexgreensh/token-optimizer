@@ -180,6 +180,11 @@ def unit_disclosure(before_after):
     return out
 
 
+def _more_work(pct):
+    """A loss reads "no more work", not "+0%": that would claim a zero nobody measured."""
+    return "no more work" if pct < 0 else "%+.0f%% more work" % pct
+
+
 def print_other_units(ba):
     """The same comparison under every other unit; printed wherever the headline unit is."""
     for other in ((ba or {}).get("session_weight_pool") or {}).get("other_units") or []:
@@ -188,7 +193,7 @@ def print_other_units(ba):
             print(f"    Same comparison per {unit}: not recorded in both periods.")
             continue
         print(f"    Same comparison per {unit}: "
-              f"{shown(float(other.get('capacity_pct') or 0)):+.0f}% work for the same budget"
+              f"{_more_work(float(other.get('capacity_pct') or 0))} for the same budget"
               + (" (some days have no call counts)." if other.get("partial") else "."))
 
 
@@ -196,8 +201,8 @@ def _unit_tail(report):
     units = report.get("capacity_units") or {}
     tail = "; ".join(
         "per %s: not recorded in both periods" % unit_name(o["unit"]) if o.get("missing") else
-        "%+d%% per %s%s" % (shown(o["capacity_pct"]), unit_name(o["unit"]),
-                            " (some days have no call counts)" if o.get("partial") else "") for o in units.get("other_units") or [])
+        "%s per %s%s" % ("no gain" if o["capacity_pct"] < 0 else "%+d%%" % o["capacity_pct"], unit_name(o["unit"]),
+                         " (some days have no call counts)" if o.get("partial") else "") for o in units.get("other_units") or [])
     return " (same comparison: %s)" % tail if tail else ""
 
 
@@ -588,8 +593,8 @@ def render(report):
     if no_workload_savings:
         capacity_lines.append("The action totals below are separate from the whole-workload comparison.")
     elif pct is not None:
-        capacity_lines.append("Capacity, last %d days: %+d%% more work from the same budget%s, vs %s%s"
-                              % (report.get("capacity_days") or 30, shown(pct), (", per " + unit_name(report["capacity_units"]["unit"])
+        capacity_lines.append("Capacity, last %d days: %s from the same budget%s, vs %s%s"
+                              % (report.get("capacity_days") or 30, _more_work(pct), (", per " + unit_name(report["capacity_units"]["unit"])
                                       if (report.get("capacity_units") or {}).get("unit") else ""),
                                  report.get("capacity_basis") or "your baseline period", _unit_tail(report)))
         capacity_lines[-1] += ", range not measured. A difference between two periods, not attributed to Token Optimizer"
@@ -604,8 +609,8 @@ def render(report):
             else:
                 capacity_lines.append("Capacity since install: not measured yet")
         else:
-            capacity_lines.append("Capacity, last %d days: %+d%% more work for the same budget (%s)"
-                                  % (alt.get("window_days") or 30, shown(alt_pct),
+            capacity_lines.append("Capacity, last %d days: %s for the same budget (%s)"
+                                  % (alt.get("window_days") or 30, _more_work(alt_pct),
                                      alt.get("basis") or "same budget, 1/(1-s) the work"))
         if report.get("capacity_units_disagree"):
             capacity_lines.append("Before/after: can't tell yet, cost per message and cost per API call disagree")

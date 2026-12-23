@@ -156,6 +156,30 @@ def test_value_trims_matches_frozen_reference(m, seed, projected):
     assert len(want["days"]) >= 2
 
 
+@pytest.mark.parametrize("seed", [5721, 11, 42, 2026])
+@pytest.mark.parametrize("projected", [False, True])
+def test_grouped_requests_are_worth_what_each_request_is(m, seed, projected):
+    """A card with a price step at a prompt size is asked once per group, with
+    the same answer as the loop that asked it for every request."""
+    _, _, _, _, V = _mods()
+    conn, trims = _fixture(m, seed)
+    start, end = _noon(4).strftime("%Y-%m-%d"), _noon(0).strftime("%Y-%m-%d")
+    asked = []
+
+    def card(model, prompt):
+        asked.append((model, prompt))
+        base = _card_fn(m)(model, prompt)
+        return base and dict(base, cache_read=base["cache_read"] * (3 if prompt > 60_000 else 1))
+
+    want = _frozen_value_trims(conn, trims, start, end, card, HOME, projected=projected)
+    one_by_one = len(asked)
+    assert {prompt > 60_000 for _model, prompt in asked} == {True, False}
+    del asked[:]
+    card.limits = (60_000,)
+    assert V.value_trims(conn, trims, start, end, card, HOME, projected=projected) == want
+    assert 0 < len(asked) < one_by_one
+
+
 def test_fixture_covers_two_cards_closed_trims_and_unpriced(m):
     conn, trims = _fixture(m, 5721)
     assert any(t["closed_at"] for t in trims) and any(not t["closed_at"] for t in trims)

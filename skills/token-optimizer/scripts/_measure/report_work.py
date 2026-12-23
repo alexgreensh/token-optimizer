@@ -156,6 +156,13 @@ def checkpoint():
         work.deadline = time.process_time() + CPU_SECONDS
 
 
+# What a price depends on besides the tables of counted_pricing_v5.
+_PRICE_RULES = ("DATED_PRICES", "ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD", "OPENAI_LONG_CONTEXT_INPUT_THRESHOLD",
+                "GEMINI_LONG_CONTEXT_INPUT_THRESHOLD")
+SETTLED_S = 3600
+SIDECHAIN_RULES = 1  # raise it with every change to trends._classify_jsonl_is_sidechain
+
+
 class Pass:
     def __init__(self, facade, worker=False):
         spent = time.process_time()  # of the whole process: several reports share the time
@@ -200,7 +207,9 @@ class Pass:
         if self.price_key is None:
             m = self.facade
             tier = m._load_pricing_tier()
-            self.price_key = (tier, hashlib.sha256(repr(m.PRICING_TIERS).encode()).hexdigest(),
+            from .counted_pricing_v5 import PRICE_TABLES
+            tables = [getattr(m, name, None) for name in ("PRICING_TIERS", *PRICE_TABLES, *_PRICE_RULES)]
+            self.price_key = (tier, hashlib.sha256(repr(tables).encode()).hexdigest(),
                               os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF"))
         return self.price_key
 
@@ -508,6 +517,14 @@ def read(name, filepath):
                   valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
 
 
+def sidechain(m, path, max_lines):
+    """Whether a transcript is a delegated one. The answer of an unchanged file is kept."""
+    if m._sidechain_path_reason(path):
+        return True
+    return cached("sidechain", path, lambda: list(m._classify_jsonl_is_sidechain(path, max_lines=max_lines)),
+                  extra=(SIDECHAIN_RULES, max_lines), valid=lambda v: v[0] is not None)[0]
+
+
 def first_usage(m, path):
     with open(path, encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -533,6 +550,12 @@ def codex_context(path):
                     return value
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
+
+
+def settled(rows):
+    """The sessions nothing was written to for an hour: their findings are kept, while
+    a growing session is read in full for every page. All rows when none is that quiet."""
+    return [row for row in rows if row[1] < time.time() - SETTLED_S] or rows
 
 
 def detectors(path, parsed, run):

@@ -2312,7 +2312,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         meter_available = bool(meters.get("available"))
         meter_stale = bool(meters.get("stale")) or not meter_available
 
-        weekly_signal = bool(_measure_facade._weekly_full_savings(resets_at=meters.get("seven_day_resets_at"), now=now)); weekly_full = None  # Do not surface the counterfactual dollars.
+        weekly_full = None  # Do not surface the counterfactual dollars.
 
         # Context uses dated input and output, including cache.
         consumed = saved = context_saved = 0
@@ -2354,7 +2354,7 @@ def runway_snapshot(days=None, now=None, token_headline=None):
         routing_mult = routing.get("factor")
 
         mult = context_mult * (routing_mult if routing_mult is not None else 1.0)
-        if 1 <= mult + (direct_pct or 0) / 100 < 1.02 and not weekly_signal:
+        if 1 <= mult + (direct_pct or 0) / 100 < 1.02 and not _measure_facade._weekly_full_savings(resets_at=meters.get("seven_day_resets_at"), now=now):  # Reads the week's transcripts: ask last.
             return None
 
         # --- USD-per-window: API-credit OVERAGE over each window's OWN real span ---

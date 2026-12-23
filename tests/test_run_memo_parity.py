@@ -46,7 +46,7 @@ class Frozen(Real, metaclass=Meta):
     def utcnow(cls): return Real.fromtimestamp(now, dt.timezone.utc).replace(tzinfo=None)
     @classmethod
     def today(cls): return Real.fromtimestamp(now)
-Frozen.__name__ = "datetime"
+Frozen.__name__ = Frozen.__qualname__ = Frozen.__module__ = "datetime"  # the page build pickles dates by that name
 dt.datetime = Frozen
 sys.path.insert(0, scripts)
 sys.argv = [scripts + "/measure.py"] + sys.argv[5:]
@@ -224,9 +224,9 @@ def _seed(home):
 # What each command must have kept for "identical" to say anything about it. The
 # requests and lean_score memos are the large ones.
 USED = {
-    "savings": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
-    "pilot-report": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
-    "dashboard": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
+    "savings": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
+    "pilot-report": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
+    "dashboard": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
                   "results", "projects"},
 }
 COMMANDS = {

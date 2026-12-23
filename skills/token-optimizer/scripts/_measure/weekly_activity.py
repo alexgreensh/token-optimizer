@@ -46,6 +46,29 @@ def _settled_before(paths, start):
         return False
 
 
+def _parse(facade, path, start, end):
+    """One transcript's activity inside the window, kept between report commands.
+
+    ``end`` moves with every build. In a file last written before it, no record
+    is stamped after it, so the stored slice depends on ``start`` alone.
+    """
+    def compute():
+        return facade._parse_session_jsonl(path, window_start=start, window_end=end)
+
+    try:
+        ended = os.stat(path).st_mtime <= end.timestamp()
+    except (OSError, ValueError, OverflowError):
+        ended = False
+    if not ended:
+        return compute()
+    from . import report_work, usage_evidence
+    return report_work.cached(
+        "week", path, compute,
+        extra=(start.isoformat(), bool(facade._use_codex_session_adapter(path)),
+               usage_evidence.inventory_generation(facade)),
+        valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
+
+
 def price(facade, conn, start, end, tier):
     paths = conn.execute(
         "SELECT jsonl_path, date, last_activity_day, cost_usd FROM session_log "
@@ -75,7 +98,7 @@ def price(facade, conn, start, end, tier):
         children = facade._find_subagent_jsonl_files(path)
         if _settled_before([path, *children], start):
             continue
-        parsed = facade._parse_session_jsonl(path, window_start=start, window_end=end)
+        parsed = _parse(facade, path, start, end)
         if parsed and parsed.get('is_sidechain'):
             continue
         if parsed:
@@ -99,7 +122,7 @@ def price(facade, conn, start, end, tier):
         combined_usage = _merge_model_usage({}, parsed.get('model_usage'))
         combined_breakdown = _merge_breakdown({}, parsed.get('model_usage_breakdown'))
         for child in children:
-            cp = facade._parse_session_jsonl(child, window_start=start, window_end=end)
+            cp = _parse(facade, child, start, end)
             if cp:
                 cp = facade._parsed_net_of_ledger(cp, request_ledger)
                 inp += cp['total_input_tokens']

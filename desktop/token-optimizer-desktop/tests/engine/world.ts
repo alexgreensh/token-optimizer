@@ -99,6 +99,7 @@ export type Status = {
   savings_headline?: unknown
   savings_state: string
   savings_reason: string | null
+  compactWindow?: number
   /** Seconds before NOW_MS of the last main-thread request; null for none. */
   requestAgoS: number | null
   cache_lifetime: '1h' | '5m' | null
@@ -111,6 +112,8 @@ export type World = {
   rejectContextReadOnce?: boolean
   env?: Record<string, string>
   context?: { window: number; tokens?: number; percent?: number }
+  modelId?: string
+  contextSummary?: () => unknown | Promise<unknown>
   files: Record<string, [mtimeMs: number, contents: string]>
   status: Status
   /** How the next compact-capture / resume-lean runs answer. */
@@ -141,6 +144,7 @@ export type World = {
   forkDelayMs: number
   /** Mocked-clock delay before the status command answers, with the figures as they stood when it was asked. */
   statusDelayMs: number
+  statusFails: boolean
   /** How many of the next prompt submissions / turn completions beneath the band reject. */
   submitFails: number
   completeFails: number
@@ -242,6 +246,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
     captureDelayMs: 0,
     forkDelayMs: 0,
     statusDelayMs: 0,
+    statusFails: false,
     submitFails: 0,
     completeFails: 0,
     storeGetDelayMs: 0,
@@ -300,10 +305,12 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('session.id', () => ({ value: w.sessionId }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: w.cwd }))
-  on('session.usage', () => ({
+  on('session.model', () => ({ value: w.modelId ?? 'claude-opus-5-6' }))
+  on('session.usage', async (_, e) => ({
     value: {
       ...(w.startedAt === null ? {} : { startedAt: w.startedAt }),
-      context: w.context ?? { window: 1_000_000, tokens: 620_000, percent: 62 },
+      context: { ...(w.context ?? { window: 1_000_000, tokens: 620_000, percent: 62 }),
+        ...(e.breakdown === 'summary' && w.contextSummary ? { breakdown: await w.contextSummary() } : {}) },
       cost: { usd: w.sessionCost },
       rateLimits: [
         ...(w.dropFiveHour ? [] : [{ kind: 'five_hour', percentUsed: w.fiveHourUsed ?? 40, resetsAt: '2026-10-03T12:00:00Z' }]),
@@ -334,6 +341,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
     if (e.plugin === 'token-optimizer' && result.value?.isSet) (w.written[e.key] ??= []).push(e.value)
     return result
   })
+  on('config.set', (_, e) => ({ value: e.value }))
   on('config.list', async () => {
     return { value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: w.theme, provider: { plugin: 'engine', tier: 'core' } }] as never }
   })
@@ -368,6 +376,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
     w.runs.push({ argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
     if (argv[0] === 'git') return ok('feat/band\n')
     if (argv.includes('status-bar')) {
+      if (w.statusFails) return { ...ok(''), exitCode: 1 }
       const s = w.status
       const answer = ok(
         JSON.stringify({
@@ -376,6 +385,7 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
           ...(s.savings_headline !== undefined ? { savings_headline: s.savings_headline } : {}),
           savings_state: s.savings_state,
           savings_reason: s.savings_reason,
+          ...(s.compactWindow === undefined ? {} : { compactWindow: { tokens: s.compactWindow } }),
           last_request_epoch: s.requestAgoS === null ? null : NOW_MS / 1000 - s.requestAgoS,
           cache_lifetime: s.cache_lifetime,
           last_checkpoint_epoch: NOW_MS / 1000 - 120,

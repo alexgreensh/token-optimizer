@@ -632,7 +632,8 @@ def _update_counted_cumulative(conn, max_sessions=None,
 
         for key, ts, tok, cost, model in by_sess.pop(None, []) + by_sess.pop("", []):
             stats["unmeasured_events"] += 1
-
+        pricing = _measure_facade._counted_pricing_v5
+        cards = pricing.price_list(tier_data, *(getattr(_measure_facade, name) for name in pricing.PRICE_TABLES))
         todo = []
         for uuid, evs in by_sess.items():
             path = _measure_facade._counted_session_path(conn, uuid)
@@ -659,12 +660,14 @@ def _update_counted_cumulative(conn, max_sessions=None,
                         and detail.get("file_size") == event_stamp[1]
                         and detail.get("version") == _measure_facade._COUNTED_PRICING_VERSION)
             fresh = all(fresh_event(key) for key, *_ in evs)
-            if not fresh:
-                todo.append((mtime, uuid, path, evs))
+            # Counted before its model had a price: one new look, for the price only.
+            wanted = {key for key, *_ in evs if pricing.wants_price(stored.get(key), cards)} if fresh else None
+            if not fresh or wanted:
+                todo.append((not fresh, mtime, uuid, path, evs, wanted))
         stats["pending_sessions"] = len(todo)
-        todo.sort(reverse=True)  # freshest first: the active session updates every pass
+        todo.sort(reverse=True)  # freshest first: the active session updates every pass, prices alone come last
 
-        for mtime, uuid, path, evs in todo[:max_sessions]:
+        for _, mtime, uuid, path, evs, wanted in todo[:max_sessions]:
             _measure_facade._report_work.checkpoint()
             if deadline_seconds is not None and _measure_facade.time.monotonic() - started > deadline_seconds:
                 break
@@ -684,8 +687,9 @@ def _update_counted_cumulative(conn, max_sessions=None,
                     except OSError:
                         pass
                 for key, *_ in evs:
-                    if key in stored:
+                    if key in stored and wanted is None:
                         _measure_facade._counted_mark_incomplete(conn, key, _measure_facade._counted_pricing_detail(stored[key].get("pricing_detail")), proof)
+                pricing.looked(conn, wanted or (), cards)
                 stats["pending_sessions"] -= 1
                 continue
             media_results, media_used, media_details = None, set(), {}
@@ -704,7 +708,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 ev_dt = _measure_facade._counted_event_utc(ts)
                 if key in scope.unresolved: stats["unmeasured_events"] += 1; continue
                 if ev_dt is None or not turns:
-                    if key in stored:
+                    if key in stored and wanted is None:
                         _measure_facade._counted_mark_incomplete(conn, key, _measure_facade._counted_pricing_detail(stored[key].get("pricing_detail")), proof)
                     stats["unmeasured_events"] += 1
                     continue
@@ -712,6 +716,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 if key.startswith("md:"):
                     tok, basis = _measure_facade._counted_media_net_tokens(
                         media_results, media_used, ev_dt, media_details.get(int(key[3:])))
+                if wanted is not None and key not in wanted: continue  # it has its price
                 event_path = orphan_paths.get(key, path); before_walk = event_path.stat()
                 ev_turns, ev_compacts, ev_scope = scope.turns_for(key, turns, compacts)
                 score = dict(_measure_facade._counted_score_detail(ev_turns, ev_compacts, ev_dt, int(tok or 0), tier_data,
@@ -723,6 +728,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 event_proof = event_proofs[proof_key]; event_stat = event_path.stat(); event_mtime = event_stat.st_mtime
                 if transcript_stream.needs_resume(event_path) or (before_walk.st_mtime_ns, before_walk.st_size) != (event_proof["mtime_ns"], event_proof["file_size"]) or (event_stat.st_mtime_ns, event_stat.st_size) != (event_proof["mtime_ns"], event_proof["file_size"]):
                     stats["unmeasured_events"] += 1; continue
+                if wanted is not None and not pricing.same_counts(stored[key], int(tok or 0), score): continue
                 if not _measure_facade._counted_store_score(conn, key, key.split(":", 1)[0], uuid,
                                              ts, int(tok or 0), score, event_mtime, event_proof,
                                              old=stored.get(key), allow_unobserved=True, identity_verified=key in orphan_paths,
@@ -733,6 +739,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
                     stats["unmeasured_events"] += 1
                     continue
                 stats["rows_written"] += 1
+            pricing.looked(conn, [key for key, *_ in evs], cards)
             stats["sessions_walked"] += 1
             stats["pending_sessions"] -= 1
             # Commit each session so a long drain never holds the write lock

@@ -21,6 +21,7 @@ Pure functions only: callers pass rate cards and lookups in, so this module has
 no import-time state and no facade dependency.
 """
 
+import hashlib
 import json
 import math
 from . import counted_position
@@ -81,6 +82,55 @@ def reread_turn_rate(card, cache_class, tokens, oneshot_rate, context=None, remo
     if basis not in ("class", "exact") or not _finite(rate) or rate < base:
         return base, False
     return rate, True
+
+
+# --------------------------------------------------------------------------
+# Rows counted before their model had a price
+# --------------------------------------------------------------------------
+
+_UNPRICED = tuple(f"{part}_unpriced_{sign}_tokens" for part in ("oneshot", "reread") for sign in ("credit", "debit"))
+
+
+# Besides the tier's Claude cards: every table _counted_exact_card can take a price from.
+PRICE_TABLES = ("OPENAI_MODEL_PRICING", "OPENAI_LONG_CONTEXT_PRICING", "GEMINI_MODEL_PRICING", "GEMINI_LONG_CONTEXT_PRICING")
+
+
+def price_list(*cards):
+    """A short name for today's price cards. It comes from the cards themselves,
+    so a new model or a changed price is noticed without anyone counting versions.
+    repr() takes any table; an error here would end the count for everyone."""
+    return hashlib.sha256(repr(cards).encode()).hexdigest()[:12]
+
+
+def _detail(row):
+    try:
+        detail = json.loads((row or {}).get("pricing_detail") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def wants_price(row, cards):
+    """True for a counted row with tokens nobody could price, last looked at with
+    other price cards than today's."""
+    detail = _detail(row)
+    return any(detail.get(key) for key in _UNPRICED) and detail.get("price_list") != cards
+
+
+def same_counts(row, tokens, score):
+    """A new price may change dollars only, never what was counted."""
+    return ((int(row["tokens"] or 0), int(row["reread_tokens"] or 0), int(row["turns_counted"] or 0))
+            == (tokens, score["reread_tokens"], score["turns_counted"]))
+
+
+def looked(conn, keys, cards):
+    """Note today's cards on rows that still have no price: one look per price list."""
+    for key in keys:
+        found = conn.execute("SELECT pricing_detail FROM counted_reread WHERE event_key=?", (key,)).fetchone()
+        row = {"pricing_detail": found[0]} if found else None
+        if wants_price(row, cards):
+            conn.execute("UPDATE counted_reread SET pricing_detail=? WHERE event_key=?",
+                         (json.dumps(dict(_detail(row), price_list=cards)), key))
 
 
 # --------------------------------------------------------------------------

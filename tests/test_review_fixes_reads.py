@@ -208,6 +208,16 @@ def test_line_endings_alone_are_no_difference():
     assert delta_diff.compute_delta("a\nb\n", "a\r\nb\r\n") == (None, None)
 
 
+def test_a_file_whose_line_endings_alone_changed_is_read_again_in_full(session, tmp_path):
+    path = _python(tmp_path / "billing.py")
+    text = path.read_bytes().replace(b"\r\n", b"\n")
+    path.write_bytes(text)
+    session.read(path)
+    assert session.ask(path)  # control: unchanged, so it is answered from the cache
+    path.write_bytes(text.replace(b"\n", b"\r\n"))
+    assert session.ask(path) is None
+
+
 @pytest.mark.parametrize("tool,args,before,after,explained", [
     ("Edit", {"old_string": "a", "new_string": "b"}, "a a\n", "b a\n", True),
     ("Edit", {"old_string": "a", "new_string": "b", "replace_all": True}, "a a\n", "b b\n", True),

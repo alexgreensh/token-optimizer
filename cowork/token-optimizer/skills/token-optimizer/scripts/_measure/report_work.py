@@ -341,6 +341,8 @@ def guarded(operation):
                 if worker:
                     with hook_only():
                         return operation(*args, **kwargs)
+                if name == "generate_standalone_dashboard" and not kwargs.get("quiet", args[1] if len(args) > 1 else None):
+                    print(_busy_line(m.DASHBOARD_PATH), file=sys.stderr)
                 return _defer(m, name)
             if not work.brisk:
                 _background()
@@ -355,6 +357,17 @@ def guarded(operation):
                 if work.db:
                     work.db.close()
     return run
+
+
+def _busy_line(page):
+    """What a person reads when their dashboard has to wait for a running report."""
+    try:
+        built = datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        return ("Another report is being built right now, so there is no page yet. Run this again in a few minutes. "
+                "Right after an update it can take up to an hour.")
+    return (f"Another report is being built right now. This is the last page, from {built}: {page}\n"
+            "Run this again in a few minutes for a new one. Right after an update it can take up to an hour.")
 
 
 def _defer(m, name):

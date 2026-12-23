@@ -34,7 +34,7 @@ def _measure(home: Path, *args, cwd: Path):
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "CLAUDE_PROJECT_DIR": str(cwd),
            "TOKEN_OPTIMIZER_NO_PROC_SCAN": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), *args], env=env, cwd=cwd,
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
 
 
 @pytest.fixture
@@ -81,21 +81,22 @@ def test_a_key_typed_into_a_prompt_reaches_no_report(session, before):
     home, project, set_prompt = session
     set_prompt(f"{before}{KEY} for the importer")
     assert _measure(home, "collect", "--quiet", cwd=project).returncode == 0
-    shown = _measure(home, "coach", "--json", cwd=project)
+    # The page first: coach can leave a scan running, and dashboard gives up while one runs.
     built = _measure(home, "dashboard", "--quiet", "--user", cwd=project)  # else it counts as a hook
+    shown = _measure(home, "coach", "--json", cwd=project)
     assert shown.returncode == built.returncode == 0, shown.stderr + built.stderr
     page = (_store(home) / "dashboard.html").read_text(encoding="utf-8")
     start = KEY[:12]  # the cut at 300 leaves only a part of the key
     places = {"screen": shown.stdout, "page": page, "cache": _cached(home)}
     assert [name for name, text in places.items() if start in text] == []
-    # Control: the prompt itself is there, so the check looked at something.
-    assert before[:10] in _cached(home)
+    # Control: the prompt itself is in all three, so the check looked at something.
+    assert [name for name, text in places.items() if before[:10] not in text] == []
 
 
 def test_prompts_an_older_build_cached_as_typed_are_wiped(session):
     home, project, set_prompt = session
     set_prompt("please tidy up the importer")
-    _measure(home, "coach", "--json", cwd=project)
+    _measure(home, "collect", "--quiet", cwd=project)  # makes the file and leaves nothing running
     path = _store(home) / "report-inputs.db"
     db = sqlite3.connect(path)
     # Stored uncompressed so the file's raw bytes can be searched below.
@@ -144,7 +145,7 @@ def _expand(tmp_path, body, *window):
     env = dict(os.environ, HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"), CLAUDE_SESSION_ID="s1",
                TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "snap"), TOKEN_OPTIMIZER_RUNTIME="claude")
     return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), "expand", "k1", *window], env=env,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
 
 
 @pytest.mark.parametrize("window", [(), ("--lines", "1:2")], ids=["whole", "window"])
@@ -193,7 +194,7 @@ def test_the_data_notice_says_when_saved_output_goes_early(session):
     # Its own process: the split replay tests leave modules of an old release loaded.
     code = ("import archive_retention as a, measure; measure._show_v5_welcome(); "
             "print(a.RETENTION_HOURS_DEFAULT, a.RETENTION_MAX_FILES_DEFAULT, a.RETENTION_MAX_BYTES_DEFAULT)")
-    run = subprocess.run([sys.executable, "-B", "-c", code], cwd=project, capture_output=True, text=True, timeout=60,
+    run = subprocess.run([sys.executable, "-B", "-c", code], cwd=project, capture_output=True, text=True, encoding="utf-8", timeout=60,
                          env={"HOME": str(home), "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(SCRIPTS)})
     assert run.returncode == 0, run.stderr
     rows = run.stdout.splitlines()

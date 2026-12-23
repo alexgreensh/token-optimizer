@@ -370,7 +370,7 @@ def test_end_to_end_posttooluse_runner_shrinks_compound_search(tmp_path):
         [sys.executable, "-B", str(REPO / "hooks" / "posttooluse_runner.py")],
         input=json.dumps(payload),
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         env=env,
         timeout=20,
     )

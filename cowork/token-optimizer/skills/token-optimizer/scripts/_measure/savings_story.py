@@ -12,11 +12,14 @@ def n(value, one, many=None):
 
 
 def since_install_summary(builder, days, since=None):
-    """Skip an expensive comparison that the since-install card never reads."""
+    """Skip what the since-install card never reads: the before/after comparison and
+    the cache-rebuild scan, which opens every transcript since the install."""
+    from . import config_cache
     token = _SKIP_COMPARISON.set(True)
     anchor_token = _INSTALL_ANCHOR.set(since)
     try:
-        return builder(days=days)
+        with config_cache.skip_cache_scan():
+            return builder(days=days)
     finally:
         _INSTALL_ANCHOR.reset(anchor_token)
         _SKIP_COMPARISON.reset(token)

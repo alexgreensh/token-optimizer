@@ -74,10 +74,11 @@ def cache_scan_skipped():
 
 @contextmanager
 def skip_cache_scan():
-    """Inside a status-bar refresh, skip the 30-day cache-waste transcript scan.
+    """Inside a status-bar refresh or the since-install card, skip the cache-waste transcript scan.
 
     Its only output is the cache_drop opportunity block, which the status-bar
-    payload and savings_headline never read; the dashboard and CLI still scan.
+    payload, savings_headline and the since-install card never read; the
+    dashboard and CLI still scan their own window.
     """
     token = _skip_scan.set(True)
     try:

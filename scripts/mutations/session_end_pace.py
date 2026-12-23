@@ -18,4 +18,7 @@ MUTATIONS = [
      [(SLICE, "else spent + WORKER_CPU_SECONDS)")]),
     ("worker: lowers a host that is not ours", [T + "giving_way_lowers_our_own_process_only"], W,
      [("        return False\n    try:\n        os.nice(", "        pass\n    try:\n        os.nice(")]),
+    ("old state files: the link count comes from the folder listing, so Windows never deletes one",
+     ["tests/test_state_machine_report_work.py::test_prune_works_where_folder_listings_have_no_link_counts"], W,
+     [("os.lstat(entry.path).st_nlink == 1", "info.st_nlink == 1")]),
 ]

@@ -142,8 +142,9 @@ carried — is an estimate, and lives in section 3.4, never here.
   can ignore a replacement, so a credit waits until the short text is found in the
   session's own transcript or in one of its subagents' files. A result younger than a
   day is looked for at the end of the transcript; an older one is searched for in all
-  of the session's files, line by line and a limited amount per build. Until a session
-  was really searched its rows stay open, and the total says it is still being checked.
+  of the session's files, line by line, at most once an hour and a limited amount each
+  time. Until a session was really searched its rows stay open, and the total says it is
+  still being checked. A file that cannot be read on three different days ends that.
   Rows from before this record existed go through the same search. A result that
   arrived in full, one the files do not show, and one whose transcript is gone are not
   counted.

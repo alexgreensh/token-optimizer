@@ -4,13 +4,16 @@ archive_verify.py looks at the end of one transcript shortly after the call. Tha
 misses a result written to a subagent's own file, one that a long session has
 pushed out of the last 16 MB, and every row logged before the proof table existed.
 This pass reads the session's main file and its subagent files once, line by line,
-for all of its open rows together. It runs in the report build, never in a hook.
+for all of its open rows together. It runs in the report build, at most once an
+hour, never in a hook.
 
 What it stores in archive_verifications:
   pointer  the short version is in the transcript: the saving counts
   full     the whole result is there: nothing was saved
   absent   every file was read to its end and the result is in none of them
+           (a single line over 16 MB is skipped, as everywhere)
   gone     there is no transcript left to look at
+  unreadable  a file could not be read on three different days
 ``unknown`` comes from versions that gave up after a day without this search, so
 those rows are looked at once more. Only ``pointer`` is ever counted.
 
@@ -21,15 +24,24 @@ import json
 import os
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import archive_verify
 from . import report_work, transcript_stream
 
-PASS_BYTES = 128 * 1024 * 1024  # per build, as much as the tail checks may read
+PASS_BYTES = 128 * 1024 * 1024  # per pass
+# One build asks for several totals, and they must rest on the same proof. The mark
+# is in the store, so other processes and the next report within the hour skip it too.
+PASS_SECONDS = 3600
+GIVE_UP_DAYS = 3
+_PASS, _FAILED = 'archive_proof_pass', 'archive_proof_failed'  # keys in token_optimizer_meta
 REST_BYTES = 4 * 1024 * 1024
 WINDOW_SECONDS = 20
+_STAMP = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d)')
+_RESULT_OF = re.compile(rb'"tool_use_id"\s*:\s*"([^"]+)"')
+_NAME = re.compile(rb'"name"\s*:\s*"([^"]+)"')
 _LEDGER = re.compile(r'^replaced (\S+) \(([\d,]+) chars -> ([\d,]+) chars\)')
 
 
@@ -44,12 +56,29 @@ def _is_time(stamp):
         return False
 
 
-def _open(conn, since=''):
-    """{session id: (rows with a tool call id, older ledger rows)}, newest session first."""
+def _read(conn, key):
+    try:
+        row = conn.execute('SELECT value FROM token_optimizer_meta WHERE key=?', (key,)).fetchone()
+        return json.loads(row[0]) if row else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return {}
+
+
+def _write(conn, key, value):
+    with conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS token_optimizer_meta (key TEXT PRIMARY KEY, value TEXT)')
+        conn.execute('INSERT OR REPLACE INTO token_optimizer_meta (key, value) VALUES (?,?)', (key, json.dumps(value)))
+
+
+def _open(conn, since='', last=None):
+    """{session id: (rows with a tool call id, older ledger rows)}, newest session first.
+
+    ``last``: only rows logged before it. A day ago unless given.
+    """
     tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {archive_verify.TABLE, 'savings_events'} <= tables:
         return {}
-    last, rows = _cutoff(), []
+    last, rows = last or _cutoff(), []
     for row in conn.execute(
             "SELECT session_id, COALESCE(logged_at,''), tool_use_id, original_chars, pointer_chars, transcript_path, "
             "event_id FROM archive_verifications WHERE (verdict='unknown' OR (verdict IS NULL AND "
@@ -75,11 +104,15 @@ def _open(conn, since=''):
 
 
 def open_sessions(conn, since=''):
-    """How many sessions still hold a result nobody has looked for. Their savings are missing."""
+    """How many sessions the last pass left over. Their savings are missing.
+
+    A row that has turned a day old since then is not one of them: a reader that
+    builds nothing would hide the total until the next pass.
+    """
     if not isinstance(conn, sqlite3.Connection):
         return 0
     try:
-        return len(_open(conn, since))
+        return len(_open(conn, since, _read(conn, _PASS).get('cutoff')))
     except sqlite3.Error:
         return 0
 
@@ -124,9 +157,12 @@ def _blocks(line, kind):
 
 
 def _search(files, called, older):
-    """Read every file once. ({tool call id: (length, marker)}, [(time, tool, id, length)])."""
+    """Read every file once. ({tool call id: (length, marker)}, [(time, tool, id, length)]).
+
+    What a line holds is taken out of it once and looked up, however many rows are open.
+    """
     wanted = {row[1] for row in called}
-    ids = [ident.encode() for ident in wanted]
+    ids = {ident.encode() for ident in wanted}
     minutes = set().union(*(_utc_minutes(row[0]) for row in older)) if older else set()
     names = {row[2].encode() for row in older}
     found, dated, unread = {}, {}, 0
@@ -137,12 +173,12 @@ def _search(files, called, older):
             if unread >= REST_BYTES:
                 unread = 0
                 report_work.checkpoint()
-            if names and b'"tool_use"' in line and any(name in line for name in names):
+            if names and b'"tool_use"' in line and not names.isdisjoint(_NAME.findall(line)):
                 tools.update((block['id'], block.get('name')) for block in _blocks(line, 'tool_use')[1])
             if b'"tool_result"' not in line:
                 continue
-            near = any(minute in line for minute in minutes)
-            if not near and not any(ident in line for ident in ids):
+            near = bool(minutes) and not minutes.isdisjoint(_STAMP.findall(line))
+            if not near and ids.isdisjoint(_RESULT_OF.findall(line)):
                 continue
             record, blocks = _blocks(line, 'tool_result')
             for block in blocks:
@@ -186,11 +222,20 @@ def _codex(session, called, older, details, rollouts):
 
 
 def search(conn, everything=False):
-    """Settle the open rows of as many sessions as one build may read, newest first."""
+    """Settle the open rows of as many sessions as one pass may read, newest first.
+
+    ``everything``: the pass after an update, without the limits.
+    """
     if os.environ.get('TOKEN_OPTIMIZER_HOOK_STARTED_WALL') or conn.in_transaction:
         return
+    now, cutoff = time.time(), _cutoff()
+    if not everything and 0 <= now - _read(conn, _PASS).get('at', 0) < PASS_SECONDS:
+        return
+    waiting = _open(conn, last=cutoff)
+    _write(conn, _PASS, {'at': now, 'cutoff': cutoff})
+    failed = _read(conn, _FAILED)
     spent, rollouts = 0, None
-    for session, (called, older) in _open(conn).items():
+    for session, (called, older) in waiting.items():
         report_work.checkpoint()
         proven = None
         try:
@@ -201,8 +246,15 @@ def search(conn, everything=False):
             found, dated = _search(files, called, older)
             spent += size  # an unreadable file must not use up the turn of the next session
         except OSError:
-            continue  # not read to the end, so it stays open
-        if not files:
+            days = sorted({*failed.get(session, ()), datetime.now().date().isoformat()})
+            _write(conn, _FAILED, dict(failed, **{session: days}))
+            failed[session] = days
+            if len(days) < GIVE_UP_DAYS:
+                continue  # not read to the end, so it stays open
+            unreadable, found, dated = True, {}, []
+        else:
+            unreadable = False
+        if not files and not unreadable:
             if rollouts is None:
                 from . import archive_void_codex
                 rollouts = archive_void_codex.rollout_index()
@@ -211,7 +263,7 @@ def search(conn, everything=False):
                 details = dict(conn.execute(
                     "SELECT id, detail FROM savings_events WHERE event_type='tool_archive' AND session_id=?", (session,)))
                 proven = _codex(session, called, older, details, thread)
-        missing = 'absent' if files or proven is not None else 'gone'
+        missing = 'unreadable' if unreadable else 'absent' if files or proven is not None else 'gone'
         taken = {ident for (ident,) in conn.execute(
             'SELECT tool_use_id FROM archive_verifications WHERE session_id=?', (session,))} if older else ()
         matched = _match(older, dated, taken)
@@ -230,3 +282,6 @@ def search(conn, everything=False):
             conn.executemany("UPDATE archive_verifications SET verdict=?, checked_at=? WHERE session_id=? "
                              "AND tool_use_id=? AND (verdict IS NULL OR verdict='unknown')", settled)
             conn.executemany('INSERT OR IGNORE INTO archive_verifications VALUES (?,?,?,?,?,?,?,?,?,?)', added)
+        if session in failed:
+            _write(conn, _FAILED, {name: days for name, days in failed.items() if name != session})
+            del failed[session]

@@ -54,9 +54,16 @@ def _log(m, path, session=SID):
                    (str(path), _when(3).date().isoformat(), session))
 
 
+def _an_hour_later(m, db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='token_optimizer_meta'").fetchone():
+        db.execute("DELETE FROM token_optimizer_meta WHERE key='archive_proof_pass'")
+        db.commit()
+
+
 def _search(m, **kw):
     from _measure import archive_proof
     with sqlite3.connect(m.TRENDS_DB) as db:
+        _an_hour_later(m, db)
         archive_proof.search(db, **kw)
         return dict(db.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
 
@@ -254,6 +261,93 @@ def test_one_bad_row_or_file_does_not_hold_up_the_sessions_behind_it(m, tmp_path
     monkeypatch.setattr(archive_proof, "_search", read)
     monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
     assert _search(m) == {"toolu_a": "pointer", "toolu_l": None}
+
+
+def test_one_build_searches_once_however_many_totals_it_asks_for(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    for i in range(3):
+        path = tmp_path / f"s{i}.jsonl"
+        path.write_text(_lines(f"toolu_{i}", SHORT, days=3 + i))
+        _row(m, f"toolu_{i}", path, days=3 + i, session=f"{SID[:-1]}{i}")
+    read, real = [], archive_proof._search
+    monkeypatch.setattr(archive_proof, "_search", lambda files, *rows: read.append(files[0].name) or real(files, *rows))
+    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+
+    def build():
+        with sqlite3.connect(m.TRENDS_DB) as db:
+            m._update_counted_cumulative(db)
+        pages = [m._get_merged_savings(days=30), m._get_merged_savings(days=7), m._get_merged_savings(days=30)]
+        m._savings_since_install()
+        return [page["archive_open_sessions"] for page in pages]
+    assert build() == [2, 2, 2] and read == ["s0.jsonl"]
+    clock = archive_proof.time.time
+    monkeypatch.setattr(archive_proof.time, "time", lambda: clock() + archive_proof.PASS_SECONDS + 1)
+    assert build() == [1, 1, 1] and read == ["s0.jsonl", "s1.jsonl"]
+
+
+def test_a_row_that_turns_a_day_old_between_two_builds_hides_nothing(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    _row(m, "toolu_a", tmp_path / "s.jsonl", days=0.9)
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_proof.open_sessions(db) == 0
+        archive_proof.search(db)
+        monkeypatch.setattr(archive_verify, "EXPIRE_SECONDS", archive_verify.EXPIRE_SECONDS // 2)  # half a day passes
+        assert len(archive_proof._open(db)) == 1  # the next pass takes it
+        assert archive_proof.open_sessions(db) == 0
+    assert _search(m) == {"toolu_a": "gone"}
+
+
+def test_a_file_unreadable_on_three_days_ends_uncounted(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    for name in ("s", "t"):
+        (tmp_path / f"{name}.jsonl").write_text(_lines(f"toolu_{name}", SHORT))
+        _log(m, tmp_path / f"{name}.jsonl", session=name)
+    _row(m, "toolu_s", tmp_path / "s.jsonl", session="s")
+    old = _row(m, None, None, session="s")
+    _row(m, "toolu_t", tmp_path / "t.jsonl", session="t")
+    real, today = archive_proof._search, [0]
+    monkeypatch.setattr(archive_proof, "_search", lambda files, *rows: open(tmp_path / "none" / "none"))
+
+    class Day(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=today[0])
+    monkeypatch.setattr(archive_proof, "datetime", Day)
+    for day, tries in ((0, 1), (0, 1), (1, 2)):  # twice on one day is one try
+        today[0] = day
+        assert _search(m) == {"toolu_s": None, "toolu_t": None}
+        with sqlite3.connect(m.TRENDS_DB) as db:
+            assert {len(days) for days in archive_proof._read(db, archive_proof._FAILED).values()} == {tries}
+            assert archive_proof.open_sessions(db) == 2
+    today[0] = 2
+    monkeypatch.setattr(archive_proof, "_search", lambda files, *rows: real(files, *rows) if files[0].name == "t.jsonl"
+                        else open(tmp_path / "none" / "none"))
+    assert _search(m) == {"toolu_s": "unreadable", f"event:{old}": "unreadable", "toolu_t": "pointer"}
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_proof.open_sessions(db) == 0 and archive_proof._read(db, archive_proof._FAILED) == {}
+        m._ensure_counted_views(db)
+        assert db.execute("SELECT COUNT(*) FROM counted_savings_events").fetchone() == (1,)
+
+
+def test_a_line_is_looked_at_once_however_many_rows_are_open(m, tmp_path):
+    """Time only grows with the lines: 4,000 open rows cost no more than a few."""
+    from _measure import archive_proof
+    path, quiet = tmp_path / "s.jsonl", _lines("toolu_x", "y" * 2000, days=9)
+    path.write_text(quiet * 1500 + _lines("toolu_7", SHORT))
+    stamp = _when(3).isoformat()
+
+    def seconds(count):
+        called = [(stamp, f"toolu_{i}", 8000, 300, str(path), i) for i in range(count)]
+        older = [((_when(3) - timedelta(minutes=i)).isoformat(), i, f"{TOOL}{i}", 8000, 300, "", SID) for i in range(count)]
+        best = 9e9
+        for _ in range(3):
+            start = archive_proof.time.process_time()
+            found, _dated = archive_proof._search([path], called, older)
+            best = min(best, archive_proof.time.process_time() - start)
+        assert found == {"toolu_7": (300, False)}
+        return best
+    few = seconds(8)
+    assert seconds(4000) < few * 4 + 0.1  # one by one it was several hundred times
 
 
 def test_an_old_check_does_not_hide_a_host_that_stopped_replacing(m, tmp_path):

@@ -131,7 +131,8 @@ def test_a_record_nobody_can_read_does_not_hold_the_build(page):
 
 def test_a_person_who_waits_is_not_held_and_the_row_stays_open(page):
     from _measure import price_catchup
-    page.patch.setattr(price_catchup, "WAITED_SECONDS", 0)
+    # Below zero, not zero: the clock of Windows stands still for 16 ms, so zero seconds would not be over yet.
+    page.patch.setattr(price_catchup, "WAITED_SECONDS", -1)
     page.price_arrives()
     assert page.build(brisk=True) == [] and page.pending() == 1
     assert page.build() == [SID] and page.pending() == 0

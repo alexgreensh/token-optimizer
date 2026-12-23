@@ -27574,6 +27574,7 @@
     "change_list",
     "apply_safe",
     "autocompact_advice",
+    "earlier_compaction",
     "cold_guard",
     "keepwarm_auto",
     "keepwarm_rearm",

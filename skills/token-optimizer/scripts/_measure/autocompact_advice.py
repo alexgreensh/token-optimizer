@@ -9,63 +9,21 @@ import re
 import sys
 import time
 
-from . import limit_units, transcript_stream
+from . import earlier_compaction, limit_units, transcript_stream
 
 LABEL = 'Earlier auto-compact'
 
 
-def estimate_compaction(facade, event, prior, later, cohort_turns):
-    """Estimate saved reads less a pessimistic compaction and rebuild cost."""
-    before, after = event.get('before'), event.get('after')
-    window, previous = event.get('window'), event.get('previous_window')
-    if (event.get('manual_overlap') or not all(type(n) is int and n > 0 for n in (before, after, window, previous))
-            or after >= before or before >= previous or abs(before - window) > window * .1):
-        return None
-    if not prior or not later or cohort_turns is None or cohort_turns <= 0:
-        return None
-    turns = later[:min(10, int(cohort_turns))]
-    try:
-        card = limit_units._resolve_card(facade, prior['model'], per_request=True, full_input=before, as_of=event['stamp'])
-        next_card = limit_units._resolve_card(facade, turns[0]['model'], per_request=True, full_input=after, as_of=turns[0].get('stamp', event['stamp']))
-        if not card or not next_card:
-            return None
-        lifetime = 3600 if int(prior.get('cache_creation_1h') or 0) else 300
-        gap = (event['stamp'] - prior['stamp']).total_seconds()
-        if gap < 0:
-            return None
-        prior_write = card.get('cache_write', card['input'] * 1.25)
-        request_rate = card['cache_read'] if gap <= lifetime else prior_write
-        next_write = (next_card.get('cache_write_1h', next_card['input'] * 2)
-                      if int(turns[0].get('cache_creation_1h') or 0)
-                      else next_card.get('cache_write', next_card['input'] * 1.25))
-        request_cost = before * request_rate / 1000000
-        output_cost = after * card['output'] / 1000000
-        rebuild_cost = after * next_write / 1000000
-        net = -request_cost - output_cost - rebuild_cost
-        units = -(request_cost + output_cost) * 1000000 / card['input'] - rebuild_cost * 1000000 / next_card['input']
-        tokens = 0
-        for turn in turns:
-            actual = min(before - after, max(0, int(turn.get('cache_read') or 0)))
-            turn_card = limit_units._resolve_card(facade, turn['model'], per_request=True, full_input=int(turn.get('context') or before), as_of=turn.get('stamp', event['stamp']))
-            if not turn_card or not turn_card.get('input') or turn_card.get('cache_read') is None:
-                return None
-            value = actual * turn_card['cache_read'] / 1000000
-            tokens += actual
-            net += value
-            units += value * 1000000 / turn_card['input']
-        return {'tokens_saved': tokens, 'cost_saved_usd': net, 'net_limit_units': units,
-                'own_cost_usd': request_cost + output_cost + rebuild_cost, 'turns': len(turns)}
-    except (TypeError, ValueError, KeyError, ZeroDivisionError, AttributeError):
-        return None
-
-
 def print_savings_line(summary, cents, period, money):
     pool = summary.get('autocompact_window_estimated') or {}
-    if pool.get('events'):
-        print('  + est. {}: ~${}{} [estimated]'.format(LABEL, money(cents.get('autocompact_window_estimated', 0)), period))
+    value = cents.get('autocompact_window_estimated', 0)
+    if pool.get('events') and value < 0:
+        print('  - est. {}, extra cost: ~${}{} [estimated]'.format(LABEL, money(-value), period))
+    elif pool.get('events'):
+        print('  + est. {}: ~${}{} [estimated]'.format(LABEL, money(value), period))
 
 
-def _recent_sessions(facade, include_paths=False, days=30):
+def _recent_sessions(facade, include_paths=False, days=30, wanted=None):
     """Read deduplicated per-request usage and compaction boundaries, off hook paths."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None)
     conn = facade._open_trends_db_readonly(timeout=1.0)
@@ -76,7 +34,7 @@ def _recent_sessions(facade, include_paths=False, days=30):
     sessions = []
     seen = set()
     for (path,) in paths:
-        if not path:
+        if not path or wanted is not None and not wanted(path):
             continue
         turns = []
         for turn in facade.parse_session_turns(path):
@@ -105,10 +63,21 @@ def _utc_naive(value):
     return stamp.astimezone(timezone.utc).replace(tzinfo=None) if stamp.tzinfo else stamp
 
 
+def _summary_chars(line):
+    try:
+        content = json.loads(line)['message']['content']
+        return len(content) if isinstance(content, str) else sum(len(part.get('text') or '') for part in content)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return 0
+
+
 def _automatic_boundaries(path):
     found = []
     with transcript_stream.open_transcript(path) as stream:
         for line in stream:
+            if found and '"isCompactSummary":true' in line and not found[-1]['summary_chars']:
+                found[-1]['summary_chars'] = _summary_chars(line)
+                continue
             if 'compact_boundary' not in line:
                 continue
             try:
@@ -119,7 +88,7 @@ def _automatic_boundaries(path):
                     continue
                 found.append({'stamp': _utc_naive(row['timestamp']), 'before': int(meta['preTokens']),
                               'after': int(meta['postTokens']) if meta.get('postTokens') is not None else None,
-                              'boundary_id': str(row.get('uuid') or '')})
+                              'boundary_id': str(row.get('uuid') or ''), 'summary_chars': 0})
             except (ValueError, TypeError, AttributeError, KeyError):
                 continue
     return found
@@ -135,11 +104,11 @@ def _applications(facade):
     from . import apply_safe
     rows = apply_safe._receipts(facade)
     settings, _ = facade._read_settings_json()
-    if (os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW') is not None or
-            os.environ.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None or
+    if (os.environ.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None or
             (settings.get('env') or {}).get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None):
         return []
     applications = []
+    from_env = earlier_compaction.env_value(facade, settings)
     for receipt in rows:
         if receipt.get('status') != 'complete':
             continue
@@ -156,7 +125,9 @@ def _applications(facade):
                 setting = item.get('setting') or {}
                 setting_model = setting.get('model')
                 model = item.get('main_model')
-                current = ((settings.get('modelSettings') or {}).get(setting_model) or {}).get('autoCompactWindow') if setting_model else settings.get('autoCompactWindow')
+                if (setting.get('place') == 'env') != (from_env is not None):
+                    continue  # the environment beats the settings file, so only its own receipt counts
+                current = from_env if from_env is not None else ((settings.get('modelSettings') or {}).get(setting_model) or {}).get('autoCompactWindow') if setting_model else settings.get('autoCompactWindow')
                 undos = [r for r in rows if r.get('undo_of') == receipt.get('receipt_id') and
                          any(i.get('id') == item['id'] and i.get('ok') for i in r.get('items', []))]
                 end = min((datetime.fromisoformat(r['ts']).astimezone(timezone.utc).replace(tzinfo=None) for r in undos), default=None)
@@ -182,13 +153,44 @@ def _manual_overlap(conn, sid, session_uuid, boundary_id):
     return False
 
 
+def _store(conn, sid, session_uuid, event, estimate, old, model):
+    """One signed row per compaction. True when it is new; read back before the commit."""
+    detail = json.dumps({'basis': estimate.get('basis', 'pessimistic estimate'), 'compaction_id': event['boundary_id'],
+                         'net_limit_units': estimate['net_limit_units'], 'own_cost_usd': estimate['own_cost_usd'],
+                         'continuation_turns': estimate['turns'], 'receipt_id': event['receipt_id']}, sort_keys=True)
+    want = (int(estimate['tokens_saved']), estimate['cost_saved_usd'], detail)
+    if old is not None:
+        conn.execute("UPDATE savings_events SET tokens_saved=?,cost_saved_usd=?,detail=? WHERE id=? AND event_type='autocompact_window_estimated' "
+                     "AND (tokens_saved<>? OR cost_saved_usd<>? OR detail<>?)", (*want, old, *want))
+        event_id = old
+    else:
+        stamp = event['stamp'].replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None).isoformat()
+        event_id = conn.execute('INSERT INTO savings_events(timestamp,event_type,tokens_saved,cost_saved_usd,session_id,session_uuid,detail,model,unjoinable) VALUES(?,?,?,?,?,?,?,?,?)',
+                                (stamp, 'autocompact_window_estimated', want[0], want[1], sid, session_uuid, detail, model, 0)).lastrowid
+        conn.execute('INSERT INTO autocompact_receipts VALUES(?,?,?)', (session_uuid, event['boundary_id'], event_id))
+    row = conn.execute('SELECT tokens_saved,cost_saved_usd,detail FROM savings_events WHERE id=?', (event_id,)).fetchone()
+    if row is not None and row != want or row is None and old is None:
+        raise ValueError('booking not verified')
+    return old is None
+
+
 def refresh_bookings(facade):
     """Book observed automatic boundaries on an explicit report or dashboard path."""
     applications = _applications(facade)
     if not applications:
         return 0
     days = max(30, (datetime.now(timezone.utc).replace(tzinfo=None) - min(a['start'] for a in applications)).days + 1)
-    sessions = _recent_sessions(facade, include_paths=True, days=days)
+    from . import report_work
+
+    def compactions(path):
+        try:
+            return report_work.cached('auto-compact-sizes', path, lambda: _automatic_boundaries(path))
+        except OSError:
+            return []
+    windows = {a['window'] for a in applications}
+    # Reading every request is the slow part, so only sessions the new window compacted are read.
+    sessions = _recent_sessions(facade, include_paths=True, days=days, wanted=lambda path: any(
+        earlier_compaction.by_window(event['before'], window) for event in compactions(path) for window in windows))
     conn = facade._init_trends_db()
     booked = 0
     try:
@@ -196,82 +198,47 @@ def refresh_bookings(facade):
                      '(session_uuid TEXT NOT NULL, boundary_id TEXT NOT NULL, event_id INTEGER NOT NULL, '
                      'PRIMARY KEY(session_uuid,boundary_id))')
         conn.commit()
+        # A copied session repeats the compactions of the original under a new id.
+        owners = {boundary: (owner, event_id) for owner, boundary, event_id in
+                  conn.execute('SELECT session_uuid,boundary_id,event_id FROM autocompact_receipts')}
         for turns, all_boundaries, path in sessions:
             sid = facade.Path(path).stem
             session_uuid, unjoinable = facade._extract_session_uuid(sid)
-            if not session_uuid or unjoinable:
+            if not session_uuid or unjoinable or not all_boundaries:
                 continue
-            try:
-                from . import report_work
-                boundaries = report_work.cached("auto-compact", path, lambda: _automatic_boundaries(path))
-            except OSError:
-                continue
-            for event in boundaries:
+            events, void = [], []
+            for event in compactions(path):
+                event = dict(event, boundary_id=event['boundary_id'] or hashlib.sha256((sid + event['stamp'].isoformat() + str(event['before'])).encode()).hexdigest())
                 active = [a for a in applications if a['start'] <= event['stamp'] and (a['end'] is None or event['stamp'] < a['end'])]
-                if not active:
+                if not active or owners.get(event['boundary_id'], (session_uuid,))[0] != session_uuid:
                     continue
                 application = max(active, key=lambda item: item['start'])
-                earlier = [t for t in turns if t['stamp'] <= event['stamp']]
-                later = [t for t in turns if t['stamp'] > event['stamp']]
-                following_boundary = next((b for b in all_boundaries if b > event['stamp']), None)
-                if following_boundary:
-                    later = [t for t in later if t['stamp'] < following_boundary]
-                if not earlier or not later or (application['model'] and earlier[-1].get('model') != application['model']):
+                old_fires_at = earlier_compaction.fires_at(application['previous_window'])
+                prior = next((t for t in reversed(turns) if t['stamp'] <= event['stamp']), None)
+                if (prior is None or (application['model'] and prior.get('model') != application['model'])
+                        or not earlier_compaction.by_window(event['before'], application['window']) or event['before'] >= old_fires_at):
                     continue
-                if event['after'] is None:
-                    event['after'] = int(later[0].get('context') or 0)
-                position = len(earlier)
-                cohort = [max(0, len(other) - position) for other, _, other_path in sessions if other_path != path and len(other) >= position]
-                if len(cohort) < 5:
-                    continue
-                boundary_id = event['boundary_id'] or hashlib.sha256((sid + event['stamp'].isoformat() + str(event['before'])).encode()).hexdigest()
-                if _manual_overlap(conn, sid, session_uuid, event['boundary_id']):
-                    existing = conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, boundary_id)).fetchone()
-                    if existing:
-                        cur = conn.execute("UPDATE savings_events SET tokens_saved=0,cost_saved_usd=0,detail=? WHERE id=? AND event_type='autocompact_window_estimated' AND (tokens_saved<>0 OR cost_saved_usd<>0)",
-                                           (json.dumps({'basis': 'voided: manual compaction receipt', 'net_limit_units': 0}), existing[0]))
-                        if cur.rowcount:
-                            row = conn.execute('SELECT tokens_saved,cost_saved_usd FROM savings_events WHERE id=?', (existing[0],)).fetchone()
-                            if row != (0, 0.0):
-                                conn.rollback()
-                                raise ValueError('reversal not verified')
-                            conn.commit()
-                    continue
-                event.update(window=application['window'], previous_window=application['previous_window'])
-                estimate = estimate_compaction(facade, event, earlier[-1], later, statistics.median(cohort))
-                if estimate is None:
-                    continue
-                conn.execute('BEGIN IMMEDIATE')
-                try:
-                    old = conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, boundary_id)).fetchone()
-                    detail = json.dumps({'basis': 'pessimistic estimate', 'compaction_id': boundary_id,
-                                         'net_limit_units': estimate['net_limit_units'], 'own_cost_usd': estimate['own_cost_usd'],
-                                         'continuation_turns': estimate['turns'], 'receipt_id': application['receipt_id']}, sort_keys=True)
-                    if old:
-                        cur = conn.execute("UPDATE savings_events SET tokens_saved=?,cost_saved_usd=?,detail=? WHERE id=? AND event_type='autocompact_window_estimated' AND (tokens_saved<>? OR cost_saved_usd<>? OR detail<>?)",
-                            (estimate['tokens_saved'], estimate['cost_saved_usd'], detail, old[0], estimate['tokens_saved'], estimate['cost_saved_usd'], detail))
-                        if cur.rowcount:
-                            row = conn.execute('SELECT tokens_saved,cost_saved_usd,detail FROM savings_events WHERE id=?', (old[0],)).fetchone()
-                            if row != (estimate['tokens_saved'], estimate['cost_saved_usd'], detail):
-                                raise ValueError('re-estimate not verified')
-                            conn.commit()
-                        else:
-                            conn.rollback()
-                        continue
-                    local_stamp = event['stamp'].replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None).isoformat()
-                    cur = conn.execute('INSERT INTO savings_events(timestamp,event_type,tokens_saved,cost_saved_usd,session_id,session_uuid,detail,model,unjoinable) VALUES(?,?,?,?,?,?,?,?,?)',
-                        (local_stamp, 'autocompact_window_estimated', estimate['tokens_saved'], estimate['cost_saved_usd'], sid, session_uuid, detail, earlier[-1].get('model'), 0))
-                    if cur.rowcount != 1:
-                        raise ValueError('event not written')
-                    event_id = cur.lastrowid
-                    cur = conn.execute('INSERT INTO autocompact_receipts VALUES(?,?,?)', (session_uuid, boundary_id, event_id))
-                    if cur.rowcount != 1 or conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, boundary_id)).fetchone() != (event_id,):
-                        raise ValueError('receipt not written')
-                    conn.commit()
-                    booked += 1
-                except Exception:
-                    conn.rollback()
-                    raise
+                event.update(old_fires_at=old_fires_at, receipt_id=application['receipt_id'], model=prior.get('model'))
+                (void if _manual_overlap(conn, sid, session_uuid, event['boundary_id']) else events).append(event)
+            # The walk that finds every compaction, manual ones too, reports whole seconds.
+            counted = {event['stamp'].replace(microsecond=0) for event in events}
+            found = earlier_compaction.replay(facade, turns, events, [stop for stop in all_boundaries if stop.replace(microsecond=0) not in counted]) if events else {}
+            nothing = {'tokens_saved': 0, 'cost_saved_usd': 0.0, 'net_limit_units': 0, 'own_cost_usd': 0.0, 'turns': 0,
+                       'basis': 'voided: manual compaction receipt'}
+            wanted = [(event, found[event['boundary_id']]) for event in events if event['boundary_id'] in found]
+            wanted += [(event, nothing) for event in void if event['boundary_id'] in owners]
+            if not wanted:
+                continue
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                for event, estimate in wanted:
+                    old = conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, event['boundary_id'])).fetchone()
+                    booked += _store(conn, sid, session_uuid, event, estimate, old and old[0], event['model'])
+                    owners.setdefault(event['boundary_id'], (session_uuid, None))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
     finally:
         conn.close()
     return booked
@@ -548,6 +515,8 @@ def shadow_milestone_report(facade, *, sessions=None, days=30, thresholds=None,
 
 def main(facade, args):
     """Show advice without changing settings."""
+    if '--record-earlier' in args:
+        return earlier_compaction.record_command(facade, args)
     allowed = {'--json', '--shadow-milestones'}
     if any(arg not in allowed for arg in args):
         print('Usage: measure.py autocompact-advice [--json] [--shadow-milestones]')

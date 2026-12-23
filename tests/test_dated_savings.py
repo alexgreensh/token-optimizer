@@ -358,15 +358,15 @@ def test_a_logged_event_is_priced_at_the_card_of_the_day_it_is_logged(m, monkeyp
 
 
 def test_auto_compact_booking(m, same):
-    from _measure import autocompact_advice as aa
-    event = {"before": 400_000, "after": 100_000, "window": 400_000, "previous_window": 800_000, "stamp": NOV_DT}
-    prior = {"model": ARGON, "stamp": NOV_DT, "cache_creation_1h": 1}
-    later = [{"model": ARGON, "stamp": NOV_DT, "cache_read": 300_000, "context": 1000, "cache_creation_1h": 0}]
-    out = lambda: aa.estimate_compaction(m, event, prior, later, 1)  # noqa: E731
-    # read 300K at 0.1 = 0.03; request 400K at 0.1 = 0.04; output 100K at 10 = 1.0; rebuild write rate is the card's.
+    from _measure import earlier_compaction as ec
+    event = {"before": 400_000, "after": 100_000, "old_fires_at": 767_000, "stamp": NOV_DT, "boundary_id": "b", "summary_chars": 30_000}
+    turns = [{"model": ARGON, "stamp": NOV_DT + timedelta(seconds=n), "cache_read": c, "context": c, "cache_creation_1h": 0}
+             for n, c in ((-1, 400_000), (1, 100_000), (2, 100_000))]
+    out = lambda: ec.replay(m, turns, [event])["b"]  # noqa: E731
     write = m._counted_exact_card(ARGON, tier(m), None, NOV)["cache_write"] if "cache_write" in m._counted_exact_card(
         ARGON, tier(m), None, NOV) else 2 * 1.25
-    same(lambda: out()["cost_saved_usd"], 0.03 - 0.04 - 1.0 - 100_000 * write / 1e6)
+    # one later request reads 240K less; charged: 400K read, a 20K summary, 60K back in, 4 x 160K extra requests.
+    same(lambda: out()["cost_saved_usd"], (240_000 * 0.1 - 400_000 * 0.1 - 20_000 * 10 - 60_000 * write - 640_000 * 0.1) / 1e6)
 
 
 def test_subagent_cache_payoff(m, same, monkeypatch):

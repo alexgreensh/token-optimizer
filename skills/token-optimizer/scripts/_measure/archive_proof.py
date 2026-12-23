@@ -37,6 +37,13 @@ def _cutoff():
     return (datetime.now() - timedelta(seconds=archive_verify.EXPIRE_SECONDS)).isoformat()
 
 
+def _is_time(stamp):
+    try:
+        return bool(datetime.fromisoformat(stamp))
+    except ValueError:
+        return False
+
+
 def _open(conn, since=''):
     """{session id: (rows with a tool call id, older ledger rows)}, newest session first."""
     tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -58,7 +65,7 @@ def _open(conn, since=''):
                 "AND timestamp>=? AND COALESCE(origin,'')<>'transcript_backfill' AND id NOT IN "
                 "(SELECT event_id FROM archive_verifications WHERE event_id IS NOT NULL)" + void, (last, since)):
             match = _LEDGER.match(row[3] or '')
-            if match and '__' in match.group(1):
+            if match and '__' in match.group(1) and _is_time(row[1]):
                 sizes = [int(size.replace(',', '')) for size in match.group(2, 3)]
                 rows.append((row[1], row[0], 1, (row[2], match.group(1), *sizes, row[3], row[4])))
     sessions = {}
@@ -191,8 +198,8 @@ def search(conn, everything=False):
             size = sum(path.stat().st_size for path in files)
             if spent and spent + size > PASS_BYTES and not everything:
                 return
-            spent += size
             found, dated = _search(files, called, older)
+            spent += size  # an unreadable file must not use up the turn of the next session
         except OSError:
             continue  # not read to the end, so it stays open
         if not files:

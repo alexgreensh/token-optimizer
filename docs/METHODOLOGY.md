@@ -135,7 +135,21 @@ carried — is an estimate, and lives in section 3.4, never here.
   own saving line; it is subtracted inside the owning feature's net
   (`net = first write + repeat reads - re-expand - round trip`, signed, with no
   floor at zero). If the next request is not on record, nothing is debited and
-  `round_trip_unknown` is incremented.
+  `round_trip_unknown` is incremented. When the request that fetched also made
+  another tool call, the next request was coming anyway, so nothing is debited and
+  the row says `no extra request`.
+- **An archived result counts once its transcript shows the short version.** The host
+  can ignore a replacement, so a credit waits until the short text is found in the
+  session's own transcript or in one of its subagents' files. A result younger than a
+  day is looked for at the end of the transcript; an older one is searched for in all
+  of the session's files, line by line and a limited amount per build. Until a session
+  was really searched its rows stay open, and the total says it is still being checked.
+  Rows from before this record existed go through the same search. A result that
+  arrived in full, one the files do not show, and one whose transcript is gone are not
+  counted.
+- **Our own notes are charged, their benefit is not credited.** Every note Token
+  Optimizer adds, including the recovery note after a compaction, is subtracted for its
+  first read and every later one. What the recovery note saves is in no total.
 - Verbosity is folded per API request, never per transcript line.
 
 ### 3.2 Model routing (estimated)

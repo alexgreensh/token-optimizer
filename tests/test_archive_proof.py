@@ -232,6 +232,27 @@ def test_never_in_a_hook_and_an_unreadable_file_stays_open(m, tmp_path, monkeypa
     assert _search(m) == {"toolu_a": "pointer"}
 
 
+def test_one_bad_row_or_file_does_not_hold_up_the_sessions_behind_it(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    big, locked = tmp_path / "s.jsonl", tmp_path / "locked.jsonl"
+    big.write_text(_lines("toolu_a", SHORT))
+    locked.write_text("{}\n")
+    _row(m, "toolu_a", big)
+    _row(m, "toolu_l", locked, days=2, session="locked")
+    broken = _row(m, None, None, days=2, session="broken")
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        db.execute("UPDATE savings_events SET timestamp='2026-01-01Tbroken' WHERE id=?", (broken,))
+    real = archive_proof._search
+
+    def read(files, *rows):
+        if files == [locked]:
+            raise PermissionError
+        return real(files, *rows)
+    monkeypatch.setattr(archive_proof, "_search", read)
+    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    assert _search(m) == {"toolu_a": "pointer", "toolu_l": None}
+
+
 def test_an_old_check_does_not_hide_a_host_that_stopped_replacing(m, tmp_path):
     main = tmp_path / "s.jsonl"
     main.write_text(_lines("toolu_a", SHORT))

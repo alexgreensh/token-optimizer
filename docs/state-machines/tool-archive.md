@@ -1,7 +1,7 @@
 # Tool-Result Archive & Retention (`tool-archive`)
 
 ## Overview & Storage
-- **Owner modules**: `skills/token-optimizer/scripts/archive_result.py`, `skills/token-optimizer/scripts/archive_retention.py`, `skills/token-optimizer/scripts/archive_verify.py`, `skills/token-optimizer/scripts/refetch_fingerprint.py`.
+- **Owner modules**: `skills/token-optimizer/scripts/archive_result.py`, `skills/token-optimizer/scripts/archive_retention.py`, `skills/token-optimizer/scripts/archive_verify.py`, `skills/token-optimizer/scripts/_measure/archive_proof.py`, `skills/token-optimizer/scripts/refetch_fingerprint.py`.
 - **File path patterns**:
   - Per-session archive dir: `<SNAPSHOT_DIR>/tool-archive/<sid>/` (0o700).
   - Archived entry: `<SNAPSHOT_DIR>/tool-archive/<sid>/<key>.json` (0o600; key matches `^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$`).
@@ -26,6 +26,16 @@
 2. `UNREFERENCED`: Regular file with `"protected": false` (silent archive, no pointer delivered to model); reclaimable under age/file/byte caps.
 3. `PROTECTED`: Regular file with `"protected": true` (or MCP pinned key); protected from eviction while session is active so every pointer handed to the model resolves.
 4. `CONFLICT_OR_UNSAFE`: Symlink, hard-linked (`st_nlink > 1`), unreadable (`unknown`), or protected entry with different content; writer declines and serves raw.
+
+### Proof of a credit (`archive_verifications.verdict`)
+1. `OPEN` (`NULL`): recorded, not judged yet. Never counted, and the total reads "still checking" while a row older than a day is open.
+2. `pointer`: the transcript shows the short version. The only state that is counted.
+3. `full`: the transcript shows the whole result. Not counted.
+4. `absent`: every file of the session was read to the end and shows neither.
+5. `gone`: the session has no transcript any more. It cannot be proven, so it is not counted.
+6. `unknown`: written by versions that gave up after 24 hours. Treated as `OPEN` once, then settled.
+
+`archive_verify.reconcile` judges rows younger than a day from the end of the transcript. `archive_proof.search` judges the rest from the main file and every subagent file, each file read once per pass, line by line. A file that cannot be read leaves its rows `OPEN`; time alone never settles a row.
 
 ## Transitions
 
@@ -59,6 +69,7 @@ stateDiagram-v2
 - **I-TA3 (Capacity enforcement fails open to raw)**: When aggregate file (1,000) or byte (100 MiB) caps cannot be satisfied after pruning unreferenced entries, new archive writes are declined and the caller serves raw instead of evicting protected pointers.
 - **I-TA4 (No symlink/hardlink overwrite)**: `_atomic_write_json`, `_append_manifest_line`, and `entry_conflict_status` reject symlinks and `st_nlink > 1`.
 - **I-TA5 (Manifest convergence)**: `prune_session_entries` rewrites `manifest.jsonl` atomically to the exact retained set of `*.json` stems inside the same session lease.
+- **I-TA7 (No verdict without a search)**: `archive_proof` writes `absent` only after all of a session's files were read to the end, never inside a hook, and one shown result proves at most one row.
 - **I-TA6 (Private permissions)**: Archive dirs are 0o700; entries, manifests, and `.active` are 0o600.
 
 ## Crash Behavior at Each Write Step
@@ -80,5 +91,5 @@ stateDiagram-v2
 Self-healing via `cleanup_old_archives` and `sweep_stale_lock_candidates`. Deleting `.archive-cleanup.last` forces an exact disk usage recount on next write.
 
 ## Defects & Verification
-- Verified by [test_state_machine_tool_archive.py](../../tests/test_state_machine_tool_archive.py).
+- Verified by [test_state_machine_tool_archive.py](../../tests/test_state_machine_tool_archive.py) and, for the proof of a credit, [test_archive_proof.py](../../tests/test_archive_proof.py).
 - **D14 exception**: `archive_result._atomic_write_json` intentionally omits `os.fsync` to honor the PostToolUse hot-path contract (`tests/test_mcp_recovery_contract.py::test_mcp_publication_never_forces_temporary_files_to_disk`); see [DEFECTS.md](DEFECTS.md#d14-rank-17-p3-atomic-jsontoml-writers-omit-osfsync-on-temp-file-and-parent-directory).

@@ -151,6 +151,16 @@ def summarize(steps, keep_carried=False):
             "measured_trims": len(measured)}
 
 
+def own_agents(notes):
+    """Do these agent lists name an agent that does not come with Claude Code? None: they do not say."""
+    found = None
+    for note in notes:
+        built, added = note.get("builtInTypes"), note.get("addedTypes")
+        if isinstance(built, list) and isinstance(added, list) and added:
+            found = bool(found) or any(name not in built for name in added)
+    return found
+
+
 def observe_step(rows, estimate):
     """First-call observation plus the timestamp and model needed to place it in time."""
     from . import first_call_context
@@ -171,7 +181,9 @@ def observe_step(rows, estimate):
         read = int((message.get("usage") or {}).get("cache_read_input_tokens") or 0)
     except (TypeError, ValueError):
         read = None
-    return {**obs, "ts": last.get("timestamp"), "model": model, "read": read, "version": last.get("version")}
+    return {**obs, "ts": last.get("timestamp"), "model": model, "read": read, "version": last.get("version"),
+            "own_agents": own_agents(r["attachment"] for r in seen if isinstance(r.get("attachment"), dict)
+                                     and r["attachment"].get("type") == "agent_listing_delta")}
 
 
 def _write_evidence(conn, observed, card_fn):
@@ -254,10 +266,12 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
             if obs and epoch is not None:
                 sessions.append({"ts_epoch": epoch, "total": obs["total"], "components": obs["components"],
                                  "api_calls": api_calls, "model": obs.get("model"), "read": obs.get("read"),
-                                 "version": obs.get("version")})
+                                 "version": obs.get("version"), "own_agents": obs.get("own_agents")})
                 observed[name] = sessions[-1]
         cache.save()
         setup_writes.never_sent(sessions)
+        dated = [t["ts_epoch"] for t in trims if t.get("component") == "agents" and t.get("ts_epoch") is not None]
+        setup_writes.built_in_only(sessions, min(dated, default=None))
         with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
             owners = _write_evidence(conn, observed, card_fn)
         rate_fn = None

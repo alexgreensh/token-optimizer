@@ -129,3 +129,14 @@ def never_sent(observations):
         version = _number(o.get("version"))
         if oldest and version and version >= oldest and "agents" not in (o.get("components") or {}):
             o["absent"] = ("agents",)
+
+
+def built_in_only(observations, since):
+    """Mark each session since then that lists only the agents Claude Code brings along: it was started
+    without the user's own ones and never carried a trimmed one. Says nothing while no session since the
+    trim lists an own agent: then the user may have trimmed the last one, and the short list is the saving."""
+    late = [o for o in observations if since is not None and o["ts_epoch"] >= since]
+    if any(o.get("own_agents") for o in late):
+        for o in late:
+            if o.get("own_agents") is False:
+                o["absent"] = ("agents",)

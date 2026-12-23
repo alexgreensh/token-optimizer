@@ -139,6 +139,55 @@ def test_a_step_prices_the_calls_that_wrote_the_list_at_the_write_price(tmp_path
     assert "owners" not in out
 
 
+def _history(tmp_path, m, note, turns, foreign=()):
+    """50 sessions around one agent trim. note(i): the agent list note of session i. turns: its requests after
+    the first as (read, written), or a record as it stands. foreign: requests of subagents billed under it."""
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    conn = sqlite3.connect(data / "trends.db")
+    conn.execute("CREATE TABLE session_log(jsonl_path TEXT, api_calls INTEGER, session_uuid TEXT, is_sidechain INTEGER DEFAULT 0)")
+    conn.execute("CREATE TABLE usage_request_claims(request_hash INTEGER, owner_hash INTEGER, day TEXT, model TEXT, calls INTEGER, "
+                 "cr INTEGER, cc INTEGER, cc_1h INTEGER, inp INTEGER)")
+    structural_ledger.record_trim(data, structural_ledger.make_trim(
+        "agents", "old", "global", 20_000, 5_000, (T0 + timedelta(hours=24, minutes=30)).isoformat(), "audit_action", evidence="e"))
+    for i in range(50):
+        path, ts = tmp_path / ("h%d.jsonl" % i), (T0 + timedelta(hours=i)).isoformat()
+        rows, bills = [note(i), {"type": "user", "message": {"role": "user", "content": "x" * 400}}], []
+        for n, turn in enumerate([(15_000, 45_000 if i < 25 else 30_000), *turns]):
+            if not isinstance(turn, tuple):
+                rows.append(turn)
+                continue
+            row = _reply(ts, "r%d-%d" % (i, n), *turn)
+            row["message"]["usage"]["input_tokens"] = 0
+            rows.append(row)
+            bills.append((m._stable_hash63(m._request_base_key(m._usage_request_key(row, row["message"]))), *turn))
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        conn.execute("INSERT INTO session_log VALUES (?,?,?,0)", (str(path), len(bills), "u%d" % i))
+        bills += [(i * 1000 + k, *f) for k, f in enumerate(foreign)]
+        conn.executemany("INSERT INTO usage_request_claims VALUES (?,?,?,?,1,?,?,?,0)",
+                         [(h, m._stable_hash63("u%d" % i), ts[:10], "m1", cr, cc, cc) for h, cr, cc in bills])
+    conn.commit()
+    conn.close()
+    return setup_step.collect(data / "trends.db", data, card_fn=lambda model, prompt: OPUS56)["steps"][0]
+
+
+def _list(*own):
+    names = ["general-purpose", "Explore", *own]
+    return {"type": "attachment", "attachment": {"type": "agent_listing_delta", "addedTypes": names, "isInitial": True,
+                                                 "addedLines": ["a" * 2000] * len(names), "builtInTypes": names[:2]}}
+
+
+def test_a_session_with_only_built_in_agents_never_carried_a_trimmed_one(tmp_path, m):
+    turns = [(45_000, 50)] * 3
+    step = _history(tmp_path, m, lambda i: _list("mine") if i % 5 else _list(), turns)
+    assert step["status"] == "measured" and step["calls_since"] == 20 * 4     # 5 of the 25 sessions since the trim do not count
+
+
+def test_who_trimmed_the_last_own_agent_keeps_the_saving(tmp_path, m):
+    step = _history(tmp_path, m, lambda i: _list("mine") if i < 25 else _list(), [(45_000, 50)] * 3)
+    assert step["calls_since"] == 25 * 4
+
+
 # ---- the listing counted from the transcript ----------------------------------
 
 def _listing(ts, text):

@@ -27642,7 +27642,8 @@
     "own_note_price",
     "page_at_once",
     "price_catchup",
-    "setup_writes"
+    "setup_writes",
+    "setup_subagents"
   ],
   "facade_binding_overrides": {
     "_compute_model_routing_savings": "_measure_providers['pricing']._compute_model_routing_savings",

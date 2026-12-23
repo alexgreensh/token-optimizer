@@ -1,8 +1,8 @@
 // "Context before your first message": one big number (latest monthly median of
 // the first API call), the change since the first month, the monthly dot chart,
 // and a fold with the components, recorded trims and measured steps.
-// A measured step is priced on main-thread calls since the trim, the same count
-// the Setup cleanup card uses for that trim.
+// A measured step is priced on main-thread calls since the trim. The Setup cleanup card
+// uses the same count and adds the subagent calls that carried a shorter agent list.
 function firstCallContextHtml(result) {
   var months = result && Array.isArray(result.months) ? result.months.filter(function(m) {
     return /^\d{4}-\d{2}$/.test(m.month) && Number(m.median) > 0;

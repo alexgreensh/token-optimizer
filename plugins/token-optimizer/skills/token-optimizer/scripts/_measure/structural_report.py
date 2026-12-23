@@ -118,6 +118,10 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
             pstart, pend = value.window(projection_days, now)
             proj = value.value_trims(conn, trims, pstart, pend, card, home, projected=True, sessions=sessions, observed=seen)
             cover = value.call_coverage(conn, start)
+            from . import setup_subagents
+            since = min((t["ts_epoch"] for t in trims if t.get("step") and t["component"] == "agents"), default=None)
+            subagents = [] if since is None else setup_subagents.carried(conn, f.SNAPSHOT_DIR, start, end, since, card, f, own=any(
+                o.get("own_agents") and o["ts_epoch"] >= since for o in seen.values()))
         finally:
             conn.close()
         rows = []
@@ -125,6 +129,7 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
             r, p = real["trims"][t["id"]], proj["trims"][t["id"]]
             if t.get("step"):  # priced on main-thread calls since the trim, each as it read or wrote the setup
                 r, p = _step_value(t, r, p, start, end)
+                r = setup_subagents.add(t, r, subagents)
             rows.append({
                 "id": t["id"], "component": t["component"], "item": t["item"], "scope": t["scope"],
                 "source": t["source"], "tier": t["tier"], "ts": t["ts"], "closed_at": t.get("closed_at"),
@@ -137,7 +142,8 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
                 "write_1h_usd": r["write_1h_usd"], "write_5m_usd": r["write_5m_usd"],
                 "projected_30d_tokens": p["read_tokens"] + p["write_tokens"],
                 "projected_30d_usd": p["usd"],
-                **({"step_measured": True, "step_share": t["step"]["share"]} if t.get("step") else {}),
+                **({"step_measured": True, "step_share": t["step"]["share"],
+                    "subagent_requests": r.get("subagent_requests", 0)} if t.get("step") else {}),
             })
         tiers = {k: [r for r in rows if r["tier"] == k] for k in ("measured", "estimated", "unattributed")}
         meas = tiers["measured"]

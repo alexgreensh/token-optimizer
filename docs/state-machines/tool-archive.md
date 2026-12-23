@@ -36,7 +36,7 @@
 6. `unreadable`: a file of the session could not be read on three different days. Not counted.
 7. `unknown`: written by versions that gave up after 24 hours. Treated as `OPEN` once, then settled.
 
-`archive_verify.reconcile` judges rows younger than a day from the end of the transcript. `archive_proof.search` judges the rest from the main file and every subagent file, each file read once per pass, line by line. A pass runs at most once an hour across processes (`archive_proof_pass` in `token_optimizer_meta`), except the full one after an update. A file that cannot be read leaves its rows `OPEN` and notes the day (`archive_proof_failed`); time alone never settles a row. Readers call only those rows open that the last pass left over, so a row turning a day old between two builds hides no total.
+`archive_verify.reconcile` judges rows younger than a day from the end of the transcript. `archive_proof.search` judges the rest from the main file and every subagent file, each file read once per pass, line by line. A pass runs at most once an hour across processes (`archive_proof_pass` in `token_optimizer_meta`), after ten minutes when the last one left something over or was stopped, and never twice within an hour in one process. The full pass after an update does not wait. A file that cannot be read leaves its rows `OPEN` and notes the day (`archive_proof_failed`); time alone never settles a row. Readers call only those rows open that the last pass left over, so a row turning a day old between two builds hides no total.
 
 ## Transitions
 

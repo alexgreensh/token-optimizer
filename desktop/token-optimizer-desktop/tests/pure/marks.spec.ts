@@ -106,14 +106,14 @@ test('every card says what it means, and what to do if anything, in plain short 
 })
 
 test('quality, context and limit cards', () => {
-  const all = cards(snap(), TZ)
+  const all = cards(snap({ contextBasis: 'model' }), TZ)
   const q = all.find((c) => c.id === 'quality')!
   assert.equal(q.title, 'Quality S 92')
   assert.equal(means(q), "How clean Claude's working context is, 0 to 100. Biggest drag: 3 oversized tool results, about 4k tokens.")
   assert.equal(todo(q), '')
   assert.deepEqual(q.actions, [{ id: 'clean', label: 'Clean up' }, { id: 'fresh', label: 'Start fresh' }])
   const ctx = all.find((c) => c.id === 'context')!
-  assert.equal(ctx.title, '340k of 1M tokens')
+  assert.equal(ctx.title, '340k of 1M in the model window')
   const five = all.find((c) => c.id === 'fiveHour')!
   assert.match(five.title, /^5-hour limit · \d+% used$/)
   assert.equal(means(five), 'Resets today at 3:20 PM, in 2h 14m.')
@@ -182,18 +182,28 @@ test('iconSvg returns a standalone SVG with xmlns, colour and alt', () => {
   }
 })
 
-test('#270: a smaller auto-compact window is described as distance to compaction, not a quality warning', () => {
+test('#270: a smaller auto-compact window is named without implying an exact trigger or quality warning', () => {
   // 213k on a 1M model with autoCompactWindow 300k: the ring is 71%, quality sees 21%.
-  const c = cards(snap({ contextTokens: 213_000, contextWindow: 300_000, contextPercent: 71, contextModelWindow: 1_000_000 }), TZ).find((x) => x.id === 'context')!
-  assert.equal(c.title, '213k of 300k before auto-compact')
+  const c = cards(snap({ contextTokens: 213_000, contextWindow: 300_000, contextPercent: 71, contextModelWindow: 1_000_000, contextBasis: 'auto-reported' }), TZ).find((x) => x.id === 'context')!
+  assert.equal(c.title, '213k of 300k in the auto-compact window')
   assert.equal(means(c), '21% of the 1M model window.')
   assert.doesNotMatch(means(c), /half full/)
 })
 
-test('#270: without a smaller auto-compact window the context card is unchanged', () => {
-  const c = cards(snap({ contextTokens: 213_000, contextWindow: 1_000_000, contextPercent: 21, contextModelWindow: null }), TZ).find((x) => x.id === 'context')!
-  assert.equal(c.title, '213k of 1M tokens')
-  assert.equal(means(c), 'Quality holds best under half full.')
+test('model fill, configured fallback, disabled compaction, and unknown readings are distinct', () => {
+  const stored = snap({ contextTokens: 213_000, contextWindow: 1_000_000, contextPercent: 21, contextModelWindow: null })
+  const card = (overrides: Partial<typeof stored>) => cards({ ...stored, ...overrides }, TZ).find(x => x.id === 'context')!
+  const mark = (overrides: Partial<typeof stored>) => marks({ ...stored, ...overrides }, TZ).find(x => x.id === 'context')!
+  const model = card({ contextBasis: 'model' })
+  assert.equal(model.title, '213k of 1M in the model window')
+  assert.equal(means(model), 'The active auto-compact window was not confirmed.')
+  assert.equal(mark({ contextBasis: 'model' }).label, 'model context')
+  assert.equal(means(card({ contextBasis: 'model-auto-off' })), 'Auto-compaction is off.')
+  const configured = { contextBasis: 'auto-configured' as const, contextWindow: 300_000, contextModelWindow: 1_000_000, contextPercent: 71 }
+  assert.equal(mark(configured).label, 'auto window')
+  assert.equal(card(configured).title, '213k of 300k in the configured auto-compact window')
+  assert.equal(card({ contextBasis: 'unknown' }).title, 'Context fill estimate')
+  assert.equal(mark({ contextBasis: 'unknown' }).label, 'context')
 })
 
 const HEADLINE: SavingsHeadline = {

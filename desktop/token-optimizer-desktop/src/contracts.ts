@@ -79,6 +79,8 @@ export type SavingsHeadline = {
   display: SavingsHeadlineDisplay | null
 }
 
+export type ContextBasis = 'model' | 'model-auto-off' | 'auto-reported' | 'auto-configured' | 'unknown'
+
 /** Everything the view model needs for one frame. */
 export type Snapshot = {
   now: number
@@ -87,6 +89,7 @@ export type Snapshot = {
   contextPercent: number | null
   contextTokens: number | null
   contextWindow: number | null
+  contextBasis?: ContextBasis
   /** Set only when contextWindow is a smaller auto-compact ceiling: the model's own window. */
   contextModelWindow?: number | null
   fiveHour: Limit | null

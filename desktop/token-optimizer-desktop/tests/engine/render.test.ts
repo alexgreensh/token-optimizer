@@ -270,11 +270,185 @@ test('a new session with no Token Optimizer quality file yet still shows its tim
   await w.clock.settle()
   expect((await exactly(ui, '1h 0m')).length).toBeGreaterThan(0)
   expect(await ui.find({ type: 'Text', text: /^3 tools$|3 tools/ })).toBeDefined()
-  // Every mark keeps its word, at any width.
-  for (const word of ['quality', 'context', 'cache', '5 hours', 'week']) expect((await exactly(ui, word)).length, word).toBeGreaterThan(0)
+  // Every mark keeps a clear label, at any width.
+  for (const word of ['quality', 'model context', 'cache', '5 hours', 'week']) expect((await exactly(ui, word)).length, word).toBeGreaterThan(0)
 })
 
 const turnEnd = { turnId: 't1', answer: '', durationMs: 1000, isAborted: false, reason: 'answer' } as never
+
+function compactSummary(window: number, source: string, enabled = true) {
+  return { rawMaxTokens: window, maxTokens: window, autocompactSource: source, isAutoCompactEnabled: enabled, autoCompactThreshold: enabled ? window - 33_000 : undefined }
+}
+
+test('the post-reply summary reveals the live window while the pre-reply hook stays fast', async ($, on) => {
+  let summaries = 0
+  const w = stub(on, { context: { window: 1_000_000 }, contextSummary: () => { summaries++; return compactSummary(400_000, 'experiment') } })
+  await $.session.start(START)
+  await w.clock.settle()
+  expect(summaries).toBe(0)
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 45 }, surface: 'desktop' })
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect(summaries).toBe(1)
+  expect((await exactly(ui, '80%')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'auto window')).length).toBeGreaterThan(0)
+  await ui.press({ key: 'explain-context' })
+  await w.clock.settle()
+  expect((await exactly(ui, '320k of 400k in the auto-compact window')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, '32% of the 1M model window.')).length).toBeGreaterThan(0)
+  await ui.press({ key: 'details' })
+  await w.clock.settle()
+  expect((await exactly(ui, '80%')).length).toBeGreaterThan(0)
+  expect(summaries).toBe(1)
+})
+
+test('opening the details row during a same-sample summary joins it without another RPC', async ($, on) => {
+  let summaries = 0
+  const w = stub(on, { context: { window: 1_000_000 } })
+  w.contextSummary = async () => { summaries++; await w.clock.sleep(200); return compactSummary(400_000, 'experiment') }
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect(summaries).toBe(1)
+  await ui.press({ key: 'details' })
+  await w.clock.advance(210)
+  await w.clock.settle()
+  expect(summaries).toBe(1)
+  expect((await exactly(ui, '80%')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'auto window')).length).toBeGreaterThan(0)
+})
+
+for (const compact of ['refused-foreign', 'ok'] as const) test(`Clean up (${compact}) refreshes without pinning an expired window`, async ($, on) => {
+  let summaries = 0
+  const w = stub(on, { compact, context: { window: 1_000_000 }, contextSummary: () => compactSummary(++summaries === 1 ? 400_000 : 640_000, 'experiment') })
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect(summaries).toBe(1)
+  expect((await exactly(ui, '80%')).length).toBeGreaterThan(0)
+  await w.clock.advance(2_200) // past the cooldown, but before the turn's scheduled status read
+  await ui.press({ key: 'card-quality-clean' })
+  await w.clock.settle()
+  expect(w.compacts).toBe(1)
+  const stored = w.written.session!.at(-1) as { contextPercent: number | null; contextBasis: string }
+  if (compact === 'refused-foreign') {
+    expect(summaries).toBe(2)
+    expect(w.toasts.some(text => text.startsWith('Clean up skipped:'))).toBe(true)
+    expect(stored.contextPercent).toBe(50)
+    expect(stored.contextBasis).toBe('auto-reported')
+    expect((await exactly(ui, '50%')).length).toBeGreaterThan(0)
+  } else {
+    expect(summaries).toBe(1)
+    expect(stored.contextPercent).toBeNull()
+    expect(stored.contextBasis).toBe('unknown')
+    expect((await exactly(ui, '80%')).length).toBe(0)
+  }
+})
+
+test('a veto from the native compaction hook also preserves the verified window', async ($, on) => {
+  let summaries = 0
+  const w = stub(on, { compact: 'skip', context: { window: 1_000_000 }, contextSummary: () => { summaries++; return compactSummary(400_000, 'experiment') } })
+  await $.session.start(START)
+  await w.clock.settle()
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  const current = () => w.written.session!.at(-1) as { contextPercent: number }
+  expect(current().contextPercent).toBe(80)
+  await w.clock.advance(300)
+  const compact = await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Earlier text.', toolUses: [], handle: 'review' }] } as never)
+  expect(compact).toEqual({ skip: 'nothing to compact' })
+  await w.clock.settle()
+  expect(current().contextPercent).toBe(80)
+  expect(summaries).toBe(1)
+})
+
+test('a settings transition keeps its revised context when earlier savings arrive late', async ($, on) => {
+  const w = stub(on, { context: { window: 1_000_000 } })
+  w.status = { ...w.status, compactWindow: 800_000 }
+  await $.session.start(START)
+  await w.clock.settle()
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  w.statusDelayMs = 3_500
+  const statusReads = () => w.runs.filter(run => run.argv.includes('status-bar')).length
+  const before = statusReads()
+  await ui.press({ key: 'details' })
+  await w.clock.settle()
+  expect(statusReads()).toBe(before + 1)
+  w.status = { ...w.status, compactWindow: 400_000 }
+  w.statusDelayMs = 0
+  await $.config.set({ key: 'autoCompact', value: true, previous: false, provider: { plugin: 'engine', tier: 'core' }, origin: { kind: 'composer' } })
+  await w.clock.advance(2_110)
+  await w.clock.settle()
+  expect(statusReads()).toBe(before + 2)
+  expect((await exactly(ui, '80%')).length).toBeGreaterThan(0)
+  await w.clock.advance(1_500)
+  await w.clock.settle()
+  const stored = w.written.session!.at(-1) as { compactWindow: number; contextPercent: number }
+  expect(stored.compactWindow).toBe(400_000)
+  expect(stored.contextPercent).toBe(80)
+})
+
+for (const statusFails of [false, true]) test(`a new turn cannot reuse old settings when replacement status ${statusFails ? 'fails' : 'is pending'}`, async ($, on) => {
+  const w = stub(on, { context: { tokens: 320_000, window: 1_000_000, percent: 32 }, fiveHourUsed: 44 })
+  w.status = { ...w.status, compactWindow: 800_000 }
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await exactly(ui, '40%')).length).toBeGreaterThan(0)
+  w.status = { ...w.status, compactWindow: 400_000 }
+  w.statusFails = statusFails
+  const statusReads = () => w.runs.filter(run => run.argv.includes('status-bar')).length
+  const before = statusReads()
+  await $.config.set({ key: 'autoCompact', value: true, previous: false, provider: { plugin: 'engine', tier: 'core' }, origin: { kind: 'composer' } })
+  await w.clock.settle()
+  expect((await exactly(ui, '40%')).length).toBe(0)
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect(statusReads()).toBe(before)
+  expect((await exactly(ui, '40%')).length).toBe(0)
+  expect((await exactly(ui, '32%')).length).toBeGreaterThan(0)
+  await w.clock.advance(2_110)
+  await w.clock.settle()
+  expect(statusReads()).toBe(before + 1)
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect((await exactly(ui, '40%')).length).toBe(0)
+  expect((await exactly(ui, statusFails ? '32%' : '80%')).length).toBeGreaterThan(0)
+  const stored = w.written.session!.at(-1) as { compactWindow: number | null }
+  expect(stored.compactWindow).toBe(statusFails ? null : 400_000)
+})
+
+test('a summary still in flight cannot delay a clear or paint the old session afterward', async ($, on) => {
+  let summaries = 0
+  const w = stub(on, { context: { window: 1_000_000 } })
+  w.contextSummary = async () => { summaries++; await w.clock.sleep(5_000); return compactSummary(400_000, 'experiment') }
+  await $.session.start(START)
+  await w.clock.settle()
+  w.context = { tokens: 320_000, window: 1_000_000, percent: 32 }
+  await $.turn.complete(turnEnd)
+  await w.clock.settle()
+  expect(summaries).toBe(1)
+  w.sessionId = 'sess-2'
+  w.context = { window: 1_000_000 }
+  await $.classic.SessionStart({ source: 'clear', session_id: w.sessionId } as never)
+  const current = () => w.written.session!.at(-1) as { sessionId: string; contextBasis: string; contextPercent: number | null }
+  expect(current().sessionId).toBe('sess-2')
+  expect(current().contextBasis).toBe('unknown')
+  await w.clock.advance(6_000)
+  await w.clock.settle()
+  expect(current().sessionId).toBe('sess-2')
+  expect(current().contextPercent).toBeNull()
+  expect(summaries).toBe(1)
+})
 
 test('tool calls are counted without a redraw per call; the count lands when the turn ends', async ($, on) => {
   const w = stub(on)

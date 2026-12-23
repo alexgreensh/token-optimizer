@@ -29,7 +29,7 @@ The cache countdown is an estimate: 1 hour on Claude plans, 5 minutes on the API
 
 Clawd sits on the left; beside him are a headline with the buttons at its right end and the five marks below, which wrap onto more lines when the window is narrow. The headline shows savings when all is calm (spelled out from 125 text cells) and the warning when something needs you. The arrow unfolds the session facts and the full savings line. The last limits seen are remembered, so they show after a restart until the engine reports new ones. `TOKEN_OPTIMIZER_STATUS_BAR_SIZE` affects only the terminal status line.
 
-The context mark measures against your own compact window when you set one: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `/autocompact`, or the `autoCompactWindow` setting, within Claude Code's 100K-1M bounds and never above the model's window. A window given only with `--autocompact` for one launch is not visible to it.
+The context mark says which window it measures. **Auto window** uses the live session's reported auto-compact window, or an explicit window from the environment or settings when the host does not confirm one. The hover card distinguishes the reported window from a configured fallback. The configured target can differ from the window used by a busy or resumed session, and compaction can start before either window is full. **Model context** shows fill against the model's window when auto-compaction is off or the active auto window is not known. Run `/autocompact` to see the configured target.
 
 ## Full docs
 

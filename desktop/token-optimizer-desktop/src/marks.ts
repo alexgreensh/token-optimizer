@@ -126,15 +126,22 @@ export function marks(s: Snapshot, opts: FormatOptions = {}): Mark[] {
     : { id: 'quality', icon: 'check', value: '--', badge: '--', label: 'quality', tone: 'none', alt: 'Quality not measured yet' }
 
   const p = s.contextPercent
+  const basis = meterBasis(s)
+  const label = basis === 'model' || basis === 'model-auto-off' ? 'model context'
+    : basis === 'auto-reported' || basis === 'auto-configured' ? 'auto window' : 'context'
   const context: Mark =
     p != null
-      ? { id: 'context', icon: 'gauge', value: `${Math.round(p)}%`, label: 'context', tone: fillTone(p), ringPercent: clamp(p), alt: `Context ${Math.round(p)}% full` }
-      : { id: 'context', icon: 'gauge', value: '--', label: 'context', tone: 'none', ringPercent: 0, alt: 'Context fill not reported yet' }
+      ? { id: 'context', icon: 'gauge', value: `${Math.round(p)}%`, label, tone: fillTone(p), ringPercent: clamp(p), alt: `${label}: ${Math.round(p)}% full` }
+      : { id: 'context', icon: 'gauge', value: '--', label, tone: 'none', ringPercent: 0, alt: 'Context fill not reported yet' }
 
   const out = [quality, context, cacheMark(s.cache)]
   if (s.fiveHour) out.push(limitMark('fiveHour', s.fiveHour, s.now, opts))
   if (s.week) out.push(limitMark('week', s.week, s.now, opts))
   return out
+}
+
+function meterBasis(s: Snapshot) {
+  return s.contextBasis ?? (s.contextModelWindow != null ? 'auto-configured' : 'unknown')
 }
 
 function cacheCard(c: CacheView): Card {
@@ -215,27 +222,23 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
       }
     : { id: 'quality', title: 'Quality --', means: [plain('The score appears after the first tool call.')], todo: [], actions: qualityActions }
 
-  // With a smaller auto-compact ceiling the ring measures distance to compaction, while
-  // quality follows the model window, so the card names both and makes no quality claim.
   const model = s.contextModelWindow
-  const context: Card =
-    s.contextTokens != null && s.contextWindow != null
-      ? model != null && model > s.contextWindow
-        ? {
-            id: 'context',
-            title: `${tokens(s.contextTokens)} of ${tokens(s.contextWindow)} before auto-compact`,
-            means: [plain(`${Math.round((s.contextTokens / model) * 100)}% of the ${tokens(model)} model window.`)],
-            todo: [plain('Near full, auto-compact may lose details; Clean up compacts sooner and keeps your direction.')],
-            actions: [],
-          }
-        : {
-            id: 'context',
-            title: `${tokens(s.contextTokens)} of ${tokens(s.contextWindow)} tokens`,
-            means: [plain('Quality holds best under half full.')],
-            todo: [plain('Past 80%, Clean up compacts and keeps your direction.')],
-            actions: [],
-          }
-      : { id: 'context', title: 'Context --', means: [plain('The fill appears after the first reply.')], todo: [], actions: [] }
+  const basis = meterBasis(s)
+  const compact = basis === 'auto-reported' || basis === 'auto-configured'
+  const context: Card = s.contextTokens == null || s.contextWindow == null || basis === 'unknown'
+    ? { id: 'context', title: s.contextPercent == null ? 'Context --' : 'Context fill estimate',
+        means: [plain(s.contextPercent == null ? 'The fill appears after the first reply.' : 'The window for this reading is unavailable.')], todo: [], actions: [] }
+    : compact ? {
+        id: 'context',
+        title: `${tokens(s.contextTokens)} of ${tokens(s.contextWindow)} in the ${basis === 'auto-configured' ? 'configured ' : ''}auto-compact window`,
+        means: model != null && model > s.contextWindow ? [plain(`${Math.round((s.contextTokens / model) * 100)}% of the ${tokens(model)} model window.`)] : [],
+        todo: [plain('Auto-compaction can start before the window is full.')], actions: [],
+      } : {
+        id: 'context',
+        title: `${tokens(s.contextTokens)} of ${tokens(s.contextWindow)} in the model window`,
+        means: [plain(basis === 'model-auto-off' ? 'Auto-compaction is off.' : 'The active auto-compact window was not confirmed.')],
+        todo: basis === 'model-auto-off' ? [] : [plain('Run /autocompact to see the configured target.')], actions: [],
+      }
 
   const out = [quality, context, cacheCard(s.cache)]
   if (s.fiveHour) out.push(limitCard('fiveHour', s.fiveHour, s.now, opts))

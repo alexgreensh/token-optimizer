@@ -39,9 +39,11 @@ import time
 
 from . import _compat, own_note_price, run_memo, transcript_stream
 
-SCANNER_VERSION = 6
+SCANNER_VERSION = 7
 _MARKER = b'[Token Optimizer'
 _EVIDENCE_TYPES = ('hook_additional_context', 'hook_system_message')
+# Plain text a hook prints reaches the model at these two events only.
+_PLAIN_EVENTS = ('SessionStart', 'UserPromptSubmit')
 _RESTORE_PREFIXES = ('[Token Optimizer] Cold-resume lean',)
 _REQUEST_RE = re.compile(rb'"requestId"\s*:\s*"([^"]+)"')
 _MESSAGE_RE = re.compile(rb'"message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)"')
@@ -83,7 +85,10 @@ def _percentile(values, num, den):
 def _injection_text(attachment):
     """TO's own injected text, or None. Only content that starts with TO's
     exact marker counts; a quote of the marker elsewhere never does."""
-    if not isinstance(attachment, dict) or attachment.get('type') not in _EVIDENCE_TYPES:
+    if not isinstance(attachment, dict):
+        return None
+    if attachment.get('type') not in _EVIDENCE_TYPES and not (
+            attachment.get('type') == 'hook_success' and attachment.get('hookEvent') in _PLAIN_EVENTS):
         return None
     content = attachment.get('content')
     parts = content if isinstance(content, list) else [content]
@@ -121,16 +126,14 @@ def scan_transcript(path):
             continue
         if _MARKER in line and b'"attachment"' in line:
             try:
-                text = _injection_text(json.loads(line).get('attachment'))
+                attachment = json.loads(line).get('attachment')
+                text = _injection_text(attachment)
             except (ValueError, AttributeError):
                 text = None
             if text is None:
                 continue
             out['markers'] += 1
-            obj_type = 'hook_additional_context'
-            if b'"hook_additional_context"' not in line:
-                obj_type = 'hook_system_message'
-            if obj_type != 'hook_additional_context':
+            if attachment['type'] == 'hook_system_message':
                 continue  # shown to the user, not sent to the model
             tokens = _tokens(text)
             if text.lstrip().startswith(_RESTORE_PREFIXES):
@@ -221,7 +224,7 @@ def _stored(row, deleted=False):
     only stands in for a deleted transcript: a row without a model costs the average rates."""
     try:
         days = json.loads(row[6])
-        if row[2] == SCANNER_VERSION:
+        if row[2] == SCANNER_VERSION or (deleted and isinstance(days, list)):
             days, billed = days
         elif deleted:
             billed = {}

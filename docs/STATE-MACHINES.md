@@ -64,6 +64,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20q | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
 | 20r | Warm hook worker | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `~/.cache/token-optimizer/hook-worker/`: socket, `.lock`, `.try`, `off` |
 | 20s | Rows already sent | `desktop/token-optimizer-desktop/hooks/sent-rows.ts` | in memory, read from the conversation |
+| 20t | Resumes logged by 5.11.4 to 5.12 | `_measure/lean_resume_receivers.py`, `lean_resume_carry.py` | `trends.db`: `lean_receiver_candidates`, `lean_receiver_scans`, `lean_receiver_generations` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -1205,6 +1206,31 @@ everything before it, and the cache is lost from the first change on.
 
 **Invalid:** SENT after FRESH in one process without a reload; a subagent's compaction freeing any row.
 **Cost:** a conversation from before an update saves nothing on these rows until its next compaction.
+
+---
+
+## 20t. Resumes logged by 5.11.4 to 5.12 (`_measure/lean_resume_receivers.py`, `lean_resume_carry.py`)
+
+Their note used an older wording and their row a size that is not usable: every cache write of the old session.
+
+**Row:** `LOGGED -> SEARCHED -> (DELIVERED | AMBIGUOUS | NOT FOUND) -> (COUNTED | NOT COUNTED)`
+
+| From | Guard | Next |
+|---|---|---|
+| LOGGED | every main transcript that could hold the note was searched for the older wording | SEARCHED |
+| SEARCHED | the note is in exactly one other session within three minutes | DELIVERED |
+| SEARCHED | in several sessions, or in none | AMBIGUOUS, NOT FOUND: $0 |
+| DELIVERED | the old session sent nothing afterwards, its last request has a price, the size is above zero | COUNTED |
+| DELIVERED | anything else, or a transcript is gone | NOT COUNTED: $0 |
+
+**Size:** the last context of the old session, less what every session loads, less the note. **Price:** a cache
+read within an hour, after that a one hour cache write; later requests as for rows logged today, up to the first compaction.
+**Invalid:** the stored size in an amount; a row proven by the newer wording, or a newer row by the older one.
+**Invariants:** the two wordings keep separate scan records (`older:` in front), so this search never takes back
+a receiver already proven; it reads only transcripts from the time of these rows, in the background pass.
+**Other side of the same gap:** notes printed as plain text at SessionStart and UserPromptSubmit are charged like
+the others (`session_effect.py`, scan format 7); plain text of other events does not reach the model and costs nothing.
+**Kill switch:** none, nothing is written into a session.
 
 ---
 

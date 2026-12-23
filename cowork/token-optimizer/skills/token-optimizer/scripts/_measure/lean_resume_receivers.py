@@ -9,6 +9,26 @@ from pathlib import Path
 from . import upgrade_drain_control
 
 _MARK = re.compile(r'Cold-resume lean \(session ([0-9a-fA-F]{8})(?=[, )])')
+# 5.11.4 to 5.12 worded the note differently and logged it with this detail. These rows
+# are searched for on their own, under their own scan records, so nothing the search for
+# the newer wording has proved is held back while old transcripts are read once more.
+OLDER_DETAIL = 'lean resume vs --resume cold rewrite'
+OLDER_NOTE = 'Cold-resume-lean reconstruction (session '
+_OLDER_MARK = re.compile(r'Cold-resume-lean reconstruction \(session ([0-9a-fA-F]{8})(?=[, )])')
+_OLDER_SCAN = 'older:'
+
+
+_ONLY_OLDER = " AND detail LIKE '%s%%'" % OLDER_DETAIL
+
+
+def is_older(detail):
+    return str(detail or '').startswith(OLDER_DETAIL)
+
+
+def _older_generation(conn):
+    """No new rows of this kind are written, so these scans stay valid when a resume is logged today."""
+    events = conn.execute("SELECT id,timestamp,COALESCE(session_uuid,session_id) FROM savings_events WHERE event_type='resume_lean'" + _ONLY_OLDER + ' ORDER BY id').fetchall()
+    return _OLDER_SCAN + hashlib.sha256(repr(events).encode()).hexdigest()
 
 
 def _stat_matches(path, size, mtime):
@@ -61,37 +81,61 @@ def _could_hold(start_day, mtime_s, event_epoch):
     return begin is None or begin <= event_epoch + _MARGIN_S
 
 
-def _coverage(conn):
-    """{generation: highest event id its scans looked for}."""
+def _span(times):
+    return (None, None) if None in times else (min(times), max(times))
+
+
+def _in_span(start_day, mtime_s, span):
+    """Whether a transcript can contain the delivery of any event of `span`."""
+    return _could_hold(None, mtime_s, span[0]) and _could_hold(start_day, float('inf'), span[1])
+
+
+def _coverage(conn, older=False):
+    """{generation: highest event id its scans looked for}, of one wording."""
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_generations (generation TEXT PRIMARY KEY, max_event_id INTEGER)')
-    return dict(conn.execute('SELECT generation,max_event_id FROM lean_receiver_generations').fetchall())
+    return {generation: top for generation, top in conn.execute('SELECT generation,max_event_id FROM lean_receiver_generations')
+            if generation.startswith(_OLDER_SCAN) == older}
 
 
 def collect(conn, to_utc, max_files=8, deadline_seconds=None):
+    """One pass for the newer wording, then with what is left of it one for the older."""
     started = time.monotonic()
+    out = _search(conn, to_utc, max_files, deadline_seconds, older=False)
+    more = _search(conn, to_utc, None if max_files is None else max(0, max_files - out['scanned']),
+                   None if deadline_seconds is None else max(0, deadline_seconds - (time.monotonic() - started)), older=True)
+    return {key: out[key] + (more[key] if key != 'unavailable' else 0) for key in out}
+
+
+def _search(conn, to_utc, max_files, deadline_seconds, older):
+    started = time.monotonic()
+    mark, text = (_OLDER_MARK, OLDER_NOTE) if older else (_MARK, 'Cold-resume lean (session ')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_candidates (event_id INTEGER, receiver TEXT, path TEXT, size INTEGER, mtime_ns INTEGER, PRIMARY KEY(event_id,receiver,path,size,mtime_ns))')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_scans (path TEXT, size INTEGER, mtime_ns INTEGER, generation TEXT, PRIMARY KEY(path,size,mtime_ns,generation))')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_state (id INTEGER PRIMARY KEY, complete INTEGER, generation TEXT)')
     generation = _generation(conn)
-    event_generation = _generation(conn, include_sessions=False)
+    event_generation = _older_generation(conn) if older else _generation(conn, include_sessions=False)
     targets = defaultdict(list)
-    newest = conn.execute("SELECT COALESCE(MAX(id),0) FROM savings_events WHERE event_type='resume_lean'").fetchone()[0]
-    covered = _coverage(conn)
+    newest = conn.execute("SELECT COALESCE(MAX(id),0) FROM savings_events WHERE event_type='resume_lean'" + _ONLY_OLDER * older).fetchone()[0]
+    covered = _coverage(conn, older)
     conn.execute('INSERT OR REPLACE INTO lean_receiver_generations VALUES (?,?)', (event_generation, newest))
     pending_events = []
     for ident, stamp, sid, detail in conn.execute("SELECT id,timestamp,COALESCE(session_uuid,session_id),detail FROM savings_events WHERE event_type='resume_lean'"):
         dt = to_utc(stamp)
+        if is_older(detail) != older:
+            continue
         if sid and dt and 'receiver=' not in (detail or ''):
             targets[sid[:8].lower()].append((ident, sid, dt))
             pending_events.append((ident, _epoch(stamp)))
     if not targets:
-        conn.execute('INSERT OR REPLACE INTO lean_receiver_state VALUES (1, 1, ?)', (generation,))
+        if not older:
+            conn.execute('INSERT OR REPLACE INTO lean_receiver_state VALUES (1, 1, ?)', (generation,))
         conn.commit()
         return {'scanned': 0, 'matches': 0, 'pending': 0, 'unavailable': 0}
     sessions, starts = {}, {}
     for sid, path, start in _session_rows(conn):
         sessions[path], starts[path] = sid, start
     out = {'scanned': 0, 'matches': 0, 'pending': 0, 'unavailable': 0}
+    span = _span([when for _ident, when in pending_events])
     from . import report_work
     for path, receiver in sessions.items():
         report_work.checkpoint()
@@ -101,6 +145,8 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
             out['unavailable'] += 1
             continue
         proof = (path, st.st_size, st.st_mtime_ns)
+        if older and not _in_span(starts.get(path), st.st_mtime, span):
+            continue  # not from the time of the older notes
         if conn.execute('SELECT 1 FROM lean_receiver_scans WHERE path=? AND size=? AND mtime_ns=? AND generation=?', (*proof, event_generation)).fetchone():
             continue
         # An unchanged file already searched for every event up to id N only
@@ -117,7 +163,7 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
         try:
             with open(path, 'r', encoding='utf-8', errors='replace') as stream:
                 for line in stream:
-                    if 'Cold-resume lean (session ' not in line:
+                    if text not in line:
                         continue
                     try:
                         obj = json.loads(line)
@@ -127,7 +173,7 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
                     att = obj.get('attachment') or {}
                     if obj.get('type') != 'attachment' or obj.get('isSidechain') or att.get('type') != 'hook_additional_context':
                         continue
-                    for match in _MARK.finditer(json.dumps(att)):
+                    for match in mark.finditer(json.dumps(att)):
                         possible = [(ident, target) for ident, target, stamp in targets.get(match.group(1).lower(), ())
                                     if receiver != target and abs((when - stamp).total_seconds()) <= 180]
                         if len(possible) == 1:
@@ -143,7 +189,8 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
             out['matches'] += max(0, r.rowcount)
         conn.execute('INSERT OR IGNORE INTO lean_receiver_scans VALUES (?,?,?,?)', (*proof, event_generation))
         upgrade_drain_control.commit_drain_session(conn)
-    conn.execute('INSERT OR REPLACE INTO lean_receiver_state VALUES (1, ?, ?)', (int(out['pending'] == 0), generation))
+    if not older:
+        conn.execute('INSERT OR REPLACE INTO lean_receiver_state VALUES (1, ?, ?)', (int(out['pending'] == 0), generation))
     conn.commit()
     return out
 
@@ -164,13 +211,13 @@ _INLINE_BYTES = 256 * 1024 * 1024
 
 
 def _deliveries(path):
-    """[(session prefix, epoch seconds)] of every lean-resume marker delivered in
-    a transcript, or None when it cannot be read."""
+    """[(session prefix, epoch seconds)] of every lean-resume marker, in either
+    wording, delivered in a transcript, or None when it cannot be read."""
     out = []
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as stream:
             for line in stream:
-                if 'Cold-resume lean (session ' not in line:
+                if 'Cold-resume lean (session ' not in line and OLDER_NOTE not in line:
                     continue
                 try:
                     obj = json.loads(line)
@@ -181,7 +228,7 @@ def _deliveries(path):
                     continue
                 when = _epoch(obj.get('timestamp'))
                 if when is not None:
-                    out.extend((match.group(1).lower(), when) for match in _MARK.finditer(json.dumps(att)))
+                    out.extend((match.group(1).lower(), when) for mark in (_MARK, _OLDER_MARK) for match in mark.finditer(json.dumps(att)))
     except OSError:
         return None
     return out
@@ -196,6 +243,10 @@ def resolved(conn):
     A session that began later, or text appended long after the event, cannot
     hold that delivery, so it never takes back a receiver already proven.
     """
+    return {**_resolved(conn, older=True), **_resolved(conn, older=False)}
+
+
+def _resolved(conn, older):
     try:
         candidates = defaultdict(set)
         for ident, receiver, path, size, mtime in conn.execute('SELECT event_id,receiver,path,size,mtime_ns FROM lean_receiver_candidates'):
@@ -205,30 +256,32 @@ def resolved(conn):
         if not single:
             return {}
         events, prefixes = {}, {}
-        for ident, stamp, sid in conn.execute(
-                "SELECT id,timestamp,COALESCE(session_uuid,session_id) FROM savings_events WHERE event_type='resume_lean'"):
-            if ident in single:
+        for ident, stamp, sid, detail in conn.execute(
+                "SELECT id,timestamp,COALESCE(session_uuid,session_id),detail FROM savings_events WHERE event_type='resume_lean'"):
+            if ident in single and is_older(detail) == older:
                 events[ident], prefixes[ident] = _epoch(stamp), str(sid or '')[:8].lower()
         single = {ident: receiver for ident, receiver in single.items() if ident in events}
         if not single:
             return {}
-        covered = _coverage(conn)
+        covered = _coverage(conn, older)
         scans = defaultdict(list)
         for path, size, mtime, generation in conn.execute('SELECT path,size,mtime_ns,generation FROM lean_receiver_scans'):
             if generation in covered:
                 scans[path].append((size, mtime, covered[generation]))
-        need = max(single)
+        need, span = max(single), _span(list(events.values()))
         unsearched = []  # (start day, mtime seconds, exact cover id, [(older scan mtime seconds, cover id)], path, receiver, size)
         for sid, path, start in _session_rows(conn):
             try:
                 st = Path(path).stat()
             except OSError:
                 continue
+            if not _in_span(start, st.st_mtime, span):
+                continue
             exact = max([top for size, mtime, top in scans.get(path, ()) if size == st.st_size and mtime == st.st_mtime_ns] or [-1])
             if exact >= need:
                 continue
-            older = [(mtime / 1e9, top) for size, mtime, top in scans.get(path, ()) if size <= st.st_size and mtime < st.st_mtime_ns]
-            unsearched.append((start, st.st_mtime, exact, older, path, sid, st.st_size))
+            earlier = [(mtime / 1e9, top) for size, mtime, top in scans.get(path, ()) if size <= st.st_size and mtime < st.st_mtime_ns]
+            unsearched.append((start, st.st_mtime, exact, earlier, path, sid, st.st_size))
         out, read, budget = {}, {}, [_INLINE_FILES, _INLINE_BYTES]
 
         def second_delivery(path, size, sid, ident, when):
@@ -248,10 +301,10 @@ def resolved(conn):
 
         for ident, receiver in single.items():
             when = events[ident]
-            for start, mtime_s, exact, older, path, sid, size in unsearched:
+            for start, mtime_s, exact, earlier, path, sid, size in unsearched:
                 if exact >= ident or not _could_hold(start, mtime_s, when):
                     continue
-                if when is not None and any(top >= ident and when < seen - _MARGIN_S for seen, top in older):
+                if when is not None and any(top >= ident and when < seen - _MARGIN_S for seen, top in earlier):
                     continue  # only lines written well after the event are unread
                 if second_delivery(path, size, sid, ident, when):
                     break

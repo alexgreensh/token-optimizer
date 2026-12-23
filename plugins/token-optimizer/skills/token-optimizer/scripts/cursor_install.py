@@ -126,6 +126,7 @@ _PAYLOAD_MODULES = (
     "hint_paths.py",  # session_store imports it at module load
     "delta_diff.py",
     "archive_result.py",
+    "shown_lines.py",  # archive_result books a replaced result through it
     "archive_retention.py",
     "archive_verify.py",
     "_measure/mcp_archive_tripwire.py",

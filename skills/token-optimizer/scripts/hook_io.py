@@ -116,7 +116,9 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
     def _reader() -> None:
         try:
             buf = sys.stdin.buffer
-            read = getattr(buf, "read1", buf.read)
+            # Past the buffer: a thread still waiting inside it holds its lock,
+            # and Python then crashes at exit instead of ending the hook.
+            read = getattr(getattr(buf, "raw", None), "read", None) or getattr(buf, "read1", buf.read)
             total = 0
             limit = max_bytes
             while total < limit:

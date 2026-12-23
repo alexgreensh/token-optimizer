@@ -71,7 +71,8 @@ def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
     from _measure import keepwarm_safety
     monkeypatch.setattr(keepwarm_safety, "session_owner", lambda *a, **kw: {"pid": os.getpid(), "start": "now"})
-    monkeypatch.setattr(cold_guard, "_checkpoint_saved", lambda *a, **kw: True)
+    for save in ("_checkpoint_saved", "_checkpoint_in_worker"):  # Windows saves in a worker
+        monkeypatch.setattr(cold_guard, save, lambda *a, **kw: True)
     r_hold = cold_guard.evaluate(measure, {"session_id": sid2, "transcript_path": str(tp2), "prompt": "secret user prompt"}, now)
     assert r_hold["kind"] == "block"
 

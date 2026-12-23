@@ -86,6 +86,8 @@ def test_settings_write_guard_and_symlink_preservation(tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "SETTINGS_PATH", link_settings)
     monkeypatch.setattr(measure, "_SETTINGS_LOCK_PATH", link_settings.parent / ".settings.lock")
     monkeypatch.setattr(measure, "CLAUDE_DIR", link_settings.parent)
+    # An earlier test may have read its own settings file and left that path behind.
+    monkeypatch.setattr(measure, "_SETTINGS_WRITE_READ_STATE", threading.local())
 
     # 1. Valid additive write commits through symlink without detaching it (I-SW3)
     ok = measure._write_settings_atomic({"userKey": "keep", "hooks": {}, "added": 1}, user_initiated=True)
@@ -161,7 +163,8 @@ def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
         monkeypatch.setattr(os, "fsync", real_fsync)
     assert ok is True
     # Windows cannot open a folder to sync it; the file itself still has to be synced.
-    assert len(fsync_calls) >= (1 if os.name == "nt" else 2), (
+    expected = 1 if os.name == "nt" else 2
+    assert len(fsync_calls) >= expected, (
         f"Expected fsync on temp file + parent dir around os.replace, got {len(fsync_calls)} calls"
     )
 
@@ -182,4 +185,4 @@ def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
             fn()
         finally:
             monkeypatch.setattr(os, "fsync", real_fsync)
-        assert len(fsync_calls) >= 2, f"{label} expected >=2 fsync calls, got {len(fsync_calls)}"
+        assert len(fsync_calls) >= expected, f"{label} expected >={expected} fsync calls, got {len(fsync_calls)}"

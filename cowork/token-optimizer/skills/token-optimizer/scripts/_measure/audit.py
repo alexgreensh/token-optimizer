@@ -5210,7 +5210,7 @@ def generate_coach_data(focus=None, components=None, trends=None, include_determ
     # Session-level detectors (run on recent sessions, aggregate findings)
     try:
         from detectors.registry import run_all_detectors, triage
-        recent_files = _measure_facade._find_all_jsonl_files(days=7)[:10]  # cap at 10 sessions
+        recent_files = _measure_facade._report_work.settled(_measure_facade._find_all_jsonl_files(days=7))[:10]  # cap at 10 sessions
         all_findings = []
 
         # Inject CLAUDE.md content once for cache_instability detector

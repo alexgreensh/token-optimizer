@@ -3,6 +3,7 @@ from __future__ import annotations
 from . import _compat
 
 
+@_compat.run_memo.one_listing
 def _find_all_jsonl_files(days=None):
     """Find all JSONL session files across all projects within the given day window."""
     _measure_facade = _compat.facade()
@@ -18,7 +19,6 @@ def _find_all_jsonl_files(days=None):
     projects_base = _measure_facade.CLAUDE_DIR / "projects"
     if not projects_base.exists():
         return []
-
     cutoff = _measure_facade.datetime.now().timestamp() - (days * 86400) if days is not None else float("-inf")
     results = []
     scan_incomplete = False

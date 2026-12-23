@@ -23,7 +23,7 @@ def _run(monkeypatch, *, tty=True, argv=("savings",), waited=6.0):
     monkeypatch.setattr(sys, "stderr", screen)
     monkeypatch.setattr(sys, "argv", ["measure.py", *argv])
     monkeypatch.setattr(report_work.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(report_work, "_background", lambda: None)
+    monkeypatch.setattr(report_work, "_give_way", lambda: True)
     work = report_work.Pass(object())
     work.started -= waited
     token = report_work._active.set(work)
@@ -55,7 +55,7 @@ class Clock:
         monkeypatch.setattr(sys, "argv", ["measure.py", *argv])
         monkeypatch.setattr(report_work.time, "process_time", lambda: self.cpu)
         monkeypatch.setattr(report_work.time, "sleep", lambda seconds: self.did.append(("rest", self.cpu)))
-        monkeypatch.setattr(report_work, "_background", lambda: self.did.append(("background", self.cpu)))
+        monkeypatch.setattr(report_work, "_give_way", lambda: self.did.append(("give way", self.cpu)))
         monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
 
 
@@ -74,24 +74,25 @@ def _report(monkeypatch, tmp_path, seconds, *, argv=("savings",), tty=True, spen
 
 
 def test_someone_at_a_terminal_waits_without_rests_for_ten_minutes_only(monkeypatch, tmp_path):
-    assert _report(monkeypatch, tmp_path, 599.9) == []
+    assert _report(monkeypatch, tmp_path, 599.9) == [("give way", 0.0)]
     did = _report(monkeypatch, tmp_path, 602)
-    assert did[:2] == [("background", 600.0), ("rest", 600.0)]
-    assert [what for what, _ in did].count("background") == 1
-    assert len(did) >= 5 and all(b - a < 0.6 for (_, a), (_, b) in zip(did, did[1:]))
+    assert did[:2] == [("give way", 0.0), ("rest", 600.0)]
+    assert [what for what, _ in did].count("give way") == 1
+    assert len(did) >= 5 and all(b - a < 0.6 for (_, a), (_, b) in zip(did[1:], did[2:]))
 
 
 def test_several_reports_in_one_command_share_the_ten_minutes(monkeypatch, tmp_path):
     did = _report(monkeypatch, tmp_path, 400, times=3)
-    assert min(at for _, at in did) == 600.0
-    assert ("background", 800.0) in did                       # the third one starts resting at once
+    rests = [at for what, at in did if what == "rest"]
+    assert rests[0] == 600.0
+    assert ("give way", 800.0) in did and any(800.0 <= at <= 800.5 for at in rests)  # the third one rests at once
 
 
 @pytest.mark.parametrize("nobody", [{"tty": False}, {"argv": ("dashboard", "--quiet")}, {"spent": 600.0}])
 def test_a_run_nobody_waits_for_rests_from_the_start(monkeypatch, tmp_path, nobody):
     start = nobody.get("spent", 0.0)
     did = _report(monkeypatch, tmp_path, 1, **nobody)
-    assert did[0] == ("background", start) and did[1][0] == "rest" and did[1][1] <= start + 0.5
+    assert did[0] == ("give way", start) and did[1][0] == "rest" and did[1][1] <= start + 0.5
 
 
 def test_the_line_still_comes_after_five_seconds_of_waiting(monkeypatch):

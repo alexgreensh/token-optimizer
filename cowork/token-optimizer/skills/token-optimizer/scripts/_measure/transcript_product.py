@@ -5,6 +5,7 @@ approximation, not provider billing. Missing evidence never becomes a saving.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -300,13 +301,21 @@ def from_facade(facade, days=30):
             budget = (settings.get('env') or {}).get('SLASH_COMMAND_TOOL_CHAR_BUDGET')
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    from . import connector_cache, schema_cost
+    from . import run_memo, schema_cost
+    project = schema_cost.project_folder(facade)
+    key = (str(budget), days, str(project), str(facade.CLAUDE_DIR), str(facade.SNAPSHOT_DIR))
+    return copy.deepcopy(run_memo.for_a_minute('product-scan', key, lambda: _scan_stored(facade, budget, days, project)))
+
+
+def _scan_stored(facade, budget, days, project):
+    """One scan over the per-file records kept on disk."""
+    from . import connector_cache
     cache, complete = connector_cache.Cache(facade.SNAPSHOT_DIR, __file__), False
     for path in cache.skipped:
         print(f'Token Optimizer: left alone, not its connector cache: {path}', file=sys.stderr)
     try:
-        result = scan([row[0] for row in facade._find_all_jsonl_files(days=days)], budget=budget,
-                      days=days, cache=cache, project=schema_cost.project_folder(facade), scoped=True)
+        paths = [row[0] for row in facade._find_all_jsonl_files(days=days)]
+        result = scan(paths, budget=budget, days=days, cache=cache, project=project, scoped=True)
         complete = bool(cache.used) and not result.get('incomplete')
         return result
     except (OSError, ValueError, TypeError):

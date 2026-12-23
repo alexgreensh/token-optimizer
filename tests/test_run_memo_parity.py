@@ -224,9 +224,9 @@ def _seed(home):
 # What each command must have kept for "identical" to say anything about it. The
 # requests and lean_score memos are the large ones.
 USED = {
-    "savings": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
-    "pilot-report": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
-    "dashboard": {"requests", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
+    "savings": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score"},
+    "pilot-report": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk"},
+    "dashboard": {"request-groups", "baseline_rows", "candidates", "excluded", "coverage", "lean_score", "walk",
                   "results", "projects"},
 }
 COMMANDS = {

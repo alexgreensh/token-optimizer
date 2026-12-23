@@ -107,19 +107,11 @@ def _give_way():
     return True
 
 
-def _background():
-    if _give_way() and sys.platform == "darwin":
-        try:
-            import ctypes
-            ctypes.CDLL(None).pthread_set_qos_class_self_np(0x09, 0)  # QOS_CLASS_BACKGROUND
-        except (OSError, AttributeError):
-            pass
-
-
 def _someone_waits():
-    """A real terminal and a command that talks. Hooks, pipes and quiet runs have nobody waiting."""
+    """A real terminal or --user (a person, through Claude or a link), and a command that
+    talks. Hooks, pipes and quiet runs have nobody waiting."""
     try:
-        return sys.stderr.isatty() and not {"--quiet", "-q"} & set(sys.argv)
+        return ("--user" in sys.argv or sys.stderr.isatty()) and not {"--quiet", "-q"} & set(sys.argv)
     except (AttributeError, OSError, ValueError):
         return False
 
@@ -149,10 +141,16 @@ def checkpoint():
     if time.process_time() >= work.deadline:
         if brisk:
             work.brisk = work.told = False
-            _background()
         _say_working(work)
         time.sleep(REST_SECONDS)
         work.deadline = time.process_time() + CPU_SECONDS
+
+
+# What a price depends on besides the tables of counted_pricing_v5.
+_PRICE_RULES = ("DATED_PRICES", "ANTHROPIC_LONG_CONTEXT_INPUT_THRESHOLD", "OPENAI_LONG_CONTEXT_INPUT_THRESHOLD",
+                "GEMINI_LONG_CONTEXT_INPUT_THRESHOLD")
+SETTLED_S = 3600
+SIDECHAIN_RULES = 1  # raise it with every change to trends._classify_jsonl_is_sidechain
 
 
 class Pass:
@@ -199,7 +197,9 @@ class Pass:
         if self.price_key is None:
             m = self.facade
             tier = m._load_pricing_tier()
-            self.price_key = (tier, hashlib.sha256(repr(m.PRICING_TIERS).encode()).hexdigest(),
+            from .counted_pricing_v5 import PRICE_TABLES
+            tables = [getattr(m, name, None) for name in ("PRICING_TIERS", *PRICE_TABLES, *_PRICE_RULES)]
+            self.price_key = (tier, hashlib.sha256(repr(tables).encode()).hexdigest(),
                               os.environ.get("TOKEN_OPTIMIZER_PRICING_AS_OF"))
         return self.price_key
 
@@ -368,10 +368,8 @@ def guarded(operation):
                 if name == "generate_standalone_dashboard" and not kwargs.get("quiet", args[1] if len(args) > 1 else None):
                     print(_busy_line(m.DASHBOARD_PATH), file=sys.stderr)
                 return _defer(m, name)
-            if worker:
-                _give_way()
-            elif not work.brisk:
-                _background()
+            # Not the background class of macOS: it made the same work about three times as slow. The rests keep it cool.
+            _give_way()
             token = _active.set(work)
             try:
                 work.connect()
@@ -505,6 +503,14 @@ def read(name, filepath):
                   valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
 
 
+def sidechain(m, path, max_lines):
+    """Whether a transcript is a delegated one. The answer of an unchanged file is kept."""
+    if m._sidechain_path_reason(path):
+        return True
+    return cached("sidechain", path, lambda: list(m._classify_jsonl_is_sidechain(path, max_lines=max_lines)),
+                  extra=(SIDECHAIN_RULES, max_lines), valid=lambda v: v[0] is not None)[0]
+
+
 def first_usage(m, path):
     with open(path, encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -530,6 +536,12 @@ def codex_context(path):
                     return value
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
+
+
+def settled(rows):
+    """The sessions nothing was written to for an hour: their findings are kept, while
+    a growing session is read in full for every page. All rows when none is that quiet."""
+    return [row for row in rows if row[1] < time.time() - SETTLED_S] or rows
 
 
 def detectors(path, parsed, run):

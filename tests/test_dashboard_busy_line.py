@@ -44,7 +44,7 @@ def page(tmp_path):
 @pytest.mark.parametrize("old_page", [False, True], ids=["no-page", "old-page"])
 def test_a_running_report_is_named_to_the_person_who_waits(tmp_path, page, old_page, flags):
     if old_page:
-        page.write_text("<html>old</html>", encoding="utf-8")
+        page.write_text('<html><body><script>window.__TOKEN_DATA__ = {"old": 1};</script></body></html>', encoding="utf-8")
         os.utime(page, (1_760_000_000, 1_760_000_000))
     with report_work.single_flight(page.parent) as held:
         assert held
@@ -56,7 +56,7 @@ def test_a_running_report_is_named_to_the_person_who_waits(tmp_path, page, old_p
         assert out.stdout == out.stderr == ""
     elif old_page:
         assert BUSY in out.stderr and str(page) in out.stderr and "from 2025-10-" in out.stderr
-        assert out.stdout.strip() == f"OPENED {page}"
+        assert out.stdout.splitlines()[1:] == [f"OPENED {page}"] and "as of 2025-10-" in out.stdout
     else:
         assert BUSY in out.stderr and "no page yet" in out.stderr and out.stdout == ""
 

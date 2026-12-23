@@ -44,8 +44,7 @@ def _classify_jsonl_is_sidechain(filepath, max_lines=None):
 def _scan_jsonl_is_sidechain(filepath, max_lines=None):
     """Return True/False for a readable transcript, otherwise None."""
     _measure_facade = _compat.facade()
-    verdict, _reason = _measure_facade._classify_jsonl_is_sidechain(filepath, max_lines=max_lines)
-    return verdict
+    return _measure_facade._report_work.sidechain(_measure_facade, filepath, max_lines)
 
 def _backfill_is_sidechain(conn, batch_limit=None):
     """Reclassify legacy rows once with the corrected classifier.

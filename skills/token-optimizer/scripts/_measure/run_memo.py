@@ -12,7 +12,9 @@ import os
 import re
 import sqlite3
 import threading
+import time
 
+LISTING_S = 60
 COMMANDS = ("savings", "pilot-report", "dashboard")
 _NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
@@ -87,6 +89,34 @@ def memo(table, key, compute):
     if key not in values:
         values[key] = compute()
     return values[key]
+
+
+def for_a_minute(table, key, compute):
+    """compute(), then the same answer for LISTING_S. For facts about sessions that are
+    being written while the report runs: its parts agree, and a build that takes minutes
+    looks again. The caller must not change the answer."""
+    active = _active()
+    if active is None:
+        return compute()
+    values = active.tables.setdefault(table, {})
+    if key not in values or time.monotonic() - values[key][0] > LISTING_S:
+        values[key] = (time.monotonic(), compute())
+    return values[key][1]
+
+
+def one_listing(find):
+    """Wrap the transcript listing: the parts of one report walk the folders once."""
+    @functools.wraps(find)
+    def run(days=None):
+        from . import _compat
+        facade = _compat.facade()
+        if _active() is None:
+            return find(days=days)
+        key = (str(facade.CLAUDE_DIR), days, facade.detect_runtime(), bool(facade._use_codex_session_adapter()))
+        rows, facade._last_jsonl_scan_incomplete = for_a_minute("listing", key, lambda: (
+            tuple(find(days=days)), getattr(facade, "_last_jsonl_scan_incomplete", False)))
+        return list(rows)
+    return run
 
 
 def signature(path):

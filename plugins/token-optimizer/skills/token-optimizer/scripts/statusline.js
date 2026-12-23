@@ -524,7 +524,7 @@ process.stdin.on('end', () => {
         // it onto the effective compact window); context_tokens + window carry
         // the numerator so it can recompute exactly.
         const liveFillData = JSON.stringify({
-          used_percentage: hostUsed != null ? Math.max(0, Math.min(100, hostUsed)) : clamped,
+          used_percentage: hostUsed != null ? Math.max(0, Math.min(100, hostUsed)) : Math.min(100, Math.round(liveTokens / modelWindow * 100)),
           context_tokens: liveTokens !== null && liveTokens > 0 ? liveTokens : undefined,
           context_window: modelWindow || undefined,
           timestamp: Date.now(),

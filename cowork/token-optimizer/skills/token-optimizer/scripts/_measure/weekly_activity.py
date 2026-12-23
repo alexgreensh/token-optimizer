@@ -52,21 +52,21 @@ def _parse(facade, path, start, end):
     ``end`` moves with every build. In a file last written before it, no record
     is stamped after it, so the stored slice depends on ``start`` alone.
     """
-    def compute():
-        return facade._parse_session_jsonl(path, window_start=start, window_end=end)
+    def whole(value):
+        # Looked at after the read: a line written while this waited for its
+        # turn is cut off by ``end`` and must not be missing for good.
+        try:
+            return (value is not None and not (isinstance(value, dict) and value.get("incomplete"))
+                    and os.stat(path).st_mtime <= end.timestamp())
+        except (OSError, ValueError, OverflowError):
+            return False
 
-    try:
-        ended = os.stat(path).st_mtime <= end.timestamp()
-    except (OSError, ValueError, OverflowError):
-        ended = False
-    if not ended:
-        return compute()
     from . import report_work, usage_evidence
     return report_work.cached(
-        "week", path, compute,
+        "week", path, lambda: facade._parse_session_jsonl(path, window_start=start, window_end=end),
         extra=(start.isoformat(), bool(facade._use_codex_session_adapter(path)),
                usage_evidence.inventory_generation(facade)),
-        valid=lambda v: v is not None and not (isinstance(v, dict) and v.get("incomplete")))
+        valid=whole)
 
 
 def price(facade, conn, start, end, tier):

@@ -27,6 +27,7 @@ Search-hit distinction:
 from __future__ import annotations
 
 import re
+import sys
 from functools import lru_cache
 
 
@@ -631,7 +632,8 @@ def cross_runtime_archive_roots(exclude, runtimes=None):
     return roots
 
 
-LOOKUP_CPU_S, LOOKUP_WALL_S = 0.010, 0.100
+# Windows counts a thread's work in steps of 1/64 s. One step can fall into any lookup, two are real work.
+LOOKUP_CPU_S, LOOKUP_WALL_S = 0.020 if sys.platform == "win32" else 0.010, 0.100
 
 
 def _is_spent(deadline, cpu_deadline):

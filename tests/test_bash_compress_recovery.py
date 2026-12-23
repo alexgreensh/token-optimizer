@@ -1,6 +1,7 @@
 """Exercise recovery at the boundary where a hook can replace tool output."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -149,7 +150,7 @@ class Clocks:
 
 @pytest.mark.parametrize("wall, cpu, found", [
     (0.012, 0.0001, True),   # a starved process: 12 ms pass between two looks, the lookup itself is quick
-    (0.0001, 0.004, False),  # a huge archive: the lookup's own work runs out
+    (0.0001, 0.012, False),  # a huge archive: the lookup's own work runs out
     (0.040, 0.0001, False),  # a hung disk: the ceiling still holds
 ])
 def test_visibility_rule_lookup_counts_its_own_work_not_the_wait_for_a_busy_machine(snapshots, monkeypatch, wall, cpu, found):
@@ -163,6 +164,38 @@ def test_visibility_rule_lookup_counts_its_own_work_not_the_wait_for_a_busy_mach
     monkeypatch.setitem(sys.modules, "time", clocks)
     entry = visibility_rule.delivery_entry(expected, expand_command("alone"))
     assert (entry is not None) is found
+
+
+@pytest.mark.parametrize("platform, steps, found", [
+    ("win32", 1, True),    # a step of the coarse clock falls into a quick lookup
+    ("win32", 2, False),   # two steps are more than 15 ms of real work
+    ("darwin", 1, False),  # a fine clock means what it says
+])
+def test_one_step_of_the_windows_clock_does_not_use_up_the_lookup(snapshots, platform, steps, found):
+    assert archive_result.archive_original("text", "unit-recovery", "alone", "Grep") == "alone"
+    for i in range(3):
+        (snapshots / "tool-archive" / f"other-{i}").mkdir()
+    program = """
+import sys, time
+steps, real = int(sys.argv[2]), sys.platform
+sys.path.insert(0, sys.argv[3])
+sys.platform = sys.argv[1]
+import visibility_rule
+sys.platform = real
+visibility_rule.LOOKUP_WALL_S = 60  # only the CPU clock is on trial
+from pathlib import Path
+from refetch_fingerprint import expand_command
+command, looks = expand_command("alone"), []
+def thread_time():  # the first look sets the budget, the steps fall in after the second
+    looks.append(1)
+    return 5.0 + (steps / 64 if len(looks) > 2 else 0)
+time.thread_time = thread_time
+print(visibility_rule.delivery_entry(Path(sys.argv[4]), command) is not None)
+"""
+    expected = snapshots / "tool-archive" / "unit-recovery" / "alone.json"
+    ran = subprocess.run([sys.executable, "-c", program, platform, str(steps), str(SCRIPTS), str(expected)], env={**os.environ, "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snapshots)},
+                         capture_output=True, text=True, timeout=30)
+    assert ran.stdout.strip() == str(found), ran.stderr
 
 
 def test_bash_compress_colored_patch_stays_exact():

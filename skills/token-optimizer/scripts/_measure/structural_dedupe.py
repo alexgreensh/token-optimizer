@@ -25,6 +25,7 @@ tool call; copied_booking_filter() lets one of them count.
 from __future__ import annotations
 
 import hashlib
+import json
 
 
 def _hash63(text):
@@ -95,6 +96,13 @@ def canonical_sessions(conn, is_foreign):
     return winners, canon
 
 
+_SAME_CALL = ("OVER (PARTITION BY substr(b.backfill_key, instr(b.backfill_key, ':') + 1) ORDER BY COALESCE("
+              "(SELECT MAX(s.api_calls) FROM main.session_log s WHERE s.session_uuid = b.session_uuid), 0) DESC, b.id)")
+_REBUILT = "b WHERE b.backfill_key IS NOT NULL AND b.origin = 'transcript_backfill'"
+_CORRECTED_KEY = "copied_sessions_corrected"
+_REASON = "copied_sessions", "Copies of the same session were counted more than once."
+
+
 def copied_booking_filter(alias, table):
     """SQL condition of the counted views: a rebuilt booking counts once per tool call.
 
@@ -104,7 +112,57 @@ def copied_booking_filter(alias, table):
     stored. The inner list does not depend on the outer row, so it is read once
     per statement, through the partial index on backfill_key.
     """
-    return (f"({alias}.backfill_key IS NULL OR {alias}.id NOT IN (SELECT id FROM (SELECT b.id AS id, ROW_NUMBER() OVER ("
-            "PARTITION BY substr(b.backfill_key, instr(b.backfill_key, ':') + 1) ORDER BY COALESCE("
-            "(SELECT MAX(s.api_calls) FROM main.session_log s WHERE s.session_uuid = b.session_uuid), 0) DESC, b.id) AS place "
-            f"FROM main.{table} b WHERE b.backfill_key IS NOT NULL AND b.origin = 'transcript_backfill') WHERE place > 1))")
+    return (f"({alias}.backfill_key IS NULL OR {alias}.id NOT IN (SELECT id FROM (SELECT b.id AS id, ROW_NUMBER() "
+            f"{_SAME_CALL} AS place FROM main.{table} {_REBUILT}) WHERE place > 1))")
+
+
+def _surplus_rows(conn, rows, stored):
+    """Scored copies that left the count while the booking kept for the same call counts."""
+    counted = {id(row) for row in rows}
+    surplus = []
+    for prefix, table in (("se", "savings_events"), ("ce", "compression_events")):
+        if not {"backfill_key", "origin"} <= {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            continue
+        for copy, kept in conn.execute(f"SELECT b.id, FIRST_VALUE(b.id) {_SAME_CALL} FROM main.{table} {_REBUILT}"):
+            row = stored.get(f"{prefix}:{copy}")
+            if (copy != kept and row is not None and id(row) not in counted
+                    and id(stored.get(f"{prefix}:{kept}")) in counted):
+                surplus.append(row)
+    return surplus
+
+
+def correct_closes(facade, conn, closes, stamp):
+    """Take copies an older version counted off the closed days, once per history.
+
+    Any other drop of the same day keeps the usual wait. Returns the days written.
+    """
+    if conn.execute("SELECT 1 FROM token_optimizer_meta WHERE key = ?", (_CORRECTED_KEY,)).fetchone():
+        return 0
+    rows, stored, *_ = closes.selected_rows(facade, conn)
+    remove = closes._per_day(facade, conn, _surplus_rows(conn, rows, stored))
+    keep = closes._per_day(facade, conn, rows) if remove else {}
+    written = 0
+    for day, usd, tokens in conn.execute("SELECT day, usd, tokens FROM counted_day_close").fetchall():
+        if day in remove:
+            own_usd, own_tokens = keep.get(day, (0.0, 0))
+            written += closes.register_correction(
+                conn, day, max(own_usd, round(usd - remove[day][0], 6)), *_REASON, stamp=stamp,
+                to_tokens=max(own_tokens, tokens - remove[day][1]))
+    # What came off waits here for the since-install balance, which closes only with a full summary.
+    conn.execute("INSERT INTO token_optimizer_meta(key, value) VALUES (?, ?)",
+                 (_CORRECTED_KEY, json.dumps({day: usd for day, (usd, _) in remove.items()}, sort_keys=True)))
+    return written
+
+
+def correct_overall(conn, closes, previous, current, since, day, stamp):
+    """The since-install balance without the copies: never below today's own figure, and once."""
+    row = conn.execute("SELECT value FROM token_optimizer_meta WHERE key = ?", (_CORRECTED_KEY,)).fetchone()
+    waiting = json.loads(row[0]) if row else {}
+    if not waiting:
+        return previous
+    conn.execute("UPDATE token_optimizer_meta SET value = '{}' WHERE key = ?", (_CORRECTED_KEY,))
+    lower = max(current, round(previous - sum(usd for on, usd in waiting.items() if on >= since), 2))
+    if lower >= previous:
+        return previous
+    closes._write_correction(conn, "overall", day, stamp, previous, lower, _REASON)
+    return lower

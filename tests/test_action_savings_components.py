@@ -20,8 +20,7 @@ def snapshot(hint_events=2, hint_cost=32):
         "by_category": {},
         "daily_avg_usd": 100 / 30,
         "model_routing": {"realized_cost_usd": 7, "potential_cost_usd": 10000},
-        "behavioral_estimate": {"cost_saved_usd": 1},
-        "uncaptured_runtime": {"cost_saved_usd": 2},
+        "behavioral_estimate": {"cost_saved_usd": 3},
         "mcp_cap_estimated": {"cost_saved_usd": 4},
         "contamination_exit": {"cost_saved_usd": 8},
         "handover_rerun": {"cost_saved_usd": 16},
@@ -42,7 +41,7 @@ def test_attested_realized_setup_is_included_once_in_action_total(measure):
     source['structural_detail'] = {'estimated': {'cost_saved_usd': 12.5}}
     result = measure._action_savings_components(source, {'available': True, 'reread_usd': 0})
     assert result['estimates_usd']['structural_estimated'] == 12.5
-    assert result['net_total_usd'] == 100 + 1 + 2 + 8 + 16 + 32 + 12.5
+    assert result['net_total_usd'] == 100 + 3 + 8 + 16 + 32 + 12.5
     assert 'mcp_cap_estimated' not in result['estimates_usd']
 
 
@@ -114,8 +113,7 @@ def test_component_helper_is_pure_and_counts_only_rereads(measure):
     assert source == before
     assert components["total_usd"] == 182
     assert set(components["estimates_usd"]) == {
-        "behavioral_estimate", "uncaptured_runtime",
-        "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
+        "behavioral_estimate", "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
         "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated",
         "hint_followed", "expand_overhead", "structural_estimated",
         # Added by keep-warm and the mod actions; both are $0 in this fixture,

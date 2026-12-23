@@ -105,7 +105,7 @@ def test_measured_table_total_matches_the_monthly_logged_line(measure, monkeypat
         "by_category": {"checkpoint_restore": {"events": 1, "tokens_saved": 10, "cost_saved_usd": 0.6496},
                         "verbosity_steer_measured": {"events": 1, "tokens_saved": 10, "cost_saved_usd": 78.4444}},
         "model_routing": {"realized_cost_usd": 393.973, "evidence": "estimated"},
-        "uncaptured_runtime": {"cost_saved_usd": 6.703, "evidence": "estimated"},
+        "behavioral_estimate": {"cost_saved_usd": 6.703, "evidence": "estimated"},
     }
     monkeypatch.setattr(measure, "_get_merged_savings", lambda **kw: json.loads(json.dumps(summary)))
     monkeypatch.setattr(measure, "_counted_cumulative_summary", lambda **kw: {"available": False})

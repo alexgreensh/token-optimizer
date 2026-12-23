@@ -6939,9 +6939,6 @@ _unused_skill_overhead_tokens = _measure_compat.bind(_measure_providers['savings
 _compute_structural_potential = _measure_compat.bind(_measure_providers['savings']._compute_structural_potential, __name__, defaults=(30,))
 
 
-_estimate_uncaptured_runtime = _measure_compat.bind(_measure_providers['savings']._estimate_uncaptured_runtime, __name__, defaults=(30, None, None,))
-
-
 # How many extra iterations a caught loop would have run if not stopped. Used
 # only for the clearly-labelled behavioral estimate; configurable + conservative.
 _BEHAVIORAL_PREVENTED_LOOP_ITERATIONS = _int_env("TOKEN_OPTIMIZER_PREVENTED_LOOP_ITERATIONS", 3)

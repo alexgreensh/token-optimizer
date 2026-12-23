@@ -283,7 +283,6 @@ def test_methods_disagree_keeps_estimated_pools_superseded(priced):
     mod, tmp = priced
     _seed_divergent_units(tmp)
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
-        "uncaptured_runtime": {"cost_saved_usd": 120.0},
         "behavioral_loops": {"cost_saved_usd": 45.0},
     })
     assert res.get("reason") == "methods_disagree"

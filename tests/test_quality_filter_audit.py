@@ -183,43 +183,6 @@ def _short_session(**kw):
 
 
 # ---------------------------------------------------------------------------
-# Site 1: _estimate_uncaptured_runtime — filter overstates per_session
-# ---------------------------------------------------------------------------
-
-def test_site1_uncaptured_runtime_counts_all_sessions(measure):
-    """_estimate_uncaptured_runtime divides measured_tokens by session_count.
-    The filter shrinks session_count from 10 to 3, making per_session 3.3x too high.
-    The fix: count ALL sessions, not just filtered ones.
-    """
-    mod, tmp = measure
-    # 3 big sessions with subagents + 7 short sessions with subagents
-    sessions = []
-    for i in range(3):
-        sessions.append(_big_session(subagents_json={"general-purpose": 10}))
-    for i in range(7):
-        sessions.append(_short_session(subagents_json={"general-purpose": 5}))
-    _seed_db(tmp, sessions)
-
-    # Pass compression/savings directly so the function doesn't bail on
-    # empty compression events. The test is about the session_count
-    # denominator, not the compression measurement.
-    fake_compression = {"total_tokens": 100_000}
-    fake_savings = {"total_tokens": 50_000}
-
-    result = mod._estimate_uncaptured_runtime(
-        days=30, compression=fake_compression, savings=fake_savings
-    )
-    # The subagent_dispatches should count from ALL sessions with subagents,
-    # not just the 3 that pass the filter.
-    # If filtered: session_count=3, dispatches=30+35=65, per_session is based on 3
-    # If all: session_count=10, dispatches=65, per_session is based on 10
-    # The fix should make session_count=10
-    assert result["subagent_dispatches"] == 65, (
-        f"Expected 65 total dispatches (30 from big + 35 from short), got {result['subagent_dispatches']}"
-    )
-
-
-# ---------------------------------------------------------------------------
 # Site 2: _session_output_fraction — filter excludes short sessions negligibly
 # but should be removed for correctness (volume-weighted metric)
 # ---------------------------------------------------------------------------

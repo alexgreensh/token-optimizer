@@ -451,7 +451,6 @@ def test_breakdown_reconciles_when_estimated_pools_are_non_zero(measure):
                      light_n=200, light_inp=10_000_000, light_calls=40)
     # Force every estimated pool to carry real dollars.
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
-        "uncaptured_runtime": {"cost_saved_usd": 120.0},
         "behavioral_loops": {"cost_saved_usd": 45.0},
         "hint_followed": {"cost_saved_usd": 30.0},
         "handover_rerun": {"cost_saved_usd": 15.0},
@@ -483,7 +482,6 @@ def test_net_negative_path_supersedes_estimated_pools(measure):
     _seed_two_months(tmp, heavy_n=200, heavy_inp=10_000_000, heavy_calls=40,
                      light_n=200, light_inp=20_000_000, light_calls=40)
     res = mod._estimate_before_after_savings(days=30, estimated_pools={
-        "uncaptured_runtime": {"cost_saved_usd": 120.0},
         "behavioral_loops": {"cost_saved_usd": 45.0},
     })
     # The card should be net-negative (headline gated to 0).

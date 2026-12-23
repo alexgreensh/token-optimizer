@@ -2871,87 +2871,6 @@ def _compute_structural_potential(days=None):
         return zero
 
 
-def _estimate_uncaptured_runtime(days=None, compression=None, savings=None):
-    """Estimate runtime compression that happens but is never logged as an event.
-
-    The logged runtime savings are a FLOOR. Compression that runs inside
-    sub-agent dispatches is not attributed back to the parent session, so it
-    never lands in compression_events. Estimate it conservatively from the
-    measured per-session runtime savings times the sub-agent dispatch count
-    (each sub-agent carries its own context and compressors), at a 0.5
-    attribution haircut. Clearly labelled estimated; shown separately from the
-    measured runtime number, never merged into it. Never raises.
-
-    `compression`/`savings` may be passed in by the caller (_get_merged_savings
-    already computes both) to avoid re-querying. Never raises.
-
-    Returns {tokens_saved, cost_saved_usd, subagent_dispatches, evidence}.
-    """
-    _measure_facade = _compat.facade()
-    zero = {"tokens_saved": 0, "cost_saved_usd": 0.0, "subagent_dispatches": 0, "evidence": "estimated"}
-    try:
-        if not _measure_facade.TRENDS_DB.exists():
-            return zero
-        cutoff = (_measure_facade.datetime.now() - _measure_facade.timedelta(days=days)).strftime("%Y-%m-%d")
-        conn = _measure_facade._init_trends_db()
-        _measure_facade.ensure_activity_view(conn)
-        try:
-            # Quality filter removed (quality-filter audit 2026-08-29): the
-            # filter shrinks session_count on ledgers with many short sessions,
-            # making per_session too high. measured_tokens comes from
-            # unfiltered compression events, so the denominator must match.
-            session_count = conn.execute(
-                "SELECT COUNT(DISTINCT id) FROM session_activity WHERE date >= ? "
-                "AND input_tokens IS NOT NULL " + own_price_card.own_rows_sql(_measure_facade) +
-                "AND COALESCE(is_sidechain, 0) = 0",
-                (cutoff,),
-            ).fetchone()[0] or 0
-            rows = conn.execute(
-                "SELECT subagents_json FROM session_activity "
-                "WHERE date >= ? AND subagents_json IS NOT NULL AND subagents_json != '' "
-                "AND COALESCE(is_sidechain, 0) = 0 " + own_price_card.own_rows_sql(_measure_facade),
-                (cutoff,),
-            ).fetchall()
-        finally:
-            conn.close()
-        subagent_dispatches = 0
-        for (sj,) in rows:
-            try:
-                sd = _measure_facade.json.loads(sj) if sj else {}
-                if isinstance(sd, dict):
-                    for v in sd.values():
-                        try:
-                            subagent_dispatches += int(v)
-                        except (TypeError, ValueError):
-                            continue
-            except (_measure_facade.json.JSONDecodeError, TypeError):
-                continue
-        if session_count <= 0 or subagent_dispatches <= 0:
-            return zero
-
-        # Measured runtime tokens/session as the per-context compression proxy.
-        # Reuse the caller's summaries when provided to avoid duplicate queries.
-        if compression is None:
-            compression = _measure_facade._get_compression_summary(days=days)
-        if savings is None:
-            savings = _measure_facade._get_savings_summary(days=days)
-        measured_tokens = int(compression.get("total_tokens", 0) or 0) + int(savings.get("total_tokens", 0) or 0)
-        per_session = measured_tokens / session_count
-        attribution = 0.5  # conservative: sub-agents do less of the heavy bash/structure work
-        est_tokens = int(subagent_dispatches * per_session * attribution)
-        if est_tokens <= 0:
-            return zero
-        cost_per_mtok = _measure_facade._window_input_rate_per_mtok(days=days)
-        return {
-            "tokens_saved": est_tokens,
-            "cost_saved_usd": round(est_tokens * cost_per_mtok / 1_000_000, 4),
-            "subagent_dispatches": subagent_dispatches,
-            "evidence": "estimated",
-        }
-    except Exception:
-        return zero
-
-
 def _estimate_behavioral_savings(days=None):
     """Estimate savings from behavioral coaching that cannot be directly metered.
 
@@ -5277,7 +5196,6 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
         # but is deliberately absent from the transformation counterfactual.
         if estimated_pools is None:
             estimated_pools = {
-                "uncaptured_runtime": _measure_facade._estimate_uncaptured_runtime(days=days),
                 "behavioral_loops": _measure_facade._estimate_behavioral_savings(days=days),
                 "hint_followed": (comp or {}).get("hint_followed_estimated") or {},
                 "handover_rerun": _measure_facade._estimate_handover_rerun_savings(days=days),
@@ -5286,7 +5204,6 @@ def _estimate_before_after_savings(days=None, estimated_pools=None, model_routin
                 "codemap_lookup": (comp or {}).get("codemap_lookup_estimated") or {},
             }
         pool_labels = {
-            "uncaptured_runtime": "Compressed subagent context (estimated)",
             "behavioral_loops": "Prevented loop continuations (estimated)",
             "hint_followed": "Followed context hints (estimated)",
             "handover_rerun": "Continuity handovers (estimated)",
@@ -5985,8 +5902,7 @@ def _action_savings_components(summary, reread=None):
     estimates = {
         key: (0.0 if key in ("verbosity_steer", "verbosity_output_estimated", "resume_lean_estimated", "checkpoint_restore_estimated") else float((((summary.get("structural_detail") or {}).get("estimated") if key == "structural_estimated" else summary.get(key)) or {}).get("cost_saved_usd", 0) or 0))
         for key in (
-            "behavioral_estimate", "uncaptured_runtime",
-            "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
+            "behavioral_estimate", "contamination_exit", "handover_rerun", "resume_lean_estimated", "resume_lean_verified",
             "checkpoint_restore_estimated", "verbosity_steer", "verbosity_output_estimated", "structural_estimated", "keepwarm_estimated", "autocompact_window_estimated",
         )
     }
@@ -6095,7 +6011,6 @@ def _get_merged_savings(days=None, since=None):
     # sum across measured / estimated / opportunity tiers. The dashboard and CLI
     # render these as separate, clearly-labelled lines.
     potential = _measure_facade._compute_structural_potential(days=days)
-    uncaptured = _measure_facade._estimate_uncaptured_runtime(days=days, compression=compression, savings=savings)
     behavioral = _measure_facade._estimate_behavioral_savings(days=days)
     contamination_exit = _measure_facade._estimate_contamination_exit_savings(days=days)
     handover_rerun = _measure_facade._estimate_handover_rerun_savings(days=days)
@@ -6107,7 +6022,6 @@ def _get_merged_savings(days=None, since=None):
     import large_transcripts
     cache_drop = {**_measure_facade._estimate_cache_drop_savings(days=days), **large_transcripts.count(_measure_facade.CLAUDE_DIR, days)}
     before_after = _measure_facade._estimate_before_after_savings(days=days, since=since, estimated_pools={
-        "uncaptured_runtime": uncaptured,
         "behavioral_loops": behavioral,
         "hint_followed": savings.get("hint_followed_estimated") or {},
         "handover_rerun": handover_rerun,
@@ -6169,7 +6083,6 @@ def _get_merged_savings(days=None, since=None):
         "reprice_detail": savings.get("reprice_detail"),
         "structural_detail": structural,
         "structural_potential": potential,
-        "uncaptured_runtime": uncaptured,
         "behavioral_estimate": behavioral,
         "model_routing": model_routing,
         "cache_drop": cache_drop,
@@ -6781,14 +6694,6 @@ def savings_report(days=None, as_json=None):
         print("  i  repeat reads avoided: unavailable (counted ledger unavailable)")
     if rr.get("reread_pricing_note"):
         print("  i  " + rr["reread_pricing_note"])
-
-    # Estimated tier — uncaptured runtime (sub-agent compression not attributed).
-    uncaptured = summary.get("uncaptured_runtime") or {}
-    unc_cost = float(uncaptured.get("cost_saved_usd", 0.0) or 0.0)
-    if unc_cost > 0:
-        unc_monthly = _money(_est_cents["uncaptured_runtime"])
-        print(f"  + est. uncaptured runtime: ~${unc_monthly}{per} "
-              f"(sub-agent compression, {savings_story.n(uncaptured.get('subagent_dispatches'), 'dispatch', 'dispatches')}) [estimated]")
 
     # Estimated tier — behavioral coaching (loops prevented, etc.) that never bills.
     behavioral = summary.get("behavioral_estimate") or {}

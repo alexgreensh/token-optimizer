@@ -12084,17 +12084,6 @@
       "sha256": "7a2aa4d231a9bc4eedabdf78c146ed918259b9eef96b5ab39c1885d21315f9c9"
     },
     {
-      "name": "_estimate_uncaptured_runtime",
-      "module": "savings",
-      "lane": 3,
-      "start": 54517,
-      "end": 54594,
-      "kind": "FunctionDef",
-      "signature": "def _estimate_uncaptured_runtime(days=30, compression=None, savings=None):",
-      "global_declarations": [],
-      "sha256": "4f3cb4a290a5d0f68f4d7232427234236bd56a7a454f13d68c2ef034214b6db6"
-    },
-    {
       "name": "_estimate_behavioral_savings",
       "module": "savings",
       "lane": 3,
@@ -14834,7 +14823,6 @@
     "_estimate_retrieval_serve_savings",
     "_estimate_stale_reads_reclaimable",
     "_estimate_tokens",
-    "_estimate_uncaptured_runtime",
     "_exempt",
     "_existing_line_ending",
     "_expand_bounded",

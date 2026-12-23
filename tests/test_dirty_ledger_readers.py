@@ -96,7 +96,6 @@ READERS = {
     "stale reads": lambda: measure._estimate_stale_reads_reclaimable(days=30),
     "tool calls": lambda: measure._sum_tool_calls(days=30),
     "unused skills": lambda: measure._unused_skill_overhead_tokens(days=30),
-    "uncaptured": lambda: measure._estimate_uncaptured_runtime(days=30),
     "runway": _conn(lambda c: runway_all_in.extra_work(measure, c, 30, {})),
 }
 

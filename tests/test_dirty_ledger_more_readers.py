@@ -123,8 +123,6 @@ READERS = {
     # gated in count-13, not shown to fail there
     "runway": lambda c, mp: runway_all_in.extra_work(measure, c, 30, {}),
     "unused skills": lambda c, mp: measure._unused_skill_overhead_tokens(days=30),
-    "uncaptured": lambda c, mp: measure._estimate_uncaptured_runtime(
-        days=30, compression={"total_tokens": 60000}, savings={}),
     "limit units": lambda c, mp: limit_units.plan_limits_summary(measure, c, 30),
     "apply-safe": lambda c, mp: _apply_safe_used(mp),
     "pending count": _pending,

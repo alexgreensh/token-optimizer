@@ -11,11 +11,7 @@ Three defects under test:
 
 2. Since-install estimated tier: the right-hand card summed only 2 estimated
    categories while the left card summed 6, so the two cards disagreed about
-   what "estimated" contains. It must now sum the same six — double-count-safe:
-   mcp_cap_estimated is DISJOINT from uncaptured_runtime (_get_savings_summary
-   pops mcp_cap out of the totals before _estimate_uncaptured_runtime derives
-   its per-session proxy from them), and avoided-search is hint_followed XOR
-   retrieval_serve, never both. cache_drop stays excluded
+   what "estimated" contains. It must now sum the same ones, each once. cache_drop stays excluded
    (opportunity, not realized).
 
 3. Billing-mode transparency: both dashboard payload builders must carry
@@ -71,7 +67,6 @@ def _summary_fixture():
             "baseline_opus_share": 0.9,
             "current_opus_share": 0.4,
         },
-        "uncaptured_runtime": {"cost_saved_usd": 3.0, "subagent_dispatches": 7},
         "behavioral_estimate": {"cost_saved_usd": 1.5, "loop_events": 2, "prevented_iterations": 3},
         "mcp_cap_estimated": {"cost_saved_usd": 0.8, "events": 4},
     }
@@ -102,7 +97,7 @@ def test_young_install_cli_prints_so_far_not_monthly(measure, monkeypatch, capsy
     assert "Total so far (5 days tracked): $12.34" in out
     # Per-component estimated lines drop "/mo" for raw "so far" sums.
     assert "/mo" not in out
-    assert "~$3.00 so far" in out  # uncaptured runtime: raw sum, not x30/4 projection
+    assert "~$1.50 so far" in out  # loops prevented: raw sum, not x30/4 projection
 
 
 def test_mature_install_cli_keeps_monthly_run_rate(measure, monkeypatch, capsys):
@@ -147,15 +142,14 @@ def test_no_install_date_falls_back_to_run_rate(measure, monkeypatch, capsys):
     assert "Estimated monthly" in out
 
 
-# ------------------------------------------- since-install six-category sum
+# ------------------------------------------- since-install sum
 
 
 def _full_fixture(hint_events):
     return {
         "total_cost_usd": 10.0,
         "model_routing": {"realized_cost_usd": 2.0},
-        "behavioral_estimate": {"cost_saved_usd": 1.0},
-        "uncaptured_runtime": {"cost_saved_usd": 2.0},
+        "behavioral_estimate": {"cost_saved_usd": 3.0},
         "mcp_cap_estimated": {"cost_saved_usd": 4.0},
         "contamination_exit": {"cost_saved_usd": 8.0},
         "handover_rerun": {"cost_saved_usd": 16.0},
@@ -166,13 +160,13 @@ def _full_fixture(hint_events):
     }
 
 
-def test_since_install_sums_six_categories_hint_wins(measure, monkeypatch):
+def test_since_install_sums_every_category_hint_wins(measure, monkeypatch):
     monkeypatch.setattr(measure, "_install_date", lambda: "2026-07-01")
     monkeypatch.setattr(measure, "_get_merged_savings", lambda days: _full_fixture(hint_events=3))
     si = measure._savings_since_install()
     assert si["measured_usd"] == 10.0
     assert si["excluded_usd"]["routing"] == 2.0
-    # 1 + 2 + 8 + 16 + 32; the unsupported MCP-cap estimate is excluded.
+    # 3 + 8 + 16 + 32; the unsupported MCP-cap estimate is excluded.
     assert si["estimated_usd"] == 59.0
 
 
@@ -180,7 +174,7 @@ def test_since_install_avoided_search_falls_back_to_retrieval(measure, monkeypat
     monkeypatch.setattr(measure, "_install_date", lambda: "2026-07-01")
     monkeypatch.setattr(measure, "_get_merged_savings", lambda days: _full_fixture(hint_events=0))
     si = measure._savings_since_install()
-    # 1 + 2 + 8 + 16 + 64 (no hint fired yet -> cohort estimate, never both).
+    # 3 + 8 + 16 + 64 (no hint fired yet -> cohort estimate, never both).
     assert si["estimated_usd"] == 91.0
 
 
@@ -190,8 +184,7 @@ def test_since_install_survives_missing_estimate_blocks(measure, monkeypatch):
     monkeypatch.setattr(measure, "_install_date", lambda: "2026-07-01")
     monkeypatch.setattr(measure, "_get_merged_savings", lambda days: {
         "total_cost_usd": 5.0,
-        "behavioral_estimate": {"cost_saved_usd": 1.0},
-        "uncaptured_runtime": {"cost_saved_usd": 2.0},
+        "behavioral_estimate": {"cost_saved_usd": 3.0},
         "mcp_cap_estimated": None,
     })
     si = measure._savings_since_install()

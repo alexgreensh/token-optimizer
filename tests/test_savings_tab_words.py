@@ -33,7 +33,7 @@ def ones():
     s['mod_compaction_actions'] = {'events': 1, 'unpriced_events': 1}
     s['mod_fresh_estimated'] = {'events': 1, 'cost_saved_usd': 2.0}
     s['progressive_disclosure'] = {'full_bash_fetches': 1, 'full_bash_tokens': 1}
-    for key, count in (('behavioral_estimate', 'loop_events'), ('uncaptured_runtime', 'subagent_dispatches'),
+    for key, count in (('behavioral_estimate', 'loop_events'),
                        ('checkpoint_restore_estimated', 'events'), ('autocompact_window_estimated', 'events'),
                        ('cold_guard_estimated', 'events'), ('verbosity_steer', 'events'), ('hint_followed', 'events'),
                        ('verbosity_output_estimated', 'events'), ('handover_rerun', 'restored_sessions')):
@@ -173,7 +173,6 @@ def test_cli_lines_have_singulars_and_separators(measure, monkeypatch, capsys):
     summary = {
         "period_days": 1, "total_cost_usd": 10.0, "total_events": 1, "by_category": {}, "daily_avg_usd": 0.33,
         "behavioral_estimate": {"cost_saved_usd": 2.0, "loop_events": 1, "prevented_iterations": 2},
-        "uncaptured_runtime": {"cost_saved_usd": 2.0, "subagent_dispatches": 1},
         "checkpoint_restore_estimated": {"cost_saved_usd": 2.0, "events": 1},
         "hint_followed": {"cost_saved_usd": 2.0, "events": 1},
         "stale_reads_reclaimable": {"cost_usd": 2.0, "tokens": 5000, "sessions": 1},

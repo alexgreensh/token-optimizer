@@ -205,7 +205,7 @@ def _counted(facade, conn, applications, owners):
             active = [a for a in applications if a['start'] <= event['stamp'] and (a['end'] is None or event['stamp'] < a['end'])]
             if owners.get(event['boundary_id'], session_uuid) != session_uuid:
                 continue
-            prior = next((t for t in reversed(turns) if t['stamp'] <= event['stamp']), None)
+            prior = next((t for t in reversed(turns) if t['context'] and t['stamp'] <= event['stamp']), None)
             active = [a for a in active if prior and a['model'] in (None, prior.get('model'))]
             if not active:
                 continue

@@ -403,3 +403,13 @@ def test_an_older_row_counts_with_every_note_that_went_with_it(m, tmp_path, monk
         line['attachment'] = {'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': line['attachment']['content'][0]}
         recv.write_text(json.dumps(line) + '\n' + rest)
     assert carry._score_verified_event(row, mod, mod.PRICING_TIERS[mod._load_pricing_tier()])['eligible']
+
+
+def test_a_note_about_another_session_proves_nothing(m, tmp_path, monkeypatch):
+    mod, carry = m
+    row, _, old = _older_resume(mod, tmp_path, monkeypatch)
+    recv = next(p for p in old.parent.iterdir() if p != old)
+    tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
+    assert carry._score_verified_event(row, mod, tier)['eligible']
+    recv.write_text(recv.read_text().replace('(session abcd1234,', '(session dcba4321,'))
+    assert not carry._score_verified_event(row, mod, tier)['eligible']

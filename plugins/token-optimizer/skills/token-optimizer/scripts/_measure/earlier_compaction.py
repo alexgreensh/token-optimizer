@@ -34,8 +34,8 @@ AT_LEAST = 10
 ENV_NAME = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
 
 
-def fires_at(window):
-    return window if window in DEFAULT_FIRING_SIZES else window - RESERVE
+def fires_at(window, by_hand=False):
+    return window if window in DEFAULT_FIRING_SIZES and not by_hand else window - RESERVE
 
 
 def by_window(before, window):
@@ -119,10 +119,10 @@ def replay(facade, turns, events, stops=()):
 
 
 def env_value(facade, settings, use_process=True):
-    """The window the environment sets for Claude Code, or None."""
+    """The window the environment sets for Claude Code, or None. Claude Code ignores a value it cannot read."""
     from . import lean_resume_threshold
     raw = (settings.get('env') or {}).get(ENV_NAME, os.environ.get(ENV_NAME) if use_process else None)
-    return None if raw is None else lean_resume_threshold.env_window(facade, raw, os.environ) or 0
+    return None if raw is None else lean_resume_threshold.env_window(facade, raw, os.environ)
 
 
 def _in_force(facade, settings, use_process=True):

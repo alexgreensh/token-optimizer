@@ -31,7 +31,13 @@ from pathlib import Path
 import archive_verify
 from . import report_work, transcript_stream
 
-PASS_BYTES = 512 * 1024 * 1024  # per pass
+PASS_BYTES = 4 * 1024 * 1024 * 1024  # per pass in a report build: about 8 s of work, with rests
+# The session-end worker builds the page too, and for many people nothing else does.
+# It has seconds, so it settles a little each time and never holds up a full pass.
+SHORT_BYTES = 64 * 1024 * 1024
+REPORTS = frozenset(('generate_dashboard', 'generate_standalone_dashboard', '_dashboard_savings_data',
+                     'savings_report', 'full_report'))
+WORKER = '_run_session_end_flush_worker'
 # One build asks for several totals, and they must rest on the same proof. The mark
 # is in the store, so the next report skips it too: for an hour, or for ten minutes
 # while a pass has left something over. A process never searches twice within the hour.
@@ -223,10 +229,22 @@ def _codex(session, called, older, details, rollouts):
     return set() if void is None else {row[0] for row in rows if row[0] not in void and _LEDGER.match(row[2] or '')}
 
 
-def search(conn, everything=False):
+def for_report(conn):
+    """Search if this process builds a report. Collecting sessions, the status line
+    and other readers take what the last pass has settled."""
+    name = report_work.building()
+    if name in REPORTS:
+        search(conn)
+    elif name == WORKER:
+        search(conn, limit=SHORT_BYTES)
+
+
+def search(conn, limit=PASS_BYTES, everything=False):
     """Settle the open rows of as many sessions as one pass may read, newest first.
 
-    ``everything``: the pass after an update, without the limits.
+    The first session is read whatever its size, or a large one would never settle.
+    ``everything``: no limits, for the detached upgrade drain. Only a version that
+    raises the drain's key starts one, so nothing may depend on it.
     """
     if os.environ.get('TOKEN_OPTIMIZER_HOOK_STARTED_WALL') or conn.in_transaction:
         return
@@ -235,17 +253,19 @@ def search(conn, everything=False):
     if not everything:
         last = _read(conn, _PASS)
         rest = LEFT_SECONDS if last.get('left') else PASS_SECONDS
-        if 0 <= now - last.get('at', 0) < rest or 0 <= now - _searched.get(store, 0) < PASS_SECONDS:
+        held = limit <= last.get('limit', limit) and 0 <= now - last.get('at', 0) < rest
+        if held or 0 <= now - _searched.get(store, 0) < PASS_SECONDS:
             return
     waiting = _open(conn, last=cutoff)
     # Written first: a pass that is stopped half way has left something over.
     _searched[store] = now
-    _write(conn, _PASS, {'at': now, 'cutoff': cutoff, 'left': bool(waiting)})
-    _settle(conn, waiting, everything)
-    _write(conn, _PASS, {'at': now, 'cutoff': cutoff, 'left': bool(_open(conn, last=cutoff))})
+    mark = {'at': now, 'cutoff': cutoff, 'limit': limit}
+    _write(conn, _PASS, dict(mark, left=bool(waiting)))
+    _settle(conn, waiting, None if everything else limit)
+    _write(conn, _PASS, dict(mark, left=bool(_open(conn, last=cutoff))))
 
 
-def _settle(conn, waiting, everything):
+def _settle(conn, waiting, limit):
     failed = _read(conn, _FAILED)
     spent, rollouts = 0, None
     for session, (called, older) in waiting.items():
@@ -254,7 +274,7 @@ def _settle(conn, waiting, everything):
         try:
             files = _files(conn, session, called, older)
             size = sum(path.stat().st_size for path in files)
-            if spent and spent + size > PASS_BYTES and not everything:
+            if limit and spent and spent + size > limit:
                 return
             found, dated = _search(files, called, older)
             spent += size  # an unreadable file must not use up the turn of the next session

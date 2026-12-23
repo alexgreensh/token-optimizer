@@ -13,7 +13,7 @@ MUTATIONS = [
      [(WAITS, 'None if (action.get("pricing_complete") is False or action.get("costs_pending")) and usd_30d >= 0 else')]),
     ("line: dollars with a missing price are quoted", [T + "shows_tokens_instead_of_no_line_at_all"], H,
      [(QUOTED, "quoted = usd_30d")]),
-    ("line: a missing price hides a loss", [T + "never_hides_a_loss"], H,
+    ("line: a missing price hides a loss", [T + "never_turns_a_loss_into_a_token_win"], H,
      [(QUOTED, 'quoted = 0.0 if action.get("pricing_complete") is False else usd_30d')]),
     ("line: an unfinished count shows a line", [T + "shows_no_line_while_costs_are_still_counted"], H,
      [(WAITS, "None if False else")]),

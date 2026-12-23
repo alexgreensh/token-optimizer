@@ -9,6 +9,7 @@ M = "skills/token-optimizer/scripts/_measure/"
 S, L, B = M + "savings.py", M + "lever_materialize.py", M + "booked_rows.py"
 FILE = T + "a_saving_counted_from_the_session_file"
 OPEN = T + "an_open_session_counts_and_grows_without_counting_twice"
+LIMIT = "tests/test_counted_pass_limit.py::test_"
 POPPED = '"codemap_lookup", "keepwarm_estimated", "autocompact_window_estimated", "nudge_followed",'
 ADDED = '"cache_break_avoided_estimated", "shared_prefix_estimated", "suggestion_skipped_estimated", "cache_prefix_stabilized_estimated"'
 
@@ -38,4 +39,10 @@ MUTATIONS = [
     ("savings reach: a growing session keeps its first amount", [OPEN], B, [("requests <= _requests(row[1])", "True")]),
     ("savings reach: a growing session gets a second row", [OPEN], M + "tool_loading.py",
      [('f"lever:tool_loading:{session_uuid}"', 'f"lever:tool_loading:{session_uuid}:{counted}"')]),
+    ("savings reach: a slow preparation counts nothing", [LIMIT + "a_slow_preparation_still_counts_one_session_per_pass"], S,
+     [('(stats["sessions_walked"] or deadline_seconds <= 0)', "True")]),
+    ("savings reach: a session in use takes the only turn", [LIMIT + "a_session_being_written_does_not_take_the_turn"], S,
+     [('(stats["sessions_walked"] or deadline_seconds <= 0)', "(uuid != todo[0][2] or deadline_seconds <= 0)")]),
+    ("savings reach: the pass has no limit any more", [LIMIT + "the_limit_still_ends_a_pass"], S,
+     [('(stats["sessions_walked"] or deadline_seconds <= 0)', "deadline_seconds <= 0")]),
 ]

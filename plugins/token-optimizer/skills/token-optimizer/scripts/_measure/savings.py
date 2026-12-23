@@ -669,7 +669,9 @@ def _update_counted_cumulative(conn, max_sessions=None,
 
         for _, mtime, uuid, path, evs, wanted in todo[:max_sessions]:
             _measure_facade._report_work.checkpoint()
-            if deadline_seconds is not None and _measure_facade.time.monotonic() - started > deadline_seconds:
+            # Preparing all rows can use up the limit alone, so it starts to count once a session is done.
+            if (deadline_seconds is not None and (stats["sessions_walked"] or deadline_seconds <= 0)
+                    and _measure_facade.time.monotonic() - started > deadline_seconds):
                 break
             proof = None
             try:

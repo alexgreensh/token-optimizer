@@ -24,6 +24,7 @@ from _measure import lean_resume_threshold, run_memo
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
+_asked = None  # while a score is stored: the compaction settings it was given
 
 
 def _m():
@@ -210,6 +211,8 @@ def _resolver(m):
                        tokens=out["tokens"] if out.get("user_override") else m._COMPACT_WINDOW_1M_DEFAULT)
         if not out.get("user_override") and int(out.get("model_window") or 0) >= 1_000_000 and largest > int(out.get("tokens") or 0):
             out = dict(out, tokens=967_000)  # it grew past the default: /autocompact 1m, or a Claude Code before 2.1.334
+        if _asked is not None:
+            _asked.append([model, largest, out.get("tokens"), out.get("model_window")])
         return out
     return resolve
 
@@ -439,7 +442,7 @@ def _score_verified_event(row, m, tier_data, compactions=None):
                     delivered = True
                     break
     except OSError:
-        return result
+        return dict(result, unread=True)
     if not old_seen or not delivered:
         return result
     avoided = int(row.get('tokens_saved') or 0)
@@ -463,8 +466,10 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         threshold = lean_resume_threshold.compaction_window(max(avoided, old_largest), old_model, _resolver(m))
         source = 'effective_compact_window'
     if threshold is None:
-        return result
+        return dict(result, unread=True)
     turns, stopped = _walk(new_path, ev.replace(microsecond=0), avoided, m, threshold)
+    if stopped == 'unreadable':
+        return dict(result, unread=True)
     if not turns and (stopped != 'counterfactual_compaction' or not (_walk(new_path, ev.replace(microsecond=0), 0, m, 2**63)[0] or [])):
         return result
     from _measure import counted_pricing_v5
@@ -477,9 +482,9 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         return result
     try:
         if (old_path.stat().st_mtime_ns, old_path.stat().st_size) != (old_stat.st_mtime_ns, old_stat.st_size) or (new_path.stat().st_mtime_ns, new_path.stat().st_size) != (new_stat.st_mtime_ns, new_stat.st_size):
-            return result
+            return dict(result, unread=True)
     except OSError:
-        return result
+        return dict(result, unread=True)
     weights = [survival.weight(ctx) if survival.usable else 1.0 for _dt, _model, ctx in turns]
     result.update(eligible=True, receiver=receiver, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
                   carry_tokens=int(round(sum(avoided * w for w in weights))),
@@ -501,7 +506,31 @@ def _run_score(row, m, tier_data, compactions):
     # The scorer reads only the compactions in the window before its own event.
     seen = compaction_survival.for_event(compactions, when, 0).sizes
     key = (tuple(sorted((k, repr(v)) for k, v in row.items())), signs, repr(tier_data), tuple(seen))
-    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _score_verified_event(row, m, tier_data, compactions)))
+    return copy.deepcopy(run_memo.memo('lean_score', key, lambda: _stored_score(row, m, tier_data, compactions, paths[-1] if paths else None, key)))
+
+
+def _stored_score(row, m, tier_data, compactions, receiver, key):
+    """The score, kept between report commands until a transcript, a price, an
+    earlier compaction or one of the compaction settings it used changes.
+    A score made without reading a file (``unread``) says nothing and is not kept."""
+    import hashlib
+    from _measure import report_work
+    resolve = _resolver(m)
+
+    def compute():
+        global _asked
+        outer, _asked = _asked, []
+        try:
+            return {'score': _score_verified_event(row, m, tier_data, compactions), 'asked': _asked}
+        finally:
+            _asked = outer
+
+    def same_settings(value):
+        return not value['score'].get('unread') and all([out.get('tokens'), out.get('model_window')] == [tokens, window]
+                   for model, largest, tokens, window in value['asked'] for out in (resolve(model, largest),))
+
+    return report_work.cached('lean-score:%s' % row.get('id'), receiver, compute, priced=True, valid=same_settings, extra=(
+        getattr(m, 'TOKEN_OPTIMIZER_VERSION', None), hashlib.sha256(repr(key).encode()).hexdigest()))['score']
 
 
 def _score_paths(row, m):
@@ -519,7 +548,7 @@ def verified_summary(days=30, since=None, db_path=None):
     try:
         from _measure import lean_resume_receivers
         conn = _connect(db_path, m)
-        try: links = lean_resume_receivers.resolved(conn)
+        try: links = run_memo.for_a_minute('lean_links', str(db_path), lambda: lean_resume_receivers.resolved(conn))
         finally: conn.close()
     except Exception:
         links = {}
@@ -527,7 +556,8 @@ def verified_summary(days=30, since=None, db_path=None):
     compactions = None
     for row in _events(days=days, since=since, db_path=db_path):
         if compactions is None:
-            compactions = compaction_survival.user_history(m, _event_dt(m, row.get('timestamp')))
+            first = _event_dt(m, row.get('timestamp'))
+            compactions = run_memo.memo('compactions', first, lambda: compaction_survival.user_history(m, first))
         if 'receiver=' not in (row.get('detail') or ''):
             receiver = links.get(row.get('id'))
             if not receiver:

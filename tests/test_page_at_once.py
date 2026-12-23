@@ -77,7 +77,9 @@ def test_a_failed_renewal_is_on_the_page_and_in_the_terminal(cli, monkeypatch, c
     assert "could not be renewed" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("damage", [PAGE[:-20], PAGE[60:], PAGE.replace("{", "[", 1), PAGE.replace("{", "null; {", 1), "", b"\xff\xfe"])
+@pytest.mark.parametrize("damage", [PAGE[:-20], PAGE[60:], PAGE.replace("{", "[", 1), PAGE.replace("{", "null; {", 1), "", b"\xff\xfe"],
+                         # PAGE holds the time; a test name with it differs between two collections.
+                         ids=["end-cut-off", "start-cut-off", "wrong-bracket", "no-data", "empty", "not-text"])
 def test_a_damaged_page_is_not_shown(cli, capsys, damage):
     cli.DASHBOARD_PATH.write_bytes(damage if isinstance(damage, bytes) else damage.encode())
     assert _run(cli, ["dashboard", "--user"]) == 0

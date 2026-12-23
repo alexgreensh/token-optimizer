@@ -116,6 +116,26 @@ def test_display_30d_below_threshold_falls_to_tokens():
     assert d["long"] == d["short"]
 
 
+def _unpriced(usd, tokens, **action):
+    s = _summary(usd_action=usd, tokens=tokens)
+    s["action_savings"].update(pricing_complete=False, **action)
+    return savings_headline.build(s)
+
+
+def test_a_missing_price_shows_tokens_instead_of_no_line_at_all():
+    h = _unpriced(5000.0, 55_101_358)
+    assert h["display"]["short"] == "55.1M tokens kept out of context"
+    assert h["usd_30d"] == 5000.0  # the amount itself is unchanged, only not quoted
+
+
+def test_a_missing_price_never_hides_a_loss():
+    assert _unpriced(-30.0, 55_101_358)["display"]["short"] == "Extra cost $30.00 in the last 30 days"
+
+
+def test_a_missing_price_shows_no_line_while_costs_are_still_counted():
+    assert _unpriced(5000.0, 55_101_358, costs_pending=True)["display"] is None
+
+
 def test_display_null_below_all_thresholds():
     h = savings_headline.build(_summary(usd_action=59.0, tokens=999_999))
     assert h["display"] is None

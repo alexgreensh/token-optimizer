@@ -25,7 +25,9 @@ def snapshot(path, info, max_bytes=MAX_SNAPSHOT):
         return None
     with open(path, "rb") as source:
         data = source.read(info.st_size + 1)
-        if len(data) != info.st_size or version(os.fstat(source.fileno())) != version(info):
+        # Without ctime: on Windows an open file has another one than its path (Python 3.12+).
+        # The path's own ctime is compared below, after the read.
+        if len(data) != info.st_size or version(os.fstat(source.fileno()))[:4] != version(info)[:4]:
             return None
     if version(os.stat(path)) != version(info) or b"\0" in data:
         return None

@@ -194,7 +194,8 @@ def test_bash_compress_watch_inherits_streams(monkeypatch, command):
     child, kwargs = calls[0]
     assert child == argv
     assert not kwargs.get("capture_output")
-    assert kwargs.get("stdout") is None and kwargs.get("stderr") is None
+    # Our own streams, by number: Windows hands over none that the call leaves out.
+    assert kwargs.get("stdout") == sys.stdout.fileno() and kwargs.get("stderr") == sys.stderr.fileno()
 
 
 @pytest.mark.parametrize("args", [["ls"], ["tail", "-f", "log"]])

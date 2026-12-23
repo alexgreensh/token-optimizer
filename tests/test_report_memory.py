@@ -77,6 +77,59 @@ def test_a_skill_still_does_not_protect_itself(docs_of):
     assert cleanup_targets._referenced(docs_of(["use own-notes \U0001F680"]), "own-notes")
 
 
+PLACES = ["rules/style.md", "commands/ship.md", "agents/cfo.md", "hooks/check.py", "scripts/run.sh", "scripts/deep/er.py",
+          "projects/-work/memory/notes.md", "skills/helper/tool.py", "skills/helper/deep/part.md"]
+
+
+def _own_files(profile, text):
+    for place in PLACES:
+        path = profile / place
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace("NAME", "named-in-" + path.stem) + "helper\n" * ("helper" in place), encoding="utf-8")
+
+
+def test_the_profiles_own_files_stay_small_too_and_every_name_is_found(docs_of, tmp_path):
+    _own_files(tmp_path / ".claude", "Plain words about nothing in particular.\n" * 2000 + "Use NAME \U0001F389\nuse NAME\n")
+    docs = docs_of([])
+    assert _bytes(docs) < 1.03 * sum(map(len, docs.values()))
+    for place in PLACES:
+        for name in ("named-in-" + Path(place).stem, ("named-in-" + Path(place).stem).upper()):
+            assert cleanup_targets._referenced(docs, name), place
+            assert not cleanup_targets._referenced(docs, name[:-1]), place
+    assert not cleanup_targets._referenced(docs, "helper")  # only its own files name it
+
+
+def test_settings_and_claude_files_stay_one_text(docs_of, tmp_path):
+    """The skill list looks up settings.json as a whole to leave our own entries out."""
+    profile = tmp_path / ".claude"
+    raw = '{\n  "note": "caf\u00e9 \U0001F389",\n  "skillOverrides": {"own-notes": "name-only"}\n}\n'
+    (profile / "settings.json").write_text(raw, encoding="utf-8")
+    (profile / "commands").mkdir()
+    (profile / "commands/CLAUDE.md").write_text("Commands \U0001F389\nSee @more.md\n", encoding="utf-8")
+    (profile / "commands/more.md").write_text("Imported line\n", encoding="utf-8")
+    text = docs_of(["elsewhere"])[None]
+    assert raw in text and "Commands \U0001F389\nSee @more.md\n\nImported line\n" in text
+    assert "elsewhere" not in text
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_file_that_cannot_be_read_counts_as_not_looked(docs_of, tmp_path, monkeypatch, place):
+    _own_files(tmp_path / ".claude", "Use NAME\n")
+    docs_of([])
+    facade = SimpleNamespace(CLAUDE_DIR=tmp_path / ".claude", SETTINGS_PATH=tmp_path / ".claude/settings.json")
+    real, locked = Path.read_text, tmp_path / ".claude" / place
+
+    def read(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError(13, "denied", str(self))
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(PermissionError):
+        cleanup_targets.dependencies(facade, {}, strict=True)
+    docs = cleanup_targets.dependencies(facade, {})
+    assert all(cleanup_targets._referenced(docs, "named-in-" + Path(p).stem) for p in PLACES if p != place)
+
+
 def _transcript(path, calls):
     def row(i, **more):
         return json.dumps({"timestamp": (NOW - timedelta(minutes=i)).isoformat(), "cwd": "/work", **more}) + "\n"

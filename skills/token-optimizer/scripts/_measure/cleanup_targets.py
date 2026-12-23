@@ -6,6 +6,7 @@ import re
 import stat
 import sys
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 
 from config_mutation import _same, _unique_object, move_mcp
@@ -155,19 +156,37 @@ def _by_width(texts):
             yield '\n'.join(lines)
 
 
+def _file_text(path):
+    if path.is_file() and path.stat().st_size <= 512 * 1024:
+        return path.read_text(encoding='utf-8', errors='replace')
+    return None
+
+
+def _file_texts(paths, strict):
+    for path in paths:
+        try:
+            text = _file_text(path)
+        except OSError:
+            if strict:
+                raise
+            continue
+        if text is not None:
+            yield text
+
+
 def dependencies(facade, data, *, strict=False):
     """Index instructions, hooks, scripts, and project memories. Exclude a skill's own definition.
 
     Covers every project this profile knows, because what a caller removes is
     global. ``strict`` raises when an existing file cannot be read.
-    Returns {owner: text}. The key None holds this profile and project as one text (the
-    skill list looks for settings.json in it); other projects come under tuple keys,
-    which no skill name equals.
+    Returns {owner: text}. The key None holds the settings and CLAUDE files of this profile
+    and project as one text (the skill list looks for settings.json in it). All else comes in
+    parts under (owner, number): a skill's files under its name, the rest under ''.
     """
     from . import instruction_reach, project_md_walk
-    documents = {}
+    documents = []
     if isinstance(data, dict) and data.get('hooks'):
-        documents.setdefault(None, []).append(json.dumps(data['hooks'], ensure_ascii=False))
+        documents.append(json.dumps(data['hooks'], ensure_ascii=False))
     project = Path.cwd()
     roots = [facade.CLAUDE_DIR, project / '.claude', *_plugins(facade, data)]
     files = [(None, project / 'CLAUDE.md'), (None, project / 'CLAUDE.local.md')]
@@ -190,7 +209,7 @@ def dependencies(facade, data, *, strict=False):
                 continue
             for child in base.iterdir():
                 # A byte-identical plugin copy can name itself in its own frontmatter.
-                owner = child.name if folder == 'skills' and root != project / '.claude' else None
+                owner = child.name if folder == 'skills' and root != project / '.claude' else ''
                 if child.is_dir():
                     for path in child.rglob('*'):
                         if path.is_file() and path.suffix.lower() in _SCRIPT_EXTS:
@@ -204,23 +223,31 @@ def dependencies(facade, data, *, strict=False):
             mem_dir = pdir / 'memory'
             if mem_dir.is_dir():
                 for path in mem_dir.glob('*.md'):
-                    files.append((None, path))
-    seen = set()
+                    files.append(('', path))
+    seen, parts = set(), {'': []}
     for owner, path in files:
+        claude = path.name.startswith('CLAUDE')
+        if owner or (owner == '' and not claude):
+            parts.setdefault(owner, []).append(path)
+            if not claude:
+                continue
         try:
-            if path.is_file() and path.stat().st_size <= 512 * 1024:
-                text = path.read_text(encoding='utf-8', errors='replace')
-                documents.setdefault(owner, []).append(text)
-                if path.name.startswith('CLAUDE'):
-                    documents.setdefault(None, []).extend(instruction_reach.imported_text(path, text, seen))
+            text = _file_text(path)
+            if text is not None:
+                if not owner:
+                    documents.append(text)
+                if claude:
+                    documents.extend(instruction_reach.imported_text(path, text, seen))
         except OSError:
             if strict:
                 raise
+    docs = {None: '\n'.join(documents)}
     skip = [h for h in (home, facade.CLAUDE_DIR) if h]
-    documents.setdefault(None, [])
-    docs = {owner: '\n'.join(documents.pop(owner)) for owner in list(documents)}
-    others = instruction_reach.other_project_text(facade, strict=strict, skip=skip)
-    docs.update((('other projects', n), part) for n, part in enumerate(_by_width(others)))
+    for owner, paths in parts.items():
+        texts = _file_texts(paths, strict)
+        if not owner:
+            texts = chain(texts, instruction_reach.other_project_text(facade, strict=strict, skip=skip))
+        docs.update(((owner, n), part) for n, part in enumerate(_by_width(texts)))
     return docs
 
 
@@ -240,7 +267,7 @@ def _referenced(docs, name, mcp=False):
     else:
         pattern = r'(?<![\w-])' + re.escape(name) + r'(?![\w-])'
         return any(re.search(pattern, text, re.I) for owner, text in docs.items()
-                   if owner != name)
+                   if (owner[0] if isinstance(owner, tuple) else owner) != name)
 
 
 def skill_target(facade, name, scope, data, docs, *, duplicate=False, broken=False):

@@ -134,6 +134,17 @@ def test_deleted_project_and_transcript_without_a_folder_are_ignored(setup, tmp_
     assert instruction_reach.known_projects(setup["measure"], strict=True) == []
 
 
+@pytest.mark.parametrize("owner,named", [(NAMED, False), ("", True), (UNNAMED, True)])
+def test_the_list_without_a_check_of_its_own_knows_who_owns_a_text(tmp_path, owner, named):
+    import skill_listing_classify as classify
+    (tmp_path / NAMED).mkdir()
+    (tmp_path / NAMED / "SKILL.md").write_text(f"---\nname: {NAMED}\ndescription: Draws charts.\n---\n")
+    entry = classify.classify_skills(
+        components={"skills": {"names": [NAMED]}}, coverage={}, used_dirs=set(), skills_root=tmp_path,
+        docs={None: "", (owner, 0): f"use {NAMED}"})["entries"][0]
+    assert ("referenced_in_instructions" in entry["keep_reasons"]) is named
+
+
 def test_approved_cleanup_sees_other_projects_too(setup, tmp_path):
     other = tmp_path / "finance"
     other.mkdir()

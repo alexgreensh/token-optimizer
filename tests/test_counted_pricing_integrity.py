@@ -215,14 +215,15 @@ def test_legacy_migration_quarantines_prices_before_refresh_and_preserves_histor
         # Readers must quarantine old prices even before migration/collect runs.
         before = m._counted_cumulative_summary()
         assert before["total_usd"] == 0
-        assert before["legacy_unverified_events"] == 3
+        # The old marker row has no proof of a shortened result: it stays stored, but waits for no price.
+        assert before["legacy_unverified_events"] == 2
         assert m._reprice_counted_rows_once(conn) is True
         assert m._reprice_counted_rows_once(conn) is False
         assert m._purge_counted_without_transcripts(conn) == 0
         assert conn.execute("SELECT COUNT(*),SUM(tokens),SUM(reread_tokens) FROM counted_reread").fetchone() == (3, 3_000_000, 6_000_000)
         assert conn.execute("SELECT transcript_mtime FROM counted_reread WHERE event_key='se:1'").fetchone() == (1234,)
     summary = m._counted_cumulative_summary()
-    assert summary["reread_unpriced_tokens"] == 6_000_000
+    assert summary["reread_unpriced_tokens"] == 4_000_000
     assert summary["pricing_complete"] is False
     assert m._action_savings_components({}, summary)["total_usd"] == 0
 

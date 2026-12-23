@@ -321,16 +321,18 @@ def test_p0_detached_workers_can_import_runtime_env_under_isolated_mode(tmp_path
         captured_cmds.append(("posix", list(argv), dict(env)))
         return 12345
 
-    monkeypatch.setattr(os, "posix_spawn", _capture_posix_spawn)
-
-    # 1. hook_checkpoint_fast._spawn_detached_flush
-    hook_checkpoint_fast._spawn_detached_flush(str(SCRIPTS), "claude", "end", "sid-w", "")
-    # 2. cursor_bridge_rollup._spawn_coalesced
-    cursor_bridge_rollup._spawn_coalesced(lambda: SCRIPTS / "measure.py", lambda *a, **k: None)
-    # 3. antigravity_hook_bridge._spawn_coalesced_stop
-    antigravity_hook_bridge._spawn_coalesced_stop(
-        SCRIPTS / "measure.py", {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
-    )
+    # Only while the workers are started: from Python 3.13 subprocess itself
+    # uses posix_spawn, and the runs below are real.
+    with monkeypatch.context() as spying:
+        spying.setattr(os, "posix_spawn", _capture_posix_spawn)
+        # 1. hook_checkpoint_fast._spawn_detached_flush
+        hook_checkpoint_fast._spawn_detached_flush(str(SCRIPTS), "claude", "end", "sid-w", "")
+        # 2. cursor_bridge_rollup._spawn_coalesced
+        cursor_bridge_rollup._spawn_coalesced(lambda: SCRIPTS / "measure.py", lambda *a, **k: None)
+        # 3. antigravity_hook_bridge._spawn_coalesced_stop
+        antigravity_hook_bridge._spawn_coalesced_stop(
+            SCRIPTS / "measure.py", {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+        )
     assert len(captured_cmds) == 3, f"Expected 3 captured spawns, got {len(captured_cmds)}"
 
     # Execute a tiny probe replacing measure.py with a temp script that imports runtime_env

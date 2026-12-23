@@ -244,7 +244,8 @@ def test_an_older_note_waits_until_every_transcript_that_could_hold_it_was_searc
     _older_event(conn)
     monkeypatch.setattr(lr, '_INLINE_FILES', 0)
     _searched_by_an_earlier_version(conn)
-    lr.collect(conn, CONVERT.__func__, max_files=1)
+    # Two files: the January one and june, where the note is found. The twin is still unread.
+    assert lr.collect(conn, CONVERT.__func__, max_files=2)['matches'] == 1
     assert lr.resolved(conn) == {1: RECEIVER}
     lr.collect(conn, CONVERT.__func__, max_files=None)
     assert lr.resolved(conn) == {1: RECEIVER}  # delivered to two sessions: nobody's
@@ -267,3 +268,12 @@ def test_only_transcripts_from_the_time_of_the_older_notes_are_searched(tmp_path
     os.utime(before, (stamp, stamp))
     _searched_by_an_earlier_version(conn)
     assert lr.collect(conn, CONVERT.__func__, max_files=None)['scanned'] == 1  # the January one
+
+
+def test_both_searches_together_stay_within_the_files_of_one_pass(tmp_path):
+    conn = _ledger(tmp_path)
+    _older_event(conn)
+    for n in range(4):
+        _add_session(conn, tmp_path, 10 + n, 'busy%d' % n, '2026-01-01', 'nothing here\n')
+    # Newer wording: the four new files. Older wording: those and the January one.
+    assert [lr.collect(conn, CONVERT.__func__, max_files=3)['scanned'] for _ in range(4)] == [3, 3, 3, 0]

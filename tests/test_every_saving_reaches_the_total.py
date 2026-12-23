@@ -18,6 +18,7 @@ import time
 
 import pytest
 
+import test_keepwarm_in_session as keepwarm
 import test_listing_trim as guides
 import test_shared_prefix_savings as listings
 import test_tool_loading as tools
@@ -27,6 +28,7 @@ from test_lever_materialize import measure  # noqa: F401  (fixture: a facade in 
 from test_tool_loading import CORE, facade, listed, receipt, reply, shape, write  # noqa: F401
 
 from _measure import lever_materialize, suggestion_savings, tool_loading  # noqa: E402
+import shell_noise  # noqa: E402
 
 MODEL = "claude-opus-5-6"
 START = tools.NOW - timedelta(hours=3)
@@ -254,11 +256,12 @@ def test_the_page_itself_carries_the_amount(facade, tmp_path):  # noqa: F811
 
 @pytest.mark.parametrize("on", [True, False])
 def test_prompt_guesses_paused(facade, tmp_path, on):  # noqa: F811
-    write(tmp_path, "s1", requests(4))
+    sid = "session-guesses"  # under six characters an id counts as unknown, and no real one is that short
+    write(tmp_path, sid, requests(4))
     facade.collect_sessions(days=30, quiet=True)
     if on:  # what the module hands over when the next session starts
         at = int((START + timedelta(minutes=10)).timestamp() * 1000)
-        assert suggestion_savings.record(facade, {"action": "suggestions-skipped", "skips": [{"sid": "s1", "at": at}]})["inserted"] == 1
+        assert suggestion_savings.record(facade, {"action": "suggestions-skipped", "skips": [{"sid": sid, "at": at}]})["inserted"] == 1
     stands_in_both(facade, on)
 
 
@@ -269,7 +272,9 @@ def test_shell_noise(facade, tmp_path, on):  # noqa: F811
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TOKEN_OPTIMIZER"))}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "data"),
                TOKEN_OPTIMIZER_RUNTIME="claude", TOKEN_OPTIMIZER_SHELL_NOISE="1" if on else "0")
-    noise = "".join(f"{tmp_path}/.bash_profile: line {n}: /opt/tool/env: No such file or directory\n" for n in range(50, 60))
+    line = f"{tmp_path}/.bash_profile: line {{}}: /opt/tool/env: No such file or directory\n"
+    # As many lines as fit: the hook leaves a block over its limit alone, and the test folder's name is long.
+    noise = "".join(line.format(n) for n in range(50, 50 + shell_noise._MAX_BLOCK_CHARS // len(line)))
     shown = []
     for i in range(4):
         payload = {"session_id": "s1", "tool_name": "Bash", "tool_use_id": f"t{i}", "transcript_path": str(path), "cwd": str(tmp_path),
@@ -297,6 +302,9 @@ def test_shell_noise(facade, tmp_path, on):  # noqa: F811
 @pytest.mark.parametrize("on", [True, False])
 def test_keep_warm_net_of_its_cost(terminal, on):  # noqa: F811
     if on:
+        # The session wrote its own context. One that finds it cached at the start owes nothing to the ping.
+        terminal.request("one", read=0, write=keepwarm.TOKENS)
+        terminal.now += 60
         terminal.ping("one")
         terminal.back("one", 20, cold=False)
     else:

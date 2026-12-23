@@ -18,7 +18,9 @@ Two layers of protection here:
 """
 from __future__ import annotations
 
+import ast
 import importlib
+import os
 import re
 import sys
 import tempfile
@@ -55,6 +57,38 @@ def test_every_fchmod_call_is_guarded():
         f"unguarded os.fchmod() call(s) at {unguarded} -- os.fchmod does not exist on "
         "Windows; wrap with `if hasattr(os, \"fchmod\"):`"
     )
+
+
+def _unguarded(source):
+    """Lines that call os.fchmod outside a condition that asks for it or for the system."""
+    tree, parent = ast.parse(source), {}
+    for node in ast.walk(tree):
+        parent.update((child, node) for child in ast.iter_child_nodes(node))
+    lines = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "fchmod"):
+            continue
+        up, guarded = node, False
+        while up in parent and not guarded:
+            child, up = up, parent[up]
+            if isinstance(up, (ast.If, ast.IfExp)):
+                test = ast.get_source_segment(source, up.test) or ""
+                guarded = child is not up.test and bool(re.search(r"fchmod|\bnt\b|posix|WINDOWS", test))
+            elif isinstance(up, ast.Try) and child in up.body and len(up.body) == 1:  # nothing else is lost with it
+                caught = [ast.get_source_segment(source, h.type) if h.type else "Exception" for h in up.handlers]
+                guarded = any("AttributeError" in name or name in ("Exception", "BaseException") for name in caught)
+        if not guarded:
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def test_every_script_guards_it_too():
+    """carry_result_shrink.py was not looked at here, and saved nothing on Windows before Python 3.13."""
+    assert _unguarded("import os\nif x:\n    os.fchmod(1, 2)\n") == [3]
+    assert _unguarded("import os\nif hasattr(os, 'fchmod'):\n    os.fchmod(1, 2)\n") == []
+    found = {path.relative_to(SCRIPTS).as_posix(): _unguarded(path.read_text(encoding="utf-8"))
+             for path in SCRIPTS.rglob("*.py")}
+    assert len(found) > 200 and {name: lines for name, lines in found.items() if lines} == {}
 
 
 # --- Layer 2: functional Windows simulation ---
@@ -108,3 +142,11 @@ def test_keepwarm_marker_write_survives_missing_fchmod(m, monkeypatch):
         f"got {result!r} -- an unguarded os.fchmod AttributeError would propagate here "
         "since it is not an OSError caught by the writer's except clause"
     )
+
+
+def test_what_was_already_shown_is_remembered_without_fchmod(m, monkeypatch):
+    import carry_result_shrink as carry
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    path = carry._index_path("windows-store")
+    carry._save_index("windows-store", {"files": {"a": []}})
+    assert path.is_file() and not list(path.parent.glob("*.tmp"))

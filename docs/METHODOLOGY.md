@@ -150,7 +150,11 @@ carried — is an estimate, and lives in section 3.4, never here.
   counted.
 - **Our own notes are charged, their benefit is not credited.** Every note Token
   Optimizer adds, including the recovery note after a compaction, is subtracted for its
-  first read and every later one. What the recovery note saves is in no total.
+  first read and every later one. What the recovery note saves is in no total. The
+  charge follows the rules for removed context, request by request on that session's own
+  model: the first read at the cache-write price, a rebuilt cache at the write price
+  again, any other repeat at the cache-read price. Only a request whose model has no
+  price card uses the ledger's average rates.
 - Verbosity is folded per API request, never per transcript line.
 
 ### 3.2 Model routing (estimated)

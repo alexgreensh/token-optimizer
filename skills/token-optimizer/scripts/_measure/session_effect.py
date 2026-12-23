@@ -34,9 +34,9 @@ import os
 import re
 import time
 
-from . import _compat, run_memo, transcript_stream
+from . import _compat, own_note_price, run_memo, transcript_stream
 
-SCANNER_VERSION = 5
+SCANNER_VERSION = 6
 _MARKER = b'[Token Optimizer'
 _EVIDENCE_TYPES = ('hook_additional_context', 'hook_system_message')
 _RESTORE_PREFIXES = ('[Token Optimizer] Cold-resume lean',)
@@ -85,8 +85,8 @@ def scan_transcript(path):
     """One pass over a transcript for TO evidence and injected-context cost.
 
     Returns {'markers', 'injections', 'restore_tokens', 'days': {day: [injected,
-    reread]}} or None when unreadable. A parent API call is one new requestId
-    (or message id) on an assistant line; every such call re-reads the context
+    reread]}, 'billed': see own_note_price} or None when unreadable. A parent API
+    call is one new requestId (or message id) on an assistant line; every such call re-reads the context
     injections made since the last compaction, except the first call after an
     injection, which is its first read (counted as injected, not reread).
     """
@@ -95,6 +95,8 @@ def scan_transcript(path):
     except OSError:
         return None
     out = {'markers': 0, 'injections': 0, 'restore_tokens': 0, 'days': {}}
+    meter = own_note_price.Meter()
+    out['billed'] = meter.billed
     active = unseen = active_expand = unseen_expand = 0
     seen = set()
     expand_seen = set()
@@ -105,6 +107,7 @@ def scan_transcript(path):
             day = m.group(1).decode()
         if b'"compact_boundary"' in line:
             active = unseen = active_expand = unseen_expand = 0
+            meter.compacted()
             continue
         if _MARKER in line and b'"attachment"' in line:
             try:
@@ -126,6 +129,7 @@ def scan_transcript(path):
             out['injections'] += 1
             active += tokens
             unseen += tokens
+            meter.add(tokens)
             out['days'].setdefault(day, [0, 0, 0, 0])[0] += tokens
             continue
         if _ASSISTANT_RE.search(line) and active:
@@ -133,6 +137,7 @@ def scan_transcript(path):
             key = m.group(1) if m else None
             if key is not None and key not in seen:
                 seen.add(key)
+                meter.request(day, line)
                 reread = active - unseen
                 expand_reread = active_expand - unseen_expand
                 unseen = unseen_expand = 0
@@ -158,6 +163,7 @@ def scan_transcript(path):
                     unseen += tokens
                     active_expand += tokens
                     unseen_expand += tokens
+                    meter.add(tokens, expand=True)
                     out['days'].setdefault(day, [0, 0, 0, 0])[0] += tokens
                     out['days'].setdefault(day, [0, 0, 0, 0])[2] += tokens
             except (ValueError, TypeError, AttributeError):
@@ -204,9 +210,10 @@ def _evidence(conn, paths, budget_s, left=None):
         row = cached.get(path)
         if row and row[2] == SCANNER_VERSION:
             try:
+                days, billed = json.loads(row[6])
                 last[path] = {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5],
-                              'days': json.loads(row[6] or '{}')}
-            except ValueError:
+                              'days': days, 'billed': billed}
+            except (TypeError, ValueError):
                 pass
         if path in last and row[0] == st.st_size and row[1] == st.st_mtime and not transcript_stream.needs_resume(path):
             out[path] = last[path]
@@ -239,7 +246,7 @@ def _evidence(conn, paths, budget_s, left=None):
                     continue
                 conn.execute('INSERT OR REPLACE INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)',
                              (path, st.st_size, st.st_mtime, SCANNER_VERSION, scan['markers'],
-                              scan['injections'], scan['restore_tokens'], json.dumps(scan['days']),
+                              scan['injections'], scan['restore_tokens'], json.dumps([scan['days'], scan['billed']]),
                               time.strftime('%Y-%m-%dT%H:%M:%S')))
                 conn.commit()
             except Exception:
@@ -368,6 +375,18 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
                     exp_rr += _int(pair[3])
         return inj, rr, exp, exp_rr
 
+    tier = facade.PRICING_TIERS.get(facade._load_pricing_tier(), facade.PRICING_TIERS['anthropic']) if facade else None
+    paid = {}
+
+    def pay(path):
+        billed = (evidence.get(path) or {}).get('billed') or {}
+        note = own_note_price.cost(
+            billed, start_day, end_day,
+            lambda model, prompt, day: facade._counted_exact_card(model, tier, prompt, day) if facade else None,
+            facade._counted_oneshot_rate if facade else None)
+        for name, value in note.items():
+            paid[name] = paid.get(name, 0) + value
+
     classes = ('ledger', 'logged_no_ledger', 'ran_unlogged', 'not_ran', 'unknown')
     cov = {c: {'sessions': 0, 'traffic_tokens': 0} for c in classes}
     fleet = {'sessions': 0, 'traffic_tokens': 0, 'actual_usd': 0.0, 'saved_tokens': 0,
@@ -402,6 +421,7 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             fleet['actual_usd'] += v['usd']
             fleet['saved_tokens'] += s[0] + s[1]
             fleet['saved_usd'] += s[2]
+            pay(v['path'])
             fleet['overhead_tokens'] += inj
             fleet['overhead_reread_tokens'] += rr
             oh['injected_tokens'] += inj
@@ -462,8 +482,8 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         if known:
             one_rate = one_rate or sum(r['input_rate_per_m'] for r in known) / len(known) / 1e6
             rr_rate = rr_rate or sum(r['cache_read_rate_per_m'] for r in known) / len(known) / 1e6
-    oh_usd = oh['injected_tokens'] * one_rate + oh['reread_tokens'] * rr_rate
-    fleet_oh_usd = fleet['overhead_tokens'] * one_rate + fleet['overhead_reread_tokens'] * rr_rate
+    # Exact where the request names a priced model; the average is only for the rest.
+    oh_usd = fleet_oh_usd = paid.get('usd', 0) + paid.get('first', 0) * one_rate + paid.get('reread', 0) * rr_rate
     fleet_oh = fleet['overhead_tokens'] + fleet['overhead_reread_tokens']
     total_traffic = sum(c['traffic_tokens'] for c in cov.values())
     total_sessions = sum(c['sessions'] for c in cov.values())
@@ -516,14 +536,15 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         'overhead': {
             'injections': oh['injections'], 'injected_tokens': oh['injected_tokens'],
             'reread_tokens': oh['reread_tokens'], 'usd': round(oh_usd, 6),
-            'unpriced_tokens': (0 if one_rate else oh['injected_tokens']) + (0 if rr_rate else oh['reread_tokens']),
+            'unpriced_tokens': (0 if one_rate else paid.get('first', 0)) + (0 if rr_rate else paid.get('reread', 0)),
             'expand_tokens': oh['expand_tokens'], 'expand_reread_tokens': oh['expand_reread_tokens'],
-            'expand_usd': round(oh['expand_tokens'] * one_rate + oh['expand_reread_tokens'] * rr_rate, 6),
+            'expand_usd': round(paid.get('expand_usd', 0) + paid.get('expand_first', 0) * one_rate
+                                + paid.get('expand_reread', 0) * rr_rate, 6),
             'restore_tokens_not_netted': oh['restore_tokens'],
             'sessions_scanned': oh['sessions_scanned'], 'tier': 'estimated',
             'pending_sessions': sum(1 for v in window.values() if v['path'] in left),
-            'basis': 'hook additionalContext starting with "[Token Optimizer", priced at the counted '
-                     "ledger's average one-shot and reread rates or observed model cards",
+            'basis': 'hook additionalContext starting with "[Token Optimizer", priced request by request on the '
+                     "model's own card like removed context; the ledger's average rates only without a card",
         },
     }
 

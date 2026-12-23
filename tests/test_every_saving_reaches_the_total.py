@@ -37,7 +37,9 @@ KINDS = ("tool_schema_deferral", "listing_trim", "shared_prefix_estimated", "sug
 
 
 def requests(count, **usage):
-    return [reply(f"m{i}", START + timedelta(minutes=i), model=MODEL, **{"cr": 60_000, "w1": 300, **usage}) for i in range(count)]
+    """Each request reads what the one before left in the cache and writes 300 tokens more."""
+    return [reply(f"m{i}", START + timedelta(minutes=i), model=MODEL, **{"cr": 60_000 + 300 * i, "w1": 300, **usage})
+            for i in range(count)]
 
 
 def booked(facade):
@@ -123,7 +125,7 @@ def test_an_open_session_counts_and_grows_without_counting_twice(facade, tmp_pat
     early = booked(facade)[0]
     with Path(path).open("a", encoding="utf-8") as stream:
         for i in range(100):
-            stream.write(json.dumps(reply(f"later{i}", START + timedelta(minutes=175), model=MODEL, cr=60_000, w1=300)) + "\n")
+            stream.write(json.dumps(reply(f"later{i}", START + timedelta(minutes=175), model=MODEL, cr=120_000 + 300 * i, w1=300)) + "\n")
     stands_in_both(facade, True)  # still one row, and both amounts are that row
     late = booked(facade)[0]
     if session is shared_listings:
@@ -189,7 +191,7 @@ def test_a_session_that_writes_for_hours_is_counted_about_twice_an_hour(facade, 
     for turn in range(46):
         turn_ends.ahead = turn * 480
         with Path(path).open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(reply(f"t{turn}", START + timedelta(minutes=175), model=MODEL, cr=60_000, w1=300)) + "\n")
+            stream.write(json.dumps(reply(f"t{turn}", START + timedelta(minutes=175), model=MODEL, cr=105_000 + 300 * turn, w1=300)) + "\n")
         os.utime(path, (time.time() + turn_ends.ahead,) * 2)
         facade.collect_sessions(days=30, quiet=True)
     conn = sqlite3.connect(facade.TRENDS_DB)

@@ -191,6 +191,66 @@ def test_a_cold_tool_list_is_charged_in_full(facade, conn, tmp_path):
     assert usd < 0  # ten short requests do not earn a cold start back, and the row says so
 
 
+def priced(facade, conn, home, requests, *, models=(), calls=None, eager=None):
+    rows = []
+    for i, (cr, w1) in enumerate(requests):
+        if not i or (eager and i in eager):
+            rows.append(shape((eager or {}).get(i, CORE), ["Workflow"]))
+        rows.append(reply(f"m{i}", NOW + timedelta(minutes=i), cr=cr, w1=w1, calls=(calls or {}).get(i, ()),
+                          model=dict(enumerate(models)).get(i, MODEL)))
+    receipt(facade, "s1", ["Workflow"])
+    return count(facade, conn, write(home, "s1", rows))[1][2]
+
+
+def test_a_list_that_expired_in_the_session_would_have_been_written_whole(facade, conn, tmp_path):
+    """The request before had the same list, so the stock list had expired as well: no charge, and a write saved."""
+    detail = priced(facade, conn, tmp_path, [(20_000, 100), (20_100, 100), (0, 20_300), (20_300, 100)])
+    assert detail["credit_usd"] == pytest.approx(1000 * (3 * 0.30 + 6.0) / 1e6, abs=1e-6)
+    assert detail["written_usd"] == pytest.approx(1000 * (6.0 - 0.30) / 1e6, abs=1e-6)
+    assert detail["cold_requests"] == 0 and detail["cold_usd"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"requests": [(0, 20_300), (20_300, 100)]},                                        # the session's first request
+    {"models": (MODEL, "claude-opus-4-6")},                                            # another model has its own cache
+    {"eager": {0: CORE, 1: (*CORE, "Glob")}},                                          # the list itself changed
+])
+def test_a_cold_list_that_may_have_been_warm_without_us_stays_charged(facade, conn, tmp_path, change):
+    detail = priced(facade, conn, tmp_path, **{"requests": [(20_000, 100), (0, 20_300)], **change})
+    assert not detail.get("written_usd") and detail["cold_requests"] == 1 and detail["cold_usd"] > 0
+
+
+def test_a_loaded_tool_is_charged_as_a_write_again_when_it_is_written_again(facade, conn, tmp_path):
+    calls = {0: [("ToolSearch", {"query": "select:Workflow"})]}
+    warm = [(20_000, 100), (20_100, 1_100), (21_200, 100)]
+    before = priced(facade, conn, tmp_path / "a", warm, calls=calls)["detour_usd"]
+    conn.execute("DELETE FROM savings_events")
+    after = priced(facade, conn, tmp_path / "b", [*warm[:2], (7_000, 14_300)], calls=calls)["detour_usd"]
+    assert after - before == pytest.approx(1000 * (6.0 - 0.30) / 1e6, abs=2e-6)
+
+
+def test_the_charge_for_a_loaded_tool_ends_at_a_compaction(facade, conn, tmp_path):
+    """Loaded at 100,000 tokens, three requests later the context is summarized: ten more requests carry nothing."""
+    load = [("ToolSearch", {"query": "select:Workflow"})]
+    requests = [(100_000, 0)] * 4 + [(20_000, 0)] * 10
+    once = priced(facade, conn, tmp_path / "a", requests, calls={0: load})["detour_usd"]
+    trip = lambda prompt: (prompt + 10) * 0.30 + 180 * 6.0 + 120 * 15.0  # noqa: E731
+    assert once == pytest.approx((trip(100_000) + 1000 * (6.0 + 3 * 0.30)) / 1e6, abs=2e-6)
+    conn.execute("DELETE FROM savings_events")
+    twice = priced(facade, conn, tmp_path / "b", requests, calls={0: load, 5: load})["detour_usd"]
+    assert twice - once == pytest.approx((trip(20_000) + 1000 * (6.0 + 8 * 0.30)) / 1e6, abs=2e-6)
+
+
+@pytest.mark.parametrize("requests, writes", [
+    ([(15_000, 5_000), (20_000, 100), (15_000, 5_300)], 2), ([(19_990, 10), (20_000, 100), (20_100, 100)], 0)])
+def test_a_shorter_list_counts_at_the_write_price_where_it_was_written(facade, conn, tmp_path, requests, writes):
+    receipt(facade, "s1", [], CUT)
+    path = write(tmp_path, "s1", [shape(CORE), listed()] + [
+        reply(f"m{i}", NOW, cr=cr, w1=w1) for i, (cr, w1) in enumerate(requests)])
+    _, row = count(facade, conn, path, seen_before=False)
+    assert row[0] == pytest.approx(CUT / 2.4 * (writes * 6.0 + (3 - writes) * 0.30) / 1e6, abs=2e-6)
+
+
 def test_a_tool_loaded_later_pays_its_round_trip_once(facade, conn, tmp_path):
     receipt(facade, "s1", ["Workflow"])
     calls = {3: [("ToolSearch", {"query": "select:Workflow"})], 4: [("Workflow", {})]}

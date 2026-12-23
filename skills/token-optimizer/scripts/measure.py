@@ -3560,14 +3560,14 @@ _session_model_reprice = _measure_compat.bind(_measure_providers['pricing']._ses
 _COUNTED_SE_EVENT_TYPES = (
     "tool_archive", "tool_archive_reexpand", "refetch_denial",
     "structure_map", "delta_read", "delta_read_reread", "codemap_outline", "read_retry_cost",
-    "builtin_grep", "builtin_glob", "big_read_preview",
+    "builtin_grep", "builtin_glob", "big_read_preview", "contextignore_block", "redundant_block",
 )
 # compression_events features that are bookkeeping, not removals.
 _COUNTED_CE_EXCLUDED_FEATURES = (
     "quality_nudge", "loop_detection", "cohort_demoted", "fresh_session_nudge",
     "cache_drop_warning", "first_read_edit_followup",
     "delta_read", "delta_read_reread", "read_retry_cost",  # signed effects belong to savings_events
-    "structure_map", "big_read_preview",  # same: logged to both ledgers, savings_events owns it
+    "structure_map", "big_read_preview", "contextignore_block", "redundant_block",  # same: savings_events owns it
 )
 # Ledger events count from here; earlier months use transcript markers instead
 # (the Mar-Apr ledger logged 4+13 events against 73+232 physical markers).

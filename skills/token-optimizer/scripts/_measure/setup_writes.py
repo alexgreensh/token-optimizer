@@ -42,6 +42,31 @@ def wrote(at, cr, cc):
     return at is not None and cc > 0 and cr <= at[0] and cc >= at[1]
 
 
+def front(transcript, estimate):
+    """(read, room) of a session's first request: how far its cache read reached, and how many tokens
+    are left unread beyond every known part of its first message. (0, 0) when nothing shows that."""
+    from . import first_call_context, setup_step
+    seen = setup_step.observe_step(first_call_context.transcript(transcript), estimate) or {}
+    read = seen.get("read")
+    room = seen["total"] - read - sum((seen.get("components") or {}).values()) if isinstance(read, int) else -1
+    return (read, room) if room >= 0 else (0, 0)
+
+
+def stands(size, index, previous, first, compacted=False):
+    """How far a read may reach without touching a text of this size that request index is the first to
+    carry. In the first message, and after a compaction: behind what the first request read, if that is
+    shown. Added later: behind the whole prompt before it."""
+    if index and not compacted:
+        return previous
+    return first[0] if first[1] >= size else 0
+
+
+def rewritten(pieces, cr, cc):
+    """Tokens of the pieces (at, size sent, tokens) that a request which read cr and wrote cc wrote."""
+    found = [p for p in pieces if wrote(p[:2], cr, cc)]
+    return sum(p[2] for p in found) if sum(p[1] for p in found) <= cc else 0.0
+
+
 def price(card, tokens, cc, one_hour):
     """(1-hour dollars, 5-minute dollars) for tokens written by a request that wrote cc, one_hour of it for an hour."""
     base = float(card.get("input") or card.get("cache_read") or 0)

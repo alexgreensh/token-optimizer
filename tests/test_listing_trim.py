@@ -62,7 +62,8 @@ def receipt(facade, sid, given=False, **over):
 
 
 def turns(count, start=0, cr=20000, **kw):
-    return [reply(f"m{start + i}", NOW + timedelta(minutes=start + i), cr=cr, w1=500, **kw) for i in range(count)]
+    """Requests that only read: nothing in them was written to the cache."""
+    return [reply(f"m{start + i}", NOW + timedelta(minutes=start + i), cr=cr, **kw) for i in range(count)]
 
 
 def count(facade, conn, tmp_path, rows, sid="sess-one"):
@@ -103,7 +104,7 @@ def test_waiting_tools_and_subagents_are_not_use(tmp_path):
 def test_saves_the_missing_text_on_every_request_at_the_read_price(facade, conn, tmp_path):
     receipt(facade, "sess-one")
     out = count(facade, conn, tmp_path, [announce(), *turns(10)])
-    card = lever_savings._card_for(facade, "claude-sonnet-4-6", lever_savings._tier_data(facade), 20510,
+    card = lever_savings._card_for(facade, "claude-sonnet-4-6", lever_savings._tier_data(facade), 20010,
                                    as_of=lever_savings._utc_naive(NOW.isoformat()))
     gone = (len(FULL) - len(SHORT)) / listing_trim.CUT_CHARS_PER_TOKEN
     assert out["cost_saved_usd"] == pytest.approx(10 * gone * card["cache_read"] / 1e6, abs=1e-6)
@@ -126,6 +127,53 @@ def test_the_short_text_counts_in_a_recorded_system_prompt_too(facade, conn, tmp
     receipt(facade, "sess-one")
     snapshot = {"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["You are", f"# Shared\n{SHORT}\n"]}}
     assert count(facade, conn, tmp_path, [announce(""), snapshot, *turns(10)])["cost_saved_usd"] > 0
+
+
+GONE = (len(FULL) - len(SHORT)) / listing_trim.CUT_CHARS_PER_TOKEN
+SENT = {"rendered": [{"content": "listing " * 900}], "type": "attachment",
+        "attachment": {"type": "skill_listing", "content": "listing " * 900}}
+
+
+def paid(*requests):
+    """One request each: (cache read, written for an hour)."""
+    return [reply(f"m{i}", NOW + timedelta(minutes=i), cr=cr, w1=w1) for i, (cr, w1) in enumerate(requests)]
+
+
+@pytest.mark.parametrize("requests, writes", [
+    ([(15_000, 5_000), (20_000, 100), (20_100, 100)], 1),    # read the system part, wrote the first message
+    ([(15_000, 5_000), (20_000, 100), (15_000, 5_300)], 2),  # and wrote it again after a pause
+    ([(0, 20_000), (20_000, 100), (20_100, 100)], 1),        # read nothing: wrote everything
+    ([(19_000, 1_000), (20_000, 100), (20_100, 100)], 0),    # less unread than the first message holds: unknown
+    ([(15_000, 0), (20_000, 100), (20_100, 100)], 0),        # wrote nothing
+])
+def test_a_request_shown_to_have_written_the_text_counts_at_the_write_price(facade, conn, tmp_path, requests, writes):
+    receipt(facade, "sess-one")
+    out = count(facade, conn, tmp_path, [announce(), SENT, *paid(*requests)])
+    # Sonnet: read $0.30, one-hour write $6 a million.
+    assert out["cost_saved_usd"] == pytest.approx(GONE * (writes * 6.0 + (3 - writes) * 0.30) / 1e6, abs=2e-6)
+
+
+def test_a_text_announced_later_was_written_by_that_request(facade, conn, tmp_path):
+    receipt(facade, "sess-one")
+    first, *rest = paid((15_000, 5_000), (20_000, 400), (20_400, 100))
+    out = count(facade, conn, tmp_path, [SENT, first, announce(), *rest])
+    assert out["cost_saved_usd"] == pytest.approx(GONE * (6.0 + 0.30) / 1e6, abs=2e-6)
+
+
+def test_a_text_in_the_system_prompt_was_written_only_by_a_request_that_read_nothing(facade, conn, tmp_path):
+    snapshot = {"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": [SHORT]}}
+    for sid, read, price in (("sess-one", 15_000, 0.30), ("sess-two", 0, 6.0)):
+        receipt(facade, sid)
+        out = count(facade, conn, tmp_path, [snapshot, SENT, *paid((read, 20_000 - read))], sid)
+        assert out["cost_saved_usd"] == pytest.approx(GONE * price / 1e6, abs=1e-6)
+
+
+def test_a_text_handed_over_is_charged_as_a_write_again_when_it_is_written_again(facade, conn, tmp_path):
+    receipt(facade, "sess-one", given=True)
+    first, second, third = paid((15_000, 5_000), (20_000, 1_000), (15_000, 6_500))
+    count(facade, conn, tmp_path, [announce(), SENT, first, handed(), second, third])
+    detail = json.loads(conn.execute("SELECT detail FROM savings_events").fetchone()[0])
+    assert detail["handed_over_usd"] == pytest.approx(len(BACK) / listing_trim.BACK_CHARS_PER_TOKEN * 2 * 6.0 / 1e6, abs=1e-6)
 
 
 def test_a_text_handed_over_is_charged_and_can_lose(facade, conn, tmp_path):

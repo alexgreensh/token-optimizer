@@ -411,8 +411,8 @@ function savingsCapacityNote(cg) {
 }
 
 function savingsOverallAmount(overall, soFar, data) {
-  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' +
-    savingsGuess(overall.usd, (savingsSinceInstall(data) || {}).routing) + (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
+  var SI = savingsSinceInstall(data) || {}, again = ((data.savings.since_install || {}).all_in || {}).routing_pending && overall.usd - SI.all > 1;
+  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' + (again ? '<span class="st-sub">Part of this is an estimate that is being counted again.</span>' : savingsGuess(overall.usd, SI.routing)) + (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
 }
 // How much of a saved amount is the estimate for cheaper models, in words beside the number.
 function savingsGuess(saved, routing) {

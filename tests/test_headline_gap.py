@@ -172,3 +172,12 @@ def test_the_estimate_for_cheaper_models_is_named_beside_the_number(routing, wor
     ai['components_usd'] = dict(ai['components_usd'], routing_estimated=routing, routing_measured=0.0)
     head = re.sub(r'<[^>]+>', ' ', story(data).split('<details')[0].split('saved since you installed')[1])
     assert f'{word} an estimate: about ${routing:,.0f} from cheaper models.' in head
+
+
+@pytest.mark.parametrize('headline,shown', [(3800.0, True), (350.0, False)])
+def test_an_estimate_being_counted_again_is_still_named_beside_the_number(headline, shown):
+    # The lines are 350.00 without the estimate. A headline equal to them holds none.
+    head = story(payload(headline, routing_pending=True)).split('<details')[0]
+    assert ('Part of this is an estimate that is being counted again.' in head) is shown
+    assert 'from cheaper models' not in head.split('saved since you installed')[1].split('st-tip-total')[0]
+    assert 'being counted again' not in story(payload(headline)).split('<details')[0]

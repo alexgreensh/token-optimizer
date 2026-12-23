@@ -156,7 +156,8 @@ def test_windows_checkpoint_is_saved_in_the_install_checkpoint_directory(guard, 
     monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
 
-    result = cold_guard.bounded_evaluate(facade, hook_input, time.time(), 2.0)
+    # This is about where the worker saves; a busy machine needs more than the hook's 2.0s to start it.
+    result = cold_guard.bounded_evaluate(facade, hook_input, time.time(), 20.0)
 
     assert result["kind"] == "block"
     assert json.loads(marker.read_text())["kind"] == "block"

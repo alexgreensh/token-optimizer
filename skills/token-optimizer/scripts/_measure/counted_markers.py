@@ -28,6 +28,9 @@ def removed_tokens(line, sidechain=False):
         return []
     if record.get("isSidechain") and not sidechain:
         return []
+    reply = record.get("toolUseResult")
+    if isinstance(reply, dict) and "file" in reply:
+        return []  # a Read: the pointer would be the end of the file itself
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     out = []

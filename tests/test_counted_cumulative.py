@@ -279,15 +279,22 @@ def test_summary_empty_ledger_is_complete_zero(m, tmp_path, monkeypatch):
 # 4. PRE-LEDGER ERA: marker backfill
 # ---------------------------------------------------------------------------
 
+def shortened_result(ts=None, removed=10_000):
+    """A transcript line with a tool result that arrived shortened, as in March 2026."""
+    text = "p" * 400 + "\n\n[Full result archived (%s chars). Use 'expand toolu_1' to retrieve.]"
+    chars = removed * 4 + len(text % "40,000")
+    line = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": text % format(chars, ",")}]}}
+    return json.dumps(dict(line, timestamp=_iso_z(ts)) if ts else line)
+
+
 def test_marker_backfill_counts_old_transcripts_once(m, tmp_path, monkeypatch):
     dbp = _db(m, tmp_path, monkeypatch)
     start = datetime(2026, 3, 10, 12, 0, 0)
     p, _ = _transcript(m, tmp_path, monkeypatch, sid="0ld00000-1111-2222-3333-444455556666",
                        n_turns=6, start=start)
-    # Inject a sized marker after turn 1 (a user line, old format has no size).
     lines = p.read_text().splitlines()
-    marker = json.dumps({"type": "user", "timestamp": _iso_z(start + timedelta(seconds=80)),
-                         "message": {"content": "[Full result archived (40,000 chars) - saved]"}})
+    marker = shortened_result(start + timedelta(seconds=80))
     lines.insert(4, marker)  # after turn-1's two duplicate lines + turn-0 pair
     p.write_text("\n".join(lines) + "\n")
     old = datetime(2026, 3, 11).timestamp()

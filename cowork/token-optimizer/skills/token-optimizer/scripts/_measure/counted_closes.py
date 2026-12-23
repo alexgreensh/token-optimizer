@@ -26,8 +26,9 @@ def selected_rows(facade, conn):
     candidates = run_memo.candidate_events(facade, conn)
     orphaned = facade._counted_pricing_v5.orphaned_keys(
         stored.values(), {event[0] for event in candidates}, conn)
-    from . import counted_foreign
+    from . import counted_foreign, counted_markers
     excluded.update(counted_foreign.foreign_rows(facade, stored))
+    excluded.update(counted_markers.unproven_rows(facade, stored))
     rows = [row for key, row in stored.items() if key not in excluded and key not in orphaned]
     return rows, stored, candidates, orphaned
 

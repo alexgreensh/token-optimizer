@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from test_counted_cumulative import m, _db, _transcript, _add_event, _local_iso, _utc_now
+from test_counted_cumulative import m, _db, _transcript, _add_event, _local_iso, _utc_now, shortened_result
 from test_savings_render import render
 
 
@@ -42,7 +42,7 @@ def test_legacy_refresh_requires_same_source_and_signed_counts(m, tmp_path, monk
 def test_marker_reindex_cannot_admit_duplicate_and_unverifiable_drain_finishes(m, tmp_path, monkeypatch, legacy, failure):
     db = _db(m, tmp_path, monkeypatch)
     path, start = _transcript(m, tmp_path, monkeypatch, n_turns=5, start=datetime(2026, 3, 10, 12))
-    marker = json.dumps({"type": "user", "message": {"content": "[Full result archived (40,000 chars) - saved]"}})
+    marker = shortened_result()
     lines = path.read_text().splitlines()
     lines.insert(4, marker)
     path.write_text("\n".join(lines) + "\n")
@@ -52,7 +52,8 @@ def test_marker_reindex_cannot_admit_duplicate_and_unverifiable_drain_finishes(m
         assert m._counted_marker_backfill(conn)["rows_written"] == 1
         before = conn.execute("SELECT event_key,tokens,reread_tokens,oneshot_usd,reread_usd FROM counted_reread").fetchall()
         if legacy:
-            conn.execute("UPDATE counted_reread SET pricing_detail=NULL,transcript_mtime=NULL")
+            conn.execute("UPDATE counted_reread SET pricing_detail='{\"magnitude_basis\": \"result_pointer\"}',"
+                         "transcript_mtime=NULL")
             conn.commit()
         lines.insert(2, marker)
         path.write_text("\n".join(lines) + "\n")

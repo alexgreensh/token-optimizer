@@ -31,7 +31,8 @@ def ledger(tmp_path, monkeypatch):
 def add(conn, key, day, first, repeat=0, *, version=None, session=None):
     detail = dict.fromkeys(measure._COUNTED_COVERAGE_KEYS, 0)
     detail.update(version=version or measure._COUNTED_PRICING_VERSION,
-                  priced_oneshot_events=1, priced_reread_turns=int(bool(repeat)))
+                  priced_oneshot_events=1, priced_reread_turns=int(bool(repeat)),
+                  magnitude_basis="result_pointer")
     with conn:
         conn.execute(
             "INSERT INTO counted_reread(event_key, source, session_uuid, event_ts, event_month, "

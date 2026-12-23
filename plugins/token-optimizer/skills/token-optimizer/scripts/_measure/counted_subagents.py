@@ -26,7 +26,7 @@ import-time state and imports nothing from measure.
 """
 
 import hashlib
-from . import transcript_stream, run_memo, report_work
+from . import counted_markers, transcript_stream, run_memo, report_work
 import json
 import re
 import sqlite3
@@ -64,8 +64,8 @@ def walk(facade, path, collect_markers=None, sidechain=False):
                 writes one assistant line per content block, all sharing the
                 same usage);
       compacts= [utc-naive datetime] of real compact_boundary system lines;
-      markers = [(utc-naive datetime-or-None, tokens-or-None)] for
-                "Full result archived" injections (collect_markers only).
+      markers = [(utc-naive datetime-or-None, tokens)] for tool results that
+                ended in our pointer (collect_markers only).
     A parent transcript (sidechain=False) skips sidechain records; a sub-agent
     transcript (sidechain=True) is made only of them, so they are its turns.
     Never raises; returns ([], [], []) on unreadable files.
@@ -77,11 +77,7 @@ def walk(facade, path, collect_markers=None, sidechain=False):
         with transcript_stream.open_transcript(path) as f:
             for line in f:
                 if collect_markers and "Full result archived" in line:
-                    m = facade._COUNTED_MARKER_RX.search(line)
-                    tok = None
-                    if m and m.group(1):
-                        tok = max(1, int(m.group(1).replace(",", "")) // 4)
-                    markers.append((last_ts, tok))
+                    markers.extend((last_ts, tok) for tok in counted_markers.removed_tokens(line, sidechain))
                 if '"assistant"' not in line and "compact_boundary" not in line:
                     continue
                 try:
@@ -168,7 +164,7 @@ def run_walk(facade, path, collect_markers=None):
         return walk(facade, path, collect_markers)
     turns, compacts, markers = run_memo.file_memo(
         "walk", path, bool(collect_markers), lambda: report_work.cached(
-            "walk-markers" if collect_markers else "walk", path,
+            "walk-result-pointers" if collect_markers else "walk", path,
             lambda: walk(facade, path, collect_markers), valid=lambda result: any(result)))
     return ([(ts, model, prompt, tuple(parts) if parts is not None else None)
              for ts, model, prompt, parts in turns], list(compacts), list(map(tuple, markers)))

@@ -81,21 +81,22 @@ def test_a_key_typed_into_a_prompt_reaches_no_report(session, before):
     home, project, set_prompt = session
     set_prompt(f"{before}{KEY} for the importer")
     assert _measure(home, "collect", "--quiet", cwd=project).returncode == 0
-    shown = _measure(home, "coach", "--json", cwd=project)
+    # The page first: coach can leave a scan running, and dashboard gives up while one runs.
     built = _measure(home, "dashboard", "--quiet", "--user", cwd=project)  # else it counts as a hook
+    shown = _measure(home, "coach", "--json", cwd=project)
     assert shown.returncode == built.returncode == 0, shown.stderr + built.stderr
     page = (_store(home) / "dashboard.html").read_text(encoding="utf-8")
     start = KEY[:12]  # the cut at 300 leaves only a part of the key
     places = {"screen": shown.stdout, "page": page, "cache": _cached(home)}
     assert [name for name, text in places.items() if start in text] == []
-    # Control: the prompt itself is there, so the check looked at something.
-    assert before[:10] in _cached(home)
+    # Control: the prompt itself is in all three, so the check looked at something.
+    assert [name for name, text in places.items() if before[:10] not in text] == []
 
 
 def test_prompts_an_older_build_cached_as_typed_are_wiped(session):
     home, project, set_prompt = session
     set_prompt("please tidy up the importer")
-    _measure(home, "coach", "--json", cwd=project)
+    _measure(home, "collect", "--quiet", cwd=project)  # makes the file and leaves nothing running
     path = _store(home) / "report-inputs.db"
     db = sqlite3.connect(path)
     # Stored uncompressed so the file's raw bytes can be searched below.

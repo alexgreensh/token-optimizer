@@ -492,7 +492,7 @@ function savingsSinceInstallBody(data, SI) {
   var split = '<p><strong>' + (updated ? 'Latest breakdown since ' : 'Since ') + since +
     (updated ? '' : ', ' + savingsCents(SI.all)) + '</strong></p><ul>' +
     (SI.measured !== 0 ? '<li>Measured: ' + savingsCents(SI.measured) + '. Context removed, cheaper cache writes and re-reads avoided, counted event by event.</li>' : '') +
-    (SI.estimated !== 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.estimated) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
+    (SI.early ? '<li>Earlier auto-compact, estimated: ' + savingsCents(SI.early) + '.</li>' : '') + (SI.estimated - SI.early !== 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.estimated - SI.early) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
     (SI.routing !== 0 ? '<li>Model routing, estimated: ' + savingsCents(SI.routing) + '. ' + esc_(basis.lead) + (period ? ' Most of it from ' + esc_(period) + '.' : '') + '</li>' : '') +
     (mr.routing_enabled === false ? '<li>Routing off</li>' : '') + '</ul>';
   var alt = SI.routing > 0 && basis.kind === 'stated' && has(ai.routing_measured_baseline_opus_share) && has(ai.routing_measured_baseline_realized_cost_usd)
@@ -865,9 +865,9 @@ function savingsSinceInstall(data) {
   var f = savingsStoryFmt(), num = f.num, has = f.has;
   var si = ((data && data.savings) || {}).since_install || {};
   var ai = si.all_in || {};
-  var c = ai.components_usd || {}, ownCost = savingsCosts(ai.estimates_usd), estimated = num(ai.estimated_usd) + ownCost;
+  var c = ai.components_usd || {}, ownCost = savingsCosts(ai.estimates_usd), estimated = num(ai.estimated_usd) + ownCost, early = Math.max(0, num((ai.estimates_usd || {}).autocompact_window_estimated));
   if (!(num(si.days) > 0)) return null;
-  var parts = [['Context removed', c.logged], ['Cheaper cache writes', c.class_premium], ['Re-reads avoided', c.reread], ['Estimates', estimated]]
+  var parts = [['Context removed', c.logged], ['Cheaper cache writes', c.class_premium], ['Re-reads avoided', c.reread], ['Earlier auto-compact (estimated)', early], ['Estimates', estimated - early]]
     .filter(function(p) { return num(p[1]) !== 0; });
   if (!parts.length && !num(ai.routing_usd) && !num(ai.total_usd)) return null;
   var date = si.install_date ? new Date(si.install_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
@@ -876,7 +876,7 @@ function savingsSinceInstall(data) {
     ? num(c.routing_estimated) + num(c.routing_measured)
     : (has(ai.routing_usd) ? num(ai.routing_usd) : 0);
   var all = has(ai.total_usd) ? num(ai.total_usd) : base + routing - ownCost;
-  return { parts: parts, total: base - ownCost, all: all, cost: Math.max(0, base - estimated) + Math.max(0, estimated) + Math.max(0, routing) - all, routing: routing, estimated: estimated, measured: base - estimated,
+  return { parts: parts, total: base - ownCost, all: all, cost: Math.max(0, base - estimated) + Math.max(0, estimated) + Math.max(0, routing) - all, routing: routing, estimated: estimated, early: early, measured: base - estimated,
            days: num(si.days), date: date, excluded: si.excluded_usd || null };
 }
 

@@ -189,3 +189,15 @@ def test_an_estimate_that_was_the_only_saving_is_named_while_it_is_counted_again
     ai.update(total_usd=0.0, routing_usd=0.0, estimates_usd={})
     ai['components_usd'] = {k: 0.0 for k in ai['components_usd']}
     assert 'This can include an estimate' in story(data).split('<details')[0]
+
+
+def test_earlier_auto_compact_has_its_own_row_since_install():
+    # Made-up amounts: 30.00 from earlier compaction, 10.00 from other estimates.
+    entries = {'resume_lean_verified': 10.0, 'autocompact_window_estimated': 30.0, 'injected_context': -25.0}
+    fold, ledger = both(payload(None, estimated=15.0, estimates_usd=entries))
+    assert fold.count('Earlier auto-compact, estimated: $30.00.') == 1
+    since = ledger.split('Since you installed')[1]
+    *shown, saved, cost, stays = amounts(since)
+    assert since.count('Earlier auto-compact (estimated) $30.00') == 1 and shown[-2:] == [30.0, 10.0]
+    assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays == 325.0
+    assert 'Earlier auto-compact' not in ' '.join(both(payload(None)))

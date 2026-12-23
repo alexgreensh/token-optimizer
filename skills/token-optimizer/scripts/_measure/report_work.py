@@ -85,7 +85,9 @@ def prune(directory, days, now=None):
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff and info.st_nlink == 1:
+                    # Windows listings report 0 links for every file: ask the file itself.
+                    if (stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff
+                            and os.lstat(entry.path).st_nlink == 1):
                         os.unlink(entry.path)
                         removed += 1
                 except OSError:

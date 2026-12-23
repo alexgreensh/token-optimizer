@@ -153,6 +153,42 @@ def test_invalid_transitions_symlink_db_and_prune_guards(tmp_path):
     assert report_work.prune(qdir, days=7) == 0
 
 
+def test_prune_works_where_folder_listings_have_no_link_counts(tmp_path, monkeypatch):
+    """Windows fills st_nlink with 0 in a listing. Old files still go, hard links still stay."""
+    listing = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.name, self.path, self._entry = entry.name, entry.path, entry
+
+        def stat(self, follow_symlinks=True):
+            fields = list(self._entry.stat(follow_symlinks=follow_symlinks))
+            fields[3] = 0
+            return os.stat_result(fields)
+
+    class Listing(list):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    old = time.time() - 20 * 86400
+    gone, kept, other = (tmp_path / name for name in ("quality-cache-a.json", "resumable-b.json", "other.json"))
+    for path in (gone, other):
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (old, old))
+    os.link(other, kept)
+
+    def windows_listing(folder):
+        with listing(folder) as entries:
+            return Listing(Entry(entry) for entry in entries)
+
+    monkeypatch.setattr(report_work.os, "scandir", windows_listing)
+    assert report_work.prune(tmp_path, days=7) == 1
+    assert not gone.exists() and kept.exists() and other.exists()
+
+
 def test_concurrency_single_flight_strictly_one_winner(tmp_path):
     """Under 4 concurrent contenders on report-work.lock, exactly 1 holds the lock at a time."""
     snap = tmp_path / "snap"

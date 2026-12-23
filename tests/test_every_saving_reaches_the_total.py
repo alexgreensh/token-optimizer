@@ -289,15 +289,20 @@ def test_shell_noise(facade, tmp_path, on):  # noqa: F811
     with Path(path).open("a", encoding="utf-8") as stream:
         for i in range(10):
             stream.write(json.dumps(reply(f"n{i}", later + timedelta(seconds=i), model=MODEL, cr=60_000, w1=300)) + "\n")
-    month, since = amounts(facade)
+    # The first build also books a ledger row for each cut, so only the second would show a sum that takes it in.
+    first, second = amounts(facade), amounts(facade)
     conn = sqlite3.connect(facade.TRENDS_DB)
     cut, rows = conn.execute("SELECT COALESCE(SUM(original_tokens - compressed_tokens), 0), COUNT(*) FROM compression_events "
                              "WHERE feature = 'carry_shell_noise_shrink'").fetchone()
+    copies, = conn.execute("SELECT COUNT(*) FROM savings_events WHERE event_type = 'carry_result_shrink'").fetchone()
     conn.close()
-    assert rows == (3 if on else 0)
-    # Input price at least once for each cut, and more with the re-reads. Opus 5.6: input 4, read 0.20 per million.
-    assert month >= cut * 4 / 1e6 + cut * 5 * 0.20 / 1e6 and (month > 0) is on
-    assert since == pytest.approx(month, abs=0.0051)
+    assert rows == copies == (3 if on else 0) and (cut > 0) is on
+    # By hand, Opus 5.6: all cuts written once by the first of the ten requests (one-hour cache, 8 dollars per
+    # million) and read again by the other nine (0.20). Not less, and not a second time.
+    by_hand = cut * 8 / 1e6 + cut * 9 * 0.20 / 1e6
+    for month, since in (first, second):
+        assert month == pytest.approx(by_hand, abs=1e-4) and (month > 0) is on
+        assert since == pytest.approx(by_hand, abs=0.0051)
 
 
 @pytest.mark.parametrize("on", [True, False])

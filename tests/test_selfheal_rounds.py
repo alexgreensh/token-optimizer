@@ -172,10 +172,13 @@ def run_child(tmp_path, code, **env):
 BUILD = """
     from _measure import report_work
     def slow_build(days=None, quiet=False, force=False):
+        read = []
         for path in sorted(Path(%r).glob("*.jsonl")):
-            report_work.cached("listing", path, lambda: time.sleep(0.25) or 1)
+            if len(read) == 2:
+                time.sleep(40)  # two files are all that fits into one round
+            report_work.cached("listing", path, lambda: read.append(path) or 1)
         if %r:
-            time.sleep(30)
+            time.sleep(40)
         m.DASHBOARD_PATH.write_text("the new page")
         return str(m.DASHBOARD_PATH)
     m.generate_standalone_dashboard = report_work.guarded(slow_build)
@@ -190,7 +193,7 @@ BUILD = """
 def test_real_rounds_reach_the_page_or_stop_when_stuck(tmp_path, stuck):
     files = tmp_path / "files"
     files.mkdir()
-    for number in range(12):
+    for number in range(3):
         path = files / ("%02d.jsonl" % number)
         path.write_text("{}\n")
         os.utime(path, (time.time() - DAY, time.time() - DAY))
@@ -207,9 +210,9 @@ def test_real_rounds_reach_the_page_or_stop_when_stuck(tmp_path, stuck):
             break
         later(folder, QUARTER + 1)
     if stuck:
-        assert waits[0] == QUARTER and waits[-1] == DAY and len(waits) < 4
+        assert waits == [QUARTER, QUARTER, DAY]  # two files, the third, nothing new
     else:
-        assert done.returncode == 0 and waits and set(waits) == {QUARTER}
+        assert done.returncode == 0 and waits == [QUARTER]
         assert not (folder / guard.BACKOFF_NAME).exists()
 
 

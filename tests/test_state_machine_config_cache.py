@@ -79,6 +79,9 @@ def test_concurrency_config_flag_writes_preserve_both_keys(tmp_path, monkeypatch
     measure._write_config_flag("flag_a", True)
     assert json.loads(cfg_path.read_text(encoding="utf-8")) == {"flag_a": True}
 
+    # A writer that waits longer than 75 ms gives up and says so. This is about the merge, so nobody gives up.
+    lease = measure.lease_lock
+    monkeypatch.setattr(measure, "lease_lock", lambda *a, **kw: lease(*a, **{**kw, "acquire_timeout": 30}))
     barrier = threading.Barrier(2)
 
     def writer(k, v):

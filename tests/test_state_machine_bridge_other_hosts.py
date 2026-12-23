@@ -72,6 +72,7 @@ def test_copilot_capabilities_and_hermes_locator_invalidation(tmp_path, monkeypa
     assert hermes_hook_bridge._locate_measure_py() is None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="devin_install refuses native Windows, so nothing there writes this state")
 def test_devin_install_settled_consent_and_metrics(tmp_path, monkeypatch):
     """Drive Devin UNINSTALLED -> INSTALL_PENDING_RECOVERY -> INSTALLED_NO_CONSENT -> INSTALLED_CONSENTED (I-BO1)."""
     dhome = tmp_path / ".devin"

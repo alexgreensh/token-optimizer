@@ -166,3 +166,20 @@ def test_a_page_somebody_has_open_is_replaced_a_moment_later(m, monkeypatch):
     monkeypatch.setattr(os, "replace", replace)
     m.generate_standalone_dashboard(quiet=True, force=True)
     assert len(refused) == 3 and m.DASHBOARD_PATH.exists()
+
+
+def test_the_live_page_is_whole_until_the_new_one_is(m, monkeypatch):
+    """At the moment of the swap the old page is untouched and the new one complete."""
+    m.DASHBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
+    m.DASHBOARD_PATH.write_text("the old page", encoding="utf-8")
+    real, seen = os.replace, []
+
+    def replace(src, dst, **kw):
+        if str(dst) == str(m.DASHBOARD_PATH):
+            seen.append((Path(dst).read_text(encoding="utf-8"), Path(src).read_text(encoding="utf-8")))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(os, "replace", replace)
+    m.generate_standalone_dashboard(quiet=True, force=True)
+    [(old, new)] = seen
+    assert old == "the old page" and new.rstrip().endswith("</html>")
+    assert m.DASHBOARD_PATH.read_text(encoding="utf-8") == new

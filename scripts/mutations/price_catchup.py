@@ -10,6 +10,8 @@ L = "skills/token-optimizer/scripts/_measure/limit_units.py"
 FIRST = T + "one_build_prices_every_waiting_session_the_newest_first"
 
 MUTATIONS = [
+    ("price catch-up: re-reads without a price are worth $0", ["tests/test_savings_story_render.py::test_rereads_without_a_price_are_not_worth_zero"],
+     "skills/token-optimizer/assets/savings_story.js", [("(num(cp.reread_usd) > 0 ? '. Worth '", "(has(cp.reread_usd) ? '. Worth '")]),
     ("price catch-up: no build looks", [FIRST], L, [("price_catchup.for_report(facade, conn)", "pass")]),
     ("price catch-up: one session per build", [FIRST], C, [("conn, max_sessions=10**9", "conn, max_sessions=1")]),
     ("price catch-up: the oldest first", [FIRST], C, [("key=lambda t: t[1], reverse=True)", "key=lambda t: t[1])")]),

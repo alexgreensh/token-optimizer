@@ -77,10 +77,9 @@ def so_far(action):
     if not action.get("costs_pending"):
         return ""
     left = action.get("costs_pending_sessions") or 0
-    doing, change = (("checking older sessions", "change") if action.get("proofs_pending") else
-                     ("counting what Token Optimizer itself added", "go down"))
-    return ", so far\n  i  Still {}{}. This total can {}.".format(
-        doing, " (" + n(left, "session") + " left)" if left else "", change)
+    doing = "checking older sessions" if action.get("proofs_pending") else "counting what Token Optimizer itself added"
+    return ", so far\n  i  Still {}{}. This total can still go up or down.".format(
+        doing, " (" + n(left, "session") + " left)" if left else "")
 
 
 def verbosity_logged(summary):

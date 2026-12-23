@@ -346,7 +346,7 @@ function savingsStoryHtml(data, extras) {
         capacity +
       '</div>' +
       (capacity ? savingsCapacityNote(s.capacity_gain) : '') +
-      (soFar30 || soFarAll ? '<p class="st-lead st-progress">' + (upgrading ? 'Updating your history after an upgrade' : as.proofs_pending === true ? 'Still checking older sessions' : 'Still counting what Token Optimizer itself added to your sessions') + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. ' + (upgrading ? 'These totals are in progress and will change when it finishes.' : as.proofs_pending === true ? 'These totals can still change.' : 'These totals can still go down.') + '</p>' : '') +
+      (soFar30 || soFarAll ? '<p class="st-lead st-progress">' + (upgrading ? 'Updating your history after an upgrade' : as.proofs_pending === true ? 'Still checking older sessions' : 'Still counting what Token Optimizer itself added to your sessions') + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. ' + (upgrading ? 'These totals are in progress and will change when it finishes.' : 'These totals can still go up or down.') + '</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
   }

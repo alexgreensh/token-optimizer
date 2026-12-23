@@ -197,7 +197,7 @@ def test_one_read_per_file_and_one_build_never_reads_everything(m, tmp_path, mon
     action = m._action_savings_components({"session_effect": {"available": True}, "archive_open_sessions": 2}, {})
     assert action["costs_pending"] and not action["costs_counted"]
     assert savings_story.so_far(action) == (
-        ", so far\n  i  Still checking older sessions (2 sessions left). This total can change.")
+        ", so far\n  i  Still checking older sessions (2 sessions left). This total can still go up or down.")
     monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
     assert set(_search(m, everything=True).values()) == {"pointer"}
     assert sorted(read) == ["s0.jsonl", "s1.jsonl", "s2.jsonl"]
@@ -213,7 +213,7 @@ def test_open_rows_reach_the_page(m, tmp_path, monkeypatch):
     s["overall_headline"] = {"usd": 74.55, "since": "2025-11-01"}
     s["action_savings"].update(costs_pending=True, costs_pending_sessions=1, proofs_pending=True)
     html = story({"runtime": "claude", "savings": s})
-    assert "Still checking older sessions (1 session left). These totals can still change." in html
+    assert "Still checking older sessions (1 session left). These totals can still go up or down." in html
 
 
 def test_never_in_a_hook_and_an_unreadable_file_stays_open(m, tmp_path, monkeypatch):

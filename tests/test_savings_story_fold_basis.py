@@ -28,7 +28,7 @@ def test_totals_say_so_far_while_our_own_cost_is_being_counted():
     html = story({'runtime': 'claude', 'savings': s})
     assert html.count(', so far') == 3  # since install, 30 days, tokens
     assert 'Still counting what Token Optimizer itself added to your sessions (12 sessions left)' in html
-    assert 'These totals can still go down.' in html and 'after an upgrade' not in html
+    assert 'These totals can still go up or down.' in html and 'after an upgrade' not in html
 
 
 def _fold(html):

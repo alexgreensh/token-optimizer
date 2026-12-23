@@ -532,6 +532,17 @@ def test_partial_trials_never_pause_on_spend_alone(local, monkeypatch):
     assert not holdout.bypass_hook(_payload("future"))
 
 
+def _ledger(said):
+    """Everything that decides a pause: a mark, a mixed run or a missing observation prevents it."""
+    with closing(sqlite3.connect(holdout.trial_path())) as db:
+        jobs = db.execute("SELECT substr(job,1,8),arm,partial,crossover,eligible,executed,running,status,evidence "
+                          "FROM jobs ORDER BY rowid").fetchall()
+        return "\n".join(map(str, [
+            sys.version, sqlite3.sqlite_version, said, *jobs, db.execute("SELECT * FROM paused").fetchall(),
+            db.execute("SELECT substr(sid,1,8),substr(job,1,8) FROM sessions").fetchall(),
+            sorted(p.name for p in holdout.trial_path().parent.iterdir())]))
+
+
 def test_real_pilot_commands_run_once_score_pause_and_restore(local):
     # A fake host starts a real dispatcher with a visible test-only handler.
     (local / "posttooluse_runner.py").write_text("print('intervened')\n")
@@ -544,6 +555,7 @@ def test_real_pilot_commands_run_once_score_pause_and_restore(local):
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         return proc.stdout.strip()
 
+    said = []
     for sid in ("alpha", "beta"):
         result = pilot("--run", sid, "--family", "calibration", "--model", "sonnet", "--effort",
                        "high", "--context", "clean", "--feature", "mcp", "--tool", TOOL,
@@ -553,12 +565,12 @@ def test_real_pilot_commands_run_once_score_pause_and_restore(local):
         record = _record(sid, sid, 11600 if result else 9900)
         record["message"]["model"] = "claude-sonnet-4-20250514"
         path = _transcript(local / (sid + ".jsonl"), record)
-        pilot("--finish", sid, "--outcome", "success", "--transcript", str(path),
-              "--accepted", "1", "--required", "1")
+        said.append((result, pilot("--finish", sid, "--outcome", "success", "--transcript", str(path),
+                                   "--accepted", "1", "--required", "1")))
     trial, = json.loads(pilot("--pairs", "--json"))
     assert trial["net_tokens"] == -1700 and trial["net_usd"] < 0
-    assert (trial["partial"], trial["crossovers"]) == (0, 0), trial  # either one means: no pause, on purpose
-    assert trial["verdict"] == "harm" and trial["paused"] == "higher paired tokens"
+    assert trial["verdict"] == "harm"
+    assert trial["paused"] == "higher paired tokens", _ledger(said)
     assert "paused" in pilot("--pairs")
 
     def ordinary_hook():

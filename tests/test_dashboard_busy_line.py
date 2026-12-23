@@ -51,6 +51,7 @@ def test_a_running_report_is_named_to_the_person_who_waits(tmp_path, page, old_p
         out = _dashboard(tmp_path, *flags)
     assert out.returncode == (0 if old_page else 1)
     assert page.exists() is old_page
+    assert ("Right after an update it can take up to an hour." in out.stderr) is not bool(flags)
     if flags:
         assert out.stdout == out.stderr == ""
     elif old_page:

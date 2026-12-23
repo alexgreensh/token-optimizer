@@ -364,9 +364,10 @@ def _busy_line(page):
     try:
         built = datetime.fromtimestamp(page.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     except OSError:
-        return "Another report is being built right now, so there is no page yet. Run this again in a few minutes."
+        return ("Another report is being built right now, so there is no page yet. Run this again in a few minutes. "
+                "Right after an update it can take up to an hour.")
     return (f"Another report is being built right now. This is the last page, from {built}: {page}\n"
-            "Run this again in a few minutes for a new one.")
+            "Run this again in a few minutes for a new one. Right after an update it can take up to an hour.")
 
 
 def _defer(m, name):

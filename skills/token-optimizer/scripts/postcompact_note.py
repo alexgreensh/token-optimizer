@@ -253,9 +253,19 @@ def pending_path(snapshot_dir, session_id) -> str:
     return os.path.join(str(snapshot_dir), STATE_DIR, hook_state_markers._safe_sid(str(session_id)) + PENDING)
 
 
+def _patiently(step):
+    """Windows refuses a file that another hook or a scanner has open, usually for a moment."""
+    for wait in (0.001, 0.002, 0.004):
+        try:
+            return step()
+        except PermissionError:
+            time.sleep(wait)
+    return step()
+
+
 def _forget(path):
     with contextlib.suppress(OSError):
-        os.unlink(path)
+        _patiently(lambda: os.unlink(path))
 
 
 def put_aside(snapshot_dir, session_id, text, *, label, checkpoint_path, transcript) -> bool:
@@ -279,7 +289,7 @@ def put_aside(snapshot_dir, session_id, text, *, label, checkpoint_path, transcr
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"text": text, "label": label, "checkpoint": str(checkpoint_path),
                        "transcript": str(transcript)}, fh)
-        os.replace(tmp, path)
+        _patiently(lambda: os.replace(tmp, path))
         return True
     except OSError:
         return False
@@ -289,18 +299,33 @@ def _move(path, target):
     """``target`` for the one caller that moved ``path`` there, else None.
 
     Windows lets two renames of the same file both succeed. So whoever creates
-    the target owns the move, and only the owner renames.
+    the target owns the move, and only the owner touches ``path``. Windows can
+    also refuse the rename. Then the owner copies: a note told twice is better
+    than a note nobody gets.
     """
+    if not os.path.exists(path):
+        return None
     try:
-        os.utime(path)  # first: a fresh claim must never look like a crashed one
         os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except OSError:
         return None
     try:
-        os.replace(path, target)
+        with contextlib.suppress(PermissionError):
+            os.utime(path)  # before the rename: a fresh claim must not look like a crashed one
+        try:
+            _patiently(lambda: os.replace(path, target))
+        except PermissionError:
+            with _patiently(lambda: open(path, "rb")) as fh:
+                data = fh.read()
+            with open(target, "wb") as fh:
+                fh.write(data)
+            _forget(path)
+            if os.path.exists(path):  # cannot be removed: empty, or every hook would tell it again
+                with contextlib.suppress(OSError):
+                    open(path, "wb").close()
         return target
     except OSError:
-        _forget(target)
+        _forget(target)  # ``path`` is still there for the next hook
         return None
 
 
@@ -309,9 +334,10 @@ def _claim(path, recover):
     base = path[:-len(PENDING)]
     claim = _move(path, base + CLAIMED)
     if claim is None and recover:
-        with contextlib.suppress(OSError):
-            if time.time() - os.stat(base + CLAIMED).st_mtime > _CRASHED_S:
-                return _move(base + CLAIMED, base + AGAIN)
+        for crashed, target in ((CLAIMED, AGAIN), (AGAIN, CLAIMED)):
+            with contextlib.suppress(OSError):
+                if time.time() - os.stat(base + crashed).st_mtime > _CRASHED_S:
+                    return _move(base + crashed, base + target)
     return claim
 
 
@@ -321,13 +347,18 @@ def take(snapshot_dir, session_id, *, recover=False):
     if claim is None:
         return "", None
     try:
-        with open(claim, encoding="utf-8") as fh:
+        with _patiently(lambda: open(claim, encoding="utf-8")) as fh:
             saved = json.load(fh)
+    except OSError:
+        return "", None  # unread: it stays claimed, and a later prompt picks it up
+    except ValueError:
+        saved = None
+    try:
         texts, delivered = still_there(saved["transcript"])
         text = "" if delivered else saved["text"] if texts is None else only_missing(saved["text"], texts)
         if text:
             return "\n".join([saved["label"], DATA_LINE, with_pointer(text, saved["checkpoint"])]), claim
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         pass
     _forget(claim)
     return "", None

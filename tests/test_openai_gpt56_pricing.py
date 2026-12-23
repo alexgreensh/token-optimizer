@@ -169,5 +169,5 @@ def test_gpt_6_3_astra_has_its_own_short_and_long_card():
     doc = json.loads((Path(__file__).resolve().parents[1] / "skills/token-optimizer/pricing/prices.json").read_text())
     short = {"input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 10.0}
     long = {"input": 16.0, "output": 60.0, "cache_read": 0.8, "cache_write": 20.0}
-    assert {k: v for k, v in doc["openai"].items() if "6.3" in k} == dict.fromkeys(GPT63, short)
-    assert {k: v for k, v in doc["openai_long_context"].items() if "6.3" in k} == dict.fromkeys(GPT63, long)
+    assert {k: v for k, v in doc["openai"].items() if k.startswith("gpt-6.3-astra")} == dict.fromkeys(GPT63, short)
+    assert {k: v for k, v in doc["openai_long_context"].items() if k.startswith("gpt-6.3-astra")} == dict.fromkeys(GPT63, long)

@@ -28,8 +28,8 @@ GEMINI, OPENAI = "gemini-4-neon", "gpt-6.3-astra"
 TOKENS = (1_000_000, 200_000)
 
 
-def cost(model):
-    return m._get_model_cost(model, *TOKENS)
+def cost(model, tokens=TOKENS):
+    return m._get_model_cost(model, *tokens)
 
 
 @pytest.mark.parametrize("ending", ENDINGS)
@@ -59,8 +59,9 @@ def test_a_name_with_its_own_card_keeps_its_own_price(monkeypatch, table, base):
     cards = dict(getattr(m, table))
     cards[base + "-high"] = {field: rate * 3 for field, rate in cards[base].items()}
     monkeypatch.setattr(m, table, cards)
-    assert cost(base + "-high") == pytest.approx(3 * cost(base))
-    assert cost(base + "-low") == cost(base)
+    short = (100_000, 20_000)  # below the long-context price, which the made-up card does not have
+    assert cost(base + "-high", short) == pytest.approx(3 * cost(base, short))
+    assert cost(base + "-low", short) == cost(base, short)
 
 
 def test_codex_max_is_a_model_and_not_an_effort():

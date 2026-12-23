@@ -8,6 +8,7 @@ already know must still be refused.
 import json
 import os
 import shutil
+import site
 import subprocess
 import sys
 
@@ -44,6 +45,8 @@ def planted(tmp_path_factory):
 
 def run(repo, *tests):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TOKEN_OPTIMIZER_"))}
+    if site.USER_BASE:  # pytest may live there, and Python looks for it under HOME, which the suite moves
+        env["PYTHONUSERBASE"] = site.USER_BASE
     return subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", *tests],
                           cwd=repo, env=env, capture_output=True, text=True, timeout=600)
 

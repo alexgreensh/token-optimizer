@@ -173,6 +173,33 @@ def test_side_by_side_hooks_deliver_once(tmp_path):
         assert sum(bool(t) for t in got) == 1
 
 
+def test_side_by_side_hooks_deliver_once_where_two_renames_both_succeed(tmp_path, monkeypatch):
+    """Windows: a rename that opened the file before another one finished succeeds too."""
+    real = os.replace
+
+    def windows_rename(src, dst):
+        with open(src, "rb"):
+            time.sleep(0.01)
+            try:
+                real(src, dst)
+            except FileNotFoundError:
+                pass
+
+    _pending(tmp_path, "")
+    monkeypatch.setattr(os, "rename", windows_rename)
+    monkeypatch.setattr(os, "replace", windows_rename)
+    got, gate = [], threading.Barrier(6)
+
+    def hook():
+        gate.wait()
+        got.append(note.take(tmp_path, "s-1")[0])
+
+    threads = [threading.Thread(target=hook) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(got) == 6 and sum(bool(t) for t in got) == 1
+
+
 def test_a_crash_after_the_claim_is_made_good_by_the_next_prompt(tmp_path):
     log = _pending(tmp_path, "")
     _, claim = note.take(tmp_path, "s-1")

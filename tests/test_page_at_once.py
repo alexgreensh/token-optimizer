@@ -104,6 +104,54 @@ def test_the_template_makes_a_page_that_can_be_shown(cli):
     assert _state(cli.DASHBOARD_PATH.read_text(encoding="utf-8"))["state"] == "failed"
 
 
+def _refuse(monkeypatch, times, then=lambda: None):
+    """os.replace as Windows does it while somebody has the page open."""
+    from _measure import page_at_once
+    real, refused = os.replace, []
+
+    def replace(src, dst, **kw):
+        if len(refused) < times:
+            refused.append(dst)
+            then()
+            raise PermissionError(13, "in use", str(dst))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(page_at_once, "_WINDOWS", True, raising=False)
+    monkeypatch.setattr(page_at_once.os, "replace", replace)
+    monkeypatch.setattr(page_at_once, "time", SimpleNamespace(time=time.time, sleep=lambda _s: None))
+    return refused
+
+
+@pytest.mark.parametrize("times,hook,tries,state", [(3, "", 3, "failed"), (99, "", 21, None), (3, "1", 1, None)],
+                         ids=["short", "for-good", "a-hook-never-waits"])
+def test_a_note_waits_until_the_page_is_not_open(cli, monkeypatch, times, hook, tries, state):
+    from _measure import page_at_once
+    monkeypatch.setenv("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", hook)
+    _old_page(cli)
+    refused = _refuse(monkeypatch, times)
+    page_at_once.Shown([str(cli.DASHBOARD_PATH)]).note("failed")
+    assert (_state(cli.DASHBOARD_PATH.read_text()) or {}).get("state") == state
+    assert len(refused) == tries and not list(cli.DASHBOARD_PATH.parent.glob("*.tmp"))
+
+
+def test_a_note_that_waited_does_not_replace_a_newer_page(cli, monkeypatch):
+    from _measure import page_at_once
+    _old_page(cli)
+    _refuse(monkeypatch, 1, then=lambda: cli.DASHBOARD_PATH.write_text(PAGE % "new"))
+    page_at_once.Shown([str(cli.DASHBOARD_PATH)]).note("failed")
+    assert cli.DASHBOARD_PATH.read_text() == PAGE % "new"
+
+
+def test_after_a_lost_note_the_next_one_still_has_another_length(cli):
+    from _measure import page_at_once
+    _old_page(cli)
+    shown = page_at_once.Shown([str(cli.DASHBOARD_PATH)])
+    lengths = []
+    for shown.beats in (0, 2, 4, 5):  # 1 and 3 could not be written
+        shown.note("running", page_at_once.SILENT_S)
+        lengths.append(len(cli.DASHBOARD_PATH.read_text()))
+    assert all(one != two for one, two in zip(lengths, lengths[1:]))
+
+
 def test_a_running_build_keeps_signing_and_a_killed_one_stops(cli, monkeypatch):
     from _measure import page_at_once
     _old_page(cli)
@@ -113,7 +161,11 @@ def test_a_running_build_keeps_signing_and_a_killed_one_stops(cli, monkeypatch):
     def build(**_kw):
         until = time.monotonic() + 10
         while len(seen) < 3 and time.monotonic() < until:
-            page = cli.DASHBOARD_PATH.read_text()
+            time.sleep(0.002)  # Windows replaces no file that is open
+            try:
+                page = cli.DASHBOARD_PATH.read_text()
+            except PermissionError:
+                continue  # and opens none that is being replaced
             if not seen or page != seen[-1]:
                 seen.append(page)
         raise RuntimeError("broken")

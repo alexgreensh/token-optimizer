@@ -39,7 +39,7 @@ def _node(script, payload):
 
 
 def call(expr, data):
-    script = ESC + STORY.read_text() + '\nconst data = JSON.parse(process.argv[2]);\nprocess.stdout.write(' + expr + ');'
+    script = ESC + STORY.read_text() + (ASSETS / 'coverage_funnel.js').read_text() + '\nconst data = JSON.parse(process.argv[2]);\nprocess.stdout.write(' + expr + ');'
     return _node(script, data)
 
 

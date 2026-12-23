@@ -203,7 +203,7 @@ def test_earlier_auto_compact_has_its_own_row_since_install():
     assert 'Earlier auto-compact' not in ' '.join(both(payload(None)))
 
 
-LOSS = 'Earlier auto-compact, extra cost '
+LOSS = 'Own costs: earlier auto-compact '
 
 
 def test_a_loss_from_earlier_auto_compact_comes_off_under_its_own_name():
@@ -240,6 +240,13 @@ def test_earlier_auto_compact_as_the_only_estimate_leaves_no_empty_row():
     since = ledger.split('Since you installed')[1]
     assert 'Estimates $0.00' not in since and 'Estimated: $0.00' not in fold
     assert 'Earlier auto-compact (estimated) $30.01' in since
+
+
+def test_older_page_data_with_a_net_estimate_below_zero_gets_no_empty_row():
+    # No split in the data: -88.04 is only known as a net amount, and the cost line names it.
+    fold, ledger = both(payload(None, estimated=-88.04))
+    assert 'Estimates $0.00' not in ledger and 'Estimated: $0.00' not in fold
+    assert NET_COST + '$88.04' in ledger
 
 
 def test_how_earlier_auto_compact_is_counted_is_said_in_plain_words():

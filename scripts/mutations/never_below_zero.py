@@ -41,7 +41,7 @@ MUTATIONS = [
      [("return '$' + (Math.max(0, c) / 100).toLocaleString(", "return (c < 0 ? '-$' : '$') + (Math.abs(c) / 100).toLocaleString(")]),
     ("never below zero: a correction downwards shows a minus",
      [T + "test_the_since_install_line"], M + "counted_headline.py",
-     [('display["short"] += f" (corrected, {_change(', 'display["short"] += f" (corrected -${_change(')]),
+     [('"short": f"Saved {amount} since {short_since}"', '"short": f"Saved {amount} since {short_since}" + (f" (corrected -${abs(correction[\'delta_usd\']):,.2f})" if correction else "")')]),
     ("never below zero: a percentage goes below zero",
      [UNITS], M + "session_effect.py",
      [("'{:.1f}%'.format(100 * max(0, x))", "'{:.1f}%'.format(100 * x)")]),

@@ -468,7 +468,7 @@ function savingsThree(title, saved, cost, routing, tip, early) {
 }
 function savingsStays(saved, cost, stays, netted, early) {
   function line(label, v, tag) { return '<li><span><' + tag + '>' + label + '</' + tag + '></span><span class="st-v"><' + tag + '>' + savingsCents(v) + '</' + tag + '></span></li>'; }
-  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + (early && cost - early < 0.005 ? '' : line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost - (early || 0), 'span')) + (early ? line('Earlier auto-compact, extra cost', early, 'span') : '') + line('What stays', stays, 'strong') + '</ul>';
+  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + (early && cost - early < 0.005 ? '' : line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost - (early || 0), 'span')) + (early ? line('Own costs: earlier auto-compact', early, 'span') : '') + line('What stays', stays, 'strong') + '</ul>';
 }
 // The since-install lines, then why the headline is above them. It has only part of the costs taken off: never add them back to it.
 function savingsEarlierCounts(s, SI) {
@@ -492,7 +492,7 @@ function savingsSinceInstallBody(data, SI) {
   var split = '<p><strong>' + (updated ? 'Latest breakdown since ' : 'Since ') + since +
     (updated ? '' : ', ' + savingsCents(SI.all)) + '</strong></p><ul>' +
     (SI.measured !== 0 ? '<li>Measured: ' + savingsCents(SI.measured) + '. Context removed, cheaper cache writes and re-reads avoided, counted event by event.</li>' : '') +
-    (SI.early || SI.earlyCost ? '<li>Earlier auto-compact, estimated: ' + savingsCents(SI.early) + '.</li>' : '') + (SI.rest !== 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.rest) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
+    (SI.early || SI.earlyCost ? '<li>Earlier auto-compact, estimated: ' + savingsCents(SI.early) + '.</li>' : '') + (SI.rest > 0 ? (overall ? '<li>Estimated (can move) ' : '<li>Estimated: ') + savingsCents(SI.rest) + '. Setup cleanup from archives, handovers and other documented estimates.</li>' : '') +
     (SI.routing !== 0 ? '<li>Model routing, estimated: ' + savingsCents(SI.routing) + '. ' + esc_(basis.lead) + (period ? ' Most of it from ' + esc_(period) + '.' : '') + '</li>' : '') +
     (mr.routing_enabled === false ? '<li>Routing off</li>' : '') + '</ul>';
   var alt = SI.routing > 0 && basis.kind === 'stated' && has(ai.routing_measured_baseline_opus_share) && has(ai.routing_measured_baseline_realized_cost_usd)
@@ -867,7 +867,7 @@ function savingsSinceInstall(data) {
   var ai = si.all_in || {};
   var c = ai.components_usd || {}, ownCost = savingsCosts(ai.estimates_usd), estimated = num(ai.estimated_usd) + ownCost, early = Math.max(0, num((ai.estimates_usd || {}).autocompact_window_estimated)), earlyCost = savingsEarlyLoss(ai.estimates_usd), rest = Math.round((estimated - early) * 100) / 100;
   if (!(num(si.days) > 0)) return null;
-  var parts = [['Context removed', c.logged], ['Cheaper cache writes', c.class_premium], ['Re-reads avoided', c.reread], ['Earlier auto-compact (estimated)', early, earlyCost], ['Estimates', rest]]
+  var parts = [['Context removed', c.logged], ['Cheaper cache writes', c.class_premium], ['Re-reads avoided', c.reread], ['Earlier auto-compact (estimated)', early, earlyCost], ['Estimates', Math.max(0, rest)]]
     .filter(function(p) { return p[2] || num(p[1]) !== 0; });
   if (!parts.length && !num(ai.routing_usd) && !num(ai.total_usd)) return null;
   var date = si.install_date ? new Date(si.install_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
@@ -878,24 +878,6 @@ function savingsSinceInstall(data) {
   var all = has(ai.total_usd) ? num(ai.total_usd) : base + routing - ownCost;
   return { parts: parts, total: base - ownCost, all: all, cost: Math.max(0, base - estimated) + Math.max(0, estimated) + Math.max(0, routing) - all, routing: routing, estimated: estimated, early: early, earlyCost: earlyCost, rest: rest, measured: base - estimated,
            days: num(si.days), date: date, excluded: si.excluded_usd || null };
-}
-
-// "Where your sessions ran" fold body, for the caller's row of folds.
-function savingsCoverageFold(data) {
-  if (!savingsStoryOn(data)) return '';
-  var f = savingsStoryFmt();
-  var cov = data.savings.session_effect.coverage || {};
-  var classes = cov.classes || {};
-  var items = [
-    ['ledger', 'Counted in the ledger'], ['logged_no_ledger', 'Logged, no repeat-read record'],
-    ['ran_unlogged', 'Ran, not in the ledger yet'], ['not_ran', 'Token Optimizer did not run'],
-    ['unknown', 'Not scanned yet (transcript missing)']
-  ].filter(function(c) { return classes[c[0]] && f.num(classes[c[0]].sessions) > 0; });
-  if (!items.length) return '';
-  return f.fold('Where your sessions ran', '<ul>' + items.map(function(c) {
-    var k = classes[c[0]];
-    return '<li>' + c[1] + ': ' + savingsN(k.sessions, 'session') + ', ' + f.pct(k.traffic_share) + ' of all your traffic</li>';
-  }).join('') + '</ul><p>A session counts as covered only on evidence: a ledger row, a logged event, or Token Optimizer&rsquo;s own note in its transcript.</p>');
 }
 
 // Health tab: context quality and hook time-outs, moved off the Savings tab.

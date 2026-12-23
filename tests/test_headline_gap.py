@@ -3,6 +3,7 @@
 Synthetic payloads only; runs the real savings_story.js in Node.
 """
 import copy
+import json
 import re
 
 import pytest
@@ -257,3 +258,29 @@ def test_how_earlier_auto_compact_is_counted_is_said_in_plain_words():
     assert 'because of a smaller window' not in _node(script, data)
     data['savings']['autocompact_window_estimated'] = {'events': 2, 'tokens_saved': 5, 'cost_saved_usd': 30.0}
     assert _node(script, data).count('because of a smaller window') == 1
+
+
+@pytest.mark.parametrize('saved', [30.0, -30.0])
+@pytest.mark.parametrize('rows_from', ['lever_savings.js', 'savings_story.js'])
+def test_earlier_auto_compact_counts_dollars_but_no_tokens(rows_from, saved):
+    # Its tokens are gross and its dollars net, and the command line and the status line leave the tokens out.
+    from _measure.headline import token_headline
+    from test_savings_story_render import ASSETS, ESC, STORY, _node
+    script = (ESC + STORY.read_text() + ((ASSETS / rows_from).read_text() if rows_from == 'lever_savings.js' else '') +
+              '\nvar d = JSON.parse(process.argv[2]), b = savingsStoryBands(d);'
+              'process.stdout.write(JSON.stringify([b.totalTok, b.totalUsd, savingsStoryHtml(d)]));')
+
+    def page(entries):
+        data = last_days(entries)
+        s = data['savings']
+        s.update(total_tokens=2_000_000, resume_lean_verified={'tokens_saved': 1_000_000},
+                 counted_period={'available': True, 'reread_tokens': 80_000_000},
+                 autocompact_window_estimated={'events': 2, 'tokens_saved': 10_600_000_000, 'cost_saved_usd': saved})
+        s['token_headline'] = token_headline(s)  # what the command line prints
+        return json.loads(_node(script, data)), s['token_headline']['total_tokens']
+    (tokens, usd, html), headline = page({'resume_lean_verified': 10.0, 'autocompact_window_estimated': saved})
+    (_, usd_without, html_without), _ = page({'resume_lean_verified': 10.0})
+    assert tokens == headline == 79_000_000  # 2M + 1M + 80M, minus 4M for our own notes
+    assert round(usd - usd_without, 2) == saved
+    note = 'Earlier auto-compact is not in this token count.'
+    assert html.count(note) == 1 and note not in html_without

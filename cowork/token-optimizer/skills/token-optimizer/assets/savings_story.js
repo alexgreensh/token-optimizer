@@ -130,7 +130,7 @@ function savingsStoryBands(data) {
     ['autocompact_window_estimated', 'Earlier auto-compact'], ['keepwarm_estimated', 'Keep-warm net'],
     ['cache_prefix_stabilized_estimated', 'Cache prefix stabilized'], ['attachment_waste_estimated', 'Attachment waste avoided'],
     ['task_boundary_restart_estimated', 'Task-boundary clean restarts'], ['postcompact_restore_savings', 'Lean post-compact restore']
-  ].map(function(sp) { return { key: sp[0], label: sp[1], usd: num(est[sp[0]]), tok: sp[0] === 'keepwarm_estimated' ? 0 : num((s[sp[0]] || {}).tokens_saved), on: num(est[sp[0]]) !== 0 }; });
+  ].map(function(sp) { return { key: sp[0], label: sp[1], usd: num(est[sp[0]]), tok: sp[0] === 'keepwarm_estimated' || sp[0] === 'autocompact_window_estimated' ? 0 : num((s[sp[0]] || {}).tokens_saved), on: num(est[sp[0]]) !== 0 }; });
   var earlyCost = savingsEarlyLoss(est), leverUsd = leverRows.reduce(function(a, r) { if (earlyCost && r.key === 'autocompact_window_estimated') { r.usd = 0; r.keep = true; } return a + num(r.usd); }, 0);
   var ownCost = savingsCosts(est, leverRows.filter(function(r) { return !r.keep; }).map(function(r) { return r.key; }).concat('verbosity_output_estimated', 'structural_estimated'));
   var otherEstUsd = num(as.estimated_usd) - outputInEst - trimInEst - leverUsd + ownCost;
@@ -320,6 +320,7 @@ function savingsStoryHtml(data, extras) {
     if (tipRemoved > 0) tipTokParts.push(tok(tipRemoved) + ' removed from context');
     if (num(th.reload_avoided_tokens) > 0) tipTokParts.push(tok(th.reload_avoided_tokens) + ' not reloaded after compaction');
     if (tipTokParts.length) tipTokLines.push({ html: 'Mostly from: ' + tipTokParts.join(', ') + '.' });
+    if (num((as.estimates_usd || {}).autocompact_window_estimated)) tipTokLines.push({ html: 'Earlier auto-compact is not in this token count.', note: true });
     var tipSinceLines = !SIh ? [] : [['Measured: ', SIh.measured], ['Estimated: ', SIh.estimated], ['Model routing (estimate): ', SIh.routing]].filter(function(l) { return l[1] !== 0; }).map(function(l) { return { html: l[0] + usd(l[1]) }; });
     var hasDailyClose = Object.prototype.hasOwnProperty.call(s, 'overall_headline');
     if (SIh && SIh.all < 0) overall = { usd: SIh.all };

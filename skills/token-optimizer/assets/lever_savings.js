@@ -14,7 +14,7 @@ function leverEstimatedRows(s, est, num) {
   var prr = s.postcompact_reread_savings || {};
   var prrUsd = num(est.postcompact_reread_savings);
   return [
-    { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', usd: num(est.autocompact_window_estimated), tok: num((s.autocompact_window_estimated || {}).tokens_saved), on: num(est.autocompact_window_estimated) !== 0 },
+    { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', usd: num(est.autocompact_window_estimated), tok: 0, on: num(est.autocompact_window_estimated) !== 0 },
     { key: 'keepwarm_estimated', label: 'Keep-warm net', usd: kwUsd, tok: 0, on: kwUsd !== 0 },
     { key: 'cache_prefix_stabilized_estimated', label: 'Cache prefix stabilized', usd: num(est.cache_prefix_stabilized_estimated), tok: num((s.cache_prefix_stabilized_estimated || {}).tokens_saved), on: num(est.cache_prefix_stabilized_estimated) !== 0 },
     { key: 'attachment_waste_estimated', label: 'Attachment waste avoided', usd: num(est.attachment_waste_estimated), tok: num((s.attachment_waste_estimated || {}).tokens_saved), on: num(est.attachment_waste_estimated) !== 0 },

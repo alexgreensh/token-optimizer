@@ -91,7 +91,8 @@ MUTATIONS = [
      [('if not ready and not (reachable() and os.path.isfile(state["entry"])):', "if False:")]),
 
     ("hook worker: a frozen worker holds a hook with a large request",
-     [LIMITS + "test_a_worker_that_never_reads_costs_a_moment_at_every_request_size[64000]"],
+     # 64000 bytes fit into Linux's socket buffer, so only the largest size blocks everywhere.
+     [LIMITS + "test_a_worker_that_never_reads_costs_a_moment_at_every_request_size[900000]"],
      CLIENT,
      [("        && fcntl($sock, 4, $mac ? 4 : 2048)\n", "")]),
 

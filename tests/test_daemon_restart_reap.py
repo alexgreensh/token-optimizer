@@ -15,6 +15,7 @@ no real network, no real sleeps.
 Run: python3 -m pytest tests/test_daemon_restart_reap.py -v
 """
 
+import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -25,6 +26,12 @@ sys.path.insert(0, str(SCRIPTS))
 import measure  # noqa: E402
 from _measure import dashboard_restart  # noqa: E402
 import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _macos_user_number(monkeypatch):
+    """These tests play macOS and Linux on every system; Windows has no os.getuid."""
+    monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
 
 
 @pytest.fixture(autouse=True)

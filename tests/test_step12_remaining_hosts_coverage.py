@@ -51,6 +51,7 @@ def test_remaining_seven_host_registration_surfaces_are_nonempty():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="runs the hook command through /bin/sh")
+@pytest.mark.usefixtures("installer_python")
 def test_copilot_bridge_direct_timing_and_delay_injection_control(tmp_path):
     """Copilot hook commands run end-to-end; injecting a delay MUST trip the timing gate."""
     import copilot_install

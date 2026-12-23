@@ -210,11 +210,11 @@ _REPO_ANCESTORS: tuple[str, ...] = tuple(
 _TEMP_ANCESTORS: tuple[str, ...] = tuple(
     str(p) for p in Path(os.path.realpath(tempfile.gettempdir())).parents
     if str(p) == REAL_HOME or str(p).startswith(REAL_HOME + os.sep))
-# The names an upward project-root walk (run.py's work-tree probe, the code map's root finder)
-# stats at every ancestor. Existence probes of these names only; ``~/.claude`` and any other
-# real directory still count as a touch.
+# The names an upward project-root walk (run.py's work-tree probe, the code map's root finder,
+# keep-warm's look for MCP servers) stats at every ancestor. Existence probes of these names
+# only; ``~/.claude`` and any other real directory still count as a touch.
 _PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "setup.py", "setup.cfg",
-                         "go.mod", "Cargo.toml")
+                         "go.mod", "Cargo.toml", ".mcp.json")
 HITS: list[tuple[str, str, str, str]] = []  # (nodeid, event, kind, path)
 _current: dict[str, str] = {"id": ""}
 _installed = False

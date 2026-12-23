@@ -33,6 +33,8 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 def _measure(home: Path, *args, cwd: Path):
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "CLAUDE_PROJECT_DIR": str(cwd),
            "TOKEN_OPTIMIZER_NO_PROC_SCAN": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    if os.name == "nt":  # Python starts there only with these, and looks for the home elsewhere
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP") if k in os.environ}, USERPROFILE=str(home))
     return subprocess.run([sys.executable, str(SCRIPTS / "measure.py"), *args], env=env, cwd=cwd,
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
 

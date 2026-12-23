@@ -7,14 +7,20 @@
 # that cannot be safely established without Python's JSON parser.
 
 _mcp_stat_token() {
-    local _p="$1" _out=""
+    local _p="$1" _out="" _rest="" _m="" _c=""
     if [ ! -f "$_p" ] || [ -L "$_p" ]; then
         _MCP_STAT="absent"
         return 0
     fi
     case "${OSTYPE-}" in
         darwin*) _out=$(stat -f '%d:%i:%z:%Fm:%Fc' "$_p" 2>/dev/null) || return 1 ;;
-        linux*)  _out=$(stat -c '%d:%i:%s:%.9Y:%.9Z' "$_p" 2>/dev/null) || return 1 ;;
+        linux*)
+            # Ubuntu 26.04's stat rounds %.9Y to microseconds. The digits in %y are exact.
+            _out=$(stat -c '%d:%i:%s:%Y|%Z|%y|%z' "$_p" 2>/dev/null) || return 1
+            _rest="${_out#*|*|}"; _m="${_rest%%|*}"; _m="${_m#*.}"; _c="${_rest#*|}"; _c="${_c#*.}"
+            _rest="${_out#*|}"
+            _out="${_out%%|*}.${_m%% *}:${_rest%%|*}.${_c%% *}"
+            ;;
         *)       return 1 ;;
     esac
     [ -n "$_out" ] || return 1

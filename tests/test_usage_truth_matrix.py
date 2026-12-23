@@ -627,7 +627,8 @@ def test_f7_codex_mcp_audit_unreadable_and_normalized(tmp_path, monkeypatch):
     unreadable.write_text('{"type":"session_meta"}\n', encoding="utf-8")
     os.chmod(unreadable, 0o000)
     try:
-        if os.geteuid() != 0:
+        # Windows has no geteuid, and chmod does not make a file unreadable there.
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
             assert subscription_audits.audit_codex_mcp_unused(measure, cwd=tmp_path, session_files=[log, unreadable]) == []
     finally:
         os.chmod(unreadable, 0o600)

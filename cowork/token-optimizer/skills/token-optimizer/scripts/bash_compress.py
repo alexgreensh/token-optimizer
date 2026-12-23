@@ -2197,13 +2197,33 @@ def __getattr__(name: str):
 
 
 def _run_original(command_args):
-    """Inherit the caller's streams, byte encoding and deadline."""
+    """Inherit the caller's streams, byte encoding and deadline.
+
+    Both are named, because Windows hands over no unnamed stream with _NO_WINDOW.
+    One without a file number is captured and printed, never dropped.
+    """
     import subprocess
+
+    def named(stream):
+        try:
+            stream.flush()
+            return stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return subprocess.PIPE
+
     try:
-        result = subprocess.run(command_args, shell=False, creationflags=_NO_WINDOW)
+        result = subprocess.run(command_args, shell=False, stdout=named(sys.stdout),
+                                stderr=named(sys.stderr), creationflags=_NO_WINDOW)
     except OSError as exc:
         print(f"bash_compress.py: {exc}", file=sys.stderr)
         sys.exit(127)
+    for stream, data in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
+        if data and stream is not None:
+            if hasattr(stream, "buffer"):
+                stream.buffer.write(data)
+            else:
+                stream.write(data.decode("utf-8", "replace"))
+            stream.flush()
     sys.exit(_shell_status(result.returncode))
 
 

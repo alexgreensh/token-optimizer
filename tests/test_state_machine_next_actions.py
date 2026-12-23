@@ -126,7 +126,7 @@ def test_concurrency_refresh_lock_single_flight(tmp_path, monkeypatch):
     snap = tmp_path / "snap"
     facade = _make_facade(snap)
     spawns = []
-    monkeypatch.setattr(next_actions, "spawn_detached", lambda argv, **kw: spawns.append(argv) or True)
+    monkeypatch.setattr(next_actions, "spawn_detached", lambda argv, **kw: spawns.append(argv) or types.SimpleNamespace(pid=os.getpid()))
 
     lock = snap / next_actions.LOCK_NAME
     with next_actions._exclusive(lock, timeout=0) as held:

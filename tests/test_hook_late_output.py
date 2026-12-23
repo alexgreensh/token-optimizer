@@ -125,6 +125,18 @@ def test_late_envelope_collapses_like_the_one_on_time(tmp_path):
     assert late == on_time and json.loads(late)["systemMessage"] == "a"
 
 
+def test_a_remote_session_start_answers_under_its_own_event(tmp_path):
+    """#162: in a remote session the text went out as 'UserPromptSubmit' and the host refused it."""
+    code = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]\n"
+            "import sessionstart_runner as r\n"
+            "r._emit_session_start_stdout(['plain'], {'hook_event_name': 'SessionStart', 'source': 'compact'})\n")
+    proc = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(SCRIPTS.parents[2] / "hooks")],
+                          capture_output=True, text=True, timeout=60,
+                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "CLAUDE_CODE_REMOTE": "true"})
+    answer = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert answer["hookEventName"] == "SessionStart" and "plain" in answer["additionalContext"]
+
+
 # --- the pipe nobody reads, the race, and the second answer ----------------- #
 
 CHILD = """

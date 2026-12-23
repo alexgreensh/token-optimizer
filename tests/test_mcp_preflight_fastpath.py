@@ -335,3 +335,15 @@ def test_post_call_freshness_observation_and_hermes_lookup_still_work(tmp_path):
     sub = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
     assert sub.returncode == 0, sub.stderr
     assert sub.stdout == NEUTRAL.decode()
+
+
+def test_a_stat_that_rounds_the_time_still_matches_the_stamp(tmp_path):
+    """Ubuntu 26.04's stat prints %.9Y in whole microseconds. The stamp never matched, so every call started Python."""
+    target = tmp_path / "settings.json"
+    target.write_text("{}", encoding="utf-8")
+    stat = ('stat() { case "$2" in *%.9Y*) echo "1:2:3:100.324527000:200.000000000" ;; '
+            '*) echo "1:2:3:100|200|2026-12-23 19:02:56.324527042 +0000|2026-12-23 19:02:57.000000009 -0330" ;; esac; }')
+    got = subprocess.run(["bash", "-c", f'. "$1"; {stat}; OSTYPE=linux-gnu; _mcp_stat_token "$2"; printf %s "$_MCP_STAT"',
+                          "bash", str(REPO / "hooks" / "mcp-preflight.sh"), str(target)],
+                         capture_output=True, text=True, timeout=30)
+    assert got.stdout == "1:2:3:100.324527042:200.000000009", got

@@ -32,7 +32,7 @@ def test_incremental_scan_handles_zero_append_small_append_truncate_prefix_edit_
     p = tmp_path / "t.jsonl"
     rec1 = json.dumps({"type": "user", "sessionId": "s1", "message": {"role": "user", "content": "hello"}})
     rec2 = json.dumps({"type": "assistant", "sessionId": "s1", "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}})
-    p.write_text(rec1 + "\n", encoding="utf-8")
+    p.write_bytes((rec1 + "\n").encode())
 
     st1 = hook_quality_fast.scan_incremental(str(p))
     assert st1["total_entries"] == 1 and st1["user_turns"] == 1
@@ -48,19 +48,19 @@ def test_incremental_scan_handles_zero_append_small_append_truncate_prefix_edit_
     assert st_partial["offset"] == st1["offset"] and st_partial["total_entries"] == 1
 
     # Complete the record cleanly.
-    p.write_text(rec1 + "\n" + rec2 + "\n", encoding="utf-8")
+    p.write_bytes((rec1 + "\n" + rec2 + "\n").encode())
     st2 = hook_quality_fast.scan_incremental(str(p), st1)
     assert st2["total_entries"] == 2 and st2["assistant_turns"] == 1
 
     # Same-size prefix edit (anchor mismatch) must invalidate and rescan from 0.
     edited = rec1.replace("hello", "world") + "\n" + rec2 + "\n"
     assert len(edited.encode()) == p.stat().st_size
-    p.write_text(edited, encoding="utf-8")
+    p.write_bytes(edited.encode())
     st_edit = hook_quality_fast.scan_incremental(str(p), st2)
     assert st_edit["total_entries"] == 2 and st_edit["anchor"] != st2["anchor"]
 
     # Truncation must reset cleanly.
-    p.write_text(rec1 + "\n", encoding="utf-8")
+    p.write_bytes((rec1 + "\n").encode())
     st_trunc = hook_quality_fast.scan_incremental(str(p), st_edit)
     assert st_trunc["total_entries"] == 1 and st_trunc["assistant_turns"] == 0
 

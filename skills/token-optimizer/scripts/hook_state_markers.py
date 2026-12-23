@@ -534,6 +534,26 @@ def has_edit_since(snapshot_dir: Path, session_id: str, file_path: str, since_ts
 # Ordered subagent counter state (incremental over append-only JSONL log)
 # ---------------------------------------------------------------------------
 
+def append_line(path: Path, line: bytes) -> None:
+    """Add one line that writers at the same moment cannot overwrite. May raise OSError.
+
+    O_APPEND does that on POSIX. On Windows it looks for the end first and writes afterwards;
+    a handle with the append right alone leaves both to the system in one step.
+    """
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+        append_only, share_all, open_or_create, normal = 0x4, 0x7, 4, 0x80
+        handle = _winapi.CreateFile(str(path), append_only, share_all, 0, open_or_create, normal, 0)
+        fd = msvcrt.open_osfhandle(handle, 0)
+    else:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
 def subagent_count_incremental(log_path: Path, state_path: Path) -> int:
     """Return open subagent count (max(0, starts - stops)) incrementally.
 

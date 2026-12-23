@@ -160,8 +160,10 @@ def test_rows_older_than_the_proof_table_need_the_same_proof(m, tmp_path):
     assert _search(m) == {"toolu_a": "pointer", f"event:{second}": "absent"}
 
 
-@pytest.mark.parametrize("seconds", [1, 120])
-def test_an_older_row_needs_its_result_at_the_same_time(m, tmp_path, seconds):
+@pytest.mark.parametrize("seconds", [1, 40, 120])  # 40: the same minute, still too late
+def test_an_older_row_needs_its_result_at_the_same_time(m, tmp_path, monkeypatch, seconds):
+    fixed = datetime.now().replace(second=5)
+    monkeypatch.setitem(globals(), "_when", lambda days: fixed - timedelta(days=days))
     main = tmp_path / "s.jsonl"
     main.write_text(_lines("toolu_a", SHORT, days=60, seconds=seconds))
     _log(m, main)
@@ -241,7 +243,8 @@ def test_one_bad_row_or_file_does_not_hold_up_the_sessions_behind_it(m, tmp_path
     _row(m, "toolu_l", locked, days=2, session="locked")
     broken = _row(m, None, None, days=2, session="broken")
     with sqlite3.connect(m.TRENDS_DB) as db:
-        db.execute("UPDATE savings_events SET timestamp='2026-01-01Tbroken' WHERE id=?", (broken,))
+        db.execute("UPDATE savings_events SET timestamp=? WHERE id=?",
+                   (_when(2).date().isoformat() + "Tbroken", broken))  # sorts first
     real = archive_proof._search
 
     def read(files, *rows):

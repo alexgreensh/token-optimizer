@@ -125,9 +125,10 @@ def _nudges(conn):
 
 # ------------------------------------------------------------------ setup trims
 
-def _loaded_again(facade, conn, trim, since, deadline):
+def _loaded_again(facade, conn, trim, since, deadline, unreadable):
     """Look for the first session after this trim that loaded the server it switched off, and close the
-    trim there. Returns None when finished, or the file time to go on from when the deadline passed."""
+    trim there. Returns None when finished, or the file time to go on from when the deadline passed.
+    A session that cannot be read is skipped and added to `unreadable`: it would fail every later build too."""
     from . import lever_savings, nudge_followthrough, setup_attachment_counter, trim_truth
     project = trim["scope"][len("project:"):]
     needle = ("mcp__" + trim_truth._norm(trim["item"]) + "__").encode("utf-8")
@@ -135,18 +136,24 @@ def _loaded_again(facade, conn, trim, since, deadline):
     for (raw,) in conn.execute("SELECT DISTINCT jsonl_path FROM session_log WHERE jsonl_path LIKE ?",
                                ("%" + project + "%",)):
         path = Path(raw)
-        if path.parent.name == project and path.is_file() and path.stat().st_mtime > since:
-            paths.append((path.stat().st_mtime, path))
+        try:
+            if path.parent.name == project and path.is_file() and path.stat().st_mtime > since:
+                paths.append((path.stat().st_mtime, path))
+        except OSError:
+            unreadable.add(path.stem)
     for changed, path in sorted(paths):
         if time.monotonic() > deadline:
             return since
-        if any(needle in line.lower() for line in _lines(path)):
-            turns = facade.parse_session_turns(path) or []
-            stamps = [lever_savings._parse_iso_epoch(t.get("timestamp")) for t in turns]
-            stamps = [s for s in stamps + [nudge_followthrough._start(path)] if s is not None]
-            seen = trim_truth.servers_seen(list(setup_attachment_counter.read_transcript(path)), turns)
-            if stamps and not trim_truth.trims_that_hold(facade, [trim], seen, project, min(stamps)):
-                return None
+        try:
+            if any(needle in line.lower() for line in _lines(path)):
+                turns = facade.parse_session_turns(path) or []
+                stamps = [lever_savings._parse_iso_epoch(t.get("timestamp")) for t in turns]
+                stamps = [s for s in stamps + [nudge_followthrough._start(path)] if s is not None]
+                seen = trim_truth.servers_seen(list(setup_attachment_counter.read_transcript(path)), turns)
+                if stamps and not trim_truth.trims_that_hold(facade, [trim], seen, project, min(stamps)):
+                    return None
+        except OSError:
+            unreadable.add(path.stem)
         since = changed
     return None
 
@@ -169,8 +176,10 @@ def _settle_trims(facade, conn, done, deadline):
             ledger.close_trim(facade.SNAPSHOT_DIR, trim["id"], trim["ts"], "skill was never listed")
         elif (trim["source"] == "apply_safe" and trim["component"] == "mcp_tools"
                 and trim["scope"].startswith("project:") and scanned.get(trim["id"], 0) is not None):
+            unreadable = set(done.get("unreadable", ()))
             scanned[trim["id"]] = _loaded_again(
-                facade, conn, trim, scanned.get(trim["id"]) or trim["ts_epoch"], deadline)
+                facade, conn, trim, scanned.get(trim["id"]) or trim["ts_epoch"], deadline, unreadable)
+            done["unreadable"] = sorted(unreadable)
             if scanned[trim["id"]] is not None:
                 return False
     return True
@@ -352,7 +361,7 @@ def _run(facade, conn, done, nudges):
         count, tokens, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(tokens_saved),0), "
                                           "COALESCE(SUM(cost_saved_usd),0) FROM " + TABLE).fetchone()
         done.update(at=now, done=bool(finished and all_read), voided_rows=count, voided_tokens=tokens, voided_usd=round(usd, 4),
-                    trims_closed=sorted(set(done.get("trims_closed", ())) | set(closed)), unchecked=unread + undated)
+                    trims_closed=sorted(set(done.get("trims_closed", ())) | set(closed)), unchecked=unread + undated + len(done.get("unreadable", ())))
         conn.execute("INSERT OR REPLACE INTO token_optimizer_meta (key, value) VALUES (?, ?)",
                      (META_KEY, json.dumps(done, sort_keys=True)))
         conn.commit()

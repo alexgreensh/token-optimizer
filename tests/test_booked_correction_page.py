@@ -119,6 +119,23 @@ def test_what_can_never_be_checked_does_not_hold_it_open(measure):  # noqa: F811
     assert summary["correction_open"] is False and not savings_story.costs_pending(summary)["costs_pending"]
 
 
+@pytest.mark.skipif(os.name == "nt" or not getattr(os, "geteuid", lambda: 1)(), reason="needs file permissions that count")
+@pytest.mark.parametrize("what", ["file", "folder"])
+def test_a_session_that_cannot_be_read_is_skipped(measure, what):  # noqa: F811
+    tid, later = lab(measure)
+    first = later.with_name(later.name.replace("00000002", "00000001"))
+    locked = first if what == "file" else first.parent
+    mode = locked.stat().st_mode
+    locked.chmod(0)
+    try:
+        receipt = booked_correction.run_once(measure)
+    finally:
+        locked.chmod(mode)
+    assert receipt["done"] is True
+    if what == "file":
+        assert receipt["unchecked"] == 1 and closed(measure, tid)     # and the next session is still looked at
+
+
 @pytest.mark.parametrize("tool", ["mcp__lab__run", "mcp__LAB__run"])
 def test_the_server_is_found_line_by_line(measure, monkeypatch, tool):  # noqa: F811
     tid, path = lab(measure, tool)

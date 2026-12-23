@@ -834,7 +834,7 @@ checks them again, once per history.
 | DONE | - | DONE, no further work |
 
 **Invariant:** while PENDING, `costs_pending` is true: the page says "so far" and the short line shows no amount.
-What can never be checked is counted as unchecked and does not keep it PENDING.
+What can never be checked, a transcript that cannot be read among it, is counted as unchecked and does not keep it PENDING.
 
 **Booked row:** `COUNTED -> VOID -> RESTORED`
 

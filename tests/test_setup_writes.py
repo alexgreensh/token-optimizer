@@ -77,12 +77,29 @@ def test_a_part_the_session_never_sent_was_not_written():
     assert setup_writes.limit(None, "agents", 10) is None     # subagents carry no agent list
 
 
-def test_more_requests_than_calls_count_only_the_first():
+def test_requests_of_others_in_a_session_leave_the_least_it_wrote():
     rows = [("d", "x", 1, 15_000, 35_000, 35_000, 50_000), ("d", "x", 1, 0, 40_000, 40_000, 40_000),
             ("d", "x", 1, 50_000, 10, 10, 50_010)]
     card_at = lambda model, prompt, day: OPUS56  # noqa: E731
-    assert setup_writes.of_session(FIRST, rows, 3, card_at)["agents"][0] == 2
-    assert setup_writes.of_session(FIRST, rows, 2, card_at)["agents"][0] == 1
+    assert setup_writes.of_session(FIRST, rows, 3, 3, card_at)["agents"] == (2, pytest.approx(16e-6), 0)
+    assert setup_writes.of_session(FIRST, rows, 2, 3, card_at)["agents"][0] == 1
+    assert setup_writes.of_session(FIRST, rows, 1, 3, card_at) == {}
+
+
+def test_a_session_without_an_agent_list_gets_neither_price():
+    def one(version, parts):
+        return {"version": version, "components": parts}
+    listed, none, old, moved = (one("2.1.300", {"agents": 9}), one("2.1.356", {"first_user": 3}),
+                                one("2.1.176", {"first_user": 3}), one("2.1.356", {"agents": 0}))
+    rows = [listed, none, old, moved, one(None, {})]
+    setup_writes.never_sent(rows)
+    assert [bool(r.get("absent")) for r in rows] == [False, True, False, False, False]
+    trim = T0.timestamp()
+    series = [{"ts_epoch": trim + (i - 25) * 60, "total": 60_000 if i < 25 else 45_000, "components": {"first_user": 0},
+               "api_calls": 10, "model": "m1"} for i in range(50)]
+    series[-1]["absent"] = ("agents",)
+    step = setup_step.measure_step(series, trim, rate_fn=lambda model: 2e-7, shares={"agents": 1.0})
+    assert step["calls_since"] == 240 and step["usd"] == pytest.approx(15_000 * 240 * 2e-7)
 
 
 # ---- the first-call step ----------------------------------------------------

@@ -97,8 +97,9 @@ def measure_step(sessions, trim_epoch, closed_epoch=None, other_trim_epochs=(), 
         if closed_epoch is not None and s["ts_epoch"] >= closed_epoch:
             continue
         n = int(s.get("api_calls") or 0)
-        if n <= 0:
-            continue
+        sent = 1.0 - sum((shares or {}).get(c, 0.0) for c in s.get("absent") or ())
+        if n <= 0 or sent <= 1e-9:
+            continue  # a session started without this part of the setup saved nothing on it
         rate = None
         if rate_fn is not None:
             try:
@@ -108,11 +109,11 @@ def measure_step(sessions, trim_epoch, closed_epoch=None, other_trim_epochs=(), 
                 rate = None
         calls += n
         wrote = (s.get("wrote") or {}) if rate is not None else {}
-        carried.append((s["ts_epoch"], n, rate, wrote))
+        carried.append((s["ts_epoch"], n, rate, wrote, s.get("absent") or ()))
         if rate is None:
             unpriced += n
         else:
-            usd += drop_tokens * n * rate
+            usd += drop_tokens * sent * n * rate
             for component, (times, hour, five) in wrote.items():
                 usd += drop_tokens * (shares or {}).get(component, 0.0) * (hour + five - times * rate)
     return {**base, "status": "measured", "tier": "measured", "reason": "", "drop_tokens": drop_tokens,
@@ -170,7 +171,7 @@ def observe_step(rows, estimate):
         read = int((message.get("usage") or {}).get("cache_read_input_tokens") or 0)
     except (TypeError, ValueError):
         read = None
-    return {**obs, "ts": last.get("timestamp"), "model": model, "read": read}
+    return {**obs, "ts": last.get("timestamp"), "model": model, "read": read, "version": last.get("version")}
 
 
 def _write_evidence(conn, observed, card_fn):
@@ -183,18 +184,15 @@ def _write_evidence(conn, observed, card_fn):
                              "AND COALESCE(is_sidechain,0)=0").fetchall()
     except sqlite3.Error:
         return {}
-    requests = setup_writes.candidates(conn, setup_writes.most_read(observed.values()))
     card_at = getattr(card_fn, "on_day", None) or (lambda model, prompt, _day: card_fn(model, prompt))
-    owners = {}
-    for uuid, name in names:
-        session = observed.get(name)
-        if session is None:
-            continue
-        keys = {_hash63(k) for k in (uuid, name) if k}
-        owners.update((k, session) for k in keys)
-        if card_fn is not None and "wrote" not in session:
-            session["wrote"] = setup_writes.of_session(
-                session, [r for k in sorted(keys) for r in requests.get(k, ())], int(session["api_calls"] or 0), card_at)
+    keys = {name: sorted({_hash63(k) for k in (uuid, name) if k}) for uuid, name in names if name in observed}
+    owners = {k: observed[name] for name, ks in keys.items() for k in ks}
+    if card_fn is not None:
+        requests, billed = setup_writes.candidates(conn, owners), setup_writes.billed(conn, owners)
+        for name, ks in keys.items():
+            session = observed[name]
+            session["wrote"] = setup_writes.of_session(session, [r for k in ks for r in requests.get(k, ())],
+                                                       int(session["api_calls"] or 0), sum(billed.get(k, 0) for k in ks), card_at)
     return owners
 
 
@@ -231,7 +229,7 @@ def observed_owners(db_path, data_dir, claude_dir=None):
 
 def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False):
     """Steps for every dated trim, from the user's own ledger and transcripts. Read-only."""
-    from . import setup_observation_cache, structural_ledger as ledger
+    from . import setup_observation_cache, setup_writes, structural_ledger as ledger
     path = Path(db_path) if db_path else None
     if path is None or not path.is_file():
         return {"available": False, "why": "no ledger"}
@@ -255,9 +253,11 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
             epoch = ledger.to_epoch(obs.get("ts")) if obs else None
             if obs and epoch is not None:
                 sessions.append({"ts_epoch": epoch, "total": obs["total"], "components": obs["components"],
-                                 "api_calls": api_calls, "model": obs.get("model"), "read": obs.get("read")})
+                                 "api_calls": api_calls, "model": obs.get("model"), "read": obs.get("read"),
+                                 "version": obs.get("version")})
                 observed[name] = sessions[-1]
         cache.save()
+        setup_writes.never_sent(sessions)
         with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
             owners = _write_evidence(conn, observed, card_fn)
         rate_fn = None

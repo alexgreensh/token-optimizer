@@ -252,15 +252,16 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
     for acc in per.values():
         acc["read_usd"] = acc["usd"]
     observed = observed or {}
-    for owner, written in setup_writes.candidates(conn, setup_writes.most_read(observed.values())).items():
+    for owner, written in setup_writes.candidates(conn, observed).items():
         sess = sessions.get(owner)
-        if sess is None:
+        limits = {t["id"]: setup_writes.limit(observed.get(owner), t["component"], t["tokens"]) for t in live} if sess else {}
+        if not any(limits.values()):
             continue
         for day, model, n, cr, cc, one_hour, prompt in written:
             if not start_day <= day <= end_day:
                 continue
             for t in live:
-                if not (setup_writes.wrote(setup_writes.limit(observed.get(owner), t["component"], t["tokens"]), cr, cc)
+                if not (setup_writes.wrote(limits[t["id"]], cr, cc)
                         and holds(t, sess, day)):
                     continue
                 card = card_at(model, prompt, day)

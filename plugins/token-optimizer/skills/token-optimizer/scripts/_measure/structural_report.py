@@ -48,7 +48,8 @@ def _step_value(t, r, p, start, end):
     per_call = st["drop"] * int(t["tokens"]) / st["size"]
     lo = datetime.strptime(start, "%Y-%m-%d").astimezone().timestamp()
     hi = (datetime.strptime(end, "%Y-%m-%d") + timedelta(days=1)).astimezone().timestamp()
-    calls = [(n, rate, wrote.get(t["component"], (0, 0.0, 0.0))) for ts, n, rate, wrote in st["carried"] if lo <= ts < hi]
+    calls = [(n, rate, wrote.get(t["component"], (0, 0.0, 0.0))) for ts, n, rate, wrote, absent in st["carried"]
+             if lo <= ts < hi and t["component"] not in absent]
     total = sum(n for n, _, _ in calls)
     writes = sum(w[0] for _, _, w in calls)
     read = sum(per_call * (n - w[0]) * rate for n, rate, w in calls if rate is not None)

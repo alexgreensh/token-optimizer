@@ -51,47 +51,78 @@ def price(card, tokens, cc, one_hour):
     return tokens * share * hour / 1e6, tokens * (1.0 - share) * five / 1e6
 
 
-def candidates(conn, most_read):
-    """owner_hash -> [(day, model, calls, cr, cc, one_hour, prompt)] of every credited request that
-    wrote something and read at most most_read tokens."""
+def reads(owners):
+    """{owner hash: read} of the sessions whose first request is shown to have written the first message."""
+    return {k: o["read"] for k, o in owners.items() if isinstance(o.get("read"), int)
+            and o["total"] - o["read"] >= sum((o.get("components") or {}).values())}
+
+
+def candidates(conn, owners):
+    """owner_hash -> [(day, model, calls, cr, cc, one_hour, prompt)] of every credited request that can
+    have written setup text: it wrote something, and read nothing or no more than its session's first request."""
+    limits = reads(owners)
+    most = max(limits.values(), default=0)
+
     def load():
         out = {}
         for owner, day, model, calls, cr, cc, one_hour, inp in conn.execute(
                 "SELECT owner_hash, day, model, COALESCE(calls,1), COALESCE(cr,0), COALESCE(cc,0), COALESCE(cc_1h,0), "
                 "COALESCE(inp,0) FROM usage_request_claims WHERE day IS NOT NULL AND COALESCE(cc,0) > 0 "
-                "AND COALESCE(cr,0) <= ? AND COALESCE(calls,1) > 0", (most_read,)):
-            out.setdefault(owner, []).append((day, model, int(calls), cr, cc, one_hour, cr + cc + inp))
+                "AND COALESCE(cr,0) <= ? AND COALESCE(calls,1) > 0", (most,)):
+            if cr <= limits.get(owner, 0):
+                out.setdefault(owner, []).append((day, model, int(calls), cr, cc, one_hour, cr + cc + inp))
         return out
     try:
-        return run_memo.conn_memo("setup-writes", conn, (most_read,), load, latest=True)
+        return run_memo.conn_memo("setup-writes", conn, hash(frozenset(limits.items())), load, latest=True)
     except Exception:
         return {}
 
 
-def most_read(observations):
-    """The highest read any of these sessions can prove a write with."""
-    return max([0] + [o["read"] for o in observations if isinstance(o.get("read"), int)
-                      and o["total"] - o["read"] >= sum((o.get("components") or {}).values())])
+def billed(conn, owners):
+    """owner_hash -> credited requests, for these owners."""
+    try:
+        return {o: int(n or 0) for o, n in conn.execute(
+            "SELECT owner_hash, SUM(COALESCE(calls,1)) FROM usage_request_claims GROUP BY owner_hash") if o in owners}
+    except Exception:
+        return {}
 
 
-def of_session(observation, requests, calls, card_at):
+def of_session(observation, requests, calls, total, card_at):
     """{component: (requests, 1-hour dollars per token, 5-minute dollars per token)} of one main session.
 
-    More billed requests than calls means that requests of another kind are mixed in: then
-    only the first request counts, the one that read exactly what the first call read."""
+    total credited requests can be more than the session's own calls: then others are mixed in, and
+    nothing says which. At most total - calls of the writes are theirs, so that many are left out, the
+    dearest first. What stays is the least this session wrote."""
     out = {}
     for component in PARTS:
         at = limit(observation, component, 0)
-        found = [r for r in requests if at and wrote(at, r[3], r[4])]
-        if sum(r[2] for r in requests) > calls:
-            found = [r for r in found if r[3] == observation.get("read")][:1]
-        n, hour, five = 0, 0.0, 0.0
-        for day, model, times, _cr, cc, one_hour, prompt in found:
-            card = card_at(model, prompt, day)
-            if card is None or n + times > calls:
-                continue
-            h, f = price(card, 1, cc, one_hour)
-            n, hour, five = n + times, hour + h * times, five + f * times
-        if n:
-            out[component] = (n, hour, five)
+        found = []
+        for day, model, times, cr, cc, one_hour, prompt in requests if at else ():
+            card = card_at(model, prompt, day) if wrote(at, cr, cc) else None
+            if card is not None:
+                found += [price(card, 1, cc, one_hour)] * times
+        found = sorted(found, key=sum)[:max(0, len(found) - max(0, total - calls))][:calls]
+        if found:
+            out[component] = (len(found), sum(h for h, _ in found), sum(f for _, f in found))
     return out
+
+
+def _number(version):
+    try:
+        return tuple(int(x) for x in str(version).split("."))
+    except ValueError:
+        return None
+
+
+def never_sent(observations):
+    """Mark each session that shows it was started without an agent list: absent = ("agents",).
+
+    Claude Code notes the list in the transcript when it sends one; versions before it did so keep it
+    in a tool text that is not on record. So a missing note proves something only from the oldest
+    version on that is seen to write it. Built-in agents are always listed: no list, no agent tool."""
+    noted = [_number(o.get("version")) for o in observations if "agents" in (o.get("components") or {})]
+    oldest = min((v for v in noted if v), default=None)
+    for o in observations:
+        version = _number(o.get("version"))
+        if oldest and version and version >= oldest and "agents" not in (o.get("components") or {}):
+            o["absent"] = ("agents",)

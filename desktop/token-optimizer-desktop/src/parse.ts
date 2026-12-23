@@ -26,6 +26,8 @@ export type StatusBar = {
   keepwarmNote?: string
   /** The user's own compact window (settings, /autocompact, env) as Token Optimizer resolved it; null when there is none. */
   compactWindow: number | null
+  /** Claude Code's own 400K window, when nothing is set and the status command is sure it applies. */
+  tunedWindow: number | null
   checkpointEpoch: number | null
   /** The earlier session's checkpoint Token Optimizer flagged as resumable for this one. */
   earlierCheckpoint: EarlierCheckpoint
@@ -265,6 +267,7 @@ export function parseStatusBar(json: unknown): StatusBar | null {
       const n = num(toRecord(out.compactWindow)?.tokens)
       return n !== null && n > 0 ? Math.floor(n) : null
     })(),
+    tunedWindow: resolvedWindow(num(toRecord(out.compactWindow)?.tuned)),
     checkpointEpoch: checkpoint !== null && checkpoint > 0 ? checkpoint : null,
     earlierCheckpoint: parseEarlier(out.earlier_checkpoint),
     compactions: (() => {
@@ -313,7 +316,9 @@ function hostParseInt(raw: string): number {
  */
 function compactWindow(value: unknown): number | null {
   if (typeof value !== 'string' || value.trim() === '') return null
-  const window = hostParseInt(value)
+  // "400k" and "1M" count since Claude Code 2.1.304; on an older one the status command's smaller reading wins.
+  const suffixed = /^\+?(\d+(?:\.\d+)?)([km])$/i.exec(value.trim())
+  const window = suffixed ? Math.floor(Number(suffixed[1]) * (suffixed[2]!.toLowerCase() === 'k' ? 1_000 : 1_000_000)) : hostParseInt(value)
   return Number.isNaN(window) || window <= 0 ? null : Math.max(100_000, Math.min(1_000_000, window))
 }
 
@@ -331,15 +336,16 @@ export function smallerCompactWindow(env: unknown, resolved?: number | null): nu
 /**
  * `$.session.usage()`'s `{ context, rateLimits }`; anything missing reads as null.
  * A smaller auto-compaction ceiling (the raw env value, or the window Token Optimizer resolved
- * from settings) changes both the window and its fill.
+ * from settings) changes both the window and its fill. With neither, Claude Code's own window
+ * (`tuned`) counts, but never for a session already past it: that one does not compact there.
  */
-export function parseUsage(usage: unknown, autoCompactWindow?: unknown, resolved?: number | null): UsageView {
+export function parseUsage(usage: unknown, autoCompactWindow?: unknown, resolved?: number | null, tuned?: number | null): UsageView {
   const all = toRecord(usage)
   const context = toRecord(all?.context)
   const tokens = num(context?.tokens)
   const reportedWindow = num(context?.window)
   const window = reportedWindow !== null && reportedWindow > 0 ? reportedWindow : null
-  const ceiling = smallerCompactWindow(autoCompactWindow, resolved)
+  const ceiling = smallerCompactWindow(autoCompactWindow, resolved) ?? (tuned != null && tokens !== null && tokens <= tuned ? tuned : null)
   const reduced = window !== null && ceiling !== null && ceiling < window
   const effectiveWindow = reduced ? ceiling : window
   const calculated = reduced && ceiling !== null && tokens !== null && tokens >= 0 ? (tokens / ceiling) * 100 : null

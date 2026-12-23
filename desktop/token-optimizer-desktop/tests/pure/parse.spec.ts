@@ -426,7 +426,7 @@ test('usage: ceiling leaves start time and rate limits untouched', () => {
 
 test('usage: env normalization follows the host: decimal prefix, 100K-1M bounds, invalid ignored', () => {
   const usage = { context: { window: 2_000_000, tokens: 50_000, percent: 2.5 } }
-  for (const [raw, expected] of [['50000', 100_000], ['500k', 100_000], ['480k', 100_000],
+  for (const [raw, expected] of [['50000', 100_000], ['500k', 500_000], ['480k', 480_000],
     ['+480000', 480_000], ['480000.5', 480_000],
     ['480000junk', 480_000], ['1e5', 100_000], ['2000000', 1_000_000],
     ['9007199254740993', 1_000_000], ['9'.repeat(400), 1_000_000]] as const) {
@@ -455,6 +455,18 @@ test('usage: env window parses like the host (shared vectors with Python and sta
     const result = parseUsage(usage, v.raw)
     assert.equal(result.contextWindow, v.window ?? 2_000_000, JSON.stringify(v.raw))
   }
+})
+
+test("usage: with nothing set, Claude Code's own window counts, but not past it (#396)", () => {
+  const at = (tokens: number) => ({ context: { window: 1_000_000, tokens, percent: tokens / 10_000 } })
+  const near = parseUsage(at(320_000), undefined, null, 400_000)
+  assert.equal(near.contextPercent, 80)
+  assert.equal(near.contextWindow, 400_000)
+  assert.equal(parseUsage(at(400_001), undefined, null, 400_000).contextWindow, 1_000_000)
+  assert.equal(parseUsage(at(320_000), undefined, null, null).contextPercent, 32)
+  // What the user set wins over it.
+  assert.equal(parseUsage(at(320_000), '1M', null, 400_000).contextPercent, 32)
+  assert.equal(parseUsage(at(320_000), undefined, 800_000, 400_000).contextPercent, 40)
 })
 
 test('usage: absent ceiling preserves negative-window baseline fallback literally', () => {

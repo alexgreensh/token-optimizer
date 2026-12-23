@@ -113,8 +113,18 @@
   },
   {
    "raw": "500k",
+   "window": 500000,
+   "note": "k suffix, Claude Code 2.1.304 and later"
+  },
+  {
+   "raw": "1M",
+   "window": 1000000,
+   "note": "M suffix, Claude Code 2.1.304 and later"
+  },
+  {
+   "raw": "50K",
    "window": 100000,
-   "note": "no k suffix in the host: decimal prefix 500, floored"
+   "note": "k suffix below the floor is floored"
   },
   {
    "raw": "2000000",

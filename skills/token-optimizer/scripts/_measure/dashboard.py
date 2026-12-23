@@ -4077,15 +4077,15 @@ def status_bar_payload(session_id, transcript=None, sync=None):
             out["cache_source"] = "prompt_cache"
         elif out["cache_lifetime"] is not None:
             out["cache_source"] = "transcript"
-        # The resolver's compact window for THIS session's model, so the band
-        # can honor /autocompact and autoCompactWindow, not just the env var.
-        # tokens is null when no override is known: the band then uses the
-        # host's own reported number.
+        # The compact window for THIS session's model: tokens is what the user set
+        # (null: nothing), tuned is Claude Code's own default where it applies.
+        from . import lean_resume_threshold as limits
         model = session_model or _measure_facade.os.environ.get("CLAUDE_MODEL") or _measure_facade.os.environ.get("ANTHROPIC_MODEL")
         resolved = _measure_facade._resolve_compact_window(model)
         out["compactWindow"] = {
             "tokens": resolved["tokens"] if resolved["user_override"] else None,
             "source": resolved["source"],
+            "tuned": limits.tuned_window(_measure_facade, model, resolved, path),
         }
     except Exception:
         pass

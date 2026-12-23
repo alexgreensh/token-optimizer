@@ -220,11 +220,11 @@ def test_window_capped_at_model_window(measure):
 
 
 def test_pct_override_scales_down(measure):
-    """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is the USED percentage: 70% of 367K."""
+    """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is the USED percentage: 70% of the full 1M default (967K)."""
     window, provenance = measure.effective_compact_window(
         "claude-sonnet-5",
         env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}, settings={})
-    assert window == 367_000 * 70 // 100
+    assert window == 967_000 * 70 // 100
     assert "70%" in provenance or "PCT" in provenance
 
 
@@ -339,8 +339,8 @@ def test_invalid_env_falls_through_to_settings_not_the_floor(measure):
     assert tokens == 300_000 and "autoCompactWindow=300000" in source
 
 
-@pytest.mark.parametrize("raw,pct_tokens", [("50", 183_500), ("50.5", 185_335), ("12.5", 45_875),
-                                              ("50%", 183_500)])
+@pytest.mark.parametrize("raw,pct_tokens", [("50", 483_500), ("50.5", 488_335), ("12.5", 120_875),
+                                              ("50%", 483_500)])
 def test_pct_override_accepts_a_float_like_the_host(measure, raw, pct_tokens):
     tokens, source = measure.effective_compact_window(
         "claude-opus-5-5", env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": raw}, settings={})
@@ -427,10 +427,10 @@ def test_exact_auto_beats_family_number(measure):
 
 
 def test_env_window_source_explains_host_reading_of_suffix_value(measure):
-    """'500k' is read by the host as 500 and floored to 100000. The
+    """A bare '500' is read by the host as 500 and floored to 100000. The
     source must say so rather than present 100000 as the user's own number."""
     r = measure._resolve_compact_window(
-        "claude-opus-5-5", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500k"}, settings={})
+        "claude-opus-5-5", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500"}, settings={})
     assert r["tokens"] == 100_000
     assert "read as 500" in r["source"] and "floored to 100000" in r["source"]
     clean = measure._resolve_compact_window(

@@ -279,9 +279,9 @@ function _parseCompactWindow(v) {
 // env CLAUDE_CODE_AUTO_COMPACT_WINDOW > per-model modelSettings (/autocompact)
 // > top-level autoCompactWindow. Explicit values clamp to 100000..1000000 and
 // cap at the model window; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (1-99, may be a float) then scales it
-// down (it can never raise it). Returns the window in tokens ONLY when a real
-// user override shrank it below the model window (the tuned ~367K default is
-// not an override of the host's own number); otherwise null.
+// down (it can never raise it). With nothing set, current 1M models compact by
+// Claude Code's own 400K window (2.1.334+, issue #396). Returns null when neither
+// applies or the session is already past 400K: the host's own number then stands.
 // Bedrock inference-profile ids are dot/colon-qualified
 // ("us.anthropic.claude-haiku-4-5", "bedrock:claude-sonnet-4-5"): a leading
 // chain of KNOWN provider/region tokens. Version dots ("gpt-4.1",
@@ -295,15 +295,27 @@ function _canonModelId(model) {
   if (m && !m.startsWith('claude-')) m = 'claude-' + m;
   return m;
 }
-function _reducedCompactWindow(modelId, modelWindow, settings, version) {
+function _versionNumber(version) {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
+  return v ? v[1] * 1e6 + v[2] * 1e3 + Number(v[3]) : null;
+}
+// "400k" and "1M" count since Claude Code 2.1.304.
+function _envCompactWindow(raw, version) {
+  const m = /^\+?(\d+(?:\.\d+)?)([km])$/i.exec(String(raw ?? '').trim());
+  if (!m || (_versionNumber(version) ?? 9e6) < 2001304) return _parseCompactWindow(raw);
+  return Math.floor(Number(m[1]) * (m[2].toLowerCase() === 'k' ? 1e3 : 1e6)) || null;
+}
+function _reducedCompactWindow(modelId, modelWindow, settings, version, liveTokens) {
   try {
     if (!(modelWindow > 0)) return null;
     const envBlock = (settings && typeof settings.env === 'object' && settings.env) || {};
     const envVal = (name) => (process.env[name] !== undefined ? process.env[name] : envBlock[name]);
     const clamp = (n) => Math.max(100000, Math.min(1000000, n));
+    const isOn = (name) => /^(1|true|yes|on)$/i.test(String(envVal(name) ?? '').trim());
+    if (isOn('DISABLE_AUTO_COMPACT') || isOn('DISABLE_COMPACT') || (settings && settings.autoCompactEnabled === false)) return null;
     let tokens = null;
     let autoForModel = false;
-    const fromEnv = _parseCompactWindow(envVal('CLAUDE_CODE_AUTO_COMPACT_WINDOW'));
+    const fromEnv = _envCompactWindow(envVal('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), version);
     if (fromEnv !== null) {
       tokens = clamp(fromEnv);
     } else {
@@ -346,10 +358,11 @@ function _reducedCompactWindow(modelId, modelWindow, settings, version) {
     // The host reads the percentage with parseFloat ("50.5" and "50%" count).
     const pct = parseFloat(String(envVal('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') ?? '').trim());
     if (Number.isFinite(pct) && pct >= 1 && pct < 100) {
-      // Before Claude Code 2.1.334 the default was 967K.
-      const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
-      const old = v && (v[1] * 1e6 + v[2] * 1e3 + Number(v[3])) < 2001334;
-      tokens = Math.floor((tokens === null ? Math.min(modelWindow, old ? 967000 : 367000) : tokens) * pct / 100);
+      // With a percentage set, the default window is the full 1M (compacts at 967K).
+      tokens = Math.floor((tokens === null ? Math.min(modelWindow, 967000) : tokens) * pct / 100);
+    } else if (tokens === null && modelWindow >= 1000000 && liveTokens <= 400000 && _versionNumber(version) >= 2001334
+        && /^claude-(?:fable|mythos|opus|sonnet|haiku)(?!-4-6)(?:-|$)/.test(_canonModelId(modelId))) {
+      tokens = 400000;
     }
     return tokens !== null && tokens < modelWindow ? tokens : null;
   } catch (e) {
@@ -480,7 +493,7 @@ process.stdin.on('end', () => {
       const sp = path.join(CLAUDE_HOME, 'settings.json');
       if (fs.existsSync(sp)) settingsForWindow = JSON.parse(fs.readFileSync(sp, 'utf8'));
       const reduced = modelWindow
-        ? _reducedCompactWindow(data.model && data.model.id, modelWindow, settingsForWindow, data.version)
+        ? _reducedCompactWindow(data.model && data.model.id, modelWindow, settingsForWindow, data.version, liveTokens)
         : null;
       if (reduced && liveTokens !== null && liveTokens >= 0) {
         used = Math.max(0, Math.min(100, Math.round(liveTokens / reduced * 100)));

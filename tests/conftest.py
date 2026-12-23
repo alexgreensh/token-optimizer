@@ -382,10 +382,13 @@ def unasked_hints(monkeypatch):
 def _clear_runtime_cache():
     """detect_runtime() is cached for the life of the process. Restoring the env
     vars is not enough: a test that forced "codex" leaves the cached answer
-    behind, and every later test in that process runs as Codex."""
-    mod = sys.modules.get("runtime_env")
-    if mod is not None and hasattr(getattr(mod, "detect_runtime", None), "cache_clear"):
-        mod.detect_runtime.cache_clear()
+    behind, and every later test in that process runs as Codex. A test that
+    re-imports runtime_env leaves measure with the older copy and its own answer,
+    so both are cleared."""
+    for name in ("runtime_env", "measure"):
+        detect = getattr(sys.modules.get(name), "detect_runtime", None)
+        if hasattr(detect, "cache_clear"):
+            detect.cache_clear()
 
 
 @pytest.fixture(autouse=True)

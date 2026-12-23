@@ -463,6 +463,14 @@ function savingsCents(v) {
   return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Why the since-install headline is above its own lines. Names the difference and never calls it proven.
+function savingsEarlierCounts(s, SI) {
+  var o = s.overall_headline, ai = (s.since_install || {}).all_in || {}, gap = o ? savingsStoryFmt().num(o.usd) - SI.all : 0;
+  var cost = Math.max(0, SI.measured) + Math.max(0, SI.estimated) + Math.max(0, SI.routing) - SI.all;
+  return !(SI.all >= 0 && gap > 1) ? '' : '<p>' + savingsCents(gap) + ' more comes from earlier counts. ' +
+    (o.rechecking || ai.remeasuring || ai.routing_pending ? 'They are being checked again.' : "Some of those session files are gone, so it can't be checked line by line.") +
+    (cost >= 0.005 ? " Token Optimizer's own cost took another " + savingsCents(cost) + ' off the total.' : '') + '</p>';
+}
 // Since-install fold: the measured / estimated / routing split and its baseline.
 function savingsSinceInstallBody(data, SI) {
   var f = savingsStoryFmt(), num = f.num, has = f.has, usd = f.usd, pct = f.pct, esc_ = esc;
@@ -484,14 +492,13 @@ function savingsSinceInstallBody(data, SI) {
     (mr.routing_enabled === false ? '<li>Routing off</li>' : '') + '</ul>';
   var alt = SI.routing > 0 && basis.kind === 'stated' && has(ai.routing_measured_baseline_opus_share) && has(ai.routing_measured_baseline_realized_cost_usd)
     ? '<p>Using the measured starting mix (' + (num(ai.routing_measured_baseline_opus_share) * 100).toFixed(2) + '% Opus), the routing estimate is ' + usd(ai.routing_measured_baseline_realized_cost_usd) + '.</p>' : '';
-  return split +
+  return split + savingsEarlierCounts(s, SI) +
     (s.routing_window_note ? '<p>Less routing since install than in the last ' + savingsN(s.period_days || 30, 'day') + ': ' + esc_(s.routing_window_note) + '.</p>' : '') +
     '<p>Providers do not publish how they weight models and cache reads inside a limit; API price is the closest public stand-in, so this is room inside your limits, not a refund.</p>' +
     alt +
     (SI.excluded ? '<p>Excluded since install: unverified lean-resume proxy ' + (has(SI.excluded.lean_resumes) ? usd(SI.excluded.lean_resumes) : 'not priced') + ', and verbosity ' + (has(SI.excluded.verbosity) ? usd(SI.excluded.verbosity) : 'not priced') + '.</p>' : '<p>Unverified lean-resume and verbosity estimates are excluded.</p>') +
     (ledgerShare != null ? '<p>Counted ledger alone, as a share of the API-rate cost of the sessions where Token Optimizer ran: ' + pct(ledgerShare) + '.</p>' : '');
 }
-
 // Which baseline the since-install routing estimate compares against:
 // 'stated' (the user's own pre-TO share) or 'measured' (the mix Token
 // Optimizer recorded at install). Older payloads only carried a stated one.
@@ -940,27 +947,23 @@ function savingsLedgerHtml(data) {
   var mr = s.model_routing || {};
   var routing30 = f.has(mr.realized_cost_usd) ? num(mr.realized_cost_usd) : num((s.action_savings || {}).routing_usd);
   if (!(routing30 > 0)) routing30 = 0;
-  function cents(v) {
-    v = num(v);
-    return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
   var bandCents = savingsBandCents(B, routing30);
   function row(label, v, tokens) {
     return '<li><span>' + esc(label) + (num(tokens) > 0 ? '<span class="st-sub">' + savingsTok(tokens) + '</span>' : '') +
-      '</span><span class="st-v">' + cents(v) + '</span></li>';
+      '</span><span class="st-v">' + savingsCents(v) + '</span></li>';
   }
   var out = '<h3 class="ts-section-label">Last ' + savingsN(days, 'day') + ', to the cent</h3><ul class="st-rows">' +
     B.measured.map(function(r) { return row(r.label + (r.modeled ? ' (modeled)' : ' (measured)'), r.cents / 100, r.tok); }).join('') +
     B.estimated.map(function(r) { return row(r.label + ' (estimated)', r.cents / 100, r.tok); }).join('') +
     (routing30 > 0 ? row('Model routing (estimated)', bandCents.routing / 100, 0) : '') +
-    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + cents(bandCents.total / 100) + '</strong></span></li></ul>';
+    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(bandCents.total / 100) + '</strong></span></li></ul>';
   var SI = savingsSinceInstall(data);
   if (SI) {
     out += '<h3 class="ts-section-label st-gap">Since you installed' + (SI.date ? ' on ' + esc(SI.date) : '') + ' (' + savingsN(SI.days, 'day') + ')</h3><ul class="st-rows">' +
       SI.parts.map(function(p) { return row(p[0], p[1], 0); }).join('') +
       (SI.routing ? row(savingsRoutingBasis(data).ledger, SI.routing, 0) : '') +
       (s.overall_headline && Math.abs(s.overall_headline.usd - SI.all) >= 0.005 ? '' :
-        '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + cents(SI.all) + '</strong></span></li>') + '</ul>';
+        '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(SI.all) + '</strong></span></li>') + '</ul>' + savingsEarlierCounts(s, SI);
   }
   var cp = s.counted_period || {};
   if (cp.pricing_note) out += '<p>' + esc(cp.pricing_note) + '</p>';

@@ -7,6 +7,7 @@ covers fresh input and output. Unsplit usage stays outside both comparisons.
 
 from __future__ import annotations
 from helpers.measure_split import exec_source_module as _split_exec_module
+from helpers.planted_models import newest_claude
 
 import importlib.util
 import json
@@ -23,6 +24,9 @@ SCRIPTS = REPO / "skills" / "token-optimizer" / "scripts"
 OPUS_55 = "claude-opus-5-5"
 OPUS_41 = "claude-opus-4-1-20250805"
 SONNET_55 = "claude-sonnet-5-5"
+# Both arms are valued at the newest card of a family, whichever that is today.
+OPUS_REF, OPUS_REF_KEY = newest_claude("opus")
+SONNET_REF, SONNET_REF_KEY = newest_claude("sonnet")
 
 
 @pytest.fixture()
@@ -106,7 +110,7 @@ def test_potential_excludes_all_cache_classes(m, db):
         cc_1h=1_000_000, cc_5m=3_000_000, out=2_000_000)}})
     db.mix(opus=7_000_000)
     c = _cards(m)
-    o, target = c["opus_5_5"], c["sonnet_5_5"]
+    o, target = c["opus_5_5"], c[SONNET_REF_KEY]
     r = m._compute_model_routing_savings(days=30)
     assert r["potential_cost_usd"] == pytest.approx(
         0.3 * ((o["input"] - target["input"]) + 2 * (o["output"] - target["output"])), abs=1e-3)
@@ -166,7 +170,7 @@ def test_each_opus_generation_uses_its_own_card(m, db):
     }})
     db.mix(opus=2_000_000)
     c = _cards(m)
-    target = c["sonnet_5_5"]
+    target = c[SONNET_REF_KEY]
 
     r = m._compute_model_routing_savings(days=30)
 
@@ -176,8 +180,8 @@ def test_each_opus_generation_uses_its_own_card(m, db):
 
 
 def test_lighter_arm_is_the_newest_sonnet_card(m):
-    assert m._routing_target_model() == "claude-sonnet-5-6"
-    assert m._claude_price_key(m._routing_target_model(), _cards(m)) == "sonnet_5_6"
+    assert m._routing_target_model() == SONNET_REF
+    assert m._claude_price_key(m._routing_target_model(), _cards(m)) == SONNET_REF_KEY
 
 
 def test_class_rates_follow_the_generation_card(m):
@@ -224,7 +228,7 @@ def test_breakdown_rows_keep_their_split_and_flag_the_rest(m, db):
     assert "unsplit" not in r["potential_by_class"]
     assert r["potential_unsplit_excluded_tokens"] == 2_000_000
     assert r["compared_share"] == pytest.approx(1 / 3, abs=1e-4)
-    assert r["standardized_actual_cost_usd"] == pytest.approx(_cards(m)["opus_5_5"]["output"])
+    assert r["standardized_actual_cost_usd"] == pytest.approx(_cards(m)[OPUS_REF_KEY]["output"])
 
 
 def test_split_rows_report_no_unsplit_tokens(m, db):
@@ -260,7 +264,7 @@ def test_realized_prices_the_mix_shift_per_class(m, db, monkeypatch):
 
     r = m._compute_model_routing_savings(days=30)
 
-    out_o, out_s = c["opus_5_5"]["output"], c["sonnet_5_5"]["output"]
+    out_o, out_s = c[OPUS_REF_KEY]["output"], c[SONNET_REF_KEY]["output"]
     expected = 2.0 * ((0.95 - 0.5) * out_o + (0.05 - 0.5) * out_s)
     assert r["realized_cost_usd"] == pytest.approx(expected, abs=1e-3)
     assert r["realized_cost_usd"] > 0
@@ -319,7 +323,7 @@ FABLE = "claude-fable-5-1"
 
 def _out_rates(m):
     c = _cards(m)
-    return c["opus_5_5"]["output"], c["sonnet_5_5"]["output"], m._routing_class_rates(FABLE)["output"]
+    return c[OPUS_REF_KEY]["output"], c[SONNET_REF_KEY]["output"], m._routing_class_rates(FABLE)["output"]
 
 
 def test_premium_model_is_excluded_from_realized_routing(m, db, monkeypatch):
@@ -420,8 +424,9 @@ def test_premium_fields_in_unavailable_payload(m, db):
 
 def test_realized_prices_each_models_own_class_volumes(m, db, monkeypatch):
     # Opus ran output, Sonnet ran fresh input. Baseline cost: 95% Opus on the
-    # whole volume + 5% Sonnet = 0.95 * (20 + 4) + 0.05 * (10 + 2). Actual cost:
-    # 20 + 2. A global model share applied to every class would invent $18.
+    # whole volume + 5% Sonnet. At Opus 4/20 and Sonnet 2/10 that is
+    # 0.95 * (20 + 4) + 0.05 * (10 + 2), and the actual cost is 20 + 2.
+    # A global model share applied to every class would invent $18.
     m.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     (m.SNAPSHOT_DIR / "routing_injected_at").write_text("2000-01-01", encoding="utf-8")
     monkeypatch.setattr(m, "_pretool_baseline_mix", lambda: {"opus": 0.95, "sonnet": 0.05})
@@ -430,7 +435,9 @@ def test_realized_prices_each_models_own_class_volumes(m, db, monkeypatch):
 
     r = m._compute_model_routing_savings(days=30)
 
-    assert r["realized_cost_usd"] == pytest.approx(0.95 * (20 + 4) + 0.05 * (10 + 2) - (20 + 2), abs=1e-3)
+    o, s = _cards(m)[OPUS_REF_KEY], _cards(m)[SONNET_REF_KEY]
+    baseline = 0.95 * (o["output"] + o["input"]) + 0.05 * (s["output"] + s["input"])
+    assert r["realized_cost_usd"] == pytest.approx(baseline - (o["output"] + s["input"]), abs=1e-3)
 
 
 def test_cache_read_distribution_is_priced_from_the_models_that_read_it(m, db, monkeypatch):
@@ -438,7 +445,7 @@ def test_cache_read_distribution_is_priced_from_the_models_that_read_it(m, db, m
     (m.SNAPSHOT_DIR / "routing_injected_at").write_text("2000-01-01", encoding="utf-8")
     monkeypatch.setattr(m, "_pretool_baseline_mix", lambda: {"opus": 0.95, "sonnet": 0.05})
     c = _cards(m)
-    o, s = c["opus_5_5"], c["sonnet_5_5"]
+    o, s = c[OPUS_REF_KEY], c[SONNET_REF_KEY]
     db.session(daily={db.day(): {OPUS_55: _buckets(read=100_000_000), SONNET_55: _buckets(out=1_000_000)}})
     db.mix(opus=100_000_000, sonnet=1_000_000)
 
@@ -470,9 +477,9 @@ def test_generation_order_does_not_change_realized(m, db, monkeypatch):
     db.conn.execute("DELETE FROM session_log"); db.conn.execute("DELETE FROM model_daily"); db.conn.commit()
     b = _realized(m, db, usage_b)["realized_cost_usd"]
 
-    # Standardized: every family at its newest card, so Opus 4.1 counts as Opus 5.5.
+    # Standardized: every family at its newest card, so Opus 4.1 and Opus 5.5 count the same.
     c = _cards(m)
-    o, s = c["opus_5_5"]["output"], c["sonnet_5_5"]["output"]
+    o, s = c[OPUS_REF_KEY]["output"], c[SONNET_REF_KEY]["output"]
     expected = 4 * (0.95 * o + 0.05 * s) - (2 * o + 2 * s)
     assert a == b
     assert a == pytest.approx(expected, abs=1e-3)
@@ -489,9 +496,9 @@ def test_routing_is_valued_on_one_reference_schedule_and_disclosed(m, db, monkey
     r = _realized(m, db, {SONNET_55: _buckets(out=1_000_000)})
     c = _cards(m)
     assert r["realized_cost_usd"] == pytest.approx(
-        0.95 * c["opus_5_5"]["output"] + 0.05 * c["sonnet_5_5"]["output"] - c["sonnet_5_5"]["output"], abs=1e-3)
+        0.95 * (c[OPUS_REF_KEY]["output"] - c[SONNET_REF_KEY]["output"]), abs=1e-3)
     assert r["realized_basis"] == "standardized_reference_card"
-    assert r["baseline_rate_basis"] == {"opus": "reference:claude-opus-5-6", "sonnet": "reference:claude-sonnet-5-6"}
+    assert r["baseline_rate_basis"] == {"opus": f"reference:{OPUS_REF}", "sonnet": f"reference:{SONNET_REF}"}
     assert r["baseline_reference_priced"] == ["opus", "sonnet"]
     assert r["evidence"] == "estimated"
 
@@ -504,7 +511,7 @@ def test_one_token_of_any_generation_changes_routing_only_by_its_own_contributio
     r = _realized(m, db, {SONNET_55: _buckets(out=1_000_000), model: _buckets(out=1)})
     # The token is valued at the Opus reference card whatever generation it ran on.
     assert r["realized_cost_usd"] == pytest.approx(absent, abs=1e-4)
-    assert r["baseline_rate_basis"]["opus"] == "reference:claude-opus-5-6"
+    assert r["baseline_rate_basis"]["opus"] == f"reference:{OPUS_REF}"
 
 
 def test_equal_volumes_with_only_generation_ids_changed_give_identical_routing(m, db, monkeypatch):
@@ -528,8 +535,9 @@ def test_actual_generation_cost_is_reported_apart_from_routing(m, db, monkeypatc
     r = _realized(m, db, {OPUS_41: _buckets(out=1_000_000), SONNET_55: _buckets(out=1_000_000)})
     c = _cards(m)
     assert r["actual_cost_usd"] == pytest.approx(c["opus_4_1"]["output"] + c["sonnet_5_5"]["output"], abs=1e-3)
-    assert r["standardized_actual_cost_usd"] == pytest.approx(c["opus_5_5"]["output"] + c["sonnet_5_5"]["output"], abs=1e-3)
-    assert r["generation_price_delta_usd"] == pytest.approx(c["opus_4_1"]["output"] - c["opus_5_5"]["output"], abs=1e-3)
+    assert r["standardized_actual_cost_usd"] == pytest.approx(c[OPUS_REF_KEY]["output"] + c[SONNET_REF_KEY]["output"], abs=1e-3)
+    assert r["generation_price_delta_usd"] == pytest.approx(
+        c["opus_4_1"]["output"] + c["sonnet_5_5"]["output"] - c[OPUS_REF_KEY]["output"] - c[SONNET_REF_KEY]["output"], abs=1e-3)
     # Realized routing is the standardized difference only.
     assert r["realized_cost_usd"] == pytest.approx(
         r["standardized_baseline_cost_usd"] - r["standardized_actual_cost_usd"], abs=1e-3)
@@ -659,7 +667,7 @@ def test_moving_to_a_newer_cheaper_generation_is_not_routing(m, db, monkeypatch)
 
 def test_legacy_sonnet_family_is_priced_at_the_sonnet_reference_when_absent(m):
     assert m._routing_reference_model("sonnet_legacy") == m._routing_reference_model("sonnet")
-    assert m._routing_reference_model("opus") == "claude-opus-5-6"
+    assert m._routing_reference_model("opus") == OPUS_REF
 
 
 def test_generation_price_change_alone_is_zero_in_either_direction(m, db, monkeypatch):

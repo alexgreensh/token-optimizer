@@ -137,6 +137,7 @@ STAYS_PRICED = [
     ('openai/gpt-6-astra-2026-09-01', 'gpt-6-astra'),
     ('openrouter/openai/gpt-5.6-sol-2026-07-09', 'gpt-5.6-sol'),
     ('vertex_ai/gemini-2.5-pro', 'gemini-2.5-pro'),
+    ('gpt-5.6-sol-high', 'gpt-5.6-sol'),  # an effort, not another model
 ]
 
 # Priced before exact matching by borrowing a shorter card; a different product
@@ -147,7 +148,7 @@ NOW_UNPRICED = [
     # Never a card; the old prefix match could have borrowed one.
     "gemini-2.5-flash-image", "gemini-3.5-flash-live", "gemini-2.5-pro-exp-03-25",
     "gpt-5.3-codex-spark", "gpt-5.4-codex", "gpt-5.2-codex-latest", "o3-deep-research",
-    "gpt-5.6-sol-high", "gpt-5-4", "gpt-oss-120b", "codex", "unknown", "",
+    "gpt-5.6-sol-hyper", "gpt-5-4", "gpt-oss-120b", "codex", "unknown", "",
 ]
 
 

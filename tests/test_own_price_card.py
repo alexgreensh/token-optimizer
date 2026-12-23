@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _measure import baseline_provenance as bp  # noqa: E402
 from _measure import own_price_card as opc  # noqa: E402
+from helpers.planted_models import newest_claude  # noqa: E402
 from test_baseline_provenance import (  # noqa: E402,F401
     BASELINE, PINNED, Facade, _card, _history, _render, _snapshot, measure)
 
@@ -139,8 +140,8 @@ def test_work_normalized_pool_uses_the_current_model_reference_card(measure):
     payload = mod._weight_pool_payload(pool)
     assert payload["price_basis"] == "current_model_reference"
     assert payload["price_coverage"] == 1.0
-    assert payload["reference_models"]["opus"] == "claude-opus-5-6"
-    assert payload["reference_models"]["sonnet"] == "claude-sonnet-5-6"
+    assert payload["reference_models"]["opus"] == newest_claude("opus")[0]
+    assert payload["reference_models"]["sonnet"] == newest_claude("sonnet")[0]
     assert pool["actual_usd"] > 0
     assert pool["counterfactual_usd"] - pool["actual_usd"] == pytest.approx(pool["transformation_usd"])
 

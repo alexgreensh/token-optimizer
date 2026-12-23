@@ -12,6 +12,19 @@ _GEMINI_VERSION_RE = re.compile(r"^gemini-(?:omni-)?(\d+)(?:\.(\d+))?")
 _MODIFIER_RE = re.compile(r"-(?:preview|latest)(?:-customtools)?$")
 
 
+_EFFORT_RE = re.compile(r"-(?:minimal|low|medium|high|xhigh|(?<!-codex-)max)$")
+
+
+def without_effort(model):
+    """The id without a reasoning-effort ending ("gemini-4-neon-high"), or None when it has none.
+
+    For ids that have no card of their own: some real names end like an effort
+    ("gpt-5.1-codex-max"), so look the exact name up first. A "-codex-max" without
+    a card is a model we do not know, never the cheaper codex one."""
+    base = _EFFORT_RE.sub("", model)
+    return base if base != model else None
+
+
 def _version(major, minor):
     return (int(major), int(minor or 0))
 

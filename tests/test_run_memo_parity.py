@@ -46,7 +46,7 @@ class Frozen(Real, metaclass=Meta):
     def utcnow(cls): return Real.fromtimestamp(now, dt.timezone.utc).replace(tzinfo=None)
     @classmethod
     def today(cls): return Real.fromtimestamp(now)
-Frozen.__name__ = "datetime"
+Frozen.__name__ = Frozen.__qualname__ = Frozen.__module__ = "datetime"  # the page build pickles dates by that name
 dt.datetime = Frozen
 sys.path.insert(0, scripts)
 sys.argv = [scripts + "/measure.py"] + sys.argv[5:]

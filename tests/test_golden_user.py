@@ -44,11 +44,21 @@ from datetime import datetime, timedelta
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
+from helpers.planted_models import PRICES, REPO, newest_claude  # noqa: E402
 from test_cost_accuracy_200 import _assistant, _load, _write  # noqa: E402
 
 CALLS = 10
-BEFORE_PER_CALL = 0.084
-AFTER_PER_CALL = 0.075
+# The arithmetic above, on the newest card of each family, so a newer model does not turn this red.
+_CARDS = json.loads((REPO / PRICES).read_text(encoding="utf-8"))["anthropic"]
+OPUS, FABLE = (_CARDS[newest_claude(family)[1]] for family in ("opus", "fable"))
+
+
+def _per_call(card, cache_read):
+    return (1_000 * card["input"] + 2_000 * card["output"] + cache_read * card["cache_read"]) / 1e6
+
+
+BEFORE_PER_CALL = _per_call(OPUS, 200_000)
+AFTER_PER_CALL = (3 * _per_call(OPUS, 100_000) + _per_call(FABLE, 100_000)) / 4
 PINNED_BEFORE_PER_CALL_FIXED_CARD = 0.155
 POST_SESSIONS = 4
 REREAD_USD = 6 * 50_000 * 0.25 / 1e6

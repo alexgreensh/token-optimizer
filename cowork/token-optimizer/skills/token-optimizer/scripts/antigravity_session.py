@@ -23,10 +23,13 @@ normalizer only classifies: it returns ``model_id`` (or None) and ``credits``
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import math
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -38,23 +41,23 @@ _UNKNOWN_MODEL = "unknown"
 # last generation carries no max_context_tokens.
 _DEFAULT_CONTEXT_WINDOW = 256_000
 
-# Recognized Gemini rate-card families (mirrors GEMINI_MODEL_PRICING keys in
-# measure.py so a display name like "Gemini 3.5 Flash (Medium)" maps to a priced
-# id and "Gemini 3.7 Flash (High)" — not yet on the card — maps to None).
-_GEMINI_CARD_IDS = (
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-3.1-pro",
-    "gemini-3-flash",
-    "gemini-3-pro",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-)
+# Names Antigravity showed for models that the price table no longer lists. Measure still has their
+# cards. Only old models belong here: a new one is known the day the table has it.
+_OLDER_GEMINI_IDS = ("gemini-3.1-pro", "gemini-3-pro", "gemini-3-flash")
+_PRICES_PATH = Path(__file__).resolve().parent.parent / "pricing" / "prices.json"
 
 _GEMINI_SNAPSHOT_SUFFIX = re.compile(r"\d{3}|\d{8}|\d{4}-\d{2}-\d{2}")
+_EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max)$")
+
+
+@functools.lru_cache(maxsize=1)
+def _gemini_card_ids() -> tuple:
+    """Every Gemini model with a price, longest name first."""
+    try:
+        listed = json.loads(_PRICES_PATH.read_text(encoding="utf-8"))["gemini"]
+    except (OSError, ValueError, KeyError, TypeError):
+        listed = ()
+    return tuple(sorted({*listed, *_OLDER_GEMINI_IDS}, key=lambda name: (-len(name), name)))
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -87,11 +90,13 @@ def model_id_for_display_name(name: str) -> Optional[str]:
     if s.startswith("gemini-"):
         # A card id, optionally followed by a numeric snapshot suffix (-001,
         # -20260101, -2026-01-01). Any other variant (an unlisted -lite, -image
-        # or -live model) has no card of its own and is left unpriced.
-        for card_id in _GEMINI_CARD_IDS:
-            if s == card_id or (s.startswith(card_id + "-")
-                                and _GEMINI_SNAPSHOT_SUFFIX.fullmatch(s[len(card_id) + 1:])):
-                return card_id
+        # or -live model) has no card of its own and is left unpriced. So is a name
+        # without a version ("Gemini Neon"). The effort can also end the id itself.
+        for name in (s, _EFFORT_SUFFIX.sub("", s)):
+            for card_id in _gemini_card_ids():
+                if name == card_id or (name.startswith(card_id + "-")
+                                       and _GEMINI_SNAPSHOT_SUFFIX.fullmatch(name[len(card_id) + 1:])):
+                    return card_id
         return None
     if "claude" in s or "sonnet" in s or "opus" in s or "haiku" in s:
         return s

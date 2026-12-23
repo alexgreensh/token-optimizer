@@ -153,7 +153,7 @@ def _scan_prefix_lines(lines, surface_label, cutoff_ratio=0.6):
                     f"Move timestamped content to the bottom of {surface_label}. "
                     f"Anthropic's prompt cache is prefix-based: everything before the first "
                     f"changing line gets cached. ~{wasted_tokens:,} tokens of stable rules "
-                    f"could get cache hits (90% cost reduction) if timestamps move to the end."
+                    f"could be read from the cache, far cheaper than new input, if timestamps move to the end."
                 ),
                 "occurrence_count": len(early_timestamps),
             })

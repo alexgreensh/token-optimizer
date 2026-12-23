@@ -23,7 +23,11 @@ import hashlib, io, json, os, shutil, signal, sqlite3, sys, time
 root, base, plan = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 snap, source, pristine = base + "/snap", base + "/a.py", base + "/pristine"
 for part in ("/hooks", "/skills/token-optimizer/scripts"): sys.path.insert(0, root + part)
-import posttooluse_runner as runner, context_intel, read_cache, activity_tracker, session_store, delta_diff, hook_late_output
+import posttooluse_runner as runner, context_intel, read_cache, activity_tracker, session_store, delta_diff, hook_late_output, hook_bg_queue
+# From 8 waiting records on, the product starts a real worker that drains them beside us and outlives
+# this folder. What the hook does by itself is measured here, so the worker is only counted.
+asked = []
+hook_bg_queue.ensure_worker = lambda snapshot_dir: asked.append(1) or True
 from _measure import session_store_spool as spool
 for old, new in plan.get("plant", ()):
     owner, name = old.split("."); setattr({"spool": spool}[owner], name, eval(new, {"spool": spool}))
@@ -65,9 +69,10 @@ def prepare():
     s.close()
     os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"] = "1"
     if plan.get("waiting"):
-        s = store_for(SID)
+        s, drain = store_for(SID), spool.drain
+        if plan.get("busy"): spool.drain = lambda *a, **k: None  # another process holds the database
         for i in range(plan["waiting"]): activity_tracker.log_tool_use(s, "Read")
-        s.close()
+        spool.drain = drain; s.close()
     open(source, "a").write("# edited\n" + plan.get("formatter", ""))
     shutil.copytree(snap, pristine)
 WATCH = {"execute", "executescript", "executemany", "commit", "rollback", "close", "connect", "open", "replace", "unlink", "mkdir", "fsync", "scandir", "write", "flush", "flock", "chmod"}
@@ -115,7 +120,7 @@ def run(kill_at):
 prepare()
 before, after = run(0)
 log = json.load(open(base + "/log.json"))
-result = dict(before=before, after=after, points=log["points"], sync=log["sync"], sql=log["sql"])
+result = dict(before=before, after=after, points=log["points"], sync=log["sync"], sql=log["sql"], asked=len(asked))
 if plan.get("crash"):
     result["crashed"] = []
     for n in range(1, 2000):
@@ -183,9 +188,12 @@ def test_a_copy_the_model_never_saw_goes_in_the_same_commit(tmp_path):
 
 
 def test_a_full_queue_is_still_drained(tmp_path):
-    state, = play(tmp_path, waiting=31)["before"]
+    # The 32nd record drains the queue itself, so an edit only meets a full one when that was not possible.
+    got = play(tmp_path, waiting=40, busy=True)
+    state, = got["before"]
+    assert got["asked"] == 31 - 7  # records 8 to 31 ask for the worker
     # One drain is limited to 0.1 s, so a slow machine leaves some for the next.
-    assert len(state["queued"]) < 31 and len(state["activity"]) > 1
+    assert len(state["queued"]) < 40 and len(state["activity"]) > 1
     assert ["Edit", "edit", 0] in state["activity"] and not state["receipts"]
 
 

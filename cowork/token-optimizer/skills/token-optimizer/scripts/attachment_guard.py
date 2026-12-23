@@ -236,6 +236,8 @@ def _resolve_model_card(model: Optional[str], context_tokens: int = 0) -> Option
         return anth[key]
     openai_tbl = data.get("openai") or {}
     stripped = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", low)
+    if stripped not in openai_tbl:  # "gpt-6.3-astra-high"; a real name ("-codex-max") has its own card
+        stripped = re.sub(r"-\d{4}-\d{2}-\d{2}$|-\d{8}$", "", re.sub(r"-(minimal|low|medium|high|xhigh|(?<!-codex-)max)$", "", low))
     if stripped in openai_tbl:
         lc = data.get("openai_long_context") or {}
         if context_tokens > int(thresholds.get("openai_long_context_input", 272_000)) and stripped in lc:

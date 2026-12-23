@@ -68,6 +68,18 @@ def test_the_status_line_of_a_session_past_the_default_keeps_the_hosts_number(tm
     assert _pct(out) == 45
 
 
+@pytest.mark.parametrize("settings", [{}, {"autoCompactWindow": 400_000}])
+def test_the_quality_score_gets_the_share_of_the_model_window(tmp_path, monkeypatch, settings):
+    """Tokens without a percentage: the line shows 80%, the score's file says 32%."""
+    monkeypatch.delenv("DISABLE_AUTO_COMPACT", raising=False)
+    monkeypatch.delenv("DISABLE_COMPACT", raising=False)
+    payload = _payload(tokens=320_000, model=OPUS, version="2.1.355")
+    del payload["context_window"]["used_percentage"], payload["context_window"]["remaining_percentage"]
+    out, cache = _run(tmp_path, payload, settings=settings)
+    assert _pct(out) == 80
+    assert json.loads((cache / "live-fill.json").read_text())["used_percentage"] == 32
+
+
 def test_a_suffix_counts_since_2_1_304(sb):  # noqa: F811
     for agent, tokens in (("claude-code_2-1-303_agent", 100_000), ("claude-code_2-1-304_agent", 400_000), ("", 400_000)):
         env = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400k", "AI_AGENT": agent}

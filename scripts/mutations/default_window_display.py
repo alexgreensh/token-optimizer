@@ -25,4 +25,6 @@ MUTATIONS = [
      [("if (isOn('DISABLE_AUTO_COMPACT') || isOn('DISABLE_COMPACT') || (settings && settings.autoCompactEnabled === false)) return null;", "")]),
     ("window: a session past 400K looks full in the status line",
      [T + "the_status_line_of_a_session_past_the_default_keeps_the_hosts_number"], LINE, [(" && liveTokens <= 400000", "")]),
+    ("window: the score reads the share of 400K as a share of 1M", [T + "the_quality_score_gets_the_share_of_the_model_window"], LINE,
+     [(": Math.min(100, Math.round(liveTokens / modelWindow * 100)),", ": clamped,")]),
 ]

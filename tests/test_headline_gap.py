@@ -201,3 +201,52 @@ def test_earlier_auto_compact_has_its_own_row_since_install():
     assert since.count('Earlier auto-compact (estimated) $30.00') == 1 and shown[-2:] == [30.0, 10.0]
     assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays == 325.0
     assert 'Earlier auto-compact' not in ' '.join(both(payload(None)))
+
+
+LOSS = 'Earlier auto-compact, extra cost '
+
+
+def test_a_loss_from_earlier_auto_compact_comes_off_under_its_own_name():
+    # Made-up amounts: 30.00 lost to earlier compaction, 25.00 for notes, 10.00 saved by hints.
+    entries = {'hint_followed': 10.0, 'autocompact_window_estimated': -30.0, 'injected_context': -25.0}
+    s = last_days(entries)
+    since = payload(None, estimated=-45.0, estimates_usd=entries)
+    s['savings']['since_install'] = since['savings']['since_install']
+    fold, ledger = both(s)
+    for text in (fold, ledger):
+        assert text.count(COST + '$25.00 ' + LOSS + '$30.00 What stays') == 2 and '-$' not in text
+        assert '$55.00 ' + LOSS not in text
+    for block in ledger.split('Since you installed'):
+        *shown, saved, notes, loss, stays = amounts(block)
+        assert block.count('Earlier auto-compact (estimated) $0.00') == 1
+        assert (notes, loss) == (25.0, 30.0)
+        assert round(sum(shown), 2) == saved and round(saved - notes - loss, 2) == stays
+    assert 'Notes, fetching back shortened results and earlier auto-compact.' in fold
+    assert 'modeled $30.40, estimated $10.00, routing $50.00' in fold
+
+
+def test_a_loss_without_other_costs_names_no_notes():
+    entries = {'hint_followed': 10.0, 'autocompact_window_estimated': -3.0}
+    for text in both(payload(None, estimated=7.0, estimates_usd=entries)):
+        assert LOSS + '$3.00 What stays $317.00' in text
+        assert COST + '$0.00' not in text
+
+
+def test_earlier_auto_compact_as_the_only_estimate_leaves_no_empty_row():
+    saved, cost = 30.01, 215.47
+    assert (saved - cost) + cost != saved  # the rounding rest that used to show as a row of its own
+    entries = {'autocompact_window_estimated': saved, 'injected_context': -cost}
+    fold, ledger = both(payload(None, estimated=saved - cost, estimates_usd=entries))
+    since = ledger.split('Since you installed')[1]
+    assert 'Estimates $0.00' not in since and 'Estimated: $0.00' not in fold
+    assert 'Earlier auto-compact (estimated) $30.01' in since
+
+
+def test_how_earlier_auto_compact_is_counted_is_said_in_plain_words():
+    from test_savings_story_render import ASSETS, ESC, STORY, _node
+    script = (ESC + STORY.read_text() + (ASSETS / 'lever_savings.js').read_text() +
+              '\nprocess.stdout.write(savingsStoryHtml(JSON.parse(process.argv[2])));')
+    data = last_days({'autocompact_window_estimated': 30.0})
+    assert 'because of a smaller window' not in _node(script, data)
+    data['savings']['autocompact_window_estimated'] = {'events': 2, 'tokens_saved': 5, 'cost_saved_usd': 30.0}
+    assert _node(script, data).count('because of a smaller window') == 1

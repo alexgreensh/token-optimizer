@@ -26,6 +26,9 @@ function leverEstimatedRows(s, est, num) {
 
 function leverMethodNotesHtml(s, num, centsFn, countN) {
   var out = '';
+  if (num((s.autocompact_window_estimated || {}).events)) {
+    out += '<p>Earlier auto-compact (estimated): when Claude Code compacts earlier because of a smaller window, we count the text later requests no longer carried, for at most the next 10 requests, minus what the extra compactions cost.</p>';
+  }
   if (num((s.cold_guard_estimated || {}).events)) {
     out += '<p>Cold-session guard: ' + centsFn(s.cold_guard_estimated.cost_saved_usd) + ' (estimated, net of handover writes).</p>';
   }

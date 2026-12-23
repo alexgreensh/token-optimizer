@@ -12,10 +12,11 @@ const BEFORE = `Skills:\n\n- old: ${'old words '.repeat(9)}\n- cut: some te…\n
 const REFILLED = `Skills:\n\n- old\n- cut: some text it never showed before…\n- last: l${TAIL}`
 const HELD = `Skills:\n\n- old\n- cut: some te…\n- last: l${TAIL}`
 
-interface Box { env: Record<string, string>; files: Record<string, string>; store: Map<string, { value: unknown; version: number }>; fraction?: number; broken?: boolean }
+interface Box { env: Record<string, string>; files: Record<string, string>; store: Map<string, { value: unknown; version: number }>; fraction?: number; broken?: boolean; said?: ('user' | 'assistant')[]; id?: string }
 
 function world(on: On, box: Box): void {
-  on('session.id', () => ({ value: 'one' }))
+  on('session.id', () => ({ value: box.id ?? 'one' }))
+  on('session.messages', () => ({ value: (box.said ?? []).map(role => ({ role, text: 'x', toolUses: [] })) }))
   on('clock.now', () => ({ value: 5 }))
   mock.env(on, { HOME: '/home/me', ...box.env })
   on('settings.read', () => ({ value: box.fraction === undefined ? {} : { skillListingBudgetFraction: box.fraction } }) as never)
@@ -90,4 +91,14 @@ test('an experiment with a control group runs: it neither learns nor cuts', asyn
   b.files = {}
   await sent($, REFILLED, undefined, true)
   expect(b.store.get('skill-hold')!.version).toBe(1)
+})
+
+test('a conversation from before this mod keeps the list it was sent', async ($, on) => {
+  const b = box()
+  world(on, b)
+  await learned($, b)
+  expect(await sent($, REFILLED)).toBe(HELD)
+  b.id = 'two'
+  b.said = ['user', 'assistant']
+  expect(await sent($, REFILLED)).toBe(REFILLED)
 })

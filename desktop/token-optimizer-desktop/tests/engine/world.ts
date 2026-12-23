@@ -109,6 +109,8 @@ export type World = {
   sessionId: string
   /** What `$.session.info()` names; undefined: the session's own file, null: an older Claude Code without the call. */
   transcriptPath?: string | null
+  /** Who wrote each message of the conversation so far. */
+  said?: ('user' | 'assistant')[] | 'unreadable'
   /** The model `/model` shows. */
   model?: string
   /** Environment variables beside HOME. */
@@ -313,6 +315,10 @@ export function stub(on: On, patch: Partial<Omit<World, 'clock' | 'runs' | 'toas
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('classic.SessionStart', () => ({ additionalContext: ['Recovered notes', '[Token Optimizer] Cross-session checkpoint (abcd1234): /p.md. Not your session\'s work.'] }))
   on('session.id', () => ({ value: w.sessionId }))
+  on('session.messages', () => {
+    if (w.said === 'unreadable') throw new Error('no transcript')
+    return { value: (w.said ?? []).map(role => ({ role, text: 'x', toolUses: [] })) }
+  })
   on('session.info', () => {
     if (w.transcriptPath === null) throw new Error('an older Claude Code')
     return { value: { transcriptPath: w.transcriptPath ?? `/work/${w.sessionId}.jsonl` } as never }

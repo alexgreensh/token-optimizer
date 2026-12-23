@@ -10,7 +10,7 @@ const RAW = JSON.stringify({ v: 1, built_at: NOW_MS / 1000 - 60, whole: ['kept']
 const DIR = '/home/me/.claude/skills'
 const body = (name: string) => `Base directory for this skill: ${DIR}/${name}\n\n# ${name}\n\n${'A jar stands on every shelf of the store.\n'.repeat(250)}`
 const list = (...names: string[]) => `The following skills were invoked EARLIER in this session (before).\n\n${names.map(name => `### Skill: ${name}\nPath: userSettings:${name}\n\n${body(name)}`).join('\n\n---\n\n')}`
-const DISK = { [POLICY]: RAW, ...Object.fromEntries(['a', 'b', 'kept'].map(name => [`${DIR}/${name}/SKILL.md`, `---\nname: ${name}\n---\n\n${body(name)}`])) }
+const DISK: Record<string, string> = { [POLICY]: RAW, ...Object.fromEntries(['a', 'b', 'kept'].map(name => [`${DIR}/${name}/SKILL.md`, `---\nname: ${name}\n---\n\n${body(name)}`])) }
 
 async function begin($: Engine, on: On, { files = DISK, env = { TOKEN_OPTIMIZER_SKILL_BODIES: '1' }, isDiskFull = false }: { files?: Record<string, string>; env?: Record<string, string>; isDiskFull?: boolean } = {}) {
   const w: World = stub(on, { env })

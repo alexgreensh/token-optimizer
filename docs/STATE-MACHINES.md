@@ -63,6 +63,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20p | Setup trims | `_measure/structural_ledger.py`, `_measure/trim_truth.py` | `structural_trims.jsonl`, `prefix_history.jsonl`, `structural_baseline.json` |
 | 20q | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
 | 20r | Warm hook worker | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `~/.cache/token-optimizer/hook-worker/`: socket, `.lock`, `.try`, `off` |
+| 20s | Rows already sent | `desktop/token-optimizer-desktop/hooks/sent-rows.ts` | in memory, read from the conversation |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -1171,6 +1172,25 @@ Transitions, crash behaviour at each step, the worker's own lifetime and its lim
 
 ---
 
+## 20s. Rows already sent (`desktop/.../hooks/sent-rows.ts`)
+
+Claude Code asks a mod that is new or was updated about rows of a resumed conversation once more.
+A row the model already read must go out as it was sent: a thinking block is bound to
+everything before it, and the cache is lost from the first change on.
+
+**Conversation, per process:** `FRESH`, or `SENT -> FRESH`
+
+| From | Guard | Next |
+|---|---|---|
+| (met) | no answer in it yet | FRESH: tool lists, MCP guides, skill lists and skill texts may go out short |
+| (met) | an answer in it (resumed, forked, or this mod loaded, updated or reloaded since), or it cannot be read | SENT: every row goes out as it stands |
+| SENT | a compaction of the main conversation | FRESH, for the main conversation |
+
+**Invalid:** SENT after FRESH in one process without a reload; a subagent's compaction freeing any row.
+**Cost:** a conversation from before an update saves nothing on these rows until its next compaction.
+
+---
+
 ## 21. Invalid states and transitions — findings
 
 Status legend: **confirmed** (executable evidence attached, reachable in the shipped host),
@@ -1369,6 +1389,7 @@ for approval before any public issue is filed.
 | Read-cache reset epoch (K2) | `tests/test_read_cache_reset_epoch_race.py`, `tests/test_read_cache_reset_epoch_integration.py` |
 | Antigravity rollup lease (K3) | `tests/test_antigravity_hook_bridge.py::test_stop_fails_closed_when_lease_touch_fails`, `::test_stop_fails_closed_when_lease_touch_raises`, `::test_stop_still_spawns_when_lease_writeable` |
 | Tools loaded on demand (20a) | `tests/test_tool_loading.py`, `desktop/token-optimizer-desktop/tests/pure/tool-loading.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/tool-loading.test.ts` |
+| Rows already sent (20s) | `desktop/token-optimizer-desktop/tests/engine/sent-rows.test.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts`, `desktop/token-optimizer-desktop/tests/pure/sent-rows.spec.ts` |
 | Shared session listings (20b) | `tests/test_shared_prefix_savings.py`, `desktop/token-optimizer-desktop/tests/pure/prefix.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/prefix.test.ts` |
 | Prompt-guess pause (20c) | `tests/test_suggestion_savings.py`, `desktop/token-optimizer-desktop/tests/pure/suggestions.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/suggestions.test.ts` |
 | Skill-list hold (20d) | `desktop/token-optimizer-desktop/tests/pure/skill-hold.spec.ts`, `desktop/token-optimizer-desktop/tests/engine/skill-hold.test.ts` |

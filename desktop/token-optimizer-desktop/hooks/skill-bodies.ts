@@ -7,6 +7,7 @@ import { POLICY_FILE, RECEIPT_DIR, candidates, freshMemory, noteCall, parsePolic
 import { newestPolicy } from '../src/tool-loading.ts'
 import { attempt, claudeDir, cleanId, dataDirs, readHome } from './data.ts'
 import { dataIo, unlessTrial } from './host.ts'
+import { isSent } from './sent-rows.ts'
 
 type Ready = { memory: Memory; file: string; rows: Row[]; session: string }
 
@@ -32,7 +33,7 @@ export function registerSkillBodies(on: On): void {
         asked = session
         held = await ready($, session).catch(() => null)
       }
-      if (held === null) return e.text
+      if (held === null || await isSent($)) return e.text
       const { memory, file, rows } = held
       if (memory.last?.text === e.text) return memory.last.sent.text
       const same = await Promise.all(candidates(e.text, memory).map(async ({ name, path, body }) =>

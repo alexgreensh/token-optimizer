@@ -160,7 +160,8 @@ def test_defect_d14_settings_atomic_write_omits_fsync(tmp_path, monkeypatch):
         ok = measure._write_settings_atomic_locked({"userKey": "keep", "hooks": {}, "durability": 1})
         monkeypatch.setattr(os, "fsync", real_fsync)
     assert ok is True
-    assert len(fsync_calls) >= 2, (
+    # Windows cannot open a folder to sync it; the file itself still has to be synced.
+    assert len(fsync_calls) >= (1 if os.name == "nt" else 2), (
         f"Expected fsync on temp file + parent dir around os.replace, got {len(fsync_calls)} calls"
     )
 

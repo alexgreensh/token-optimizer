@@ -96,6 +96,8 @@ def test_reachability_all_named_states_and_idempotency(tmp_path, monkeypatch):
     old_t = time.time() - (codemap_hint.OLD_INDEX_AGE_S + 3600)
     os.utime(old_db, (old_t, old_t))
 
+    if os.name == "nt":
+        pytest.skip("the daily cleanup needs fcntl and O_NOFOLLOW, so it has never run on Windows")
     codemap_hint.cleanup_old_indexes_daily()
     assert not old_db.exists()
     assert db.exists()

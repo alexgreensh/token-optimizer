@@ -6,6 +6,7 @@ Shape: (name, [test node ids], file_relpath, [(old, new), ...]).
 G, T = "tests/test_listing_trim.py::test_", "tests/test_tool_loading.py::test_"
 M = "skills/token-optimizer/scripts/_measure/"
 W, L, D = M + "setup_writes.py", M + "listing_trim.py", M + "tool_loading.py"
+B, C = "tests/test_blocked_reads_compound.py::test_", "skills/token-optimizer/scripts/measure.py"
 
 MUTATIONS = [
     ("written once: an unknown first request counts as a write", [G + "a_request_shown_to_have_written_the_text_counts_at_the_write_price"], W,
@@ -20,4 +21,8 @@ MUTATIONS = [
      [("same = index > 0 and held[1] is not None and now == held", "same = True")]),
     ("written once: a loaded tool is never charged again", [T + "a_loaded_tool_is_charged_as_a_write_again_when_it_is_written_again"], D,
      [("again = setup_writes.rewritten(later, read, written) * dearer", "again = 0.0")]),
+    ("blocked reads: an ignored file is not followed", [B + "a_million_tokens_are_the_same_dollars_everywhere"], C,
+     [('"big_read_preview", "contextignore_block", "redundant_block",\n)', '"big_read_preview", "redundant_block",\n)')]),
+    ("blocked reads: the copy in the other ledger counts too", [B + "a_million_tokens_are_the_same_dollars_everywhere", B + "a_retry_after_a_block_costs_the_file_and_the_reply"], C,
+     [('"structure_map", "big_read_preview", "contextignore_block", "redundant_block",  #', '"structure_map", "big_read_preview", "contextignore_block",  #')]),
 ]

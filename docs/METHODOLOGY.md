@@ -209,6 +209,8 @@ Removed context that the next calls would otherwise have re-read from cache.
 - The first call's removal is already in logged actions and is not added again.
 - The dashboard labels this row modeled, with its own subtotal beside measured logged
   actions. The full amount stays in every total.
+- A blocked read (`contextignore_block`, `redundant_block`) is followed like any other removal. A full
+  retry is booked as a loss of the file and the reply, from the moment of the retry.
 - The counted card (`counted_cumulative`) only follows removal classes whose
   magnitude was metered (`_COUNTED_SE_EVENT_TYPES`). Counterfactual classes are
   deliberately excluded so an inferred size never compounds into repeat-read

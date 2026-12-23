@@ -453,7 +453,8 @@ def test_a_session_stored_at_zero_gets_its_price_once(monkeypatch, tmp_path):
     assert [row[2:4] for row in _rows(mod, snap)] == [("antigravity_no_cost_data", 0.0)] * 2
 
     _patch_sessions(monkeypatch, [kept])
-    assert mod._collect_antigravity_sessions(days=90, quiet=True) == 1
+    # The return value counts changes, not sessions: this row gets its price and its daily figures.
+    assert mod._collect_antigravity_sessions(days=90, quiet=True) == 2
     price = mod._get_model_cost("gemini-4-neon", 1000, 500, cache_read=2000)
     stored = {row[0].rsplit(":", 1)[-1]: row[2:4] for row in _rows(mod, snap)}
     assert price > 0 and stored["kept"] == ("antigravity_list_price_estimate", pytest.approx(price, abs=1e-9))

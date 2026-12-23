@@ -131,6 +131,7 @@ describe("OpenCode context-fill estimate", () => {
     await userTurn();
     // 3000 results x 300 chars = 900k chars ~ 225k tokens > 200k window. The
     // signal tables are pruned to 2000 rows along the way (every 200 calls).
+    // That is over 9000 commits, so the time is the disk's: a slow one needs more than bun's 5 s.
     await toolCall(300, 3000);
     const probe = new SessionStore(dir, SID, hashProjectDir(process.cwd()));
     expect(probe.getFillChars()).toBe(3000 * 300 + "please continue with the task at hand, thanks a lot".length);
@@ -138,7 +139,7 @@ describe("OpenCode context-fill estimate", () => {
     await toolCall(10);
     expect(await fillPercent()).toBeGreaterThanOrEqual(95);
     expect(await fillPercent()).toBeLessThanOrEqual(100);
-  });
+  }, 20_000);
 
   test("counter is idempotent per recorded row, role-filtered and reset on compaction", () => {
     const store = new SessionStore(dir, "counter-session", hashProjectDir(process.cwd()));

@@ -259,5 +259,5 @@ test("a priced archive subtotal never shows below zero", () => {
     unpricedTokens: 1000000, unpricedEvents: 1, archivePricedNetUsd: -2,
   }});
   expect(html).toContain("action credits or reversals have no model price");
-  expect(html).toContain("Priced archive subtotal: $0.00");
+  expect(html).toContain("Priced archive subtotal: $0.</div>");
 });

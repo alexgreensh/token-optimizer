@@ -24,6 +24,9 @@ REST_SECONDS = 0.6
 # Only the first build after an update on a large history needs more than a few seconds of it.
 WAITED_CPU_SECONDS = 600
 TELL_AFTER_SECONDS = 5
+# The worker after a session is cut off after 20 seconds of wall time. Rests and the
+# slowest cores used them up before anything was counted, at every session end.
+WORKER_CPU_SECONDS = 20
 # Bump only for changed extraction rules. A release alone must not expire history.
 INPUT_VERSION = 1
 _active = ContextVar("report_work", default=None)
@@ -92,15 +95,20 @@ def prune(directory, days, now=None):
     return removed
 
 
-def _background():
+def _give_way():
+    """Everything the person does goes first. False in a process that is not ours alone."""
     # Never lower the priority of an embedding host or a long-lived server.
     if Path(sys.argv[0]).name != "measure.py" or "--serve" in sys.argv:
-        return
+        return False
     try:
         os.nice(max(0, 15 - os.nice(0)))
     except (AttributeError, OSError):
         pass
-    if sys.platform == "darwin":
+    return True
+
+
+def _background():
+    if _give_way() and sys.platform == "darwin":
         try:
             import ctypes
             ctypes.CDLL(None).pthread_set_qos_class_self_np(0x09, 0)  # QOS_CLASS_BACKGROUND
@@ -148,10 +156,11 @@ def checkpoint():
 
 
 class Pass:
-    def __init__(self, facade):
+    def __init__(self, facade, worker=False):
         spent = time.process_time()  # of the whole process: several reports share the time
         self.brisk = spent < WAITED_CPU_SECONDS and _someone_waits()
-        self.deadline = WAITED_CPU_SECONDS if self.brisk else spent + CPU_SECONDS
+        self.deadline = (WAITED_CPU_SECONDS if self.brisk
+                         else spent + (WORKER_CPU_SECONDS if worker else CPU_SECONDS))
         self.started, self.told = time.monotonic(), False
         self.facade = facade
         self.db = None
@@ -349,7 +358,7 @@ def guarded(operation):
                 m._spawn_detached_dashboard_selfheal(days=days, force=kwargs.get(
                     "force", args[2] if len(args) > 2 else False))
             return _defer(m, name)
-        work = Pass(m)
+        work = Pass(m, worker)
         work.name = name
         with work.after_release, report_lock(m, name) as held:
             if not held:
@@ -359,7 +368,9 @@ def guarded(operation):
                 if name == "generate_standalone_dashboard" and not kwargs.get("quiet", args[1] if len(args) > 1 else None):
                     print(_busy_line(m.DASHBOARD_PATH), file=sys.stderr)
                 return _defer(m, name)
-            if not work.brisk:
+            if worker:
+                _give_way()
+            elif not work.brisk:
                 _background()
             token = _active.set(work)
             try:

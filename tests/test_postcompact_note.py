@@ -76,6 +76,59 @@ def test_what_counts_as_a_rule(line, rule):
     assert note.is_rule(line) is rule
 
 
+# Names from the commands that ran ----------------------------------------------
+
+def _checks(*commands):
+    return "## Checks Run\n" + "\n".join(f"- Bash {c}: completed" for c in commands)
+
+
+def _names(text):
+    return text.split(f"## {note._USED}\n")[1].split(", ") if note._USED in text else []
+
+
+def test_names_come_newest_first_each_once_without_noise():
+    body = _checks("cat scripts/old_one.py 2>/dev/null", "cut -c1-200 lib/new_two.py 7654321",
+                   "s.replace(x) /tmp/run/out.txt 2026-12-23 snake_name acceded",
+                   "diff /repo/scripts/old_one.py ~/.config/tool.toml ../up/b_long.ts 3dfb2c64.")
+    assert _names(note.only_missing(note.essentials(body), None)) == [
+        "/repo/scripts/old_one.py", "~/.config/tool.toml", "../up/b_long.ts", "3dfb2c64", "lib/new_two.py", "7654321"]
+
+
+def test_a_name_the_model_still_has_is_left_out_whatever_its_folder():
+    text = note.essentials(f"## User Constraints\n- Never edit parser_rules.py by hand\n{_checks('cat a/parser_rules.py b/summed_up.py c/unknown_one.py')}")
+    out = note.only_missing(text, ["It changed Summed_Up.py."])
+    assert _names(out) == ["c/unknown_one.py"] and "Never edit parser_rules.py" in out
+    assert note.only_missing(note.essentials(_checks("cat b/summed_up.py")), ["summed_up.py"]) == ""
+
+
+@pytest.mark.parametrize("told", [None, ["nothing of it"]])
+def test_the_names_keep_to_their_length_and_the_newest_win(monkeypatch, told):
+    monkeypatch.setattr(note, "CHECKS_CHARS", 100)
+    text = note.essentials("## User Constraints\n- " + MISSING + "\n" + _checks(*(f"cat src/file_{i:03}.py" for i in range(50))))
+    out = note.only_missing(text, told)
+    assert _names(out) == [f"src/file_{i:03}.py" for i in range(49, 44, -1)]
+    assert MISSING in out, "a rule is never cut for a name"
+
+
+def test_half_a_name_is_no_name():
+    long = "cat src/whole_one.py " + "x" * 160 + " src/half_o"
+    cut = (long + "ther.py" * 5)[:note._COMMAND_CHARS]
+    assert _names(note.essentials(_checks(cut)).replace("\n", ", ").replace(f"{note._USED}, ", f"{note._USED}\n")) == ["src/whole_one.py"]
+    assert note._names(["- Read src/whole_two.py src/half…: completed"]) == ["src/whole_two.py"]
+
+
+def test_the_command_cut_is_the_one_the_checkpoint_makes():
+    import checkpoint_state
+    state = checkpoint_state.build_task_state(tool_calls=[{"id": "1", "name": "Bash", "target": "y" * 999}])
+    assert len(state["checks"][0]["target"]) == note._COMMAND_CHARS
+
+
+def test_without_a_length_the_section_stays_whole(monkeypatch):
+    monkeypatch.setattr(note, "CHECKS_CHARS", 0)
+    body = _checks("cat a.py", "ls -la")
+    assert note.only_missing(note.essentials(body), None) == body
+
+
 # What the model still has -----------------------------------------------------
 
 @pytest.mark.parametrize("line, told, known", [
@@ -139,9 +192,11 @@ def test_the_newest_compaction_counts_not_an_earlier_summary(tmp_path):
 
 @pytest.mark.parametrize("rows", ["", _rows(_boundary("b")), _rows(_user("s", SUMMED, isCompactSummary=True)), "{broken\n"])
 def test_an_unreadable_summary_sends_all_rules(tmp_path, rows):
-    _pending(tmp_path, rows)
+    names = "\n".join(f"src/file_{i:03}.py" for i in range(200))
+    _pending(tmp_path, rows, f"## User Constraints\n- {MISSING}\n- {SUMMED}\n- {KEPT}\n\n## {note._USED}\n{names}")
     text, _ = note.take(tmp_path, "s-1")
     assert all(rule in text for rule in (MISSING, SUMMED, KEPT))
+    assert "src/file_000.py" in text and "src/file_199.py" not in text
 
 
 def test_everything_known_is_no_note_and_no_leftover(tmp_path):
@@ -212,6 +267,10 @@ def _session(tmp_path):
     rows = tpath.read_text(encoding="utf-8").splitlines()
     first = next(json.loads(r) for r in rows if json.loads(r).get("type") == "user")
     extra = [dict(first, uuid=f"r{i}", message={"role": "user", "content": t}) for i, t in enumerate((MISSING, SUMMED))]
+    call = {"type": "tool_use", "id": "toolu_cmd", "name": "Bash", "input": {"command": "wc -l src/told_one.py src/only_here.py"}}
+    extra += [dict(first, uuid="c1", type="assistant", message={"role": "assistant", "content": [call]}),
+              dict(first, uuid="c2", message={"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": "toolu_cmd", "content": "12 src/only_here.py"}]})]
     tpath.write_text("\n".join(rows + [json.dumps(r) for r in extra]) + "\n", encoding="utf-8")
     log = tmp_path / "raises.jsonl"
     proc = run_hook(hook_command("PreCompact", "compact-capture --trigger auto"), REPO,
@@ -227,7 +286,7 @@ def _session(tmp_path):
     start = fire("SessionStart", source="compact")
     with tpath.open("a", encoding="utf-8") as fh:
         fh.write(_rows(dict(_boundary("b1"), sessionId=SESSION_ID),
-                       _user("s1", f"This session is being continued. {SUMMED}", isCompactSummary=True)))
+                       _user("s1", f"This session is being continued. {SUMMED} It read told_one.py.", isCompactSummary=True)))
     return fire, start
 
 
@@ -242,5 +301,6 @@ def test_the_first_hook_after_the_compaction_says_it_once(tmp_path, event, match
         assert MARK not in fire(event, matcher, agent_id="sub-1"), "a subagent never saw the compaction"
     first = fire(event, matcher)
     assert MARK in first and MISSING in first and SUMMED not in first and "Checks Run" not in first
+    assert "src/only_here.py" in first and "told_one.py" not in first
     assert MARK not in fire("PostToolUse", "Bash")
     assert MARK not in fire("UserPromptSubmit")

@@ -51,14 +51,15 @@ def _extract(src, names, extra_ns=None):
 # --- atomic dashboard write ------------------------------------------
 
 def test_dashboard_write_is_atomic():
-    """The dashboard write loop must use a temp file + os.replace, never a bare
+    """The dashboard write loop must use a temp file + swap (os.replace; its
+    behaviour: test_windows_fchmod_guard, test_the_live_page_is_whole), never a bare
     O_TRUNC write onto the live path (which lets two regens interleave)."""
     src = _split_measure_source(SCRIPTS / "measure.py")
     m = re.search(r"for wp in write_paths:(.*?)\n    if not wrote_any:", src, re.S)
     assert m, "dashboard write loop not found"
     body = m.group(1)
     assert "tempfile.mkstemp(" in body, "dashboard write is not using a temp file"
-    assert "os.replace(" in body, "dashboard write is not atomically replaced"
+    assert "page_at_once.swap(" in body, "dashboard write is not atomically replaced"
     # the truncating open must target the temp fd, never the live path directly
     assert "os.open(str(wp)" not in body, "dashboard still opens the live path with O_TRUNC (non-atomic)"
     # the temp-cleanup must catch BaseException, not just OSError: this write runs

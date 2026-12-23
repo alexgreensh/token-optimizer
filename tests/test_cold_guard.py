@@ -773,4 +773,7 @@ def test_dashboard_renders_estimate_label(guard, story_active):
     summary["action_savings"] = facade._action_savings_components(summary)
     html = render_savings(summary, with_story=story_active)
     assert "Cold-session guard" in html
-    assert "3.80" not in html and "-$" not in html
+    assert "-$" not in html
+    # The story shows an estimated loss among the own costs, in words that fit any of them.
+    assert ("$3.80" in html) is story_active
+    assert ("Such as notes and fetching back shortened results." in html) is story_active

@@ -12,8 +12,8 @@ from test_savings_story_render import base, call, story
 
 EARLIER = ' more comes from earlier, less strict counts that the lines above no longer include.'
 AGAIN = 'They are being checked again.'
-COST = 'Own costs: notes and fetching back shortened results '
-NET_COST = 'Own costs: notes and fetching back shortened results, beyond the estimated savings '
+COST = 'Own costs, such as notes and fetching back shortened results '
+NET_COST = 'Own costs, such as notes and fetching back shortened results, beyond the estimated savings '
 
 
 def payload(headline=800.18, estimated=40.0, rechecking=False, **all_in):
@@ -222,7 +222,7 @@ def test_a_loss_from_earlier_auto_compact_comes_off_under_its_own_name():
         assert block.count('Earlier auto-compact (estimated) $0.00') == 1
         assert (notes, loss) == (25.0, 30.0)
         assert round(sum(shown), 2) == saved and round(saved - notes - loss, 2) == stays
-    assert 'Notes, fetching back shortened results and earlier auto-compact.' in fold
+    assert 'Such as notes, fetching back shortened results and earlier auto-compact.' in fold
     assert 'modeled $30.40, estimated $10.00, routing $50.00' in fold
 
 

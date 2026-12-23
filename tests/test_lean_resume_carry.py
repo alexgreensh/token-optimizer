@@ -221,7 +221,7 @@ def test_counterfactual_compaction_uses_lowest_observed_auto_threshold(m, tmp_pa
     ("claude-opus-5", 100000, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}, {}, 300000),
     ("claude-opus-5", 100000, {}, {"autoCompactWindow": 400000}, 400000),
     ("claude-opus-5", 100000, {}, {"modelSettings": {"claude-opus-5": {"autoCompactWindow": 450000}}}, 450000),
-    ("claude-opus-5", 100000, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, {}, 183500),
+    ("claude-opus-5", 100000, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, {}, 483500),   # a percentage counts from the 1M window
 ])
 def test_counterfactual_fallback_is_the_users_effective_window(m, tmp_path, monkeypatch, model, context, env, settings, threshold):
     mod, carry = m

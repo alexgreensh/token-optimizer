@@ -129,6 +129,16 @@ def test_packaged_hooks_json_is_the_plugin_one(tmp_path):
     assert not list(pkg.rglob("__pycache__"))
 
 
+def test_the_list_of_page_modules_comes_from_the_page():
+    """Needs no git, so the planted-bug check can run it in its bare copy."""
+    import build
+
+    assets = REPO / "skills" / "token-optimizer" / "assets"
+    page = (assets / "dashboard.html").read_text(encoding="utf-8")
+    named = {part.split("*/")[0].strip() for part in page.split("/*@include ")[1:]}
+    assert len(named) >= 8 and build.page_assets() == {"dashboard.html"} | named
+
+
 def test_the_package_carries_every_module_the_page_is_built_from(tmp_path):
     """5.13.88 shipped the page without seven of its cards: the list of modules was typed by hand."""
     import build

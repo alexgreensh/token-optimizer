@@ -162,7 +162,7 @@ def _fsync_dir(directory: Path) -> None:
 
 
 _POSIX = os.name == "posix"
-_WINDOWS_WAIT_S = 2.0
+_WINDOWS_WAIT_S = 0.1  # a write takes a few ms, and all hooks together get 200
 
 
 def lock_fd(fd: int) -> bool:
@@ -185,7 +185,7 @@ def lock_fd(fd: int) -> bool:
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= end:
                 return False
-            time.sleep(0.005)
+            time.sleep(0.0005)  # systems stretch short sleeps, 5 ms became 40
 
 
 def unlock_fd(fd: int) -> None:

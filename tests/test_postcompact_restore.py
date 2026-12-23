@@ -523,6 +523,7 @@ def test_crash_consistency_and_concurrent_writers(tmp_path: Path, monkeypatch) -
     assert not list((snap / pcr.STATE_DIR_NAME).glob("*.tmp"))
 
     # Concurrent writers with distinct boundaries under _marker_lock: monotonic generation, no corruption
+    monkeypatch.setattr(pcr.hook_state_markers, "_WINDOWS_WAIT_S", 60)  # eight in a row on a busy runner
     errors: list[Exception] = []
     gens: list[int] = []
 

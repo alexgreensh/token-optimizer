@@ -60,8 +60,11 @@ def test_one_at_a_time(tmp_path, monkeypatch, lock):
     assert len(done) == 6 and max(most) == 1
 
 
-def test_a_stuck_holder_does_not_hang_the_hook(tmp_path, monkeypatch):
-    monkeypatch.setattr(markers, "_WINDOWS_WAIT_S", 0.05)
+def test_the_longest_wait_fits_into_the_limit_for_hooks():
+    assert markers._WINDOWS_WAIT_S <= 0.1
+
+
+def test_a_stuck_holder_does_not_hang_the_hook(tmp_path):
     with open(tmp_path / "x", "wb") as one, open(tmp_path / "x", "rb+") as two:
         assert markers.lock_fd(one.fileno()) is True
         assert markers.lock_fd(two.fileno()) is False

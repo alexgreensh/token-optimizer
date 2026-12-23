@@ -27,7 +27,10 @@ SUMMED = "Always run the linter before you commit anything."
 KEPT = "Do not touch the billing folder, only the parser."
 MARK = "Post-compact recovery"
 
-BODY = f"""## User Constraints
+BODY = f"""## Checks Run
+- Bash ls -la: completed
+- Bash pytest tests/test_parser.py: failed
+## User Constraints
 - {MISSING}
 - {SUMMED}
 ## Requirements
@@ -38,26 +41,31 @@ BODY = f"""## User Constraints
   Fix: raised the limit
 - Error: pytest failed with ImportError in parser
   Tried, not confirmed: reinstalled the package
-## Checks Run
-- Bash ls -la: completed
 ## Modified Files
 - /repo/app.py"""
 
 
 # The lines worth keeping ------------------------------------------------------
 
-def test_only_rules_open_work_and_unconfirmed_errors_survive():
+def test_rules_open_work_and_unconfirmed_errors_come_first_then_the_commands():
     text = note.essentials(BODY, "## Next Action\n- wire up the parser\n(basis: todo; source: x)")
     assert text.split("\n") == [
         "## Next Action", "- wire up the parser", "",
         "## User Constraints", f"- {MISSING}", f"- {SUMMED}", "",
         "## Requirements", "- [ ] add tests for empty input", "",
         "## Error Context", "- Error: pytest failed with ImportError in parser",
-        "  Tried, not confirmed: reinstalled the package"]
+        "  Tried, not confirmed: reinstalled the package", "",
+        "## Checks Run", "- Bash ls -la: completed", "- Bash pytest tests/test_parser.py: failed"]
+
+
+def test_a_command_the_summary_tells_is_left_out():
+    checks = "## Checks Run\n- Bash pytest tests/test_parser.py: failed\n- Bash wc -l src/app.py: completed"
+    assert note.only_missing(checks, ["I ran Bash pytest tests/test_parser.py and it failed."]) == (
+        "## Checks Run\n- Bash wc -l src/app.py: completed")
 
 
 def test_nothing_worth_saying_is_an_empty_note():
-    assert note.essentials("## Checks Run\n- Bash ls: failed\n## Current direction\n- fix it",
+    assert note.essentials("## Recently Read\n- /repo/app.py\n## Current direction\n- fix it",
                            "## Last assistant statement (no tracked next step)\n- must do it") == ""
 
 
@@ -212,6 +220,10 @@ def _session(tmp_path):
     rows = tpath.read_text(encoding="utf-8").splitlines()
     first = next(json.loads(r) for r in rows if json.loads(r).get("type") == "user")
     extra = [dict(first, uuid=f"r{i}", message={"role": "user", "content": t}) for i, t in enumerate((MISSING, SUMMED))]
+    call = {"type": "tool_use", "id": "toolu_cmd", "name": "Bash", "input": {"command": "wc -l src/only_here.py"}}
+    extra += [dict(first, uuid="c1", type="assistant", message={"role": "assistant", "content": [call]}),
+              dict(first, uuid="c2", message={"role": "user", "content": [
+                  {"type": "tool_result", "tool_use_id": "toolu_cmd", "content": "12 src/only_here.py"}]})]
     tpath.write_text("\n".join(rows + [json.dumps(r) for r in extra]) + "\n", encoding="utf-8")
     log = tmp_path / "raises.jsonl"
     proc = run_hook(hook_command("PreCompact", "compact-capture --trigger auto"), REPO,
@@ -241,6 +253,7 @@ def test_the_first_hook_after_the_compaction_says_it_once(tmp_path, event, match
     if matcher:
         assert MARK not in fire(event, matcher, agent_id="sub-1"), "a subagent never saw the compaction"
     first = fire(event, matcher)
-    assert MARK in first and MISSING in first and SUMMED not in first and "Checks Run" not in first
+    assert MARK in first and MISSING in first and SUMMED not in first
+    assert first.index(MISSING) < first.index("## Checks Run") < first.index("- Bash wc -l src/only_here.py")
     assert MARK not in fire("PostToolUse", "Bash")
     assert MARK not in fire("UserPromptSubmit")

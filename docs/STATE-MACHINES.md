@@ -971,7 +971,7 @@ summary already says it; failed checks, open items, rules and files stay whole.
 
 | From | Guard | Next |
 |---|---|---|
-| any | SessionStart after a compaction, the save holds a rule, open work or an unconfirmed fix | PENDING |
+| any | SessionStart after a compaction, the save holds a rule, open work, an unconfirmed fix or a command that ran | PENDING |
 | any | the same, but the save holds none of these | ABSENT |
 | PENDING | first tool call or prompt of the main session, one rename wins | CLAIMED |
 | CLAIMED | the note was written, or the summary already says every line | ABSENT |
@@ -980,7 +980,8 @@ summary already says it; failed checks, open items, rules and files stay whole.
 
 **Invalid:** two notes for one compaction; a note in a subagent; a credit for the text no longer sent.
 **Invariants:** a rule that neither the summary nor a kept message says is always sent, whatever its length;
-when the summary cannot be read, every line that was put aside goes out.
+when the summary cannot be read, every line that was put aside goes out. The commands come last, so a cut
+at the end never takes a rule.
 **Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off` brings back the long note at SessionStart. Other
 hosts, and Claude Code with `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on`, keep 20k.
 

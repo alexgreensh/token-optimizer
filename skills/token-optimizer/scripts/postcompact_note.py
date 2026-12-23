@@ -2,13 +2,16 @@
 
 Claude Code keeps its own summary and the last messages word for word. The long
 note repeated both and was read again with every later request. Checked on 1,785
-real compactions: commands, files, decisions, direction and the last statement
-were already known or never used again. Three things stay, because a rule that is
-obeyed leaves no trace a check could find:
+real compactions: files, decisions, direction and the last statement were already
+known or hardly ever used again. Three things stay, because a rule that is obeyed
+leaves no trace a check could find:
 
   - rules the person stated,
   - open requirements and a tracked next step,
   - an error whose fix was tried and never confirmed.
+
+The commands that ran stay too: Opus 5.6 went back to them more often than chance
+explains, and a list of only the names in them did not make up for it.
 
 SessionStart runs before the summary is on disk. So it only puts these lines
 aside (PENDING). The first hook of the main session after it, a tool call or a
@@ -85,7 +88,8 @@ def _unconfirmed_errors(lines):
     return kept
 
 
-_KEPT = {"user constraints": _rules, "requirements": _open, "error context": _unconfirmed_errors}
+_CHECKS = "checks run"
+_KEPT = {"user constraints": _rules, "requirements": _open, "error context": _unconfirmed_errors, _CHECKS: list}
 
 
 def essentials(body: str, pinned: str = "") -> str:
@@ -98,6 +102,7 @@ def essentials(body: str, pinned: str = "") -> str:
             sections.append((title, []))
         elif title is not None and line.strip():
             sections[-1][1].append(line)
+    sections.sort(key=lambda s: s[0].lower() == _CHECKS)  # last, so a cut at the end never takes a rule
     seen, out = set(), []
     for title, lines in sections:
         low = title.lower()

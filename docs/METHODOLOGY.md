@@ -118,11 +118,12 @@ carried — is an estimate, and lives in section 3.4, never here.
   and strips embedded base64 data URIs or JSON media payloads before text estimation via
   `token_estimate.size_content`. Base64 image text is never credited as saved tokens.
 - **After a compaction Claude Code gets only what its own summary left out.** Checked on
-  1,785 real compactions of one person: the recovery note averaged 1,266 tokens and was
-  read again by 87 requests on average, and almost nothing in it was both missing from the
-  summary and used later. Now only rules the person stated, open requirements, a tracked
-  next step and an unconfirmed fix can go out, each only when neither the summary nor a
-  message Claude Code kept word for word says it: 79 tokens on average, no note in 61%.
+  1,313 real compactions of one person: the recovery note averaged 1,263 tokens, and most
+  of its sections were hardly used afterwards when the summary did not have them. Now only
+  rules the person stated, open requirements, a tracked next step, an unconfirmed fix and
+  the commands that ran can go out, each line only when neither the summary nor a message
+  Claude Code kept word for word says it: 474 tokens on average, no note in 5%. The commands
+  stay because Opus 5.6 went back to them more often than chance explains.
   A line counts as said when it is quoted, or when 80% of its words, all its numbers and
   its "never" stand in one passage. The full text stays in the checkpoint file. What is no
   longer sent was our own cost, so it is not booked as a saving. Not measured: other hosts,

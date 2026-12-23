@@ -10,6 +10,7 @@ Python 3.9 compatible, stdlib-only.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -160,8 +161,59 @@ def _fsync_dir(directory: Path) -> None:
         pass
 
 
+_POSIX = os.name == "posix"
+_WINDOWS_WAIT_S = 2.0
+
+
+def lock_fd(fd: int) -> bool:
+    """Exclusive lock on an open file, for as long as it stays open.
+
+    False on Windows when somebody else held it for all of _WINDOWS_WAIT_S or the
+    disk has no locks: the caller goes on without it, a hook must not hang.
+    """
+    if _POSIX:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return True
+    import msvcrt
+    end = time.monotonic() + _WINDOWS_WAIT_S
+    while True:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= end:
+                return False
+            time.sleep(0.005)
+
+
+def unlock_fd(fd: int) -> None:
+    try:
+        if _POSIX:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
+def replace_file(src, dst) -> None:
+    """os.replace. Windows refuses while another process reads dst, for a few milliseconds."""
+    for wait in () if _POSIX else (0.002, 0.01, 0.05):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(src, dst)
+
+
 class _marker_lock:
-    """Serialize read-modify-write on a marker file via non-blocking bounded POSIX flock."""
+    """Serialize read-modify-write on a marker file."""
 
     def __init__(self, lock_path: Path):
         self._lock_path = lock_path
@@ -172,9 +224,7 @@ class _marker_lock:
         fd = None
         try:
             fd = os.open(str(self._lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-            if os.name == "posix":
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_fd(fd)
         except OSError:
             if fd is not None:
                 try:
@@ -189,12 +239,7 @@ class _marker_lock:
         fd = self._fd
         self._fd = None
         if fd is not None:
-            if os.name == "posix":
-                try:
-                    import fcntl
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
+            unlock_fd(fd)
             try:
                 os.close(fd)
             except OSError:
@@ -214,7 +259,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any], *, durable: bool = Fals
             if durable:
                 fh.flush()
                 os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        replace_file(tmp, path)
         if durable:
             _fsync_dir(path.parent)
     except BaseException:

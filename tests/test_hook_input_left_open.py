@@ -111,7 +111,26 @@ def test_a_program_the_hook_starts_is_not_held_by_the_open_pipe():
     assert _left_open(b'{"a": 1}', code=code)[1].strip() == b"done"
 
 
-def test_a_reader_thread_that_is_given_up_does_not_crash_the_hook():
-    code = START + "print(hook_io._read_stdin_thread(0.2, 1000, False, 5, time.perf_counter))"
-    code, out, err = _left_open(b'{"a": 1}', code=code)
-    assert (code, out.strip(), err) == (0, b'{"a": 1}', b"")
+def test_the_reader_thread_never_waits_inside_the_buffer(monkeypatch):
+    # A thread that waits there holds its lock, and Python then aborts at exit. Looked
+    # at from outside: a real abort opens a crash window on the developer's Mac.
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import hook_io
+    used = []
+
+    class Reader:
+        def __init__(self, name):
+            self.name, self.left = name, [b'{"a": 1}']
+
+        def read(self, size=-1):
+            used.append(self.name)
+            return self.left.pop() if self.left else b""
+
+        read1 = read
+
+    stdin = Reader("text")
+    stdin.buffer = Reader("buffer")
+    stdin.buffer.raw = Reader("raw")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert hook_io._read_stdin_thread(5, 1000, False, 5, time.perf_counter) == '{"a": 1}'
+    assert set(used) == {"raw"}

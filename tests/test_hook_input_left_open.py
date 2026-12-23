@@ -1,31 +1,117 @@
-"""A host that never closes the hook's input must not crash the hook."""
+"""On Windows a hook gets its message, whether or not the host closes the pipe."""
+import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "token-optimizer" / "scripts"
-READ = ("import sys; sys.path.insert(0, sys.argv[1]); import hook_io; "
-        "print(repr(hook_io._read_stdin_windows(timeout=0.2)))")
+# Elsewhere the same question is put to the pipe with select and FIONREAD.
+START = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import hook_io
+
+def posix_peek():
+    import array, fcntl, select, termios
+    fd = sys.stdin.fileno()
+    def peek():
+        if not select.select([fd], [], [], 0)[0]:
+            return 0
+        waiting = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, waiting)
+        if not waiting[0]:
+            raise BrokenPipeError
+        return waiting[0]
+    return fd, peek
+
+if sys.platform != "win32":
+    hook_io._windows_pipe_peek = posix_peek
+"""
+READ = START + "text = hook_io._read_stdin_windows(**eval(sys.argv[2]))\nsys.stdout.buffer.write(text.encode())"
 
 
-def _start():
-    return subprocess.Popen([sys.executable, "-B", "-c", READ, str(SCRIPTS)], stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _start(code=READ, **limits):
+    return subprocess.Popen([sys.executable, "-B", "-c", code, str(SCRIPTS), repr(limits)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def test_the_windows_reader_ends_cleanly_while_the_host_keeps_the_input_open():
-    child = _start()
+def _left_open(*parts, code=READ, pause=0.0, **limits):
+    """(exit code, output, errors) of a hook that is gone before its input is closed."""
+    child = _start(code, **limits)
     try:
-        child.stdin.write(b'{"a": 1}')
-        child.stdin.flush()
-        code = child.wait(30)  # the input stays open until the hook is gone
-        assert (code, child.stdout.read().strip(), child.stderr.read()) == (0, b"''", b"")
+        for part in parts:
+            child.stdin.write(part)
+            child.stdin.flush()
+            time.sleep(pause)
+        return child.wait(30), child.stdout.read(), child.stderr.read()
     finally:
         child.kill()
         child.communicate()
 
 
-def test_the_windows_reader_returns_the_whole_input_once_it_is_closed():
+def test_the_message_arrives_while_the_host_keeps_the_pipe_open():
+    assert _left_open(b'{"a": 1}') == (0, b'{"a": 1}', b"")
+
+
+def test_a_complete_message_does_not_wait_for_the_host_to_close():
+    # A wait of 25 s would run into the 30 s limit of the machine, not of the test.
+    code = START + ("began = time.perf_counter()\nhook_io._read_stdin_windows(timeout=25, total_cap=25)\n"
+                    "print(time.perf_counter() - began < 10)")
+    assert _left_open(b'{"a": {"b": 1}}\n', code=code)[1].strip() == b"True"
+
+
+def test_a_message_that_comes_in_pieces_is_not_cut_at_an_inner_brace():
+    parts = b'{"a": {"b": 1}', b', "c": "' + "é".encode()[:1], "é".encode()[1:] + b'"}'
+    assert _left_open(*parts, pause=0.1, timeout=5)[1] == b"".join(parts)
+
+
+@pytest.mark.parametrize("sent", [b'{"a": 1', b'{"a": "' + "é".encode()[:1], b""])
+def test_a_message_that_stays_incomplete_is_no_input(sent):
+    code, out, err = _left_open(sent, timeout=0.2)
+    assert (code, err) == (0, b"")
+    with pytest.raises(ValueError):
+        json.loads(out.decode())
+
+
+def test_the_whole_message_arrives_when_the_host_closes_the_pipe():
     sent = b'{"a": "' + b"x" * 200_000 + b'"}'
-    out, err = _start().communicate(sent, timeout=30)
-    assert (out.strip(), err) == (repr(sent.decode()).encode(), b"")
+    assert _start().communicate(sent, timeout=30) == (sent, b"")
+
+
+def test_no_more_than_the_limit_is_read():
+    out, _ = _start(max_bytes=70_000).communicate(b"x" * 200_000, timeout=30)
+    assert len(out) == 70_000
+
+
+def test_a_message_that_is_there_survives_a_clock_step_over_the_limit():
+    # The trial waits 10 ms. A busy machine or a coarse clock can use that up at once.
+    code = START + ("steps = iter(range(1000))\ntime.perf_counter = lambda: next(steps) * 0.0156\n"
+                    "time.sleep(0.3)\nprint(hook_io._read_stdin_windows(total_cap=0.010))")
+    assert _left_open(b'{"a": 1}', code=code)[1].strip() == b'{"a": 1}'
+
+
+def test_a_file_as_input_is_read_too(tmp_path):
+    (tmp_path / "in.json").write_bytes(b'{"a": 1}')
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import hook_io; "
+            "print(hook_io._read_stdin_windows())")
+    with (tmp_path / "in.json").open("rb") as source:
+        done = subprocess.run([sys.executable, "-B", "-c", code, str(SCRIPTS)], stdin=source, capture_output=True,
+                              timeout=30)
+    assert (done.stdout.strip(), done.stderr) == (b'{"a": 1}', b"")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only a waiting read on Windows blocks a program that inherits stdin")
+def test_a_program_the_hook_starts_is_not_held_by_the_open_pipe():
+    code = START + ("import subprocess\nhook_io._read_stdin_windows()\n"
+                    "subprocess.run([sys.executable, '-c', 'pass'], timeout=15, check=True)\nprint('done')")
+    assert _left_open(b'{"a": 1}', code=code)[1].strip() == b"done"
+
+
+def test_a_reader_thread_that_is_given_up_does_not_crash_the_hook():
+    code = START + "print(hook_io._read_stdin_thread(0.2, 1000, False, 5, time.perf_counter))"
+    code, out, err = _left_open(b'{"a": 1}', code=code)
+    assert (code, out.strip(), err) == (0, b'{"a": 1}', b"")

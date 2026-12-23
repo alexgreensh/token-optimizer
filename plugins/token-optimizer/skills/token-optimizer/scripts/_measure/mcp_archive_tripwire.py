@@ -18,7 +18,12 @@ MCP_MIN_CHARS = 8192
 DENIAL_BUDGET = 96
 RECOVERY_TOKENS = 96 + 192
 SAMPLE_SIZE = 20
+OWN_MIN = 3  # below this a tool says nothing about itself, whatever its server does
 WINDOW = 300
+# In input tokens: text entering the context, and each later request that reads it again.
+# 0.05 is the current Opus and Sonnet card. Older models read at 0.1, so this errs towards keeping a tool.
+FIRST_WRITE = 1.25
+REREAD = 0.05
 
 
 def _connect(db):
@@ -154,38 +159,68 @@ def _priced_calls(conn):
     return any(r[1] == 'output_tokens' for r in conn.execute('PRAGMA table_info(mcp_archive_expand_calls)'))
 
 
-def _ledger_debits(conn, rows, now):
-    """Read the sample's debits once, even if every call write was lost."""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='savings_events'").fetchone():
-        return {}
+def _tables(conn):
+    return {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _ledger_debits(conn, rows, now, tables):
+    """Read the sample's debits once, even if every call write was lost.
+
+    ({(session, archive): [(stamp, tokens, re-reads)]}, {(session, archive): context of its extra requests},
+     {(session, archive): re-reads of the saved text}), or None when it takes too long."""
+    if 'savings_events' not in tables:
+        return {}, {}, {}
     starts = {(s, key): datetime.fromtimestamp(created).isoformat() for s, key, created, _ in rows}
     sessions = list({s for s, _ in starts})
     end = datetime.fromtimestamp(now).isoformat()
     slots = ','.join('?' for _ in sessions)
-    debits = {}
+    debits, contexts, rereads = {}, {}, {}
+    ledger = 'counted_reread' in tables
     # Older databases may lack the session/type/time index. Defer a slow
     # decision instead of holding up the tool or judging a partial sample.
     deadline = time.monotonic() + 0.008
     conn.set_progress_handler(lambda: time.monotonic() >= deadline, 2000)
     try:
         matches = conn.execute(
-            "SELECT session_id, detail, timestamp, tokens_saved FROM savings_events "
-            f"WHERE session_id IN ({slots}) AND event_type='tool_archive_reexpand' "
-            "AND timestamp BETWEEN ? AND ?", (*sessions, min(starts.values()), end))
-        for session, detail, stamp, cost in matches:
+            "SELECT session_id, detail, timestamp, tokens_saved, event_type, rowid FROM savings_events "
+            f"WHERE session_id IN ({slots}) AND event_type IN ('tool_archive_reexpand','expand_round_trip') "
+            "AND timestamp BETWEEN ? AND ?", (*sessions, min(starts.values()), end)).fetchall()
+        for session, detail, stamp, cost, kind, event in matches:
             key = session, (detail or '').partition(' ')[0]
-            if key in starts and stamp >= starts[key]:
-                debits.setdefault(key, []).append((stamp, cost or 0))
+            if key not in starts or stamp < starts[key]:
+                continue
+            if kind == 'expand_round_trip':
+                # Only a settled request has its real context. Shared and pending ones cost nothing here.
+                if ' cache request=' in detail:
+                    contexts[key] = contexts.get(key, 0) + (cost or 0)
+                continue
+            debits.setdefault(key, []).append((stamp, cost or 0, _turns(conn, event) if ledger else None))
+        if ledger and 'archive_verifications' in tables:
+            for key in starts:
+                event = conn.execute('SELECT event_id FROM archive_verifications WHERE session_id=? AND tool_use_id=?',
+                                     key).fetchone()
+                turns = _turns(conn, event[0]) if event else None
+                if turns is not None:
+                    rereads[key] = turns
     except sqlite3.OperationalError as exc:
         if str(exc) == "interrupted":
             return None
         raise
     finally:
         conn.set_progress_handler(None, 0)
-    return debits
+    return debits, contexts, rereads
+
+
+def _turns(conn, event):
+    """How many later requests read this ledger row's text again."""
+    row = conn.execute('SELECT turns_counted FROM counted_reread WHERE event_key=?', ('se:%s' % event,)).fetchone()
+    return row[0] or 0 if row else None
 
 
 def _recovery_cost(conn, session, archive_id, created, now, priced, debits):
+    if priced is None:  # nothing was ever fetched back through the CLI
+        calls = len(debits)
+        return sum(cost for _, cost, _ in debits), calls * expand_call_overhead(archive_id, session) if calls else 0
     totals = ('sum(output_tokens), count(output_tokens), min(CASE WHEN output_tokens IS NOT NULL THEN created END)'
               if priced else '0, 0, NULL')
     calls, tokens, measured, first = conn.execute(
@@ -195,10 +230,84 @@ def _recovery_cost(conn, session, archive_id, created, now, priced, debits):
     # Before the first measured call only ledger debits exist. After it,
     # the two sources overlap, so the ledger supplies a floor, never a bonus.
     cutoff = datetime.fromtimestamp(first).isoformat() if first is not None else None
-    prior = [cost for stamp, cost in debits if cutoff is None or stamp < cutoff]
-    tokens = max(sum(prior) + (tokens or 0), sum(cost for _, cost in debits))
+    prior = [cost for stamp, cost, _ in debits if cutoff is None or stamp < cutoff]
+    tokens = max(sum(prior) + (tokens or 0), sum(cost for _, cost, _ in debits))
     calls = max(calls, measured + len(prior), len(debits))
     return tokens, calls * expand_call_overhead(archive_id, session) if calls else 0
+
+
+def _weigh(conn, rows, now, priced, tables):
+    """(saved, fetched, overhead) of a sample, or None when the ledger is too slow to ask.
+
+    Later re-reads and the extra requests count together or not at all: the requests alone
+    would stop tools that pay."""
+    found = _ledger_debits(conn, rows, now, tables)
+    if found is None:
+        return None
+    debits, contexts, rereads = found
+    full = len(rereads) * 2 >= len(rows)
+    usual = sum(rereads.values()) / len(rereads) if rereads else 0
+    saved = expanded = overhead = 0
+    for session, archive_id, created, tokens in rows:
+        key = session, archive_id
+        mine = debits.get(key, ())
+        output, command = _recovery_cost(conn, session, archive_id, created, now, priced, mine)
+        if not full:
+            saved, expanded, overhead = saved + tokens, expanded + output, overhead + command
+            continue
+        turns = rereads.get(key, usual)
+        again = sum(cost * (turns if later is None else later) for _, cost, later in mine)
+        again += max(0, output - sum(cost for _, cost, _ in mine)) * turns  # a call whose ledger row was lost
+        saved += tokens * (FIRST_WRITE + REREAD * turns)
+        expanded += output * FIRST_WRITE + again * REREAD
+        overhead += command * FIRST_WRITE + contexts.get(key, 0) * REREAD
+    return round(saved), round(expanded), round(overhead)
+
+
+_MATURE = ('SELECT session, archive_id, created, saved FROM mcp_archive_net_observations '
+           'WHERE {} AND created<=? ORDER BY created DESC, rowid DESC LIMIT ?')
+
+
+def _own(conn, tool, now):
+    return conn.execute(_MATURE.format('tool=?'), (tool, now - WINDOW, SAMPLE_SIZE)).fetchall()
+
+
+def _server(conn, tool, now):
+    """The newest results of every tool of this server, stopped ones included."""
+    parts = tool.split('__')
+    if parts[0] != 'mcp' or len(parts) < 3:
+        return []
+    prefix = 'mcp__' + parts[1] + '__'
+    return conn.execute(_MATURE.format('tool>=? AND tool<?'),
+                        (prefix, prefix + '\U0010ffff', now - WINDOW, SAMPLE_SIZE)).fetchall()
+
+
+def _judge(conn, tool, now):
+    """True: already stopped. False: keep. None: too slow to say. A row: stop, with these sums."""
+    tables = _tables(conn)
+    if 'mcp_archive_net_demotions' in tables and conn.execute(
+            'SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone():
+        return True
+    if 'mcp_archive_net_observations' not in tables:
+        return False
+    rows = _own(conn, tool, now)
+    samples = [rows]
+    if len(rows) < SAMPLE_SIZE:
+        # A rare tool stops only if its server loses and so do its own few results.
+        if len(rows) < OWN_MIN:
+            return False
+        samples = [_server(conn, tool, now), rows]
+        if len(samples[0]) < SAMPLE_SIZE:
+            return False
+    priced = _priced_calls(conn) if 'mcp_archive_expand_calls' in tables else None
+    for sample in samples:
+        weighed = _weigh(conn, sample, now, priced, tables)
+        if weighed is None:
+            return None
+        archived, expanded, overhead = weighed
+        if expanded + overhead < archived:
+            return False
+    return tool, now, len(rows), archived, expanded, overhead
 
 
 def decide(db, tool, active=True, now=None):
@@ -207,57 +316,22 @@ def decide(db, tool, active=True, now=None):
     db_path = Path(db)
     if not db_path.is_file():
         return False
-    # Fast read-only probe: avoid write-mode connect + DDL when < SAMPLE_SIZE mature rows.
-    try:
-        from hook_state_markers import sqlite_file_uri
-        with closing(sqlite3.connect(sqlite_file_uri(db_path, "ro"), uri=True, timeout=0)) as rconn:
-            tables = {
-                r[0] for r in rconn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-                    "('mcp_archive_net_demotions', 'mcp_archive_net_observations')"
-                ).fetchall()
-            }
-            if "mcp_archive_net_demotions" in tables:
-                if rconn.execute("SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?", (tool,)).fetchone():
-                    return bool(active)
-            if "mcp_archive_net_observations" not in tables:
-                return False
-            cnt_row = rconn.execute(
-                "SELECT count(*) FROM (SELECT 1 FROM mcp_archive_net_observations "
-                "WHERE tool=? AND created<=? LIMIT ?)",
-                (tool, now - WINDOW, SAMPLE_SIZE),
-            ).fetchone()
-            if not cnt_row or int(cnt_row[0]) < SAMPLE_SIZE:
-                return False
-    except (sqlite3.Error, OSError, ValueError):
-        pass
     blocked = False
     try:
+        try:
+            # Judging only reads. The hook opens the store for writing only to stop a tool.
+            from hook_state_markers import sqlite_file_uri
+            with closing(sqlite3.connect(sqlite_file_uri(db_path, "ro"), uri=True, timeout=0)) as conn:
+                said = _judge(conn, tool, now)
+        except (sqlite3.Error, OSError, ValueError):
+            with closing(_connect(db)) as conn, conn:
+                said = _judge(conn, tool, now)
+        if not isinstance(said, tuple):
+            return bool(active and said is not False)
+        blocked = True
         with closing(_connect(db)) as conn, conn:
-            conn.execute('BEGIN')
-            blocked = conn.execute('SELECT 1 FROM mcp_archive_net_demotions WHERE tool=?', (tool,)).fetchone()
-            if not blocked:
-                rows = conn.execute('SELECT session, archive_id, created, saved FROM mcp_archive_net_observations '
-                                    'WHERE tool=? AND created<=? ORDER BY created DESC, rowid DESC LIMIT ?',
-                                    (tool, now - WINDOW, SAMPLE_SIZE)).fetchall()
-                if len(rows) < SAMPLE_SIZE:
-                    return False
-                expanded = overhead = 0
-                priced = _priced_calls(conn)
-                debits = _ledger_debits(conn, rows, now)
-                if debits is None:
-                    return bool(active)
-                for session, archive_id, created, _ in rows:
-                    output, command = _recovery_cost(conn, session, archive_id, created, now, priced,
-                                                     debits.get((session, archive_id), ()))
-                    expanded += output
-                    overhead += command
-                archived = sum(row[3] for row in rows)
-                if expanded + overhead >= archived:
-                    blocked = True
-                    conn.execute('INSERT OR IGNORE INTO mcp_archive_net_demotions VALUES (?,?,?,?,?,?)',
-                                 (tool, now, len(rows), archived, expanded, overhead))
-            return bool(active and blocked)
+            conn.execute('INSERT OR IGNORE INTO mcp_archive_net_demotions VALUES (?,?,?,?,?,?)', said)
+        return bool(active)
     except (sqlite3.Error, OSError, ValueError):
         # A writer can prevent schema setup or committing a new decision.
         # Keep known losses suppressed and never wait for the writer.

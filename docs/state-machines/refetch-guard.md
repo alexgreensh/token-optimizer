@@ -57,6 +57,13 @@ stateDiagram-v2
 - **I-RG5 (Byte-exact equivalence)**: Repeat pointer fires ONLY when `prior_response == response` byte-for-byte.
 - **I-RG6 (Bounded memory/latency)**: Manifest tail read is capped at 1 MiB / 5,000 lines; entry read is capped at 8 MiB.
 
+## When a tool is demoted (`mcp_archive_tripwire.decide`)
+- Judged on the newest 20 archived results that are older than 5 minutes. A tool stops when what came back costs at least what was saved. The stop is permanent.
+- Saved and fetched text both count their first write and every later re-read. Each extra request a fetch caused counts with its real context, once the report has settled it.
+- Re-reads must be known for at least half of the sample. Otherwise neither re-reads nor extra requests count, because the requests alone would stop tools that pay.
+- A tool with 3 to 19 results stops only if the newest 20 results of its whole server lose and its own results lose too.
+- Judging reads the store without writing. Reading the ledger is limited to 8 ms; if that is not enough, this one result is passed through in full and nothing is decided.
+
 ## Crash Behavior at Each Write Step
 `refetch_guard.py` performs NO disk writes of its own. If a prior `archive_result` crashed leaving a truncated final line in `manifest.jsonl`, `_read_manifest_tail` raises `JSONDecodeError` on the malformed newest row, which `repeat_pointer` catches and fails open (`return None`), never trusting a broken chain of evidence.
 
@@ -75,3 +82,4 @@ Stateless reader: fixing or removing a corrupt `manifest.jsonl` or `tool-archive
 
 ## Defects & Verification
 - Verified by [test_state_machine_refetch_guard.py](../../tests/test_state_machine_refetch_guard.py).
+- Demotion rule verified by [test_fetch_brake.py](../../tests/test_fetch_brake.py) and [test_mcp_archive_tripwire.py](../../tests/test_mcp_archive_tripwire.py).

@@ -614,7 +614,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
     _measure_facade = _compat.facade()
     if not _measure_facade._report_work.active():
         return _measure_facade._report_work.invoke("savings", "_update_counted_cumulative", conn, max_sessions, deadline_seconds, quiet)
-    from . import first_read_revive, mod_compaction_booking
+    from . import first_read_revive, mod_compaction_booking, price_catchup
     first_read_revive.reconcile(conn, _measure_facade.SNAPSHOT_DIR)
     limit_units.reconcile_pending(_measure_facade, conn)
     stats = {"sessions_walked": 0, "rows_written": 0, "pending_sessions": 0, "unmeasured_events": 0, **_compat.facade()._counted_subagents.collect_stats()}
@@ -625,7 +625,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
         _measure_facade._reprice_counted_rows_once(conn)
         events = _measure_facade._counted_candidate_events(conn); mod_features = mod_compaction_booking.event_features(conn)
         if not events:
-            return stats
+            return dict(stats, looked_through=True)
         stored = _measure_facade._counted_stored_rows(conn)
         by_sess, orphan_paths = counted_orphans.group_events(_measure_facade, conn, events, resolve=deadline_seconds is None)
         tier_data = _measure_facade.PRICING_TIERS.get(_measure_facade._load_pricing_tier(), _measure_facade.PRICING_TIERS["anthropic"])
@@ -633,7 +633,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
         for key, ts, tok, cost, model in by_sess.pop(None, []) + by_sess.pop("", []):
             stats["unmeasured_events"] += 1
         pricing = _measure_facade._counted_pricing_v5
-        cards = pricing.price_list(tier_data, *(getattr(_measure_facade, name) for name in pricing.PRICE_TABLES))
+        cards = price_catchup.today(_measure_facade)
         todo = []
         for uuid, evs in by_sess.items():
             path = _measure_facade._counted_session_path(conn, uuid)
@@ -664,8 +664,8 @@ def _update_counted_cumulative(conn, max_sessions=None,
             wanted = {key for key, *_ in evs if pricing.wants_price(stored.get(key), cards)} if fresh else None
             if not fresh or wanted:
                 todo.append((not fresh, mtime, uuid, path, evs, wanted))
+        todo = price_catchup.order(todo, stored, cards)  # freshest first: the active session updates every pass, prices alone come last
         stats["pending_sessions"] = len(todo)
-        todo.sort(reverse=True)  # freshest first: the active session updates every pass, prices alone come last
 
         for _, mtime, uuid, path, evs, wanted in todo[:max_sessions]:
             _measure_facade._report_work.checkpoint()
@@ -678,7 +678,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
                 proof = _measure_facade._counted_file_proof(path, [
                     _measure_facade._counted_pricing_detail(stored[key].get("pricing_detail")).get("file_size", 0)
                     for key, *_ in evs if key in stored])
-                turns, compacts, _ = _measure_facade._counted_walk_transcript(path)
+                price_catchup.read_to_the_end(path); turns, compacts, _ = _measure_facade._counted_walk_transcript(path)
                 if transcript_stream.needs_resume(path) or path.stat().st_mtime_ns != proof["mtime_ns"] or path.stat().st_size != proof["file_size"]:
                     raise OSError("transcript changed while scoring")
             except OSError:
@@ -747,7 +747,7 @@ def _update_counted_cumulative(conn, max_sessions=None,
             # Commit each session so a long drain never holds the write lock
             # that a concurrent hook collect is waiting on.
             conn.commit()
-        conn.commit()
+        conn.commit(); stats["looked_through"] = not stats["pending_sessions"]
         if not quiet and stats["rows_written"]:
             print(f"[Token Optimizer] counted-cumulative: walked "
                   f"{stats['sessions_walked']} session(s), "

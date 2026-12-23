@@ -183,7 +183,7 @@ def _write_backoff(snapshot_dir, reason):
 def after_page(facade):
     """The session-end worker built a page. It has seconds, so it reads little of an
     old history: the background build reads the rest of the last 30 days."""
-    from . import archive_proof, booked_correction, report_work, session_effect
+    from . import archive_proof, booked_correction, price_catchup, report_work, session_effect
     left = session_effect.take_left()
     if left is None:
         return  # the page was fresh enough and nothing was counted
@@ -191,6 +191,7 @@ def after_page(facade):
     try:
         left += archive_proof.open_sessions(conn, (facade.datetime.now() - facade.timedelta(days=30)).isoformat())
         left += not booked_correction.receipt(conn).get("done")
+        left += price_catchup.open_sessions(facade, conn)
     finally:
         conn.close()
     report_work.after_release(lambda: hand_over(facade, left))

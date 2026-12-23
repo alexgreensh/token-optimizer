@@ -386,19 +386,23 @@ def reconcile_pending(facade, conn):
         reconcile(facade, conn)
     except (sqlite3.Error, OSError, ValueError):
         pass  # An old or read-only store keeps the pending markers.
-    from . import archive_proof
+    from . import archive_proof, price_catchup
     try:
         archive_proof.for_report(conn)
     except (sqlite3.Error, OSError, ValueError):
         pass  # They stay open, and the totals say so.
+    try:
+        price_catchup.for_report(facade, conn)
+    except (sqlite3.Error, OSError, ValueError):
+        pass  # So do these.
     archive_verify.reconcile(conn)
     import compression_verify
     compression_verify.reconcile(conn)
 
 
 def open_archives(conn, cutoff):
-    from . import archive_proof
-    return archive_proof.open_sessions(conn, cutoff)
+    from . import _compat, archive_proof, price_catchup
+    return max(archive_proof.open_sessions(conn, cutoff), price_catchup.open_sessions(_compat.facade(), conn, cutoff))
 
 
 def trip_rows(conn, table, cutoff):

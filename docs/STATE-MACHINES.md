@@ -655,6 +655,8 @@ decision. The policy file goes one way, the receipts go the other.
 | no receipt, or no recorded request without the moved schemas | stays NONE |
 | both halves present | RECORDED once; replaying the queue adds nothing |
 | shorter name list, but the recorded sent text lacks the grouped names | that list earns nothing |
+| a request wrote the list again, and the one before had the same list and model | the moved schemas count at the write price, no charge for the cold list |
+| a request found the list cold in any other case | read price, and the whole rewrite is charged |
 | subagent: its own waiting list does not name the tool the parent's receipt moved | stays NONE: it may never have had the tool |
 | request copied from another transcript (a fork) | counted only for the first session that claims it |
 
@@ -899,6 +901,7 @@ arrives with the first of its tools that is loaded or called.
 |---|---|
 | no receipt, or the exact short text is not in Claude Code's own record | stays NONE |
 | both halves present | RECORDED once; a guide handed over is charged |
+| the request's own counters show it wrote the short text | that request counts at the write price, every other at the read price |
 
 **Invalid:** HELD without a receipt; HELD again after GIVEN; a fork earning a saving (it takes the
 text from the newest receipts and writes none); a subagent's listing or an agent description cut.

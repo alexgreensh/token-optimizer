@@ -51,7 +51,7 @@ import sqlite3
 import time
 from typing import Any, Iterable, Mapping, Optional
 
-from . import lever_savings, tool_loading
+from . import lever_savings, setup_writes, tool_loading
 
 EVENT = lever_savings.EVENT_LISTING_TRIM
 SWITCH = "TOKEN_OPTIMIZER_LISTING_TRIM"
@@ -117,6 +117,7 @@ def read_session(path: Path) -> dict[str, Any]:
     seen: dict[str, int] = {}
     shown: dict[int, list[str]] = {}
     back: dict[int, list[str]] = {}
+    system: dict[int, list[str]] = {}
     started = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -143,6 +144,7 @@ def read_session(path: Path) -> dict[str, Any]:
                     shown.setdefault(len(requests), []).extend(_strings(row.get("rendered")))
                 elif kind == "prompt_snapshot":
                     shown.setdefault(len(requests), []).extend(_strings(item.get("systemPrompt")))
+                    system.setdefault(len(requests), []).extend(_strings(item.get("systemPrompt")))
                 elif kind == "hook_additional_context":
                     back.setdefault(len(requests), []).extend(
                         text for text in _strings(item.get("content")) if HANDED_OVER in text)
@@ -163,7 +165,7 @@ def read_session(path: Path) -> dict[str, Any]:
                     given = block.get("input") if isinstance(block.get("input"), dict) else {}
                     used_servers.update(_MCP.findall(str(given.get("query") or "") if name == "ToolSearch" else name))
     return {"started": started, "servers": servers, "used_servers": used_servers,
-            "requests": requests, "shown": shown, "back": back}
+            "requests": requests, "shown": shown, "system": system, "back": back}
 
 
 def read_receipt(folder: Path, session_uuid: str) -> list[dict[str, Any]]:
@@ -204,8 +206,11 @@ def remember(conn: sqlite3.Connection, session_uuid: str, facts: Mapping[str, An
 # ------------------------------------------------------------------ counting one session
 
 def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts: Mapping[str, Any],
-                   items: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Record what the shorter announcements saved, net of every text handed over."""
+                   items: Iterable[Mapping[str, Any]], first: tuple[int, int] = (0, 0)) -> dict[str, Any]:
+    """Record what the shorter announcements saved, net of every text handed over.
+
+    first: setup_writes.front of the transcript. A request that is shown to have written the
+    short text would have written the whole one, so the cut counts at its write price there."""
     none = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0, "reference_units": 0.0}
     handed = "\n".join(text for texts in facts["back"].values() for text in texts)
     # Handed over but not on record: what it cost is unknown, so it earns nothing.
@@ -213,20 +218,25 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
     if not items or not facts["requests"]:
         return none
     tier_data = lever_savings._tier_data(facade)
-    cuts: dict[str, float] = {}
-    returned = credit = charge = units = 0.0
+    cuts: dict[str, tuple[int, float, float]] = {}  # name -> (how far a read stays in front, sent, left out)
+    handed_over: list[tuple[int, float, float]] = []
+    returned = credit = charge = units = first_writes = 0.0
     counted = tokens = previous = 0
     kept: set[str] = set()
     model, stamp = "unknown", None
     for index, request in enumerate(facts["requests"]):
         prompt = lever_savings._turn_prompt_tokens(request)
-        if prompt < 0.6 * previous:
-            cuts, returned = {}, 0.0  # a compaction: what is still in the prompt is recorded again
-        previous = prompt
+        before, compacted, previous = previous, prompt < 0.6 * previous, prompt
+        if compacted:
+            cuts, handed_over, returned = {}, [], 0.0  # what is still in the prompt is recorded again
         texts = facts["shown"].get(index, ())
         for item in items:
             if any(item["short"] in text for text in texts):
-                cuts[item["name"]] = max(0, item["chars"] - len(item["short"])) / CUT_CHARS_PER_TOKEN
+                sent = len(item["short"]) / CUT_CHARS_PER_TOKEN
+                at = (0 if any(item["short"] in text for text in facts["system"].get(index, ())) else
+                      setup_writes.stands(sent, index, before, first, compacted))
+                at = min(at, cuts[item["name"]][0]) if item["name"] in cuts else at
+                cuts[item["name"]] = (at, sent, max(0, item["chars"] - len(item["short"])) / CUT_CHARS_PER_TOKEN)
         new = sum(len(text) for text in facts["back"].get(index, ())) / BACK_CHARS_PER_TOKEN
         if not cuts and not returned and not new:
             continue
@@ -234,18 +244,25 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
                                        as_of=lever_savings._utc_naive(request.get("timestamp")))
         if card is None or prompt <= 0:
             returned += new
+            if new:
+                handed_over.append((before, new, new))
             continue
-        _written, w1, w5, _read = lever_savings._turn_cache_class(request)
+        written, w1, w5, read = lever_savings._turn_cache_class(request)
         fresh = float(card["input"])
         r_read = float(card.get("cache_read") or fresh * lever_savings._MULT_READ)
         r_write = (float(card.get("cache_write_1h") or fresh * lever_savings._MULT_WRITE_1H) if w1 >= w5 else
                    float(card.get("cache_write") or fresh * lever_savings._MULT_WRITE_5M))
-        gone = sum(cuts.values())
-        cost = returned * r_read + new * r_write
+        gone = sum(cut[2] for cut in cuts.values())
+        extra = setup_writes.rewritten(cuts.values(), read, written) * (r_write - r_read)
+        cost = (returned * r_read + new * r_write
+                + setup_writes.rewritten(handed_over, read, written) * (r_write - r_read))
         returned += new
-        credit += gone * r_read
+        if new:
+            handed_over.append((before, new, new))
+        credit += gone * r_read + extra
+        first_writes += extra
         charge += cost
-        units += (gone * r_read - cost) / fresh
+        units += (gone * r_read + extra - cost) / fresh
         tokens += int(gone - returned)
         counted += 1
         kept.update(cuts)
@@ -261,7 +278,7 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
             "tier": "measured", "lever": "listing_trim", "basis": "receipt_and_host_record",
             "servers": sorted(kept),
             "handed_over": sum(1 for x in items if x["given"]), "requests": counted,
-            "credit_usd": round(credit / 1e6, 6), "handed_over_usd": round(charge / 1e6, 6),
+            "credit_usd": round(credit / 1e6, 6), "written_usd": round(first_writes / 1e6, 6), "handed_over_usd": round(charge / 1e6, 6),
             "reference_units": round(units, 4),
         })
     if not inserted:
@@ -283,7 +300,8 @@ def materialize(facade, conn: sqlite3.Connection, *, session_uuid: str, transcri
         facts = read_session(transcript)
         remember(conn, session_uuid, facts)
         out = record_session(facade, conn, session_uuid=session_uuid, facts=facts,
-                             items=read_receipt(Path(facade.QUALITY_CACHE_DIR), session_uuid))
+                             items=read_receipt(Path(facade.QUALITY_CACHE_DIR), session_uuid),
+                             first=setup_writes.front(transcript, tool_loading.text_tokens))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         conn.execute("ROLLBACK TO listing_trim")
         out = {"inserted": 0}

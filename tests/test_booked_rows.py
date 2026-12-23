@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import timedelta
 import json
 
-from test_tool_loading import CORE, NOW, conn, facade, measure, receipt, reply, shape, tool, write  # noqa: F401
+from test_tool_loading import CORE, MODEL, NOW, conn, facade, measure, receipt, reply, shape, tool, write  # noqa: F401
 
 from _measure import booked_rows, lever_materialize, lever_savings, skill_listing_savings, tool_loading
 
@@ -33,7 +33,9 @@ def count(facade, conn, home, sid, rows):  # noqa: F811
 def session(tag=""):
     warm = requests([shape(CORE, ["Workflow"])] + [
         reply(f"{tag}m{i}", NOW + timedelta(seconds=i), cr=20000) for i in range(10)])
-    cold = requests([reply(f"{tag}c{i}", NOW + timedelta(seconds=100 + i), w1=20000) for i in range(5)])
+    # Another model each time: its cache may have held the whole list, so writing ours is charged in full.
+    cold = requests([reply(f"{tag}c{i}", NOW + timedelta(seconds=100 + i), w1=20000, model=("claude-opus-4-6", MODEL)[i % 2])
+                     for i in range(5)])
     return warm, cold
 
 

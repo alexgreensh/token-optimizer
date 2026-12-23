@@ -34,9 +34,11 @@ Invariants:
     tool, and Claude Code's own record of the request without that schema.
   - A shorter name list is credited per list Claude Code recorded, never above
     the cut the receipt reports, and only until the next compaction.
-  - Every doubt is charged to us: moved schemas are credited at the cache-read
-    price only, a request that found our tool list cold pays for writing all of
-    it, and each tool loaded later pays its whole round trip.
+  - Every doubt is charged to us: a request that found our tool list cold pays for
+    writing all of it, and each tool loaded later pays its whole round trip. Moved
+    schemas are credited at the cache-read price. The one exception for both: the
+    request before had the same list on the same model, and this one wrote it again.
+    Then the stock list had expired too: write price, and no charge.
   - A subagent is counted from its own transcript under its parent's receipt, and only for a
     tool its own waiting list names: many subagents never had the tool at all. It is no
     evidence for the policy, and a request copied from another transcript is not counted.
@@ -58,7 +60,7 @@ import sqlite3
 import time
 from typing import Any, Iterable, Mapping, Optional
 
-from . import lever_savings
+from . import lever_savings, setup_writes
 
 EVENT = lever_savings.EVENT_TOOL_LOADING
 SWITCH = "TOKEN_OPTIMIZER_TOOL_LOADING"
@@ -121,6 +123,10 @@ def decide(sessions: Iterable[Mapping[str, Any]], current: Iterable[str] = ()) -
 
 
 # ------------------------------------------------------------------ one transcript
+
+def text_tokens(text: str) -> float:
+    return len(text) / TEXT_CHARS_PER_TOKEN
+
 
 def _wire_chars(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
@@ -281,8 +287,11 @@ def _known_sizes(conn: sqlite3.Connection, names: Iterable[str]) -> dict[str, li
 # ------------------------------------------------------------------ counting one session
 
 def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts: Mapping[str, Any],
-                   moved: Mapping[str, int], cut: int = 0) -> dict[str, Any]:
-    """Record what moved schemas and shorter lists saved, net of everything moving cost."""
+                   moved: Mapping[str, int], cut: int = 0, first: tuple[int, int] = (0, 0)) -> dict[str, Any]:
+    """Record what moved schemas and shorter lists saved, net of everything moving cost.
+
+    first: setup_writes.front of the transcript. Text a request is shown to have written counts at
+    its write price, saved and charged alike."""
     none = {"inserted": 0, "tokens_saved": 0, "cost_saved_usd": 0.0, "reference_units": 0.0}
     if not (moved or cut) or not facts["requests"]:
         return none
@@ -293,7 +302,10 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
         chars = known[name][0] + description - known[name][1] if name in known else description
         size[name] = max(0, chars) / TOOL_CHARS_PER_TOKEN
     tier_data = lever_savings._tier_data(facade)
-    credit = cold = announce = detour = units = grouped = shorter = 0.0
+    credit = cold = announce = detour = units = grouped = shorter = first_writes = 0.0
+    lists: list[tuple[int, float, float]] = []
+    later: list[tuple[int, float, float]] = []
+    held: tuple[Any, Any] = (None, None)
     counted = cold_requests = tokens = previous = 0
     loaded: set[str] = set()
     announced = False
@@ -305,10 +317,15 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
         sent = request.get("sent")
         gone = [n for n in moved if sent is not None and n not in sent["eager"]]
         prompt = lever_savings._turn_prompt_tokens(request)
-        if prompt < 0.6 * previous:
-            shorter = 0.0  # a compaction: the list is sent again, and recorded again
-        previous = prompt
-        shorter += min(cut, facts["cuts"].get(index, 0)) / LIST_CHARS_PER_TOKEN
+        before, compacted, previous = previous, prompt < 0.6 * previous, prompt
+        if compacted:
+            shorter, lists = 0.0, []  # the list is sent again, and recorded again
+        new = min(cut, facts["cuts"].get(index, 0)) / LIST_CHARS_PER_TOKEN
+        shorter += new
+        if new:
+            lists.append((setup_writes.stands(new, index, before, first, compacted), new, new))
+        now, held = held, (str(request.get("model") or ""), sorted(sent["eager"]) if sent is not None else None)
+        same = index > 0 and held[1] is not None and now == held
         if not gone and not shorter:
             continue
         card = lever_savings._card_for(facade, str(request.get("model") or ""), tier_data, prompt,
@@ -324,14 +341,25 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
         names = len(gone) * ANNOUNCE_CHARS_PER_TOOL / LIST_CHARS_PER_TOKEN
         prefix = 0.0 if not gone else (
             sum(s[0] for s in sent["eager"].values()) / TOOL_CHARS_PER_TOKEN + sent["shared_chars"] / TEXT_CHARS_PER_TOKEN)
-        usd = (absent + shorter) * r_read
-        credit += absent * r_read
-        grouped += shorter * r_read
+        # The request before had the same list and model, and this one found the list expired and wrote it:
+        # the whole list would have expired and been written the same way.
+        expired = bool(gone) and same and read < prefix <= written
+        dearer = r_write - r_read
+        in_front = absent * dearer if expired else 0.0
+        in_list = setup_writes.rewritten(lists, read, written) * dearer
+        usd = (absent + shorter) * r_read + in_front + in_list
+        credit += absent * r_read + in_front
+        grouped += shorter * r_read + in_list
+        first_writes += in_front + in_list
         cost = names * r_read
-        if not announced or (written and read < prefix):
-            cost += names * (r_write - r_read)
+        if not announced or (written and read < prefix) or (
+                names and setup_writes.wrote((setup_writes.stands(names, 0, 0, first), names), read, written)):
+            cost += names * dearer
         announce += cost
-        if read < prefix:
+        again = setup_writes.rewritten(later, read, written) * dearer
+        detour += again
+        cost += again
+        if read < prefix and not expired:
             # Everyone's stock tool list might have been warm; ours was not. Pay for writing it.
             cold += prefix * (r_write - r_read)
             cost += prefix * (r_write - r_read)
@@ -340,6 +368,7 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
             hit = [n for n in gone if n not in loaded and (text == n or re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text))]
             for name in hit:
                 loaded.add(name)
+                later.append((prompt, size[name], size[name]))
                 trip = (prompt * r_read + DETOUR_INPUT_TOKENS * r_write
                         + DETOUR_OUTPUT_TOKENS * float(card.get("output") or 5 * fresh))
                 carry = size[name] * (r_write + r_read * (len(facts["requests"]) - index - 1))
@@ -363,7 +392,7 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
             "subagent": bool(facts.get("subagent")),
             "tools": sorted(tools_seen), "tools_loaded_later": sorted(loaded), "requests": counted,
             "cold_requests": cold_requests, "tokens_per_request": int(sum(size[n] for n in tools_seen)),
-            "credit_usd": round(credit / 1e6, 6), "shorter_list_usd": round(grouped / 1e6, 6),
+            "credit_usd": round(credit / 1e6, 6), "written_usd": round(first_writes / 1e6, 6), "shorter_list_usd": round(grouped / 1e6, 6),
             "announce_usd": round(announce / 1e6, 6),
             "cold_usd": round(cold / 1e6, 6), "detour_usd": round(detour / 1e6, 6),
             "reference_units": round(units, 4),
@@ -400,7 +429,8 @@ def materialize(facade, conn: sqlite3.Connection, *, session_uuid: str, transcri
         moved, cut = read_receipt(Path(facade.QUALITY_CACHE_DIR), session_uuid)
         remember(conn, session_uuid, facts, moved)
         _drop_copied(facts, own_requests)
-        out = record_session(facade, conn, session_uuid=session_uuid, facts=facts, moved=moved, cut=cut)
+        first = setup_writes.front(transcript, text_tokens) if moved or cut else (0, 0)
+        out = record_session(facade, conn, session_uuid=session_uuid, facts=facts, moved=moved, cut=cut, first=first)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         conn.execute("ROLLBACK TO tool_loading")
         out = {"inserted": 0}

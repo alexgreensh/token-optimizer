@@ -6088,7 +6088,7 @@ def _savings_since_install():
             all_in = {
                 "total_usd": display["total_usd"], "pricing_complete": components["pricing_complete"],
                 "components_usd": display_parts, "routing_majority_period": majority_period,
-                "estimated_usd": round(estimated, 2),
+                "estimated_usd": round(estimated, 2), "estimates_usd": display["estimates_usd"],
                 # Disclose routing even when the baseline cannot support adding it.
                 "routing_usd": display_parts["routing_estimated"] if stated else round(components["routing_usd"], 2),
                 "routing_baseline_opus_share": full_routing.get("baseline_opus_share"), "routing_baseline_source": routing_source,

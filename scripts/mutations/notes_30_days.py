@@ -37,4 +37,7 @@ MUTATIONS = [
     ("handover: started while the worker holds the lock",
      [T + "the_session_end_worker_hands_over_after_it_let_go_of_the_lock"], G,
      [("report_work.after_release(lambda: hand_over(facade, left))", "hand_over(facade, left)")]),
+    ("handover: an unfinished correction is left alone",
+     [T + "the_session_end_worker_hands_over_after_it_let_go_of_the_lock"], G,
+     [("        left += not booked_correction.receipt(conn).get(\"done\")\n", "")]),
 ]

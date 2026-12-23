@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
-from _measure import archive_proof, report_work, selfheal_guard, session_effect as se  # noqa: E402
+from _measure import archive_proof, booked_correction, report_work, selfheal_guard, session_effect as se  # noqa: E402
 from test_savings_evidence_labels import m  # noqa: F401,E402
 from test_session_effect import _assistant, _db, _inject, _line, _write  # noqa: E402
 
@@ -162,8 +162,8 @@ def test_a_refused_start_is_not_remembered(tmp_path):
     assert selfheal_guard.hand_over(Host(tmp_path), 9, now=60)
 
 
-@pytest.mark.parametrize("notes,started", [(3, 1), (0, 0), (None, 0)])
-def test_the_session_end_worker_hands_over_after_it_let_go_of_the_lock(m, monkeypatch, notes, started):  # noqa: F811
+@pytest.mark.parametrize("notes,corrected,started", [(3, True, 1), (0, True, 0), (0, False, 1), (None, False, 0)])
+def test_the_session_end_worker_hands_over_after_it_let_go_of_the_lock(m, monkeypatch, notes, corrected, started):  # noqa: F811
     free = []
 
     def spawn(**kw):
@@ -174,5 +174,7 @@ def test_the_session_end_worker_hands_over_after_it_let_go_of_the_lock(m, monkey
     monkeypatch.setattr(m, "generate_standalone_dashboard", lambda **kw: monkeypatch.setattr(se, "_left_30_days", notes))
     monkeypatch.setattr(m, "_spawn_detached_dashboard_selfheal", spawn)
     m._init_trends_db().close()
+    if corrected:
+        assert booked_correction.run_once(m)["done"] is True  # the page does this
     m._run_session_end_flush_worker(["--trigger", "end"], budget_seconds=60)
     assert free == [True] * started

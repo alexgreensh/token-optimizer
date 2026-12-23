@@ -22,12 +22,16 @@ PAGE = "generate_standalone_dashboard"
 
 
 @contextlib.contextmanager
-def build(name):
-    token = report_work._active.set(SimpleNamespace(name=name, deadline=float("inf")))
+def build(m, name):
+    work = report_work.Pass(m)
+    work.name, work.brisk, work.deadline = name, False, float("inf")
+    token = report_work._active.set(work)
     try:
         yield
     finally:
         report_work._active.reset(token)
+        if work.db is not None:
+            work.db.close()
 
 
 @pytest.fixture
@@ -59,7 +63,7 @@ def lab(m, tool="mcp__lab__run", sessions=2):
 def test_a_page_build_finishes_the_correction(measure, slow, name):  # noqa: F811
     tid, _ = lab(measure, sessions=4)
     rows = [shortened_output(measure, n) for n in range(11, 16)]
-    with build(name):
+    with build(measure, name):
         assert booked_correction.run_once(measure)["done"] is True
     assert closed(measure, tid) and set(voids(measure)) == set(rows)
 
@@ -67,7 +71,7 @@ def test_a_page_build_finishes_the_correction(measure, slow, name):  # noqa: F81
 @pytest.mark.parametrize("name", [None, archive_proof.WORKER, "collect_sessions"])
 def test_everything_else_stops_after_20_seconds(measure, slow, name):  # noqa: F811
     rows = [shortened_output(measure, n) for n in range(11, 16)]
-    with build(name) if name else contextlib.nullcontext():
+    with build(measure, name) if name else contextlib.nullcontext():
         assert booked_correction.run_once(measure)["done"] is False
     assert 0 < len(voids(measure)) < len(rows)
 
@@ -82,7 +86,7 @@ def test_a_stopped_page_build_keeps_what_it_found(measure, slow, monkeypatch):  
         passes.append(1)
         return real(*args)
     monkeypatch.setattr(booked_correction, "_run", run)
-    with build(PAGE), pytest.raises(KeyboardInterrupt):
+    with build(measure, PAGE), pytest.raises(KeyboardInterrupt):
         booked_correction.run_once(measure)
     assert 0 < len(voids(measure)) < len(rows)
     with db(measure) as conn:
@@ -97,7 +101,7 @@ def test_an_unfinished_correction_never_shows_a_finished_number(measure, monkeyp
         action = measure._action_savings_components(summary)
     assert summary["correction_open"] is True
     assert action["costs_pending"] is True and "so far" in savings_story.so_far(action)
-    paid = dict(action, net_total_usd=50.0, pricing_complete=True)
+    paid = dict(action, net_total_usd=5000.0, pricing_complete=True)
     assert savings_headline.build({"action_savings": paid})["display"] is None
     page = base()
     page["action_savings"].update({k: action[k] for k in ("costs_pending", "costs_pending_sessions", "proofs_pending")})
@@ -107,7 +111,7 @@ def test_an_unfinished_correction_never_shows_a_finished_number(measure, monkeyp
     summary = measure._get_merged_savings(days=30)          # nothing stops this one
     action = measure._action_savings_components(summary)
     assert summary["correction_open"] is False and savings_story.so_far(action) == ""
-    assert savings_headline.build({"action_savings": dict(action, net_total_usd=50.0, pricing_complete=True)})["display"]
+    assert savings_headline.build({"action_savings": dict(action, net_total_usd=5000.0, pricing_complete=True)})["display"]
 
 
 def test_what_can_never_be_checked_does_not_hold_it_open(measure):  # noqa: F811
@@ -178,7 +182,7 @@ def test_every_transcript_brings_a_rest(measure, monkeypatch, kind):  # noqa: F8
     collected_before_the_upgrade(measure) if kind == "server" else None
     taken = []
     monkeypatch.setattr(report_work, "checkpoint", lambda: taken.append(1))
-    with build(PAGE):
+    with build(measure, PAGE):
         assert booked_correction.run_once(measure)["done"] is True
     assert len(taken) >= 3
 

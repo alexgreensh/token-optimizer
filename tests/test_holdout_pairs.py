@@ -378,8 +378,8 @@ def test_pilot_whole_workload_loss_precedes_positive_credits(local, monkeypatch)
     report = pilot_report.collect(object())
     assert report["saved_since_install_usd"] == 10 and report["saved_7d_usd"] == 5
     text = "\n".join(pilot_report.render(report))
-    assert "$50.00" in text and "above baseline" in text
-    assert text.index("$50.00") < text.index("Action credits")
+    assert "No whole-workload savings to report" in text and "$50.00" not in text  # the size stays in the JSON
+    assert text.index("No whole-workload savings") < text.index("Action credits")
     assert "Saved " not in text and "Capacity since install: not measured yet" not in text
     assert report["net_shortfall_usd"] == -50
 
@@ -395,8 +395,7 @@ def test_pilot_baseline_without_explicit_delta(local, monkeypatch, actual, expec
     assert report["net_shortfall_usd"] == expected
     text = "\n".join(pilot_report.render(report))
     assert "1/1 dropped" in text
-    assert ("$50.00 above baseline" in text) == (expected < 0)
-    assert "$0.00 above baseline" not in text
+    assert "No whole-workload savings to report" in text and "above baseline" not in text
 
 
 def _record(sid, key, tokens, side=False):
@@ -641,7 +640,8 @@ def test_pilot_keeps_signed_losses_in_both_headlines(local, monkeypatch):
     assert report["saved_7d_usd"] == report["saved_since_install_usd"] == -6
     assert report["capacity_alt"] is None
     assert sum(report["split"].values()) == -6
-    assert "Extra cost since install: $6.00" in "\n".join(pilot_report.render(report))
+    text = "\n".join(pilot_report.render(report))
+    assert "Action credits since install total $0.00" in text and "$6.00" not in text
 
 
 def test_legacy_report_keeps_short_and_missing_attempts_separate(local):

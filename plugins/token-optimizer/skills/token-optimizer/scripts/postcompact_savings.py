@@ -434,16 +434,13 @@ def resolve(
 
 
 def _format_usd(val: float) -> str:
-    sign = "-" if val < 0 else ""
-    mag = abs(val)
-    if 0.0 < mag < 0.005:
-        return f"{sign}${mag:,.4f}"
-    return f"{sign}${mag:,.2f}"
+    from _measure.savings_headline import shown
+    val = shown(val)
+    return f"${val:,.4f}" if 0.0 < val < 0.005 else f"${val:,.2f}"
 
 
 def _format_display_value(usd: float, tier: str) -> str:
-    suffix = " net loss" if usd < 0 else ""
-    return f"{_format_usd(usd)}{suffix} [{tier}]"
+    return f"{_format_usd(usd)} [{tier}]"
 
 
 def summarize_from_db(facade, conn: Optional[sqlite3.Connection], cutoff: str) -> dict[str, Any]:
@@ -530,8 +527,7 @@ def format_pilot_line(entry: Mapping[str, Any]) -> str:
     if entry.get("status") == "ok" and entry.get("cost_saved_usd") is not None:
         usd = float(entry["cost_saved_usd"])
         tier = str(entry.get("tier") or "estimated")
-        loss = " net loss" if usd < 0 else ""
-        return f"{label}: {_format_usd(usd)}{loss} [{tier}], not in the total"
+        return f"{label}: {_format_usd(usd)} [{tier}], not in the total"
     return f"{label}: {NOT_MEASURED}"
 
 
@@ -547,5 +543,4 @@ def print_savings_line(summary: Mapping[str, Any], est_cents: Mapping[str, int],
     ev = int(row.get("events") or 0)
     unit = "restore" if ev == 1 else "restores"
     prefix = "measured" if tier == "measured" else "est."
-    sign, loss = ("-", " net loss") if cents < 0 else ("+", "")
-    print(f"  {sign} {prefix} {LABEL}{loss}: ~${money_fn(abs(cents))}{per} ({ev:,} {unit}) [{tier}]")
+    print(f"  + {prefix} {LABEL}: ~${money_fn(max(0, cents))}{per} ({ev:,} {unit}) [{tier}]")

@@ -69,15 +69,16 @@ def test_same_snapshot_cli_json_dashboard(
 
     measure.savings_report()
     cli = capsys.readouterr().out
-    assert f"= ALL IN: ~${expected:.2f}/mo" in cli
+    assert f"= ALL IN: ~${max(0, expected):.2f}/mo" in cli
     assert "+ est. concise output nudges:" not in cli
     if hint_cost or not hint_events:
         label = "hints" if hint_events else "retrieval"
         assert f"+ est. avoided search ({label})" in cli
     if reread < 0:
-        assert f"+ repeat reads avoided: ~${reread:.2f}/mo" in cli
+        assert "+ repeat reads avoided: ~$0.00/mo" in cli
+        assert "Costs are already taken off the total." in cli
     if expected < 0:
-        assert "Net including routing at API rates: ~$-334.00/mo" in cli
+        assert "Net including routing at API rates: ~$0.00/mo" in cli
 
     measure.savings_report(as_json=True)
     payload = json.loads(capsys.readouterr().out)
@@ -98,7 +99,7 @@ def test_same_snapshot_cli_json_dashboard(
     assert payload["total_cost_usd"] == dashboard["total_cost_usd"] == 100
     assert dashboard["counted_cumulative"] == counted
     actions = render(dashboard).split('savings-actions')[1].split('savings-history')[0]
-    amount = f"-${-expected:.2f}" if expected < 0 else f"${expected:.2f}"
+    amount = f"${max(0, expected):.2f}"
     assert f'"savings-amount">{amount}<' in actions
     assert f'Other estimates <strong>~${estimated}' in actions
     if expected < 0:

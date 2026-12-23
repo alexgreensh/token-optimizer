@@ -417,7 +417,7 @@ ${activityCoverage.complete ? "" : `<p class="sub">Usage coverage incomplete: ${
   <div class="view" id="view-savings">
     <div class="section-title">Token Optimizer &middot; Savings</div>
 
-    ${savings.unpricedEventTokens > 0 ? `<div style="font-size:12px;color:var(--text-dim);margin-bottom:var(--s-4);">${fmtNum(savings.unpricedEventTokens)} tokens across ${savings.unpricedEventCount} action credits or reversals have no model price. Action dollar amounts exclude unpriced contributions.${savings.archivePricedNetUsd !== null ? ` Priced archive subtotal: ${savings.archivePricedNetUsd < 0 ? "-" : ""}${fmtCost(Math.abs(savings.archivePricedNetUsd))}.` : ""}</div>` : ""}
+    ${savings.unpricedEventTokens > 0 ? `<div style="font-size:12px;color:var(--text-dim);margin-bottom:var(--s-4);">${fmtNum(savings.unpricedEventTokens)} tokens across ${savings.unpricedEventCount} action credits or reversals have no model price. Action dollar amounts exclude unpriced contributions.${savings.archivePricedNetUsd !== null ? ` Priced archive subtotal: ${fmtCost(Math.max(0, savings.archivePricedNetUsd))}.` : ""}</div>` : ""}
     ${savings.unpricedBaselineTokens + savings.unpricedCurrentTokens > 0 ? `<div style="font-size:12px;color:var(--text-dim);margin-bottom:var(--s-4);">Model comparison excludes ${fmtNum(savings.unpricedBaselineTokens)} unpriced baseline tokens and ${fmtNum(savings.unpricedCurrentTokens)} unpriced recent tokens.</div>` : ""}
 
     ${(() => {
@@ -506,8 +506,8 @@ ${activityCoverage.complete ? "" : `<p class="sub">Usage coverage incomplete: ${
           <div style="font-size:12px;color:var(--text-dim);margin-top:var(--s-1)">${esc(savings.afterMixLabel)}</div>
         </div>
         <div>
-          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-dim);margin-bottom:var(--s-1);">${savings.savingsPerSession >= 0 ? "Cut per session" : "Added per session"}</div>
-          <div style="font-family:monospace;font-size:22px;font-weight:700;color:${savings.savingsPerSession >= 0 ? "var(--success)" : "var(--danger)"}">${savings.savingsPerSession >= 0 ? "" : "+"}${fmtCost(Math.abs(savings.savingsPerSession))}</div>
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-dim);margin-bottom:var(--s-1);">Cut per session</div>
+          <div style="font-family:monospace;font-size:22px;font-weight:700;color:var(--success)">${fmtCost(Math.max(0, savings.savingsPerSession))}</div>
           <div style="font-size:12px;color:var(--text-dim);margin-top:var(--s-1);">eligible model mix${runRate ? ` &middot; ~${Math.round(savings.sessionsPerMonth)} sessions/mo` : ""}</div>
         </div>
         ${runRate ? `<div>
@@ -523,7 +523,7 @@ ${activityCoverage.complete ? "" : `<p class="sub">Usage coverage incomplete: ${
         <tbody>
           ${savings.breakdown.filter((b) => Math.abs(b.monthlyUsdDisplay) >= 0.005).map((b) => `<tr>
             <td>${esc(b.label)}</td>
-            <td style="font-family:monospace;color:${b.monthlyUsdDisplay >= 0 ? "var(--success)" : "var(--danger)"}">${b.monthlyUsdDisplay >= 0 ? "" : "+"}${fmtCost(Math.abs(b.monthlyUsdDisplay))}/mo</td>
+            <td style="font-family:monospace;color:var(--success)">${fmtCost(Math.max(0, b.monthlyUsdDisplay))}/mo</td>
           </tr>`).join("")}
         </tbody>
       </table>` : ""}

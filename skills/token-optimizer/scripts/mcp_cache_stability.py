@@ -914,12 +914,12 @@ def print_savings_lines(summary: Mapping[str, Any], est_cents: Mapping[str, int]
     meas = (summary.get("by_category") or {}).get(MCP_MEASURED_EVENT_TYPE)
     if meas and int(meas.get("events") or 0) > 0:
         ev = int(meas["events"])
-        print(f"  + MCP cache reuse (stabilized): ~${float(meas.get('cost_saved_usd') or 0.0):.2f} ({ev:,} {'follow-on start' if ev == 1 else 'follow-on starts'}, {int(meas.get('tokens_saved') or 0):,} tokens) [measured]")
+        print(f"  + MCP cache reuse (stabilized): ~${max(0.0, float(meas.get('cost_saved_usd') or 0.0)):.2f} ({ev:,} {'follow-on start' if ev == 1 else 'follow-on starts'}, {int(meas.get('tokens_saved') or 0):,} tokens) [measured]")
     est = summary.get("cache_prefix_stabilized_estimated") or {}
     if est and int(est.get("events") or 0) > 0:
         ev = int(est["events"])
         c = est_cents.get("cache_prefix_stabilized_estimated")
-        amt = money(c) if c is not None else f"{float(est.get('cost_saved_usd') or 0.0):.2f}"
+        amt = money(c) if c is not None else f"{max(0.0, float(est.get('cost_saved_usd') or 0.0)):.2f}"
         print(f"  + est. cache prefix stabilized: ~${amt}{period} ({ev:,} {'event' if ev == 1 else 'events'}) [estimated]")
 
 

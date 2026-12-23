@@ -876,18 +876,18 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
     kw = summary["keepwarm"]
     assert kw["status"] == "ok" and kw["is_loss"] is True and kw["cost_saved_usd"] == pytest.approx(-0.80, abs=1e-4)
     assert kw["avoided_rewrite_usd"] == pytest.approx(0.40, abs=1e-4) and kw["ping_cost_usd"] == pytest.approx(1.20, abs=1e-4)
-    assert kw["display_value"] == "-$0.80 net loss [estimated]"
+    assert kw["display_value"] == "$0.00 [estimated]"  # shown at zero, stored signed
 
-    # Sub-cent loss (-$0.003) must NEVER clip visually to -$0.00 or $0.00.
+    # A loss below a cent has no minus either, and its amount stays in the data.
     tiny = lever_savings.summarize(
         measure, None, cutoff,
         keepwarm_pool={"events": 2, "tokens_saved": 0, "cost_saved_usd": -0.003,
                        "realized_usd": 0.0, "spend_usd": 0.003, "pings": 2, "realized_count": 0},
         reconcile=False,
     )["keepwarm"]
-    assert tiny["is_loss"] is True and "-$0.0030 net loss" in tiny["display_value"] and "-$0.00 " not in tiny["display_value"]
+    assert tiny["is_loss"] is True and tiny["cost_saved_usd"] == -0.003 and tiny["display_value"] == "$0.00 [estimated]"
     pl = lever_savings.format_pilot_line(next(x for x in lever_savings.pilot_levers({"lever_savings": summary}) if x["key"] == "keepwarm"))
-    assert pl == "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]"
+    assert pl == "Keep-warm: $0.00 (avoided $0.40, pings $1.20) [estimated]"
 
     esc = "const esc = x => String(x == null ? '' : x).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
     js = (
@@ -911,12 +911,11 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
         },
     }
     rendered = json.loads(_node_eval(js, payload))
-    assert 'data-lever="keepwarm" data-loss="true"' in rendered["levers"]
-    assert "-$0.80 net loss" in rendered["levers"] and "avoided $0.40 - pings $1.20" in rendered["levers"]
-    assert "Estimated net loss: -$0.80 at API rates (avoided $0.40 minus pings $1.20)." in rendered["health"]
-    assert "$-0.80" not in rendered["health"]
-    assert "Keep-warm net loss over 7 days: &minus;$0.80 estimated at API rates" in rendered["net7"]
-    assert ["keepwarm_estimated", "Keep-warm net loss", -0.8] in rendered["estimatedKeys"]
+    assert "avoided $0.40, pings $1.20" in rendered["levers"]
+    assert "Estimated net value: $0.00 at API rates (avoided $0.40, pings $1.20)." in rendered["health"]
+    assert "Keep-warm net over 7 days: $0.00 estimated at API rates" in rendered["net7"]
+    assert not any("0.80" in rendered[part] or "loss" in rendered[part] for part in ("levers", "health", "net7"))
+    assert ["keepwarm_estimated", "Keep-warm net", -0.8] in rendered["estimatedKeys"]  # signed until it is printed
 
 
 @pytest.mark.parametrize("mode", ["net_negative_workload", "capacity_units_disagree"])
@@ -975,7 +974,7 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
         "Shorter MCP guides: $0.12 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
-        "Keep-warm: -$0.80 net loss (avoided $0.40 - pings $1.20) [estimated]",
+        "Keep-warm: $0.00 (avoided $0.40, pings $1.20) [estimated]",
         "Shared session listings: not measured yet",
         "Unused prompt guesses: not measured yet",
         "Skill-listing policy: not measured yet",

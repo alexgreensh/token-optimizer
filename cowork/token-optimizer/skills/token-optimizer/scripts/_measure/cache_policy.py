@@ -5273,10 +5273,9 @@ def evaluate_subagent_cache_tripwire(now=None, payoff=None):
         "reverted": True,
         "net_usd_est": net,
         "notice": (
-            "Token Optimizer removed the subagent 1-hour cache setting: the "
-            f"estimated net over the last {int(elapsed_days)} days was "
-            f"-${abs(net):.2f} (the 1-hour write premium outweighed the "
-            "5-minute rewrites it avoided). Set again: "
+            "Token Optimizer removed the subagent 1-hour cache setting: it did "
+            f"not pay for itself over the last {int(elapsed_days)} days (the "
+            "1-hour write premium outweighed the 5-minute rewrites it avoided). Set again: "
             f"{enable_cmd}"
         ),
     }
@@ -5889,15 +5888,11 @@ def _recs_measure_improved(iid, recommended, before, after):
 
 
 def _recs_usd(value, plus=None):
-    """Dollars with the sign before the symbol: -$2.00, never $-2.00.
-    `plus` adds an explicit + to a positive amount; a value that rounds to
-    zero carries no sign."""
-    _measure_facade = _compat.facade()
-    v = round(float(value), 2)
-    if v == 0:
-        v = 0.0
-    sign = "-" if v < 0 else ("+" if plus and v > 0 else "")
-    return f"{sign}${abs(v):.2f}"
+    """A net saving in dollars, $0.00 when there is none (savings_headline.shown).
+    `plus` adds an explicit + to an amount above zero."""
+    from . import savings_headline
+    v = savings_headline.shown(round(float(value), 2))
+    return f"{'+' if plus and v > 0 else ''}${v:.2f}"
 
 
 def _recs_win_line(iid, recommended, before, after, improved, since_ts):
@@ -6445,8 +6440,7 @@ def _subagent_cache_payoff_lines(p, billing_mode):
               f"(within one agent {within:,}, across spawns {across:,}, "
               f"already realized {realized:,}) against the 1h write premium on "
               f"{premium_tok:,} written tokens")
-    sign = "-" if net < 0 else ""
-    money = f"net {sign}${abs(net):.2f} (saved ${saved:.2f} - premium ${extra:.2f})"
+    money = f"net ${max(0, net):.2f} (saved ${saved:.2f}, premium ${extra:.2f})"  # never below zero
     if billing_mode == "subscription":
         first = (f"  last {days}d: {tokens}; {money} API-equivalent, "
                  "your plan is not billed per token. ESTIMATE from your own transcripts.")

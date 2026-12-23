@@ -165,7 +165,7 @@ def test_saved_payload_without_a_day_does_not_say_this_day():
     s['overall_headline'] = {'usd': 100, 'since': '2025-11-01', 'last_correction': change, 'display': {'long': 'x'}}
     s['counted_headline'] = {'usd': 90, 'since': '2025-11-01', 'last_correction': change}
     html = tr.story({'savings': s})
-    assert 'this day' not in html and 'Recorded costs exceeded the savings (Nov 19, -$4.00).' in html
+    assert 'this day' not in html and 'Recorded costs exceeded the savings (Nov 19, $4.00 lower).' in html
     assert 'Recorded costs exceeded the savings.</p>' in html
 
 

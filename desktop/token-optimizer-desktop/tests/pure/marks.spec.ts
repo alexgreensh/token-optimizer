@@ -236,12 +236,12 @@ test("tinySavings: the narrowest words, from the headline's own figures", () => 
   assert.equal(savingsPill(s, sentence(s, TZ))?.tiny, '$237 saved · 30d')
 })
 
-test('a 30-day loss is never called saved', () => {
+test('a saving never shows below zero, not even with words from an older version', () => {
   const loss = { ...HEADLINE, usd30d: -30, display: { ...HEADLINE.display!, short: 'Extra cost $30.00 in the last 30 days' } }
   const s = snap({ savingsHeadline: loss })
   const pill = savingsPill(s, sentence(s, TZ))
-  assert.equal(pill?.text, 'Extra cost $30.00 in the last 30 days')
-  assert.equal(pill?.tiny, '$30 extra · 30d')
+  assert.equal(pill?.text, '$0 saved in 30 days')
+  assert.equal(pill?.tiny, '$0 saved · 30d')
 })
 
 test('keep-warm words without a kind quote no unfinished figure', () => {

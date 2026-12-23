@@ -83,7 +83,7 @@ def test_lower_day_is_held_then_recounted(ledger):
     h = headline.build(measure, ledger)
     assert h["usd"] == 109 and not h["rechecking"]
     assert h["last_correction"]["delta_usd"] == -31
-    assert h["display"]["short"] == "Saved $109 since Mar 2026 (corrected -$31)"
+    assert h["display"]["short"] == "Saved $109 since Mar 2026 (corrected, $31 lower)"
     assert ledger.execute("SELECT reason_code, from_usd, to_usd FROM counted_corrections").fetchall() == [
         ("recount", 140, 109)]
 

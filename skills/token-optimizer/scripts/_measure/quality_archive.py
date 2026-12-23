@@ -6341,7 +6341,7 @@ def _coach_compact_advice_block(days=None):
 
 def _advice_usd(v):
     _measure_facade = _compat.facade()
-    return f"{'-' if v < 0 else ''}${abs(v):,.2f}"
+    return "no gain" if v < 0 else f"${v:,.2f}"  # a setting that costs more is not neutral, so not $0
 
 
 def _compact_advice_cli(args):

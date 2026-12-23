@@ -4180,7 +4180,7 @@ var DB = (function() {
       // card format dollars identically. Local because runwayCardHtml is a
       // standalone function without renderSavings's scope.
       function rwMoney(n) {
-        var v = Number(n) || 0;
+        var v = Math.max(0, Number(n) || 0);
         if (v >= 1000) return '$' + Math.round(v).toLocaleString();
         if (v >= 100)  return '$' + v.toFixed(0);
         if (v >= 10)   return '$' + v.toFixed(1);
@@ -4467,8 +4467,9 @@ var DB = (function() {
 
     function mo(c) { return (Number(c) || 0) / Math.max(days, 1) * 30; }
     function periodValue(c) { return c * Math.max(days, 1) / 30; }
+    // A saving never shows below zero. Totals come from the signed amounts, floored only here.
     function money(n) {
-      var v = Number(n) || 0;
+      var v = Math.max(0, Number(n) || 0);
       if (v >= 1000) return '$' + Math.round(v).toLocaleString();
       if (v >= 100)  return '$' + v.toFixed(0);
       if (v >= 10)   return '$' + v.toFixed(1);
@@ -4552,10 +4553,10 @@ var DB = (function() {
       { key: 'contamination_exit', label: 'avoided rework (heeded nudges)', amt: mo(ce.cost_saved_usd),  n: Number(ce.heeded_sessions) || 0,     unit: 'heeded', conf: ce.confidence },
       { key: 'handover_rerun', label: 'continuity handover',            amt: mo(hr.cost_saved_usd),  n: Number(hr.restored_sessions) || 0,    unit: 'restored', conf: hr.confidence },
       { key: 'avoided_search', label: 'avoided search (hints)',         amt: avoidedSearchMo,        n: avoidedSearchN,                       unit: avoidedSearchUnit, one: hfHasData ? 'hint used' : 'served', conf: hfHasData ? 'trigger observed, size estimated' : rs.confidence },
-      { key: 'checkpoint_restore_estimated', label: 'checkpoint restores (working-set re-reads)', amt: mo(cr.cost_saved_usd), n: Number(cr.events) || 0, unit: 'restores', one: 'restore' }, { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', amt: mo((s.autocompact_window_estimated || {}).cost_saved_usd), n: Number((s.autocompact_window_estimated || {}).events) || 0, unit: 'compactions', one: 'compaction', conf: Number((s.autocompact_window_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
-      { key: 'keepwarm_estimated', label: Number((s.keepwarm_estimated || {}).cost_saved_usd) < 0 ? 'Keep-warm net loss' : 'Keep-warm across breaks', amt: mo((s.keepwarm_estimated || {}).cost_saved_usd), n: Number((s.keepwarm_estimated || {}).events) || 0, unit: 'events', one: 'event', conf: Number((s.keepwarm_estimated || {}).cost_saved_usd) < 0 ? 'net loss' : undefined },
-      { key: 'cache_ttl_policy_estimated', label: 'Cache-write TTL policy', amt: mo((s.cache_ttl_policy_estimated || {}).cost_saved_usd), n: Number((s.cache_ttl_policy_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_ttl_policy_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
-      { key: 'cache_break_avoided_estimated', label: 'Avoidable cache breaks prevented', amt: mo((s.cache_break_avoided_estimated || {}).cost_saved_usd), n: Number((s.cache_break_avoided_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_break_avoided_estimated || {}).cost_saved_usd) < 0 ? 'net cost' : undefined },
+      { key: 'checkpoint_restore_estimated', label: 'checkpoint restores (working-set re-reads)', amt: mo(cr.cost_saved_usd), n: Number(cr.events) || 0, unit: 'restores', one: 'restore' }, { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', amt: mo((s.autocompact_window_estimated || {}).cost_saved_usd), n: Number((s.autocompact_window_estimated || {}).events) || 0, unit: 'compactions', one: 'compaction', conf: Number((s.autocompact_window_estimated || {}).cost_saved_usd) < 0 ? 'costs already taken off' : undefined },
+      { key: 'keepwarm_estimated', label: 'Keep-warm across breaks', amt: mo((s.keepwarm_estimated || {}).cost_saved_usd), n: Number((s.keepwarm_estimated || {}).events) || 0, unit: 'events', one: 'event', conf: Number((s.keepwarm_estimated || {}).cost_saved_usd) < 0 ? 'costs already taken off' : undefined },
+      { key: 'cache_ttl_policy_estimated', label: 'Cache-write TTL policy', amt: mo((s.cache_ttl_policy_estimated || {}).cost_saved_usd), n: Number((s.cache_ttl_policy_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_ttl_policy_estimated || {}).cost_saved_usd) < 0 ? 'costs already taken off' : undefined },
+      { key: 'cache_break_avoided_estimated', label: 'Avoidable cache breaks prevented', amt: mo((s.cache_break_avoided_estimated || {}).cost_saved_usd), n: Number((s.cache_break_avoided_estimated || {}).events) || 0, unit: 'sessions', one: 'session', conf: Number((s.cache_break_avoided_estimated || {}).cost_saved_usd) < 0 ? 'costs already taken off' : undefined },
       { key: 'cache_prefix_stabilized_estimated', label: 'cache prefix stabilized', amt: mo((s.cache_prefix_stabilized_estimated || {}).cost_saved_usd), n: Number((s.cache_prefix_stabilized_estimated || {}).events) || 0, unit: 'events', one: 'event' },
       { key: 'cold_guard_estimated', label: 'Cold-session guard', amt: mo((s.cold_guard_estimated || {}).cost_saved_usd), n: Number((s.cold_guard_estimated || {}).events) || 0, unit: 'fresh starts', one: 'fresh start', conf: (s.cold_guard_estimated || {}).events ? 'net of handover writes' : undefined },
       { key: 'attachment_waste_estimated', label: 'Attachment waste avoided', amt: mo((s.attachment_waste_estimated || {}).cost_saved_usd), n: Number((s.attachment_waste_estimated || {}).events) || 0, unit: 'events', one: 'event' },
@@ -4564,7 +4565,7 @@ var DB = (function() {
       { key: 'verbosity_steer', label: 'concise output nudges', amt: mo(vs.cost_saved_usd), n: Number(vs.events) || 0, unit: 'nudges', one: 'nudge' },
       { key: 'verbosity_output_estimated', label: 'shorter replies and their re-reads (net of un-nudged replies)', amt: mo(vo.cost_saved_usd), n: Number(vo.events) || 0, unit: 'calibrated nudges', one: 'calibrated nudge',
         conf: vo.basis === 'no_reduction_net_of_control' ? 'no reduction net of the control' : (vo.basis === 'not_measured' && vo.events ? 'NOT MEASURED: no un-nudged control yet' : undefined) }
-    ].filter(function(it){ return it.amt > 0 || it.conf; });
+    ].filter(function(it){ return it.amt !== 0 || it.conf; });
     var estimatedMo = estItems.reduce(function(a, b){ return a + b.amt; }, 0);
     // What you're getting = measured + estimated (both real value; estimated shown split-out, never hidden).
     var gettingMo = measuredMo + rereadMo + estimatedMo;
@@ -4595,7 +4596,7 @@ var DB = (function() {
       };
     }
     function moneyCents(c) {
-      return (c < 0 ? '-$' : '$') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      return '$' + (Math.max(0, c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     }
     function estCents(item) {
       var key = item.key === 'avoided_search' ? exactCents.avoidedKey : item.key;
@@ -4801,7 +4802,7 @@ var DB = (function() {
             (Number(mr.unpriced_tokens || 0) + Number(mr.free_tokens || 0)).toLocaleString() +
             (Number(mr.unpriced_tokens || 0) + Number(mr.free_tokens || 0) === 1 ? ' token' : ' tokens') + ') are left out of the routing comparison, not counted as free.</p>' : '') +
         ((s.reprice_detail && Number(s.reprice_detail.delta_usd) !== 0)
-          ? '<p>Model-rate allocation: ' + money(Number(s.reprice_detail.delta_usd)) +
+          ? '<p>Model-rate allocation: ' + money(Math.abs(Number(s.reprice_detail.delta_usd))) + (Number(s.reprice_detail.delta_usd) < 0 ? ' lower' : ' higher') +
             ' across ' + Number(s.reprice_detail.repriced_tokens || 0).toLocaleString() +
             (s.reprice_detail.repriced_tokens == 1 ? ' token' : ' tokens') + '. Tokens without a session match retain their logged rate.</p>' : '') +
         '<div class="savings-split"><span>Setup <strong>' + money(periodValue(structMo)) + '</strong></span>' +

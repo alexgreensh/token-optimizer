@@ -1207,7 +1207,7 @@ function renderSavings(data) {
       <div style="font-size:12px;color:var(--c-text-dim);margin-top:var(--s-2)">First tracked session: ${esc(bb.firstDate)} &middot; early window: ${bb.earlyWindowDays} days</div>
     </div>`;
     };
-    const pricingCoverage = (data.savingsEvents.unpricedEvents ? `<div class="daily-hint">${fmtTokens(data.savingsEvents.unpricedTokens ?? 0)} tokens across ${data.savingsEvents.unpricedEvents} action credits or reversals have no model price. Action dollar amounts exclude unpriced contributions.${data.savingsEvents.archivePricedNetUsd != null ? ` Priced archive subtotal: ${data.savingsEvents.archivePricedNetUsd < 0 ? "-" : ""}${fmtCost(Math.abs(data.savingsEvents.archivePricedNetUsd))}.` : ""}</div>` : "") + (s?.unpricedTokens ? `<div class="daily-hint">${fmtTokens(s.unpricedTokens)} recent tokens have no model price and are excluded from the model comparison.</div>` : "") + (s?.baselineUnpricedShare ? `<div class="daily-hint">${Math.round(s.baselineUnpricedShare * 100)}% of the starting baseline ran on models with no price (${(s.baselineUnpricedModels ?? []).join(", ")}). They are left out of the comparison and the rest is rescaled.</div>` : "") + (s?.generationPriceDeltaUsd ? `<div class="daily-hint">Price changes between model generations are not counted as savings: the same work costs ${s.generationPriceDeltaUsd < 0 ? "-" : ""}${fmtCost(Math.abs(s.generationPriceDeltaUsd))}/mo ${s.generationPriceDeltaUsd < 0 ? "less" : "more"} at the current generation prices than at the reference prices used for the comparison.</div>` : "") + (data.savingsEvents.inputRateFloorUsd ? `<div class="daily-hint">${fmtCost(Math.abs(data.savingsEvents.inputRateFloorUsd))} of counted action savings is priced at the input rate, a minimum &mdash; the billed token class was not recorded for those events.</div>` : "");
+    const pricingCoverage = (data.savingsEvents.unpricedEvents ? `<div class="daily-hint">${fmtTokens(data.savingsEvents.unpricedTokens ?? 0)} tokens across ${data.savingsEvents.unpricedEvents} action credits or reversals have no model price. Action dollar amounts exclude unpriced contributions.${data.savingsEvents.archivePricedNetUsd != null ? ` Priced archive subtotal: ${fmtCost(Math.max(0, data.savingsEvents.archivePricedNetUsd))}.` : ""}</div>` : "") + (s?.unpricedTokens ? `<div class="daily-hint">${fmtTokens(s.unpricedTokens)} recent tokens have no model price and are excluded from the model comparison.</div>` : "") + (s?.baselineUnpricedShare ? `<div class="daily-hint">${Math.round(s.baselineUnpricedShare * 100)}% of the starting baseline ran on models with no price (${(s.baselineUnpricedModels ?? []).join(", ")}). They are left out of the comparison and the rest is rescaled.</div>` : "") + (s?.generationPriceDeltaUsd ? `<div class="daily-hint">Price changes between model generations are not counted as savings: the same work costs ${fmtCost(Math.abs(s.generationPriceDeltaUsd))}/mo ${s.generationPriceDeltaUsd < 0 ? "less" : "more"} at the current generation prices than at the reference prices used for the comparison.</div>` : "") + (data.savingsEvents.inputRateFloorUsd ? `<div class="daily-hint">${fmtCost(Math.abs(data.savingsEvents.inputRateFloorUsd))} of counted action savings is priced at the input rate, a minimum &mdash; the billed token class was not recorded for those events.</div>` : "");
     // --- Early exit: no savings data at all ---
     if (!s || (!s.ready && s.cumulativeSavedUsd === 0 && s.monthlySavingsUsd === 0)) {
         const progressCard = s?.baselineBuilding ? buildingProgress(s.baselineBuilding) : "";
@@ -1246,7 +1246,7 @@ function renderSavings(data) {
     const trackedDays = Math.max(1, Math.floor(Number.isFinite(s.trackedDays) ? s.trackedDays : 0));
     const runRate = trackedDays >= 30;
     const pctDisplay = heroReady && runRate && s.transformationPct > 0
-        ? `<span style="font-size:28px;color:var(--c-accent-cyan);font-family:var(--font-mono)">&minus;${(s.transformationPct * 100).toFixed(0)}%</span>`
+        ? `<span style="font-size:28px;color:var(--c-accent-cyan);font-family:var(--font-mono)">${(s.transformationPct * 100).toFixed(0)}% less</span>`
         : "";
     // Cache-reuse split: shown only when the arms differ, so identical tokens+mix with a
     // different per-session cost is explainable rather than looking impossible (cache-reuse arm contra cache-miss arm).
@@ -1276,7 +1276,7 @@ function renderSavings(data) {
           <span class="sba-before">${fmtCost(s.beforeCostPerSession)}<small>/session</small></span>
           <span class="sba-arrow">&rarr;</span>
           <span class="sba-after">${fmtCost(s.afterCostPerSession)}<small>/session</small></span>
-          <span class="sba-delta">${s.savingsPerSession >= 0 ? "&minus;" : "+"}${fmtCost(Math.abs(s.savingsPerSession))}/session</span>
+          <span class="sba-delta">${fmtCost(Math.max(0, s.savingsPerSession))}/session saved</span>
         </div>
         <div style="color:var(--c-text-dim);font-size:13px;margin-top:var(--s-2)">
           ${esc(s.beforeMixLabel)} &rarr; ${esc(s.afterMixLabel)}${cacheLine}${runRate ? ` &middot; ~${Math.round(s.sessionsPerMonth)} sessions/mo` : ""}
@@ -1316,7 +1316,7 @@ function renderSavings(data) {
             .filter((b) => Math.abs(b.monthlyUsdDisplay) >= 0.005)
             .map((b) => `<div class="bar-row">
             <span class="bar-row-label">${esc(b.label)}</span>
-            <span style="font-family:var(--font-mono);color:${b.monthlyUsdDisplay >= 0 ? "var(--c-accent-cyan)" : "var(--c-danger)"}">${b.monthlyUsdDisplay >= 0 ? "" : "+"}${fmtCost(Math.abs(b.monthlyUsdDisplay))}/mo</span>
+            <span style="font-family:var(--font-mono);color:var(--c-accent-cyan)">${fmtCost(Math.max(0, b.monthlyUsdDisplay))}/mo</span>
           </div>`)
             .join("")}
       </div>`

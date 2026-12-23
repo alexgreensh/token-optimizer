@@ -616,7 +616,7 @@ def _evaluate_subagent_lever(
             tripwires.append("subagent_1h_negative_payoff")
             cmd = "measure.py subagent-cache disable" if marker_state == "set" else "remove subagentPromptCacheTtl from settings.json"
             actions.append(
-                f"Subagent 1h cache is net negative (-${-net_1h_u / 1e6:,.2f}); turn off via `{cmd}`."
+                f"Subagent 1h cache does not pay for itself; turn off via `{cmd}`."
             )
             return dict(base, action="advise_disable", reason="1h_net_negative_over_window"), tripwires, actions
         return dict(base, action="keep_1h", reason="1h_paying_or_within_warmup_window"), tripwires, actions

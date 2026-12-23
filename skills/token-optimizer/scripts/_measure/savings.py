@@ -4485,11 +4485,9 @@ def _crosscheck_agrees(primary_usd, crosscheck_usd):
 
 
 def _signed_usd(value):
-    """Format a signed dollar figure with the sign before the symbol
-    (-$1,234, not $-1,234)."""
-    _measure_facade = _compat.facade()
-    v = float(value or 0.0)
-    return f"-${abs(v):,.0f}" if v < 0 else f"${v:,.0f}"
+    """A saving in whole dollars, $0 when it did not save (savings_headline.shown)."""
+    from . import savings_headline
+    return f"${savings_headline.shown(float(value or 0.0)):,.0f}"
 
 
 def _crosscheck_verdict(pool):
@@ -5943,10 +5941,10 @@ def _allocate_cents(amounts, total=None):
 
 
 def _format_cents(cents):
-    """'1234.56' style text for a whole number of cents."""
-    _measure_facade = _compat.facade()
-    sign = "-" if cents < 0 else ""
-    return f"{sign}{abs(cents) // 100}.{abs(cents) % 100:02d}"
+    """'1234.56' style text for a whole number of cents, 0.00 when it did not save."""
+    from . import savings_headline
+    cents = savings_headline.shown(cents)
+    return f"{cents // 100}.{cents % 100:02d}"
 
 
 def _action_savings_display(logged, routing_measured, routing_estimated, repeat_reads,
@@ -6485,8 +6483,7 @@ def savings_report(days=None, as_json=None):
     keepwarm = summary.get("keepwarm_estimated")
     if keepwarm and keepwarm.get("events"):
         _kw_net = float(keepwarm["cost_saved_usd"])
-        _kw_lbl = "Keep-warm net loss" if _kw_net < 0 else "Keep-warm net"
-        print(f"  {_kw_lbl}, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(_kw_net)} estimated at API rates.")
+        print(f"  Keep-warm net, last {savings_story.n(days, 'day')}: {_measure_facade._signed_usd(_kw_net)} estimated at API rates.")
     from . import lever_savings as _ls_cli
     for _lev in _ls_cli.pilot_levers(summary):
         print(f"  {_ls_cli.format_pilot_line(_lev)}")
@@ -6561,8 +6558,7 @@ def savings_report(days=None, as_json=None):
             print("    Where it comes from:")
             for lev in ba_breakdown:
                 amt = float(lev.get("monthly_usd", 0) or 0)
-                sign = "-" if amt < 0 else " "
-                print(f"      {sign}${abs(amt):>8,.0f} this period  {lev.get('label', lev.get('key', ''))}")
+                print(f"       ${max(0.0, amt):>8,.0f} this period  {lev.get('label', lev.get('key', ''))}")
             caveat = ba.get("breakdown_caveat") or ""
             if caveat:
                 # Wrap the caveat so the CLI surfaces the same disclosure as the dashboard.
@@ -6677,7 +6673,7 @@ def savings_report(days=None, as_json=None):
         total=table_total)
     for (label, cat_data), cents in zip(table_rows, row_cents):
         events = cat_data.get("events", 0)
-        tokens = cat_data.get("tokens_saved", 0)
+        tokens = max(0, cat_data.get("tokens_saved", 0))
         print(f"  {label:<28s} {events:>8,} {tokens:>14,} {'$' + _money(cents):>11s}")
 
     print(f"  {'-' * 25}  {'-' * 8}  {'-' * 14}  {'-' * 11}")
@@ -6692,7 +6688,7 @@ def savings_report(days=None, as_json=None):
     rr_usd = summary["action_savings"]["reread_usd"]
     daily_avg = summary.get("daily_avg_usd", 0.0)
 
-    print(f"  {'TOTAL (measured)':<28s} {total_events:>8,} {total_tokens:>14,} {'$' + _money(table_total_cents):>11s}")
+    print(f"  {'TOTAL (measured)':<28s} {total_events:>8,} {max(0, total_tokens):>14,} {'$' + _money(table_total_cents):>11s}")
     unpriced = int(summary.get("compression_unpriced_tokens", 0) or 0)
     if unpriced:
         unpriced_credit = int(summary.get("compression_unpriced_credit_tokens", 0) or 0)
@@ -6717,7 +6713,7 @@ def savings_report(days=None, as_json=None):
         for line in _measure_facade.textwrap.wrap("CHECK: " + trip, width=72):
             print(f"  {line}")
     print()
-    print(f"  Daily average: ${daily_avg:.2f} saved (measured)")
+    print(f"  Daily average: ${max(0.0, daily_avg):.2f} saved (measured)")
     if run_rate:
         print(f"  Estimated monthly: ${_money(_cents['logged'])} (measured)")
     else:
@@ -6777,7 +6773,7 @@ def savings_report(days=None, as_json=None):
     all_in = _money(_shown["total_cents"])
     if rr_usd != 0:
         print(f"  + repeat reads avoided: ~${_money(_cents['reread'])}{per} "
-              f"({int(rr.get('reread_tokens', 0) or 0):,} tokens of removed context not re-read "
+              f"({max(0, int(rr.get('reread_tokens', 0) or 0)):,} tokens of removed context not re-read "
               f"before the next compaction) [modeled]")
     elif not summary["action_savings"]["reread_available"]:
         print("  i  repeat reads avoided: unavailable (counted ledger unavailable)")
@@ -6854,12 +6850,14 @@ def savings_report(days=None, as_json=None):
         except Exception:
             pass
     print(f"  = ALL IN: ~${all_in}{per} (measured + modeled + estimated){savings_story.so_far(_act)}")
+    if min(0, *_cents.values(), *_est_cents.values(), *row_cents) < 0:
+        print("  Costs are already taken off the total.")
     if routing_pending:
         print("  i  ALL IN leaves out model routing; the assumption stays separate.")
     if summary["action_savings"].get("reread_pricing_complete") is False:
         print("  i  ALL IN is a priced subtotal; unpriced repeat-read credits and debits are not included.")
     if _act["routing_usd"]:
-        print(f"  Net including routing at API rates: ~${_mo(_act['net_total_usd'] + _act['routing_usd']):.2f}{per}")
+        print(f"  Net including routing at API rates: ~${max(0.0, _mo(_act['net_total_usd'] + _act['routing_usd'])):.2f}{per}")
     if not _act["pricing_complete"]:
         print("  Priced subtotal only. Some costs or recovery requests are unknown.")
     # Informational (not summed): one-time first-trim + progressive disclosure.

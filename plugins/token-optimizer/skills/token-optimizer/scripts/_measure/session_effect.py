@@ -677,7 +677,7 @@ def take_left():
 
 
 def _pct(x):
-    return '{:.1f}%'.format(100 * x) if isinstance(x, (int, float)) else 'n/a'
+    return '{:.1f}%'.format(100 * max(0, x)) if isinstance(x, (int, float)) else 'n/a'
 
 
 def cli_lines(effect):

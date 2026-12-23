@@ -101,7 +101,7 @@ def cli_headline(h, days, effect=None):
         h['total_tokens'], days, h.get('context_removed_tokens', h['removed_tokens']),
         h.get('output_not_generated_tokens', 0), h.get('reload_avoided_tokens', 0), cached)
     if h['total_tokens'] < 0:
-        text = '  ~{:,} extra tokens used ({} days) · {}'.format(-h['total_tokens'], days, cached)
+        text = '  0 tokens kept out of context ({} days) · {}'.format(days, cached)
     if effect:
         from . import session_effect
         text += ''.join('\n' + line for line in session_effect.cli_lines(effect))

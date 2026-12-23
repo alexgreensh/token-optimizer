@@ -172,7 +172,8 @@ def test_interpreter_override_and_missing_python_fail_open(tmp_path):
     assert proc2.returncode in (0, 127)
 
 
-def test_atomic_version_pointer_skips_dir_enumeration_and_survives_version_deletion(tmp_path, monkeypatch):
+def test_atomic_version_pointer_skips_dir_enumeration_and_survives_version_deletion(
+        tmp_path, monkeypatch, direct_route_path):
     """Semver marketplace command reads atomic pointer with ZERO ls/grep/sort/tail;
     when pointed version is deleted, falls back cleanly to newest surviving semver dir."""
     base = tmp_path / "cache" / "token-optimizer"
@@ -203,7 +204,9 @@ def test_atomic_version_pointer_skips_dir_enumeration_and_survives_version_delet
 
     home = tmp_path / "home"
     home.mkdir()
-    env = _clean_env(home, extra={"PATH": f"{stub_dir}:{os.environ['PATH']}"})
+    # With a Python the launcher does not know, it tidies its cache folder (one `ls`)
+    # the first time; that is not the version search this test is about.
+    env = _clean_env(home, extra={"PATH": f"{stub_dir}:{direct_route_path}"})
     # 1. Valid pointer -> runs v_new with ZERO directory enumeration calls!
     r1 = subprocess.run(["/bin/sh", "-c", cmd], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
     assert r1.returncode == 0 and r1.stdout.strip() == "v_new", (r1.stdout, r1.stderr)

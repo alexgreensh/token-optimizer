@@ -632,6 +632,21 @@ def installer_python(request, monkeypatch):
         monkeypatch.setenv("TOKEN_OPTIMIZER_PYTHON", str(request.getfixturevalue("pinned_real_python")))
 
 
+@pytest.fixture()
+def direct_route_path() -> str:
+    """PATH as on a normal machine: its first python3 is one the hook commands
+    start directly. GitHub puts its own Python first, which they hand to
+    python-launcher.sh on purpose, so a test of the direct route names the folder."""
+    known = ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin")
+    path = os.environ["PATH"]
+    folders = [d for d in path.split(os.pathsep) if d in known] + list(known)
+    for folder in folders:
+        python = Path(folder) / "python3"
+        if python.is_file() and os.access(python, os.X_OK) and python.stat().st_size:
+            return f"{folder}{os.pathsep}{path}"
+    pytest.fail(f"no python3 in any of {known}")
+
+
 _DEVIN_TEST_FILES = {
     'test_devin_closedset.py', 'test_devin_compress.py', 'test_devin_install.py',
     'test_devin_lifecycle_matrix.py', 'test_devin_review_regressions.py',

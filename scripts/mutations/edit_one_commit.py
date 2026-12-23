@@ -34,4 +34,9 @@ MUTATIONS = [
      [T + "test_one_commit_per_database[plan0]"],
      SPOOL,
      [("                    events = apply_firing(store, conn)\n", "                    events = []\n")]),
+
+    ("edit firing: a full queue is not drained",
+     [T + "test_a_full_queue_is_still_drained"],
+     SPOOL,
+     [("defer_activity=not _high_water(store))", "defer_activity=True)")]),
 ]

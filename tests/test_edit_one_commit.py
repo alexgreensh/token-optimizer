@@ -69,9 +69,10 @@ def prepare():
     s.close()
     os.environ["TOKEN_OPTIMIZER_HOOK_STARTED_WALL"] = "1"
     if plan.get("waiting"):
-        s = store_for(SID)
+        s, drain = store_for(SID), spool.drain
+        if plan.get("busy"): spool.drain = lambda *a, **k: None  # another process holds the database
         for i in range(plan["waiting"]): activity_tracker.log_tool_use(s, "Read")
-        s.close()
+        spool.drain = drain; s.close()
     open(source, "a").write("# edited\n" + plan.get("formatter", ""))
     shutil.copytree(snap, pristine)
 WATCH = {"execute", "executescript", "executemany", "commit", "rollback", "close", "connect", "open", "replace", "unlink", "mkdir", "fsync", "scandir", "write", "flush", "flock", "chmod"}
@@ -187,11 +188,12 @@ def test_a_copy_the_model_never_saw_goes_in_the_same_commit(tmp_path):
 
 
 def test_a_full_queue_is_still_drained(tmp_path):
-    got = play(tmp_path, waiting=31)
+    # The 32nd record drains the queue itself, so an edit only meets a full one when that was not possible.
+    got = play(tmp_path, waiting=40, busy=True)
     state, = got["before"]
-    assert got["asked"] == 31 - 7  # every record from the eighth on asks for the worker
+    assert got["asked"] == 31 - 7  # records 8 to 31 ask for the worker
     # One drain is limited to 0.1 s, so a slow machine leaves some for the next.
-    assert len(state["queued"]) < 31 and len(state["activity"]) > 1
+    assert len(state["queued"]) < 40 and len(state["activity"]) > 1
     assert ["Edit", "edit", 0] in state["activity"] and not state["receipts"]
 
 

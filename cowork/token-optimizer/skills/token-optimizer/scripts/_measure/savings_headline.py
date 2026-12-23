@@ -119,14 +119,17 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
         usd_30d = action_net + realized
         tokens_30d = _count(headline.get("total_tokens"))
         usd_week = None
+        # A saving with a price missing is not quoted in dollars, only in tokens. Such a
+        # gap can stay for ever, so the line must not wait for it.
+        quoted = 0.0 if action.get("pricing_complete") is False and usd_30d > 0 else usd_30d
         url = dashboard_url if isinstance(dashboard_url, str) and dashboard_url else DASHBOARD_SAVINGS_URL
         return {
             "label": "last 30 days",
             "usd_30d": usd_30d,
             "usd_week": usd_week,
             "tokens_30d": tokens_30d,
-            "display": None if (action.get("pricing_complete") is False or action.get("costs_pending")) and usd_30d >= 0 else
-                       _display(usd_30d, usd_week, tokens_30d, url),
+            "display": None if action.get("costs_pending") and usd_30d >= 0 else
+                       _display(quoted, usd_week, tokens_30d, url),
         }
     except Exception:
         return {"label": "last 30 days", "usd_30d": 0.0, "usd_week": None, "tokens_30d": 0, "display": None}

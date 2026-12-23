@@ -465,11 +465,11 @@ function savingsCents(v) {
 function savingsThree(title, saved, cost, routing, tip, early) {
   function fig(html, label, sub) { return '<div class="st-mega__item">' + html + '<span class="st-mega__unit">' + label + '</span>' + (sub || '') + '</div>'; }
   return '<div class="st-three"><p class="st-mega__unit">' + title + '</p><div class="st-three__row">' + fig('<span class="st-mega st-mega--usd">' + savingsCents(saved) + '</span>', 'saved', savingsGuess(saved, routing)) +
-    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', '<span class="st-sub">' + (!early ? 'Notes and fetching back shortened results.' : cost - early < 0.005 ? 'Earlier auto-compact.' : 'Notes, fetching back shortened results and earlier auto-compact.') + '</span>') + fig(tip, 'stays') + '</div></div>';
+    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', '<span class="st-sub">' + (!early ? 'Such as notes and fetching back shortened results.' : cost - early < 0.005 ? 'Earlier auto-compact.' : 'Such as notes, fetching back shortened results and earlier auto-compact.') + '</span>') + fig(tip, 'stays') + '</div></div>';
 }
 function savingsStays(saved, cost, stays, netted, early) {
   function line(label, v, tag) { return '<li><span><' + tag + '>' + label + '</' + tag + '></span><span class="st-v"><' + tag + '>' + savingsCents(v) + '</' + tag + '></span></li>'; }
-  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + (early && cost - early < 0.005 ? '' : line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost - (early || 0), 'span')) + (early ? line('Own costs: earlier auto-compact', early, 'span') : '') + line('What stays', stays, 'strong') + '</ul>';
+  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + (early && cost - early < 0.005 ? '' : line('Own costs, such as notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost - (early || 0), 'span')) + (early ? line('Own costs: earlier auto-compact', early, 'span') : '') + line('What stays', stays, 'strong') + '</ul>';
 }
 // The since-install lines, then why the headline is above them. It has only part of the costs taken off: never add them back to it.
 function savingsEarlierCounts(s, SI) {

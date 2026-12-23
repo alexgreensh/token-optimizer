@@ -404,7 +404,8 @@ class Hooks:
             return False
         if result.returncode:
             return False
-        if result.stdout == expected.encode("utf-8"):
+        # Text output ends its lines the way the system does.
+        if result.stdout == expected.replace("\n", os.linesep).encode("utf-8"):
             return True
         # Intended real-secret masking is its own outcome, judged by this tree's own redactor.
         return "redacted" if self.redacts(expected, result.stdout) else False
@@ -418,7 +419,8 @@ class Hooks:
                                     input=expected.encode("utf-8"), capture_output=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return result.returncode == 0 and bool(result.stdout) and result.stdout == output
+        return (result.returncode == 0 and bool(result.stdout)
+                and result.stdout.replace(b"\n", os.linesep.encode()) == output)
 
 
 def latency(samples):

@@ -1350,7 +1350,8 @@ def archive_result(quiet: bool = False, *, hook_input: dict | None = None, store
         replacement, tokens_saved = repeat_or(pointer, hook_input, tool_name, args_hash, safe_response, tool_use_id)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": replacement}}))
         detail = f"replaced {tool_name} ({original_char_count:,} chars -> {len(replacement):,} chars)"
-        transcript = hook_input.get("transcript_path")
+        from shown_lines import context_transcript  # a subagent writes to its own file
+        transcript = context_transcript(hook_input)
         verification = (tool_use_id, raw_tool_use_id, tool_name, original_char_count, len(replacement), transcript)
         if tokens_saved > 0:
             _log_savings_event("tool_archive", tokens_saved, session_id, detail,

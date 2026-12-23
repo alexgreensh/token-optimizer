@@ -239,6 +239,20 @@ def active():
     return _active.get() is not None
 
 
+def building():
+    """The report, collect or worker this process is in, by its outermost name."""
+    return getattr(_active.get(), "name", None)
+
+
+def current():
+    return _active.get()
+
+
+def after_release(callback):
+    """Run it once this report has let go of its lock, or a new report would give up at once."""
+    _active.get().after_release.callback(callback)
+
+
 def inventory_start(pid):
     """Reuse the inventory for this lookup only, including nested report calls."""
     current, started = _process.get()
@@ -336,6 +350,7 @@ def guarded(operation):
                     "force", args[2] if len(args) > 2 else False))
             return _defer(m, name)
         work = Pass(m)
+        work.name = name
         with work.after_release, report_lock(m, name) as held:
             if not held:
                 if worker:

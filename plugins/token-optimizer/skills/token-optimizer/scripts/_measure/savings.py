@@ -1364,7 +1364,7 @@ def _get_savings_summary(days=None, since=None):
             _lever_summary = lever_savings.summarize(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff, keepwarm_pool=_kw_pool); import postcompact_restore as _pcr_mod, postcompact_reread as _prr_mod; _pcr_summary = _pcr_mod.summarize_from_db(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff); _prr_summary = _prr_mod.summarize_from_db(_measure_facade, conn if isinstance(conn, sqlite3.Connection) else None, cutoff)
             table = _measure_facade._counted_table(conn, "savings_events")
             event_expr = _measure_facade._counted_cap.reexpand_type() if "detail" in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} else "event_type"
-            trips = limit_units.trip_rows(conn, table, cutoff) if event_expr != "event_type" else []
+            trips = limit_units.trip_rows(conn, table, cutoff) if event_expr != "event_type" else []; archive_open = limit_units.open_archives(conn, cutoff)
             rows = conn.execute(
                 "SELECT " + event_expr + ", "
                 "SUM(CASE WHEN event_type = 'checkpoint_restore' AND COALESCE(tokens_saved, 0) <= 0 THEN 0 ELSE 1 END) as cnt, "
@@ -1457,7 +1457,7 @@ def _get_savings_summary(days=None, since=None):
             },
         }
         limit_units.apply_round_trip_and_feature_net(_summary_out, labels=_measure_facade._SAVINGS_CATEGORY_LABELS, trips=trips)
-        _summary_out["refetch_opportunity"] = popped["tool_archive_refetch_block"]
+        _summary_out["refetch_opportunity"] = popped["tool_archive_refetch_block"]; _summary_out["archive_open_sessions"] = archive_open
         return _summary_out
     except Exception:
         return {
@@ -6131,7 +6131,7 @@ def _get_merged_savings(days=None, since=None):
         "session_effect": _measure_facade._headline.effect(days, since),
         "round_trip_cache_tokens": savings.get("round_trip_cache_tokens", 0),
         "round_trip_unpriced_tokens": savings.get("round_trip_unpriced_tokens", 0),
-        "feature_net": _fnet["feature_net"], "round_trip_unknown": savings.get("round_trip_unknown", 0), "expand_round_trip_tokens": savings.get("expand_round_trip_tokens", 0), "expand_round_trip_usd": savings.get("expand_round_trip_usd", 0.0),
+        "feature_net": _fnet["feature_net"], "round_trip_unknown": savings.get("round_trip_unknown", 0), "archive_open_sessions": savings.get("archive_open_sessions", 0), "expand_round_trip_tokens": savings.get("expand_round_trip_tokens", 0), "expand_round_trip_usd": savings.get("expand_round_trip_usd", 0.0),
         "total_tokens": total_tokens,
         "total_cost_usd": round(total_cost, 4),
         "total_events": total_events,

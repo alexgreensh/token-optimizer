@@ -40,6 +40,7 @@
 | `STALE_NO_OWNER` | Next worker `acquire()` | `age > max_age_seconds` (120s) | `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
 | `UNBACKFILLED` | Flush runs (`not .initial-backfill-done`) | Always | Increment `.initial-backfill-attempts` BEFORE `collect_sessions`; if `>= 5` or `collect_sessions` finishes, touch `.initial-backfill-done` | `ATTEMPTING` or `BACKFILL_DONE` |
 | `IDLE` (self-heal) | Hook dashboard regen hits `_HookTimeout` | `not backoff_active` and `not inflight` | `dashboard_heal_claim.claim()` creates `dashboard.heal.lock` (`O_EXCL`), spawns detached child | `CLAIMED` |
+| `IDLE` (self-heal) | Session-end worker built the page, sessions of the last 30 days still unread | First time, or fewer left than at the last handover and 15 min later, or 24h later | `selfheal_guard.hand_over()` notes count and time in `dashboard.heal.handover`, then the same claim and child, after the report lock is free | `CLAIMED` |
 | `INFLIGHT` (self-heal) | Child exceeds 1500s | New results stored, fewer than 4 rounds in 24h | `_write_backoff` with `wait 900`, `os._exit(3)` | `BACKED_OFF_15M` |
 | `INFLIGHT` (self-heal) | Child exceeds 1500s or 1536 MB RSS | Memory, no new results, or 4th round | `_write_backoff` with the full wait, `os._exit(3)` | `BACKED_OFF_24H` |
 | `INFLIGHT` (self-heal) | Build returns | Page file changed (`finished()`) | Unlink `dashboard.heal.backoff`; an unchanged page keeps the rounds | `IDLE` |

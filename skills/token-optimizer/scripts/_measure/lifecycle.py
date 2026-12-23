@@ -234,10 +234,10 @@ def _run_session_end_flush_worker(args, budget_seconds=None):
                 # there (an explicit /token-dashboard still builds it on demand).
                 if not _lean and not (_measure_facade._dashboard_hook_backoff_active() or _measure_facade._dashboard_selfheal_inflight()):
                     _measure_facade.generate_standalone_dashboard(quiet=True)
+                    from . import selfheal_guard; selfheal_guard.after_page(_measure_facade)
             except _measure_facade._HookTimeout:
-                # Gap 4: the bounded SessionEnd regen was killed by the 20s budget
-                # (a large history's 4 MB build does not fit), so it may have left
-                # a stale-or-degraded dashboard. Hand the rebuild to the same
+                # Gap 4: the SessionEnd regen was killed by the 20s budget and may have
+                # left a stale-or-degraded dashboard. Hand the rebuild to the same
                 # detached, unbounded self-heal the explicit-open path uses, so the
                 # file catches up off the hot path instead of waiting for the user
                 # to re-open. Re-raised so the outer handler still runs cleanup.
@@ -671,6 +671,7 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
             pass
         if hook_timeout:
             _measure_facade._record_dashboard_hook_timeout()
+        return True
     except Exception as _e:
         try:
             marker = _measure_facade.SNAPSHOT_DIR / _measure_facade._DASHBOARD_HEAL_LOCK_NAME
@@ -678,10 +679,8 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
                 marker.unlink()
         except OSError:
             pass
-        # Fire-and-forget: never raise (a failed self-heal must not break the
-        # hook). But DO leave a breadcrumb — every other spawn site calls
-        # _log_spawn_failure; this was the only one that swallowed silently,
-        # leaving the dashboard stale forever with no diagnostic trail.
+        # Never raise (a failed self-heal must not break the hook), but DO leave a
+        # breadcrumb, or the dashboard stays stale without any diagnostic trail.
         try:
             _measure_facade._log_spawn_failure(
                 "dashboard self-heal spawn failed: %s: %s" % (type(_e).__name__, _e)

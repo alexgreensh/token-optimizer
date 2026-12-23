@@ -160,19 +160,15 @@ def _judge(conn, session_id, limit, inline=False, host_id=None):
                 continue
         except (OSError, TypeError, ValueError, AttributeError):
             found = {}
-        for key, original, pointer, source, logged in rows:
+        for key, original, pointer, source, _logged in rows:
             if source != path:
                 continue
             verdict = verdict_for(*found[key], original, pointer) if key in found else None
             if not verdict:
                 if inline:
-                    continue  # Only the worker can expire a pending result.
-                try:
-                    expired = now.timestamp() - datetime.fromisoformat(logged).timestamp() >= EXPIRE_SECONDS
-                except (TypeError, ValueError, OverflowError, OSError):
-                    expired = True
-                if expired:
-                    verdict = "unknown"
+                    continue
+                # One look at the end of one file proves nothing missing. After a day
+                # _measure/archive_proof.py reads the whole session and decides.
             updates.append((verdict, now.isoformat(), session_id, key))
     # Read all transcripts before taking a worker write lock.
     judged = 0
@@ -242,10 +238,11 @@ def reconcile(conn):
     """Catch up after ingestion, including the last result in a session."""
     if conn.in_transaction:
         return
+    day_ago = datetime.fromtimestamp(datetime.now().timestamp() - EXPIRE_SECONDS).isoformat()
     try:
         sessions = conn.execute(
-            "SELECT session_id FROM archive_verifications WHERE verdict IS NULL "
-            "GROUP BY session_id ORDER BY min(COALESCE(checked_at, logged_at)) LIMIT 8").fetchall()
+            "SELECT session_id FROM archive_verifications WHERE verdict IS NULL AND logged_at>=? "
+            "GROUP BY session_id ORDER BY min(COALESCE(checked_at, logged_at)) LIMIT 8", (day_ago,)).fetchall()
         for (session,) in sessions:
             with conn:
                 _judge(conn, session, 50)

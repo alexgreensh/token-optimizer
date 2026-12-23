@@ -716,6 +716,7 @@ def maybe_emit_builtin_replacement(
 
         try:
             import archive_verify  # noqa: PLC0415
+            from shown_lines import context_transcript  # noqa: PLC0415
             if tokens_saved > 0:
                 archive_verify.record(
                     trends_db,
@@ -724,7 +725,7 @@ def maybe_emit_builtin_replacement(
                     tool_name,
                     orig_field_chars,
                     rep_field_chars,
-                    hook_input.get("transcript_path"),
+                    context_transcript(hook_input),
                     detail,
                 )
         except Exception:

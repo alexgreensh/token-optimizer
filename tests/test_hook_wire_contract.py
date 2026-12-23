@@ -1094,23 +1094,21 @@ def test_session_start_speaks_valid_json_under_its_own_event(harness, source, sa
     """#162: in a remote/container session SessionStart (source compact/fork)
     stamped 'UserPromptSubmit' and was rejected. #81: Codex SessionStart printed
     plain '[Token Optimizer] ...' text and failed 'invalid session start JSON'.
-    After a compaction the restore must speak; on a fresh start with a prior
-    session on disk the pointer must speak; both as ONE JSON object under
-    SessionStart."""
+    Restore and fresh-start pointer must speak as ONE JSON object under their event.
+    Claude Code writes its summary later, so there the restore waits for the next hook."""
     if harness == "cowork":
         pytest.skip("the Cowork build wires no SessionStart (Cowork does not fire it)")
     warm(sandbox, harness)
-    if source == "compact":
-        _this_session_checkpoint(sandbox, harness)
-    else:
-        _prior_session(sandbox, harness)
-    e = pick(harness_entries(harness, sandbox), "SessionStart")
-    r = fire_entry(sandbox, e, harness_env(harness, sandbox), source=source)
-    assert r.rc == 0, r
-    assert r.out.strip(), f"SessionStart({source}) with a checkpoint on disk said nothing\n{r}"
-    problem = stdout_problem(harness, "SessionStart", r.out)
-    assert problem is None, f"{problem}\n{r}"
-    assert r.out.strip().startswith("{"), f"SessionStart output must be the JSON envelope\n{r}"
+    (_this_session_checkpoint if source == "compact" else _prior_session)(sandbox, harness)
+    event, entries, env = "SessionStart", harness_entries(harness, sandbox), harness_env(harness, sandbox)
+    r = fire_entry(sandbox, pick(entries, event), env, source=source)
+    if source == "compact" and harness in ("claude", "cloud-kit"):
+        assert r.rc == 0 and not r.out.strip(), r
+        event = "UserPromptSubmit"  # postcompact_note
+        r = fire_entry(sandbox, pick(entries, event), env, prompt="now add the tests")
+        assert "Post-compact recovery" in additional_context(r.out), f"no note after the compaction\n{r}"
+    assert r.rc == 0 and r.out.strip().startswith("{"), f"{event} after {source} gave no JSON envelope\n{r}"
+    assert stdout_problem(harness, event, r.out) is None, r
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex-plugin", "codex-global"])

@@ -188,3 +188,12 @@ def test_no_surface_formats_a_minus_of_its_own():
                 if SIGN.search(text) and not text.lstrip().startswith(("#", "//", "*")):
                     found.append(f"{path.relative_to(REPO)}:{number}: {text.strip()[:120]}")
     assert not found, "\n".join(found)
+
+
+def test_the_terminal_names_a_compaction_loss_as_own_costs(capsys):
+    from _measure import autocompact_advice
+    pool = {'autocompact_window_estimated': {'events': 3}}
+    autocompact_advice.print_savings_line(pool, {'autocompact_window_estimated': -412}, '/month', lambda cents: '%.2f' % (cents / 100))
+    line = capsys.readouterr().out
+    assert 'own costs' in line and '4.12' in line
+    assert 'extra cost' not in line and '-4.12' not in line and '-$' not in line

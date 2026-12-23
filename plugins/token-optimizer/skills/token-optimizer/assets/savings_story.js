@@ -328,7 +328,7 @@ function savingsStoryHtml(data, extras) {
         tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) + '<span class="st-mega__unit">saved since you installed' + soFar(soFarAll) + '</span></div>' : '';
     var shown30 = ownCost ? savingsCents(bandCents.total / 100) : usd(bigTotal), span30 = savingsN(days, 'day') + (hasDailyClose || ownCost ? ' (moves as days roll off)' : '') + soFar(soFar30);
     var tip30 = '<button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + shown30 + '</button>' + tipCard('st-tip-total', 'What makes up ' + shown30, tipTotalLines);
-    var rolling = ownCost ? savingsThree((incomplete ? 'Priced subtotal, last ' : 'Last ') + span30, bandCents.total / 100 + ownCost, ownCost, bandCents.total / 100, bandCents.routing / 100, tip30) :
+    var rolling = ownCost ? savingsThree((incomplete ? 'Priced subtotal, last ' : 'Last ') + span30, bandCents.total / 100 + ownCost, ownCost, bandCents.routing / 100, tip30) :
       '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + span30 + '</span></div>';
     var tokenLabel = (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ';
     var capacity = !incomplete && bigTotal >= 0 && !(SIh && SIh.all < 0) && s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
@@ -411,10 +411,12 @@ function savingsCapacityNote(cg) {
 }
 
 function savingsOverallAmount(overall, soFar, data) {
-  var SI = savingsSinceInstall(data) || {}, gap = overall.usd - SI.all, fits = SI.all >= 0 && (gap > 1 || Math.abs(gap) < 0.005) && ((data.savings.since_install || {}).all_in || {}).estimates_usd;
-  var again = overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '';
-  return fits && SI.cost >= 0.005 ? savingsThree('Since you installed' + (soFar || ''), overall.usd + SI.cost, SI.cost, overall.usd, SI.routing, '', again) :
-    '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' + again + '</div>';
+  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' +
+    savingsGuess(overall.usd, (savingsSinceInstall(data) || {}).routing) + (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
+}
+// How much of a saved amount is the estimate for cheaper models, in words beside the number.
+function savingsGuess(saved, routing) {
+  return !(routing > 0) ? '' : '<span class="st-sub">' + (routing > saved / 2 ? 'Mostly' : 'Partly') + ' an estimate: about ' + savingsStoryFmt().usd(routing) + ' from cheaper models.</span>';
 }
 // The latest correction of the headline, with its reason: in the fold, never beside the number.
 function savingsCorrectionNote(change) {
@@ -459,22 +461,20 @@ function savingsCents(v) {
   return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Saved, Token Optimizer's own cost by name, what stays: three figures at the top, rows in a fold (stays == null: only the cost).
-function savingsThree(title, saved, cost, stays, routing, tip, extra) {
-  function fig(html, label, sub) { return '<div class="st-mega__item">' + html + '<span class="st-mega__unit">' + label + '</span>' + (sub ? '<span class="st-sub">' + sub + '</span>' : '') + '</div>'; }
-  var guess = routing > 0 ? (routing > saved / 2 ? 'Mostly an estimate: about ' : 'Partly an estimate: about ') + savingsStoryFmt().usd(routing) + ' from cheaper models.' : '';
-  return '<div class="st-three"><p class="st-mega__unit">' + title + '</p><div class="st-three__row">' + fig('<span class="st-mega st-mega--usd">' + savingsCents(saved) + '</span>', 'saved', guess) +
-    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', 'Notes and fetching back shortened results.') + fig(tip || '<span class="st-mega st-mega--usd">' + savingsCents(stays) + '</span>', 'stays') + '</div>' + (extra || '') + '</div>';
+function savingsThree(title, saved, cost, routing, tip) {
+  function fig(html, label, sub) { return '<div class="st-mega__item">' + html + '<span class="st-mega__unit">' + label + '</span>' + (sub || '') + '</div>'; }
+  return '<div class="st-three"><p class="st-mega__unit">' + title + '</p><div class="st-three__row">' + fig('<span class="st-mega st-mega--usd">' + savingsCents(saved) + '</span>', 'saved', savingsGuess(saved, routing)) +
+    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', '<span class="st-sub">Notes and fetching back shortened results.</span>') + fig(tip, 'stays') + '</div></div>';
 }
 function savingsStays(saved, cost, stays, netted) {
   function line(label, v, tag) { return '<li><span><' + tag + '>' + label + '</' + tag + '></span><span class="st-v"><' + tag + '>' + savingsCents(v) + '</' + tag + '></span></li>'; }
-  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + (stays == null ? '' : line('Saved', saved, 'strong')) + line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost, 'span') + (stays == null ? '' : line('What stays', stays, 'strong')) + '</ul>';
+  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost, 'span') + line('What stays', stays, 'strong') + '</ul>';
 }
-// Why the since-install headline is above its own lines, then what was saved and what stays.
+// The since-install lines, then why the headline is above them. It has only part of the costs taken off: never add them back to it.
 function savingsEarlierCounts(s, SI) {
-  var o = s.overall_headline, ai = (s.since_install || {}).all_in || {}, gap = o ? savingsStoryFmt().num(o.usd) - SI.all : 0, more = gap > 1 ? gap : 0;
-  return SI.all < 0 ? '' : (more ? '<p>' + savingsCents(gap) + ' more comes from earlier' +
-    (o.rechecking || ai.remeasuring || ai.routing_pending ? ' counts. They are being checked again.' : ', less strict counts that the lines above no longer include.') + '</p>' : '') + savingsStays(SI.all + SI.cost + more, SI.cost, more || Math.abs(gap) < 0.005 ? SI.all + more : null, !ai.estimates_usd);
+  var o = s.overall_headline, ai = (s.since_install || {}).all_in || {}, gap = o ? savingsStoryFmt().num(o.usd) - SI.all : 0;
+  return SI.all < 0 ? '' : savingsStays(SI.all + SI.cost, SI.cost, SI.all, !ai.estimates_usd) + (gap > 1 ? '<p>' + savingsCents(gap) + ' more comes from earlier' +
+    (o.rechecking || ai.remeasuring || ai.routing_pending ? ' counts. They are being checked again.' : ', less strict counts that the lines above no longer include.') + '</p>' : '');
 }
 // Since-install fold: the measured / estimated / routing split and its baseline.
 function savingsSinceInstallBody(data, SI) {

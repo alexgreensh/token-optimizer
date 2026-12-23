@@ -87,17 +87,17 @@ def test_since_install_shows_the_saving_and_the_cost_each_in_full():
     # Lines 310.00 + 128.00, costs 216.04: 221.96. The headline adds 578.22.
     data = payload(estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
     ledger = both(data)[1].split('Since you installed')[1]
-    *shown, gap, saved, cost, stays = amounts(ledger)
-    assert (shown[-1], gap, cost, stays) == (128.0, 578.22, 216.04, 800.18)
-    assert round(sum(shown) + gap, 2) == saved and round(saved - cost, 2) == stays
+    *shown, saved, cost, stays, gap = amounts(ledger)
+    assert (shown[-1], cost, stays, gap) == (128.0, 216.04, 221.96, 578.22)
+    assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays and round(stays + gap, 2) == 800.18
     for text in both(data):
-        assert 'Saved $1,016.22 ' + COST + '$216.04 What stays $800.18' in text and '$128.00' in text and '-$' not in text
+        assert 'Saved $438.00 ' + COST + '$216.04 What stays $221.96 $578.22' + EARLIER in text and '$128.00' in text and '-$' not in text
 
 
 def test_a_page_from_before_the_update_keeps_the_net_wording():
     # Only the net is known: it must not be called the whole cost.
     for text in both(payload(estimated=-88.04)):
-        assert NET_COST + '$88.04 What stays $800.18' in text and COST + '$' not in text
+        assert NET_COST + '$88.04 What stays $221.96' in text and COST + '$' not in text
 
 
 def test_the_page_data_carries_the_since_install_entries():
@@ -155,22 +155,20 @@ def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
     assert 'lower' not in head and '244.79' not in head and 'corrected' not in head
 
 
-def test_the_since_install_block_shows_the_same_three_and_says_what_is_an_estimate():
-    split = {'estimates_usd': {'resume_lean_verified': 128.0, 'injected_context': -216.04}}
-    html = story(payload(estimated=-88.04, **split))
-    block = figures(html)[0]
-    assert [(v, label) for _, v, label in block[:3]] == [('$1,016.22', 'saved'), ('$216.04', 'own costs'), ('$800.18', 'stays')]
-    assert 'from cheaper models' not in html.split('<details')[0].split('class="st-three"')[1]
-    # Without the split only the net is known, and without a cost there is nothing to name.
-    for data in (payload(estimated=-88.04), payload()):
-        assert figures(story(data)) == []
+def test_costs_are_never_added_back_to_the_since_install_headline():
+    # The stored headline has only part of the costs taken off: 800.18 + 216.04 would count the rest twice.
+    data = payload(estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
+    html = story(data)
+    assert '1,016.22' not in html and '1,016' not in both(data)[1]
+    head = re.sub(r'<[^>]+>', ' ', html.split('<details')[0])
+    assert re.search(r'\$800\s+saved since you installed', head) and '216.04' not in head
 
 
-@pytest.mark.parametrize('routing,word', [(2000.0, 'Mostly'), (200.0, 'Partly')])
+@pytest.mark.parametrize('routing,word', [(2000.0, 'Mostly'), (50.0, 'Partly')])
 def test_the_estimate_for_cheaper_models_is_named_beside_the_number(routing, word):
     data = payload(estimated=-216.04, headline=93.96 + routing, estimates_usd={'injected_context': -216.04})
     ai = data['savings']['since_install']['all_in']
     ai.update(total_usd=93.96 + routing, routing_usd=routing)
     ai['components_usd'] = dict(ai['components_usd'], routing_estimated=routing, routing_measured=0.0)
-    head = re.sub(r'<[^>]+>', ' ', story(data).split('<details')[0].split('class="st-three"')[1])
+    head = re.sub(r'<[^>]+>', ' ', story(data).split('<details')[0].split('saved since you installed')[1])
     assert f'{word} an estimate: about ${routing:,.0f} from cheaper models.' in head

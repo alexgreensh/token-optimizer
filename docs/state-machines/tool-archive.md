@@ -33,7 +33,7 @@
 3. `full`: the transcript shows the whole result. Not counted.
 4. `absent`: every file of the session was read to the end and shows neither.
 5. `gone`: the session has no transcript any more. It cannot be proven, so it is not counted.
-6. `unreadable`: a file of the session could not be read on three different days. Not counted.
+6. `unreadable`: a file of the session could not be read on three different days, or it is a compressed Codex log and nothing on the computer can unpack it. Not counted.
 7. `unknown`: written by versions that gave up after 24 hours. Treated as `OPEN` once, then settled.
 
 `archive_verify.reconcile` judges rows younger than a day from the end of the transcript. `archive_proof.search` judges the rest from the main file and every subagent file, each file read once per pass, line by line. A pass runs at most once an hour across processes (`archive_proof_pass` in `token_optimizer_meta`), after ten minutes when the last one left something over or was stopped, and never twice within an hour in one process. Only a page or report build searches in full; the session-end worker takes a small share (`SHORT_BYTES`) that does not hold up a full pass, and collecting or reading never searches. The upgrade drain settles everything when a version starts one; 5.13.89 does not. A file that cannot be read leaves its rows `OPEN` and notes the day (`archive_proof_failed`); time alone never settles a row. Readers call only those rows open that the last pass left over, so a row turning a day old between two builds hides no total.
@@ -70,7 +70,7 @@ stateDiagram-v2
 - **I-TA3 (Capacity enforcement fails open to raw)**: When aggregate file (1,000) or byte (100 MiB) caps cannot be satisfied after pruning unreferenced entries, new archive writes are declined and the caller serves raw instead of evicting protected pointers.
 - **I-TA4 (No symlink/hardlink overwrite)**: `_atomic_write_json`, `_append_manifest_line`, and `entry_conflict_status` reject symlinks and `st_nlink > 1`.
 - **I-TA5 (Manifest convergence)**: `prune_session_entries` rewrites `manifest.jsonl` atomically to the exact retained set of `*.json` stems inside the same session lease.
-- **I-TA7 (No verdict without a search)**: `archive_proof` writes `absent` only after all of a session's files were read to the end, never inside a hook, and one shown result proves at most one row.
+- **I-TA7 (No verdict without a search)**: `archive_proof` writes `absent` only after all of a session's files were read to the end, never inside a hook, and one shown result proves at most one row. Codex logs carry no call ids: a row counts when a result of the short size stands within 20 seconds of it, each row by itself. A log that cannot be read decides nothing.
 - **I-TA6 (Private permissions)**: Archive dirs are 0o700; entries, manifests, and `.active` are 0o600.
 
 ## Crash Behavior at Each Write Step

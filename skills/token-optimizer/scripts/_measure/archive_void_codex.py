@@ -54,41 +54,34 @@ def rollout_index(roots=None):
     return found
 
 
+class NoTool(OSError):
+    """Nothing on this computer can unpack a .zst log. Another day will not change that."""
+
+
 def _lines(path):
-    """Raw lines of a rollout, one at a time, unpacking .zst; None when it cannot be read."""
+    """Raw lines of a rollout, one at a time, unpacking .zst. OSError when it cannot be read."""
     path = Path(path)
     if path.suffix != '.zst':
-        try:
-            return transcript_stream.binary_lines(path)
-        except OSError:
-            return None
-    handle = _unpacked(path)
-    return None if handle is None else _bounded(handle)
+        return transcript_stream.binary_lines(path)
+    return _bounded(path)
 
 
 def _unpacked(path):
-    """An open stream of the unpacked log, never the whole of it; None without a way to unpack."""
+    """An open stream of the unpacked log, never the whole of it."""
     try:
         from compression import zstd  # Python 3.14+
         return zstd.open(path, 'rb')
     except ImportError:
         pass
-    except OSError:
-        return None
     try:
         import zstandard
-        return _Package(zstandard.ZstdDecompressor().stream_reader(path.open('rb')))
+        return _Package(zstandard.ZstdDecompressor().stream_reader(path.open('rb'), read_across_frames=True))
     except ImportError:
         pass
-    except OSError:
-        return None
     tool = shutil.which('zstd')
     if not tool:
-        return None
-    try:
-        return _Tool([tool, '-dc', '--', str(path)])
-    except (OSError, subprocess.SubprocessError):
-        return None
+        raise NoTool('no way to unpack .zst')
+    return _Tool([tool, '-dc', '--', str(path)])
 
 
 class _Package(io.BufferedReader):
@@ -128,9 +121,11 @@ class _Tool:
         self.process.wait()
 
 
-def _bounded(handle):
+def _bounded(path):
     try:
-        yield from transcript_stream._raw_binary_lines(handle)
+        yield from transcript_stream._raw_binary_lines(_unpacked(path))
+    except OSError:
+        raise
     except Exception as exc:  # each library has an error of its own for a broken file
         raise OSError('the log cannot be unpacked') from exc
 
@@ -140,51 +135,78 @@ def _local(stamp):
 
 
 def outputs(path):
-    """([(local dt, text chars, serialized chars)], last record local dt) or None."""
-    lines = _lines(path)
-    if lines is None:
-        return None
-    out, last, read = [], None, 0
+    """read(path), or None when it cannot be read."""
     try:
-        for line in lines:
-            read += len(line)
-            if read >= REST_BYTES:
-                report_work.checkpoint()
-                read = 0
-            if b'"timestamp"' not in line:
-                continue
-            try:
-                record = json.loads(line)
-                stamp = _local(record.get('timestamp'))
-            except (ValueError, TypeError, AttributeError, OverflowError):
-                continue
-            last = stamp if last is None or stamp > last else last
-            if b'call_output' not in line:
-                continue
-            payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
-            if payload.get('type') not in _OUTPUT_TYPES:
-                continue
-            compact = payload.get('_optimizer_archive_chars')
-            if isinstance(compact, list) and len(compact) == 2:
-                out.append((stamp, *compact))
-                continue
-            value = payload.get('output')
-            if isinstance(value, str):
-                text = full = len(value)
-            else:
-                items = value if isinstance(value, list) else []
-                text = sum(len(item.get('text') or '') for item in items if isinstance(item, dict))
-                full = len(json.dumps(value))
-            out.append((stamp, text, full))
+        return read(path)
     except OSError:
         return None
-    return None if Path(path).suffix != '.zst' and transcript_stream.needs_resume(path) else (out, last)
+
+
+def read(path):
+    """([(local dt, text chars, serialized chars)], last record local dt). OSError when it cannot be read to its end."""
+    out, last, unread = [], None, 0
+    for line in _lines(path):
+        unread += len(line)
+        if unread >= REST_BYTES:
+            report_work.checkpoint()
+            unread = 0
+        if b'"timestamp"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+            stamp = _local(record.get('timestamp'))
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            continue
+        last = stamp if last is None or stamp > last else last
+        if b'call_output' not in line:
+            continue
+        payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
+        if payload.get('type') not in _OUTPUT_TYPES:
+            continue
+        compact = payload.get('_optimizer_archive_chars')
+        if isinstance(compact, list) and len(compact) == 2:
+            out.append((stamp, *compact))
+            continue
+        value = payload.get('output')
+        if isinstance(value, str):
+            text = full = len(value)
+        else:
+            items = value if isinstance(value, list) else []
+            text = sum(len(item.get('text') or '') for item in items if isinstance(item, dict))
+            full = len(json.dumps(value))
+        out.append((stamp, text, full))
+    if Path(path).suffix != '.zst' and transcript_stream.needs_resume(path):
+        raise OSError('the log has not been read to its end yet')
+    return out, last
 
 
 def _shows_pointer(near, pointer_chars):
     return any(abs(text - pointer_chars) <= max(100, pointer_chars * 0.1)
                or abs(full - pointer_chars) <= max(150, pointer_chars * 0.1)
                for _stamp, text, full in near)
+
+
+def _near(found, when):
+    return [item for item in found if abs((item[0] - when).total_seconds()) <= WINDOW_SECONDS]
+
+
+def shown_ids(paths, rows):
+    """Row ids whose short version stands near them in the thread's rollouts.
+
+    For rows old enough that the logs are finished: each row is judged by itself,
+    also one at the very end. OSError when a log cannot be read: that decides nothing.
+    """
+    found = [item for path in paths for item in read(path)[0]]
+    shown = set()
+    for ident, timestamp, detail in rows:
+        match = _ROW.match(detail or '')
+        try:
+            near = _near(found, datetime.fromisoformat(timestamp))
+        except (ValueError, TypeError):
+            continue
+        if match and _shows_pointer(near, int(match.group(3).replace(',', ''))):
+            shown.add(ident)
+    return shown
 
 
 def void_ids(paths, rows):
@@ -214,7 +236,6 @@ def void_ids(paths, rows):
         if last is None or last < when + timedelta(seconds=WINDOW_SECONDS):
             return None
         pointer = int(match.group(3).replace(',', ''))
-        near = [item for item in found if abs((item[0] - when).total_seconds()) <= WINDOW_SECONDS]
-        if not _shows_pointer(near, pointer):
+        if not _shows_pointer(_near(found, when), pointer):
             void.add(ident)
     return void

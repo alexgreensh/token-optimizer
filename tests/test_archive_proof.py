@@ -493,14 +493,64 @@ def test_an_old_check_does_not_hide_a_host_that_stopped_replacing(m, tmp_path):
         assert archive_verify.health(db)["status"] == "warning"
 
 
-def test_codex_rows_are_judged_by_their_rollout(m, tmp_path, monkeypatch):
+def _codex_log(m, monkeypatch, path, shown, last, session=SID):
+    """A finished Codex log: results of these sizes at these days ago, and its last line."""
     from _measure import archive_void_codex
+
+    def line(days, payload):
+        return json.dumps({"timestamp": _when(days).astimezone(timezone.utc).isoformat(), "payload": payload}) + "\n"
+    path.write_text("".join(line(days, {"type": "function_call_output", "output": "p" * size}) for days, size in shown)
+                    + line(last, {"type": "token_count"}))
+    known = getattr(_codex_log, "known", None) or {}
+    known[session] = [path]
+    monkeypatch.setattr(_codex_log, "known", known, raising=False)
+    monkeypatch.setattr(archive_void_codex, "rollout_index", lambda: known)
+
+
+def test_codex_rows_are_judged_one_by_one(m, tmp_path, monkeypatch):
+    shown, full = _row(m, None, None, days=4), _row(m, None, None, days=3)
+    called = _row(m, "toolu_c", None, days=3.5)
+    end, silent = _row(m, None, None, days=2), _row(m, None, None, days=1.5)  # the log ends right after ``end``
+    _codex_log(m, monkeypatch, tmp_path / "rollout.jsonl", [(4, 300), (3.5, 300), (3, 8000), (2, 300)], last=2)
+    summary, verdicts = _build(m)
+    assert called and verdicts == {f"event:{shown}": "pointer", f"event:{full}": "absent", "toolu_c": "pointer",
+                                   f"event:{end}": "pointer", f"event:{silent}": "absent"}
+    assert summary["by_category"]["tool_archive"]["tokens_saved"] == 6000
+
+
+def test_a_codex_log_that_cannot_be_read_decides_nothing(m, tmp_path, monkeypatch):
+    from _measure import archive_proof, archive_void_codex
     event = _row(m, None, None)
-    late = _row(m, None, None, days=2)
-    rollout = tmp_path / "rollout.jsonl"
-    monkeypatch.setattr(archive_void_codex, "rollout_index", lambda: {SID: [rollout]})
-    monkeypatch.setattr(archive_void_codex, "void_ids", lambda paths, rows: {late})
-    assert _search(m) == {f"event:{event}": "pointer", f"event:{late}": "absent"}
+    path = tmp_path / "rollout.jsonl.zst"
+    _codex_log(m, monkeypatch, path, [(3, 300)], last=2)  # not compressed at all: broken
+    monkeypatch.setattr(archive_void_codex, "_unpacked", lambda _path: open(tmp_path / "none"))
+    summary, verdicts = _build(m)
+    assert verdicts == {} and summary["archive_open_sessions"] == 1
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert len(archive_proof._read(db, archive_proof._FAILED)[SID]) == 1
+    monkeypatch.setattr(archive_void_codex, "_unpacked", lambda path: open(path, "rb"))  # readable again
+    assert _search(m) == {f"event:{event}": "pointer"}
+
+
+def test_without_a_tool_to_unpack_a_codex_log_nothing_waits(m, tmp_path, monkeypatch):
+    from _measure import archive_proof, archive_void_codex
+    event = _row(m, None, None)
+    _codex_log(m, monkeypatch, tmp_path / "rollout.jsonl.zst", [(3, 300)], last=2)
+    for name in ("compression", "zstandard"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr(archive_void_codex.shutil, "which", lambda _name: None)
+    summary, verdicts = _build(m)
+    assert verdicts == {f"event:{event}": "unreadable"} and summary["archive_open_sessions"] == 0
+    assert "tool_archive" not in summary["by_category"]
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_proof._read(db, archive_proof._FAILED) == {}
+
+
+def test_codex_logs_use_up_a_pass_too(m, tmp_path, monkeypatch):
+    for i in range(2):
+        _row(m, f"toolu_{i}", None, days=3 + i, session=f"{SID[:-1]}{i}")
+        _codex_log(m, monkeypatch, tmp_path / f"{i}.jsonl", [(3 + i, 300)], last=2, session=f"{SID[:-1]}{i}")
+    assert _search(m, limit=1) == {"toolu_0": "pointer", "toolu_1": None}
 
 
 FETCH = {"type": "tool_use", "id": "f", "name": "Bash", "input": {"command": "python3 measure.py expand toolu_a"}}

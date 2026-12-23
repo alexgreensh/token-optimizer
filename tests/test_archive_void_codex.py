@@ -155,7 +155,8 @@ def test_compressed_rollout_is_read(m):
 def _package():
     """A stand-in for the zstandard package: a cut-off file ends quietly, a broken one is an error of its own."""
     class Decompressor:
-        def stream_reader(self, raw):
+        def stream_reader(self, raw, read_across_frames=False):
+            assert read_across_frames  # without it, it stops after the first frame and says nothing
             with raw:
                 done = subprocess.run(["zstd", "-dc"], input=raw.read(), capture_output=True, check=False)
             if not done.stdout:
@@ -190,6 +191,15 @@ def test_a_compressed_log_answers_like_the_plain_one(codex):
     plain, packed = _packed(home)
     answer = module.outputs(packed)
     assert answer == module.outputs(plain) and len(answer[0]) == 40
+
+
+def test_a_log_in_several_frames_is_read_to_its_end(codex):
+    module, home, _way = codex
+    plain, packed = _packed(home)
+    lines = plain.read_bytes().splitlines(True)
+    packed.write_bytes(b"".join(subprocess.run(["zstd", "-qc"], input=b"".join(part), capture_output=True, check=True).stdout
+                                for part in (lines[:20], lines[20:])))
+    assert module.outputs(packed) == module.outputs(plain)
 
 
 def test_a_cut_off_or_broken_log_has_no_answer(codex):
@@ -240,7 +250,8 @@ def test_a_reader_that_stops_early_leaves_no_program_behind(m, monkeypatch):
     module = importlib.import_module("_measure.archive_void_codex")
     _plain, packed = _packed(m[1], count=100, size=100000)
     tool = module._Tool(["zstd", "-dc", "--", str(packed)])
-    lines = module._bounded(tool)
+    monkeypatch.setattr(module, "_unpacked", lambda _path: tool)
+    lines = module._bounded(packed)
     next(lines)
     lines.close()
     assert tool.process.returncode is not None and tool.timer.finished.is_set()

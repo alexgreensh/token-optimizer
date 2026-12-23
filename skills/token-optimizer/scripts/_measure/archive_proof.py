@@ -14,7 +14,8 @@ What it stores in archive_verifications:
            (a single line over 16 MB is skipped, as everywhere), or a Codex log
            does not show it
   gone     there is no transcript left to look at
-  unreadable  a file could not be read on three different days
+  unreadable  a file could not be read on three different days, or it is a
+           compressed Codex log and nothing here can unpack it
 ``unknown`` comes from versions that gave up after a day without this search, so
 those rows are looked at once more. Only ``pointer`` is ever counted.
 
@@ -30,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import archive_verify
-from . import report_work, transcript_stream
+from . import archive_void_codex, report_work, transcript_stream
 
 PASS_BYTES = 4 * 1024 * 1024 * 1024  # per pass in a report build: about 8 s of work, with rests
 # The session-end worker builds the page too, and for many people nothing else does.
@@ -221,13 +222,11 @@ def _match(older, dated, taken):
     return proof
 
 
-def _codex(session, called, older, details, rollouts):
+def _codex(called, older, details, rollouts):
     """Codex keeps results in its rollout, without Claude Code's call ids."""
-    from . import archive_void_codex
     rows = [(event, stamp, detail) for stamp, event, _tool, _o, _p, detail, _u in older] + [
         (row[5], row[0], details.get(row[5])) for row in called if row[5]]
-    void = archive_void_codex.void_ids(rollouts, rows)
-    return set() if void is None else {row[0] for row in rows if row[0] not in void and _LEDGER.match(row[2] or '')}
+    return archive_void_codex.shown_ids(rollouts, rows)
 
 
 def for_report(conn):
@@ -271,44 +270,42 @@ def _settle(conn, waiting, limit):
     spent, rollouts = 0, None
     for session, (called, older) in waiting.items():
         report_work.checkpoint()
-        proven = None
+        files, logs, found, dated, proven, unreadable = [], (), {}, [], set(), False
         try:
             files = _files(conn, session, called, older)
-            size = sum(path.stat().st_size for path in files)
+            if not files:
+                if rollouts is None:
+                    rollouts = archive_void_codex.rollout_index()
+                logs = rollouts.get(str(older[0][6] if older else session).lower()) or ()
+            size = sum(path.stat().st_size for path in files or logs)
             if limit and spent and spent + size > limit:
                 return
-            found, dated = _search(files, called, older)
+            if logs:
+                proven = _codex(called, older, dict(conn.execute(
+                    "SELECT id, detail FROM savings_events WHERE event_type='tool_archive' AND session_id=?",
+                    (session,))), logs)
+            else:
+                found, dated = _search(files, called, older)
             spent += size  # an unreadable file must not use up the turn of the next session
-        except OSError:
+        except OSError as error:
             days = sorted({*failed.get(session, ()), datetime.now().date().isoformat()})
             _write(conn, _FAILED, dict(failed, **{session: days}))
             failed[session] = days
-            if len(days) < GIVE_UP_DAYS:
+            if len(days) < GIVE_UP_DAYS and not isinstance(error, archive_void_codex.NoTool):
                 continue  # not read to the end, so it stays open
-            unreadable, found, dated = True, {}, []
-        else:
-            unreadable = False
-        if not files and not unreadable:
-            if rollouts is None:
-                from . import archive_void_codex
-                rollouts = archive_void_codex.rollout_index()
-            thread = rollouts.get(str(older[0][6] if older else session).lower())
-            if thread:
-                details = dict(conn.execute(
-                    "SELECT id, detail FROM savings_events WHERE event_type='tool_archive' AND session_id=?", (session,)))
-                proven = _codex(session, called, older, details, thread)
-        missing = 'unreadable' if unreadable else 'absent' if files or proven is not None else 'gone'
+            unreadable = True
+        missing = 'unreadable' if unreadable else 'absent' if files or logs else 'gone'
         taken = {ident for (ident,) in conn.execute(
             'SELECT tool_use_id FROM archive_verifications WHERE session_id=?', (session,))} if older else ()
         matched = _match(older, dated, taken)
         settled = []
         for stamp, ident, original, pointer, _path, event in called:
             verdict = (archive_verify.verdict_for(*found[ident], original, pointer) if ident in found
-                       else 'pointer' if event in (proven or ()) else None)
+                       else 'pointer' if event in proven else None)
             settled.append((verdict or missing, stamp, session, ident))
         added = [(matched.get(event, 'event:%d' % event), session, event, tool, original, pointer,
                   str(files[0]) if files else None, stamp,
-                  'pointer' if event in matched or event in (proven or ()) else missing, stamp)
+                  'pointer' if event in matched or event in proven else missing, stamp)
                  for stamp, event, tool, original, pointer, _detail, _uuid in older]
         # checked_at is the row's own time: health() reads the newest checks, and an
         # old delivery says nothing about whether the host replaces results today.

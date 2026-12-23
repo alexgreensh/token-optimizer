@@ -22,30 +22,28 @@ _ANSI_ESCAPE_RE = re.compile(
 def _strip_ansi(text):
     return _ANSI_ESCAPE_RE.sub("", str(text))
 
-# v5.11.1: per-model input token rate ($/Mtok), kept self-contained per this
-# file's hot-path convention (no import of the pricing table). Sonnet's input
-# rate is 3.0; the savings ratio vs a top-tier model is 1 - (3.0 / input_rate).
-_INPUT_RATE = {"fable": 10.0, "opus": 5.0}
-
 
 def _dominant_top_tier(model_usage):
-    """Return (model_name, tokens) for the top-tier model with the most tokens.
+    """The raw name of the top-tier model with the most tokens, for the evidence text."""
+    top = {k: v for k, v in model_usage.items() if any(t in k.lower() for t in _TOP_TIER_MODELS)}
+    return max(top, key=top.get)
 
-    model_name is a normalized key into _INPUT_RATE ("fable" or "opus"); the
-    display name returned is the raw model string for the evidence message.
-    """
-    best_raw = None
-    best_norm = "opus"
-    best_tokens = 0
-    for k, v in model_usage.items():
-        kl = k.lower()
-        if not any(t in kl for t in _TOP_TIER_MODELS):
+
+def _sonnet_saves(model_usage):
+    """(tokens' worth, share) that Sonnet's input price is below each top-tier model's own card.
+
+    Every model counts at its own price: Opus versions differ, and so do Fable versions."""
+    from price_ratios import card
+    sonnet = card("sonnet")
+    used = worth = 0.0
+    for model, tokens in model_usage.items():
+        if not any(t in model.lower() for t in _TOP_TIER_MODELS):
             continue
-        if v > best_tokens:
-            best_tokens = v
-            best_raw = k
-            best_norm = "fable" if "fable" in kl else "opus"
-    return best_raw, best_norm
+        own = card(model)
+        if sonnet and own:
+            used += tokens
+            worth += tokens * (1 - float(sonnet["input"]) / float(own["input"]))
+    return int(worth), (worth / used if used else 0.0)
 
 
 def detect_overpowered(session_data):
@@ -91,14 +89,10 @@ def detect_overpowered(session_data):
     if avg_output_per_turn > 5000 or simple_pct < 0.7:
         return []
 
-    # v5.11.1: model-aware savings. Fable's input rate (10.0) is twice Opus's
-    # (5.0), so dropping to Sonnet (3.0) saves a different fraction depending on
-    # which top-tier model was dominant.
-    dom_raw, dom_norm = _dominant_top_tier(model_usage)
-    dom_display = _strip_ansi(dom_raw or dom_norm)
-    input_rate = _INPUT_RATE.get(dom_norm, 5.0)
-    savings_ratio = 1 - (3.0 / input_rate)
-    sonnet_savings = int(top_tier_tokens * savings_ratio)
+    sonnet_savings, savings_ratio = _sonnet_saves(model_usage)
+    if sonnet_savings <= 0:  # no readable price: nothing to claim
+        return []
+    dom_display = _strip_ansi(_dominant_top_tier(model_usage))
     return [{
         "name": "overpowered",
         "confidence": 0.6,

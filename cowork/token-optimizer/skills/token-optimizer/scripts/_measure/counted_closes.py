@@ -261,10 +261,12 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
     # A row closed after a full read of Token Optimizer's own cost carries the
     # scan version. The first full read may lower the balance once.
     old_scan, full_scan = "", _COST_SCAN if all_in.get("costs_counted") and not pending else ""
+    from . import structural_dedupe
+    corrected = structural_dedupe.correct_overall(
+        conn, sys.modules[__name__], prior[1] if prior else None, current,
+        min(since, prior[2]) if prior else since, max(day, prior[0]) if prior else day, stamp)
     if prior:
-        from . import structural_dedupe
-        prior = (prior[0], structural_dedupe.correct_overall(
-            conn, sys.modules[__name__], prior[1], current, min(since, prior[2]), max(day, prior[0]), stamp), *prior[2:])
+        prior = (prior[0], corrected, *prior[2:])
     debit, missing_sources = _overall_evidence(
         facade, conn, since, now.timestamp(), current, prior[1] if prior else current)
     if prior:

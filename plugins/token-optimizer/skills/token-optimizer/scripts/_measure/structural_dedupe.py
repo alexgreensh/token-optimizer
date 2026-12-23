@@ -99,8 +99,6 @@ def canonical_sessions(conn, is_foreign):
 _SAME_CALL = ("OVER (PARTITION BY substr(b.backfill_key, instr(b.backfill_key, ':') + 1) ORDER BY COALESCE("
               "(SELECT MAX(s.api_calls) FROM main.session_log s WHERE s.session_uuid = b.session_uuid), 0) DESC, b.id)")
 _REBUILT = "b WHERE b.backfill_key IS NOT NULL AND b.origin = 'transcript_backfill'"
-_CORRECTED_KEY = "copied_sessions_corrected"
-_REASON = "copied_sessions", "Copies of the same session were counted more than once."
 
 
 def copied_booking_filter(alias, table):
@@ -116,7 +114,7 @@ def copied_booking_filter(alias, table):
             f"{_SAME_CALL} AS place FROM main.{table} {_REBUILT}) WHERE place > 1))")
 
 
-def _surplus_rows(conn, rows, stored):
+def _surplus_rows(facade, conn, rows, stored):
     """Scored copies that left the count while the booking kept for the same call counts."""
     counted = {id(row) for row in rows}
     surplus = []
@@ -131,38 +129,66 @@ def _surplus_rows(conn, rows, stored):
     return surplus
 
 
+def _unproven_markers(facade, conn, rows, stored):
+    """Marker rows without a pointer Claude received. Another tool's ledger loses them in counted_foreign."""
+    from . import counted_foreign, counted_markers
+
+    foreign = counted_foreign.foreign_rows(facade, stored)
+    return [row for key, row in counted_markers.unproven_rows(facade, stored).items() if key not in foreign]
+
+
+# What older versions counted and this one does not: the mark that it came off, the reason, the rows.
+_CORRECTIONS = (
+    ("copied_sessions_corrected",
+     ("copied_sessions", "Copies of the same session were counted more than once."), _surplus_rows),
+    ("unproven_markers_corrected",
+     ("unproven_markers", "Some results from early versions were counted without proof that they were shortened."),
+     _unproven_markers),
+)
+
+
 def correct_closes(facade, conn, closes, stamp):
-    """Take copies an older version counted off the closed days, once per history.
+    """Take what an older version counted wrongly off the closed days, each kind once per history.
 
     Any other drop of the same day keeps the usual wait. Returns the days written.
     """
-    if conn.execute("SELECT 1 FROM token_optimizer_meta WHERE key = ?", (_CORRECTED_KEY,)).fetchone():
+    due = [kind for kind in _CORRECTIONS if not conn.execute(
+        "SELECT 1 FROM token_optimizer_meta WHERE key = ?", (kind[0],)).fetchone()]
+    if not due:
         return 0
     rows, stored, *_ = closes.selected_rows(facade, conn)
-    remove = closes._per_day(facade, conn, _surplus_rows(conn, rows, stored))
-    keep = closes._per_day(facade, conn, rows) if remove else {}
-    written = 0
-    for day, usd, tokens in conn.execute("SELECT day, usd, tokens FROM counted_day_close").fetchall():
-        if day in remove:
+    written, keep = 0, None
+    for key, reason, wrong_rows in due:
+        remove = closes._per_day(facade, conn, wrong_rows(facade, conn, rows, stored))
+        if remove and keep is None:
+            keep = closes._per_day(facade, conn, rows)
+        closed = {day: (usd, tokens) for day, usd, tokens in conn.execute(
+            "SELECT day, usd, tokens FROM counted_day_close") if day in remove}
+        for day, (usd, tokens) in closed.items():
             own_usd, own_tokens = keep.get(day, (0.0, 0))
             written += closes.register_correction(
-                conn, day, max(own_usd, round(usd - remove[day][0], 6)), *_REASON, stamp=stamp,
+                conn, day, max(own_usd, round(usd - remove[day][0], 6)), *reason, stamp=stamp,
                 to_tokens=max(own_tokens, tokens - remove[day][1]))
-    # What came off waits here for the since-install balance, which closes only with a full summary.
-    conn.execute("INSERT INTO token_optimizer_meta(key, value) VALUES (?, ?)",
-                 (_CORRECTED_KEY, json.dumps({day: usd for day, (usd, _) in remove.items()}, sort_keys=True)))
+        # What came off waits here for the since-install balance, which closes only with a full summary.
+        conn.execute("INSERT INTO token_optimizer_meta(key, value) VALUES (?, ?)",
+                     (key, json.dumps({day: remove[day][0] for day in closed}, sort_keys=True)))
     return written
 
 
 def correct_overall(conn, closes, previous, current, since, day, stamp):
-    """The since-install balance without the copies: never below today's own figure, and once."""
-    row = conn.execute("SELECT value FROM token_optimizer_meta WHERE key = ?", (_CORRECTED_KEY,)).fetchone()
-    waiting = json.loads(row[0]) if row else {}
-    if not waiting:
-        return previous
-    conn.execute("UPDATE token_optimizer_meta SET value = '{}' WHERE key = ?", (_CORRECTED_KEY,))
-    lower = max(current, round(previous - sum(usd for on, usd in waiting.items() if on >= since), 2))
-    if lower >= previous:
-        return previous
-    closes._write_correction(conn, "overall", day, stamp, previous, lower, _REASON)
-    return lower
+    """The since-install balance without them: never below today's own figure, and once.
+
+    A balance that only starts now (``previous`` is None) never held them."""
+    for key, reason, _rows in _CORRECTIONS:
+        row = conn.execute("SELECT value FROM token_optimizer_meta WHERE key = ?", (key,)).fetchone()
+        waiting = json.loads(row[0]) if row else {}
+        if not waiting:
+            continue
+        conn.execute("UPDATE token_optimizer_meta SET value = '{}' WHERE key = ?", (key,))
+        if previous is None:
+            continue
+        lower = max(current, round(previous - sum(usd for on, usd in waiting.items() if on >= since), 2))
+        if lower < previous:
+            closes._write_correction(conn, "overall", day, stamp, previous, lower, reason)
+            previous = lower
+    return previous

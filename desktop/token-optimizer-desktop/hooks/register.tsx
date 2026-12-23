@@ -48,6 +48,7 @@ import {
 } from '../src/actions.ts'
 import { dataIo, LIMITS_KEY, toast, unlessTrial } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
+import { isSent, meetThread, registerSentRows } from './sent-rows.ts'
 import { registerSkills } from './skills.ts'
 import { armTerminalWarm, dropTerminalWarm, startTerminalWarm } from './terminal-warm.ts'
 import { isWarmModel, noteWarmModel, transcriptOnDisk } from './warm-model.ts'
@@ -1027,12 +1028,12 @@ function saveReceipt($: EngineInterface): void {
 
 export const register: Register = on => {
   enabled = animate = hoverCards = savingsChip = true
-  registerSharedPrefix(on)
+  registerSentRows(on); registerSharedPrefix(on)
   registerSuggestionPause(on)
   registerSkills(on)
   on('session.start', async ($, e, next) => {
     reading ??= toolPolicy(dataIo($), unlessTrial($, $.env.get('TOKEN_OPTIMIZER_TOOL_LOADING')))
-    void primeSharedPrefix($)
+    void meetThread($); void primeSharedPrefix($)
     if (e.isInteractive) void settleSkipped($, dataIo($))
     try { startListingTrim($, on) } catch { /* An older Claude Code: its own listings stand. */ }
     const result = await next(e)
@@ -1044,8 +1045,7 @@ export const register: Register = on => {
     loading = await reading
     if (loading && first) {
       const { policy, policy: { tools } } = loading
-      // Registered here, not at load: a Claude Code without these events keeps the band.
-      try {
+      try { // Registered here, not at load: a Claude Code without these events keeps the band.
         firstToolList = tools.size > 0
         if (firstToolList) on('tool.describe', { tool: [...tools] }, async ($, e, next) => {
           const answer = await next(e)
@@ -1055,9 +1055,9 @@ export const register: Register = on => {
           return { ...answer, isDeferred: true }
         })
         on('prompt.attachment', { type: 'deferred_tools_delta' }, async ($, e, next) => {
-          const main = e.agentId === undefined
-          const asks = main && firstToolList
+          const main = e.agentId === undefined, asks = main && firstToolList
           if (main) firstToolList = false
+          if (await isSent($, e.agentId)) return next(e)
           const { text, cut } = listTools(e.text, asks ? (await attempt(() => $.tool.list(), [])).map(t => t.name) : [], policy)
           if (main && cut > listCut) listCut = cut, saveReceipt($)
           return next({ ...e, text })

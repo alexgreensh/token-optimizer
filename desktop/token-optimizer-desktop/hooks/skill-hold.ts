@@ -9,6 +9,7 @@ import { hold, learn, parsePolicy, shapeBook, type Policy } from '../src/skill-h
 import { switchedOff } from '../src/switches.ts'
 import { attempt, claudeDir, dataDirs, readHome, type DataIo } from './data.ts'
 import { dataIo, editStored, unlessTrial } from './host.ts'
+import { isSent } from './sent-rows.ts'
 
 const BOOK = 'skill-hold'
 const POLICY = 'skill-listing-policy/policy.json'
@@ -39,7 +40,7 @@ export function registerSkillHold(on: On): void {
     try {
       const [off, budget, policy] = await Promise.all([unlessTrial($, $.env.get('TOKEN_OPTIMIZER_SKILL_HOLD')), budgetOf($), readPolicy(dataIo($))])
       if (!switchedOff(off)) {
-        if (policy !== null) text = hold(shapeBook(await $.store.get(BOOK)), e.text, budget, policy)
+        if (policy !== null) text = (await isSent($, e.agentId)) ? e.text : hold(shapeBook(await $.store.get(BOOK)), e.text, budget, policy)
         else if (e.agentId === undefined) {
           const now = await $.clock.now()
           // Learning is for later sessions, so this request does not wait for it.

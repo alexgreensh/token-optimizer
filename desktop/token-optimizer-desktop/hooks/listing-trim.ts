@@ -5,12 +5,13 @@
 // it was set still arrive whole on first use: the conversation says they will.
 import type { EngineInterface, On } from 'claude-code'
 import {
-  TRIM_RECEIPT_DIR,
+  SERVER_NOTE, TRIM_RECEIPT_DIR,
   emptyTrim, lentItems, onListing, onUse, readTrimReceipt, trimReceipt, wanted,
   type Item, type Trim, type TrimPolicy,
 } from '../src/listing-trim.ts'
 import { attempt, cleanId, trimHome } from './data.ts'
 import { unlessTrial } from './host.ts'
+import { isSent } from './sent-rows.ts'
 
 type Home = { policy: TrimPolicy | null; dir: string; dirs: string[] }
 
@@ -101,7 +102,10 @@ export function startListingTrim($: EngineInterface, on: On): void {
     const text = await attempt(async () => {
       const place = await homeOf($)
       const known = await current($)
-      bare = null
+      // A row that went out before stays as it is; a fork's short one still has its text coming.
+      const isOld = await isSent($)
+      if (!isOld || !e.text.includes(SERVER_NOTE)) bare = null
+      if (isOld) return e.text
       if (place.policy === null || known === null) return e.text
       const before = trim!
       const step = onListing(before, e.text, place.policy)

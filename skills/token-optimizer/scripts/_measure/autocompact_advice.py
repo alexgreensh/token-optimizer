@@ -137,7 +137,9 @@ def _applications(facade, rows=None):
                 end = min((datetime.fromisoformat(r['ts']).astimezone(timezone.utc).replace(tzinfo=None) for r in undos), default=None)
                 if end is None and current != window:
                     continue
+                by_hand = bool(setting.get('before_exists')) and item.get('before') == previous
                 applications.append({'start': start, 'end': end, 'window': window, 'previous_window': previous,
+                                     'old_fires_at': earlier_compaction.fires_at(previous, by_hand),
                                      'receipt_id': receipt['receipt_id'], 'model': model})
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue
@@ -208,7 +210,7 @@ def _counted(facade, conn, applications, owners):
             if not active:
                 continue
             application = max(active, key=lambda item: item['start'])
-            old_fires_at = earlier_compaction.fires_at(application['previous_window'])
+            old_fires_at = application.get('old_fires_at') or earlier_compaction.fires_at(application['previous_window'])
             if not earlier_compaction.by_window(event['before'], application['window']) or event['before'] >= old_fires_at:
                 continue
             event.update(old_fires_at=old_fires_at, receipt_id=application['receipt_id'], model=prior.get('model'))

@@ -89,6 +89,7 @@ def receipt(place, after=300_000):
     ("env", {}, None, 0),                                                       # removed by hand
     ("settings", {"autoCompactWindow": 300_000}, None, 1),
     ("settings", {"autoCompactWindow": 300_000}, "300000", 0),                  # the environment wins
+    ("settings", {"autoCompactWindow": 300_000}, "abc", 1),                     # unless Claude Code cannot read it
 ])
 def test_a_receipt_counts_only_while_its_value_is_in_force(monkeypatch, place, settings, process, count):
     monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
@@ -98,6 +99,18 @@ def test_a_receipt_counts_only_while_its_value_is_in_force(monkeypatch, place, s
     monkeypatch.setattr(apply_safe, "_receipts", lambda _: [receipt(place)])
     monkeypatch.setattr(measure, "_read_settings_json", lambda: (settings, None))
     assert len(advice._applications(measure)) == count
+
+
+@pytest.mark.parametrize("before,exists,size", [(367_000, True, 334_000), (None, False, 367_000), (500_000, True, 467_000)])
+def test_a_window_set_by_hand_fires_below_its_value(monkeypatch, before, exists, size):
+    monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
+    monkeypatch.delenv(ec.ENV_NAME, raising=False)
+    row = receipt("settings")
+    row["items"][0].update(before=before, previous_window=before or 367_000)
+    row["items"][0].setdefault("setting", {})["before_exists"] = exists
+    monkeypatch.setattr(apply_safe, "_receipts", lambda _: [row])
+    monkeypatch.setattr(measure, "_read_settings_json", lambda: ({"autoCompactWindow": 300_000}, None))
+    assert advice._applications(measure)[0]["old_fires_at"] == size
 
 
 # --- transcripts to ledger ------------------------------------------------

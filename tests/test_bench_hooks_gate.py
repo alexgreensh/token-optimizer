@@ -80,6 +80,7 @@ def _consented_home(root: Path, *, consent: bool = True) -> tuple[Path, Path, Pa
 # Known-bad control 1: old Cursor fixture MUST fail; native fixture MUST pass
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("installer_python")
 def test_cursor_old_fixture_fails_and_native_fixture_captures_checkpoint(tmp_path):
     legacy = tmp_path / "legacy-cursor.jsonl"
     bhf.write_legacy_broken_cursor_transcript(legacy)
@@ -304,6 +305,7 @@ def test_disabled_consent_holdout_malformed_and_mcp_threshold_crossings(tmp_path
     assert bhf.savings_event_count(t_snap / "trends.db", "tool_archive") == 2
 
 
+@pytest.mark.usefixtures("installer_python")
 def test_registrations_cover_all_expected_cases_uniquely(tmp_path):
     entries = [(rt, *case) for rt, man in bh.registrations(REPO, tmp_path) for case in bh.cases(man)]
     by_runtime = {}
@@ -387,6 +389,7 @@ def test_regression_p0_success_payloads_error_free_and_read_confirms_fixture_cod
         store.close()
 
 
+@pytest.mark.usefixtures("installer_python")
 def test_regression_p1_warm_effects_cannot_pass_on_warmup_or_legacy_seed(tmp_path):
     """P1 regression: warm samples must prove fresh effects, valid absolute-path seed & epoch advance."""
     import delta_diff
@@ -463,6 +466,7 @@ def test_regression_p1_warm_effects_cannot_pass_on_warmup_or_legacy_seed(tmp_pat
               entries[("claude", "PostToolUse", "Bash")], store_template=tpl, is_cold=False, verify_effects=True)
 
 
+@pytest.mark.usefixtures("installer_python")
 def test_regression_p1_independent_inventory_codex_effects_nonfinite_and_percentile(tmp_path):
     """P1 regression: independent inventory, Codex effect checks, nonfinite/negative rejection, nearest-rank."""
     # 1. Independent pinned registration inventory rejects a 1-case inventory.

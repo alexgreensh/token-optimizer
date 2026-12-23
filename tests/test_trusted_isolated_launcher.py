@@ -261,6 +261,7 @@ def test_sigterm_reaps_child_process_group_cleanly(tmp_path):
     assert not alive, f"grandchild {grandchild_pid} survived SIGTERM"
 
 
+@pytest.mark.usefixtures("installer_python")
 def test_cursor_and_antigravity_bridges_execute_under_isolated_flags(tmp_path):
     """Cursor and Antigravity install commands use -S -I -X utf8 and run their bridges cleanly."""
     cur_cmds = cursor_install._hook_entries(SCRIPTS / "cursor_hook_bridge.py")

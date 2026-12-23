@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,9 @@ from test_hermes_parity import SCRIPTS, _clean_env, _make_state_db, home, plugin
 from test_prompt_continuity_topic_dedup import CUR_SID, FULL_PROMPT, PRIOR_SID, TOPIC, _checkpoint
 
 pytestmark = pytest.mark.usefixtures("unasked_hints")  # these hints are opt-in
+
+# Hosts send full paths. "/work/A" has no drive, so it is not one on Windows.
+WORK = Path("C:/work" if os.name == "nt" else "/work")
 
 
 @pytest.mark.parametrize("capture", ["stop", "deferred", "end", "by_id"])
@@ -25,13 +29,13 @@ def test_continuity_stop_owns_external_read(m, tmp_path, monkeypatch, capture):
     path.write_text("\n".join(json.dumps(record) for record in [
         {"type": "user", "message": {"role": "user", "content": "Private task in A"}},
         {"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "name": "Read", "input": {"file_path": "/work/B/manual.md"}},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": str(WORK / "B" / "manual.md")}},
             {"type": "text", "text": "Private continuation in A"},
         ]}},
     ]))
-    payload = {"session_id": PRIOR_SID, "transcript_path": str(path), "cwd": "/work/A"}
+    payload = {"session_id": PRIOR_SID, "transcript_path": str(path), "cwd": str(WORK / "A")}
     if capture == "by_id":
-        runner._sub_compact_capture_stop({"session_id": PRIOR_SID, "cwd": "/work/A"})
+        runner._sub_compact_capture_stop({"session_id": PRIOR_SID, "cwd": str(WORK / "A")})
     elif capture == "end":
         import session_end
         import spawn_utils
@@ -45,10 +49,10 @@ def test_continuity_stop_owns_external_read(m, tmp_path, monkeypatch, capture):
     else:
         runner._sub_compact_capture_stop(payload)
     side = m._read_checkpoint_sidecar(m.list_checkpoints()[0]["path"])
-    assert side["recent_reads"] == ["/work/B/manual.md"]
+    assert side["recent_reads"] == [str(WORK / "B" / "manual.md")]
     assert side["active_task"] == "Private task in A"
-    assert not m._continuity_prompt_hint(f"continue session {PRIOR_SID}", CUR_SID, "/work/B")
-    assert side["project_cwd"] == "/work/A"
+    assert not m._continuity_prompt_hint(f"continue session {PRIOR_SID}", CUR_SID, str(WORK / "B"))
+    assert side["project_cwd"] == str(WORK / "A")
 
 
 def test_continuity_stop_does_not_claim_an_unrelated_recent_transcript(m, tmp_path, monkeypatch):
@@ -159,7 +163,7 @@ def test_continuity_mixed_decisions_hide_foreign_paths(m, prompt):
                      r"Chose C:\work\A\contract", "Chose /work/B/contract"])
     text = m._continuity_prompt_hint(prompt, CUR_SID, "/work/B")
     assert "/work/B/contract" in text
-    assert "/work/A" not in text and "C:" not in text
+    assert "/work/A" not in text and "C:\\work" not in text  # the note names its own file, on C: too
     assert "3 decision(s)" in text
 
 

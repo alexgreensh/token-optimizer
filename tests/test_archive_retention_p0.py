@@ -110,6 +110,8 @@ def isolated_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(measure, "TRENDS_DB", snap / "trends.db")
     monkeypatch.setattr(measure, "snapshot_dir_candidates", lambda: [snap])
+    # The product imports session_store on each call. It has to get the copy these tests write to.
+    monkeypatch.setitem(sys.modules, "session_store", ss)
     monkeypatch.setattr(ss, "SNAPSHOT_DIR", snap)
     monkeypatch.setattr(ss, "SESSION_STORE_DIR", snap / "session-store")
     import plugin_env
@@ -511,6 +513,8 @@ def test_kbc_cat_rejects_same_size_edit_with_restored_mtime(
             "last_replacement_type": "",
             "last_tool_use_id": "tu_meta_only",
         })
+        rows = store.get_all_file_entries()
+        assert [row["content_hash"] for row in rows.values()] == [None], f"not the only row: {list(rows)}"
     finally:
         store.close()
     res_meta = pfc.try_bash_reread_unchanged(

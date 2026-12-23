@@ -27,8 +27,7 @@ def rc(monkeypatch, tmp_path):
                        ("CLAUDE_CONFIG_DIR", tmp_path / ".claude"), ("TOKEN_OPTIMIZER_SNAPSHOT_DIR", tmp_path / "snap"),
                        ("TOKEN_OPTIMIZER_BIG_NONCODE_READ", "1")):
         monkeypatch.setenv(key, str(value))
-    for name in ("read_cache", "session_store"):
-        sys.modules.pop(name, None)
+    before = {name: sys.modules.pop(name, None) for name in ("read_cache", "session_store")}
     mod = importlib.import_module("read_cache")
     mod.out, mod.credits, receipts = [], [], set()
     monkeypatch.setattr(mod, "_emit_pretool_response", lambda *a, **k: mod.out.append(a))
@@ -40,8 +39,10 @@ def rc(monkeypatch, tmp_path):
         return True
     monkeypatch.setattr(mod, "_log_savings_event", credit)
     yield mod
-    for name in ("read_cache", "session_store"):
+    for name, module in before.items():  # later files still hold the copies from before
         sys.modules.pop(name, None)
+        if module is not None:
+            sys.modules[name] = module
 
 
 class Session:

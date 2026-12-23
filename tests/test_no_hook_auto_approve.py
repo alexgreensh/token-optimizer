@@ -172,6 +172,10 @@ def _copilot_pre_tool_use(command, monkeypatch, capsys):
     monkeypatch.setattr(bridge, "_COMPRESS_AVAILABLE", True)
     monkeypatch.setattr(bridge, "load_capabilities", lambda refresh=False: {
         bridge.CAP_UPDATED_INPUT: True, bridge.CAP_ALLOW: True})
+    if os.name == "nt":
+        # Nothing is rewritten on native Windows, so the bridge would never reach the approval.
+        import adapter_bash_compress
+        monkeypatch.setattr(adapter_bash_compress, "build_command", lambda host, line, sid: "wrapped " + line)
     bridge.handle_pre_tool_use({"toolName": "bash", "toolArgs": {"command": command},
                                 "sessionId": "copilot-test"})
     out = capsys.readouterr().out.strip()
@@ -184,7 +188,6 @@ def test_copilot_bridge_does_not_approve_destructive_commands(command, monkeypat
     assert hook_out is None or "permissionDecision" not in hook_out
 
 
-@pytest.mark.skipif(os.name == "nt", reason="shell rewriting is disabled on native Windows")
 @pytest.mark.parametrize("command", INSPECTION_ONLY)
 def test_copilot_bridge_approves_inspection_rewrites(command, monkeypatch, capsys):
     # Control: proves the destructive test above reaches the approval decision.

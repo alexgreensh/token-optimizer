@@ -93,6 +93,7 @@ _ENGINE_SCRIPTS = (
     "price_ratios.py",
     "task_boundary_guard.py",
     "attachment_guard.py",
+    "postcompact_note.py",
     "postcompact_restore.py",
     "postcompact_savings.py",
     "postcompact_reread.py",

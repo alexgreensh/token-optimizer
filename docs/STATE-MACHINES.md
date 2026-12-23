@@ -55,6 +55,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20i | Upgrade correction of booked savings | `_measure/booked_correction.py`, `_measure/trim_truth.py` | trends.db `savings_voids` + `token_optimizer_meta`, `structural_trims.jsonl` |
 | 20j | Shorter MCP guides | `_measure/listing_trim.py`, `desktop/token-optimizer-desktop/src/listing-trim.ts` | `listing-trim.json`, `listing-trim-receipts/`, trends.db `listing_trim_sessions` + savings rows |
 | 20k | Lean restore after a compaction | `postcompact_restore.py`, `postcompact_savings.py` | `<SNAPSHOT_DIR>/postcompact-restore/<hash>.json` |
+| 20k-2 | Short note after a compaction (Claude Code) | `postcompact_note.py` | `<SNAPSHOT_DIR>/postcompact-note/<session>.pending`, `.claimed` |
 | 20l | Re-read ranges after a compaction | `postcompact_reread.py` | `<SNAPSHOT_DIR>/postcompact-reread/<hash>.json` |
 | 20m | Queue that books session savings | `_measure/lever_materialize.py` | `session-store/lever-materialize.queue/`, trends.db `lever_materialize_receipts` |
 | 20n | Cache lifetime per kind of session | `cache_ttl_cohorts.py`, `cache_ttl_launch.py` | `cache-ttl-cohorts/state.json`, `cache-ttl-cohorts/launches.json` |
@@ -956,6 +957,27 @@ is still counted, losses included.
 fix, an agent marked `[finished]`); a continuation is dropped only when the restore or Claude Code's own
 summary already says it; failed checks, open items, rules and files stay whole.
 **Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off`.
+
+---
+
+## 20k-2. Short note after a compaction, Claude Code (`postcompact_note.py`)
+
+**Session:** `ABSENT -> PENDING -> CLAIMED -> ABSENT`. The state is the file's ending.
+
+| From | Guard | Next |
+|---|---|---|
+| any | SessionStart after a compaction, the save holds a rule, open work or an unconfirmed fix | PENDING |
+| any | the same, but the save holds none of these | ABSENT |
+| PENDING | first tool call or prompt of the main session, one rename wins | CLAIMED |
+| CLAIMED | the note was written, or the summary already says every line | ABSENT |
+| CLAIMED, older than 30 s | next prompt, and the transcript does not show the note | delivered, ABSENT |
+| any | older than two days | ABSENT, swept at the next compaction |
+
+**Invalid:** two notes for one compaction; a note in a subagent; a credit for the text no longer sent.
+**Invariants:** a rule that neither the summary nor a kept message says is always sent, whatever its length;
+when the summary cannot be read, every line that was put aside goes out.
+**Kill switch:** `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off` brings back the long note at SessionStart. Other
+hosts, and Claude Code with `TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER=on`, keep 20k.
 
 ---
 

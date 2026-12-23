@@ -852,14 +852,20 @@ def main(hooks_dir: str) -> int:
     payload = hook_state_markers.read_stdin_json(_STDIN_MAX_BYTES)
     if not payload:
         return 0
+    mark = hook_state_markers._safe_sid(str(payload.get("session_id") or "")) + ".pending"
+    if os.path.exists(os.path.join(_snapshot_dir(), "postcompact-note", mark)):
+        import postcompact_note
+        return postcompact_note.run_with_note(payload, _snapshot_dir(), lambda: _route(payload, hooks_dir))
+    return _route(payload, hooks_dir)
 
+
+def _route(payload: dict[str, Any], hooks_dir: str) -> int:
     if payload.get("hook_event_name") == "PostToolUseFailure":
         return _handle_failure_fast(payload)
 
     tool_name = str(payload.get("tool_name") or "")
     sid = str(payload.get("session_id") or "")
     snap = _snapshot_dir()
-
     # If coverage funnel or quality throttle tick is due, use full runner.
     if os.environ.get("TOKEN_OPTIMIZER_COVERAGE_FUNNEL", "").strip() == "1":
         return _delegate_to_runner(payload, hooks_dir)
@@ -978,7 +984,7 @@ def main(hooks_dir: str) -> int:
     if tool_name == "Read":
         return _handle_read_posttool(snap, sid, payload, has_err, hooks_dir)
 
-    # 6. Any other small unhandled tool: spool activity without importing posttooluse_runner.
+    # 6. Any other small unhandled tool: spool activity directly.
     if small_resp and _below_archive_threshold(payload):
         if sid:
             if not _spool_record_direct(snap, sid, {

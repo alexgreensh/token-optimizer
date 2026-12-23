@@ -8,10 +8,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pickle
 import re
 import statistics
 import sys
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -39,6 +41,7 @@ def _time(value):
 # this check more than once; an unchanged transcript is read only the first
 # time, and a file that grew is read again on its own. Entries hold only the
 # small records the check needs (sizes, stamps, hashed call ids), never transcript text.
+# They stay packed: as objects, a month of them held hundreds of MB until the build ended.
 _EVENTS = {}
 _EVENTS_MAX = 20000
 _TAGS = ('"tool_use"', '"skill_listing"', '"deferred_tools_delta"', '"mcp_instructions_delta"', '"cwd"',
@@ -144,7 +147,7 @@ def _events(source, cache=None):
     if key is not None and key in _EVENTS:
         if cache is not None:
             cache.seen(source)  # still listed: a full pass must not forget it
-        return _EVENTS[key]
+        return pickle.loads(zlib.decompress(_EVENTS[key]))
     ev = cache.get(*key) if cache is not None and key is not None else None
     if ev is None:
         ev = _read_events(source)
@@ -153,7 +156,7 @@ def _events(source, cache=None):
     if key is not None and not ev['error']:
         if len(_EVENTS) >= _EVENTS_MAX:
             _EVENTS.clear()
-        _EVENTS[key] = ev
+        _EVENTS[key] = zlib.compress(pickle.dumps(ev, pickle.HIGHEST_PROTOCOL), 1)
     return ev
 
 

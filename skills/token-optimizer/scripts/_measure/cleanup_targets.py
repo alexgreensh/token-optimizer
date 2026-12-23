@@ -130,11 +130,39 @@ def _plugins(facade, data):
 _SCRIPT_EXTS = frozenset({'.md', '.py', '.sh', '.bash', '.zsh', '.js', '.ts', '.mjs', '.cjs', '.json'})
 
 
+_PART_CHARS = 1_000_000
+
+
+def _by_width(texts):
+    """The lines of `texts` in parts, each with only 1, 2 or 4 byte characters.
+
+    One emoji makes Python store its whole string with 4 bytes per character, and the
+    instructions of all projects together are tens of MB. No name spans a line end, so
+    a search over the parts finds what a search over one joined text would."""
+    held = {1: [], 2: [], 4: []}
+    size = dict.fromkeys(held, 0)
+    for text in texts:
+        for line in (text,) if text.isascii() else text.split('\n'):
+            top = '' if line.isascii() else max(line)
+            width = 1 if top <= '\xff' else 2 if top <= '\uffff' else 4
+            held[width].append(line)
+            size[width] += len(line)
+            if size[width] >= _PART_CHARS:
+                yield '\n'.join(held[width])
+                held[width], size[width] = [], 0
+    for lines in held.values():
+        if lines:
+            yield '\n'.join(lines)
+
+
 def dependencies(facade, data, *, strict=False):
     """Index instructions, hooks, scripts, and project memories. Exclude a skill's own definition.
 
     Covers every project this profile knows, because what a caller removes is
     global. ``strict`` raises when an existing file cannot be read.
+    Returns {owner: text}. The key None holds this profile and project as one text (the
+    skill list looks for settings.json in it); other projects come under tuple keys,
+    which no skill name equals.
     """
     from . import instruction_reach, project_md_walk
     documents = {}
@@ -189,9 +217,11 @@ def dependencies(facade, data, *, strict=False):
             if strict:
                 raise
     skip = [h for h in (home, facade.CLAUDE_DIR) if h]
-    documents.setdefault(None, []).extend(
-        instruction_reach.other_project_text(facade, strict=strict, skip=skip))
-    return {owner: '\n'.join(texts) for owner, texts in documents.items()}
+    documents.setdefault(None, [])
+    docs = {owner: '\n'.join(documents.pop(owner)) for owner in list(documents)}
+    others = instruction_reach.other_project_text(facade, strict=strict, skip=skip)
+    docs.update((('other projects', n), part) for n, part in enumerate(_by_width(others)))
+    return docs
 
 
 def _referenced(docs, name, mcp=False):

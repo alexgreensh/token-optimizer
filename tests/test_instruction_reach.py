@@ -109,6 +109,21 @@ def test_our_own_entry_does_not_count_as_a_mention_when_home_is_a_project(setup)
     assert cut(setup) == first
 
 
+@pytest.mark.parametrize("line", ["Fertig \U0001F389", "Caf\u00e9 \u2014 today"])
+def test_our_own_entry_does_not_count_as_a_mention_beside_special_characters(tmp_path, monkeypatch, aged_by_mtime, line):
+    """settings.json is looked up as a whole in the searched text, so that text must stay in one piece."""
+    raw = RAW.replace('"theme": "dark"', '"theme": "dark",\n  "statusMessage": "%s"' % line)
+    env = _make_env(tmp_path, monkeypatch, raw_settings=raw)
+    other = tmp_path / "finance"
+    other.mkdir()
+    (other / "CLAUDE.md").write_text(line + "\n", encoding="utf-8")
+    worked_in(env, other)
+    first = cut(env)
+    assert first == {NAMED, UNNAMED}
+    assert line in (env["claude_dir"] / "settings.json").read_text(encoding="utf-8")
+    assert cut(env) == first
+
+
 def test_deleted_project_and_transcript_without_a_folder_are_ignored(setup, tmp_path):
     from _measure import instruction_reach
     worked_in(setup, tmp_path / "gone")

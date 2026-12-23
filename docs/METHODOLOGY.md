@@ -20,7 +20,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R4 | **Since install separates evidence.** Show measured and estimated action savings separately, with stated-baseline routing in its own estimated band. | `test_since_install_all_in.py` |
 | R5 | **Longer never means smaller.** For non-negative parts, a longer window is at least the shorter one, and since install is at least the last 30 days. | `test_savings_invariants.py` |
 | R6 | **Every request counted once.** Streamed and replayed requests fold to one by request id, across sessions. | `test_usage_counted_once.py` |
-| R7 | **Only real work counts.** Synthetic fixtures, screenshots priced as text, and twin rows are excluded. Benchmark sessions with transcript-proven API usage count. A session that lies on disk more than once counts once: of the bookings rebuilt for one tool call, only the copy with the most requests counts. What a shorter copy did alone afterwards is not counted. | `test_counted_views.py`, `test_transcript_backfill.py`, `test_copied_sessions.py` |
+| R7 | **Only real work counts.** Synthetic fixtures, screenshots priced as text, and twin rows are excluded. Benchmark sessions with transcript-proven API usage count. A session that lies on disk more than once counts once: of the bookings rebuilt for one tool call, only the copy with the most requests counts. What a shorter copy did alone afterwards is not counted. | `test_counted_views.py`, `test_transcript_backfill.py`, `test_copied_sessions.py`, `test_copied_sessions_closes.py` |
 | R8 | **A debit mirrors its credit.** If a credit is left out (screenshot archive), its reversal (re-expanding that screenshot) is left out too. | `test_counted_views.py` |
 | R9 | **Price by token class and exact model.** Fresh input, cache read, 5-minute cache write, 1-hour cache write and output each have their own rate, for the model generation that ran. | `test_counted_pricing_integrity.py` |
 | R10 | **Unknown is $0 and said out loud.** A model or class with no known price is never given a guessed price. Its tokens are listed as unpriced and still count, once, in the tokens kept out of context. | `test_counted_pricing_integrity.py` |
@@ -640,7 +640,9 @@ removal day using the same cohort as section 3.3. Each day has a durable close
 in `counted_day_close`. The lifetime subtotal sums those closes across all
 history and retains the days covered by source retention.
 
-A lower reading stays on hold for seven days. A completed pricing update can
+A lower reading stays on hold for seven days. Copies of one session that
+an older version counted are the exception: they come off once, on the first page
+build after the update, with that reason beside the number. A completed pricing update can
 correct it immediately. A newly observed day with net costs records a debit
 correction when first booked. Each decrease records the previous value, the
 revised value and the reason. The headline shows the most recent correction

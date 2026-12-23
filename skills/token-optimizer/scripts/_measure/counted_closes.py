@@ -260,6 +260,10 @@ def _refresh_overall(facade, conn, since_install, monthly, now, version, pending
     # A row closed after a full read of Token Optimizer's own cost carries the
     # scan version. The first full read may lower the balance once.
     old_scan, full_scan = "", _COST_SCAN if all_in.get("costs_counted") and not pending else ""
+    if prior:
+        from . import structural_dedupe
+        prior = (prior[0], structural_dedupe.correct_overall(
+            conn, sys.modules[__name__], prior[1], current, min(since, prior[2]), max(day, prior[0]), stamp), *prior[2:])
     debit, missing_sources = _overall_evidence(
         facade, conn, since, now.timestamp(), current, prior[1] if prior else current)
     if prior:
@@ -308,8 +312,10 @@ def refresh(facade, conn, now=None, *, since_install=None, monthly=(None, None))
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         version = str(facade._COUNTED_PRICING_VERSION)
         with _transaction(conn):
-            from . import counted_foreign
+            from . import counted_foreign, structural_dedupe
+            _create_counted(conn)
             restated = counted_foreign.correct_closes(facade, conn, sys.modules[__name__], now.isoformat())
+            restated += structural_dedupe.correct_closes(facade, conn, sys.modules[__name__], now.isoformat())
             written, pending, missing = _refresh_counted(facade, conn, now.date(), now.isoformat(), version)
             written += restated
             if since_install:
@@ -361,13 +367,16 @@ def total(conn):
 
 
 def total_overall(conn):
-    """Read the newest daily all-in balance, including its rolling context."""
+    """Read the newest daily all-in balance, including its rolling context.
+
+    Corrections made together are shown together: their sum and every reason."""
     try:
         row = conn.execute("""
             SELECT usd, since, held_since, estimated_usd, last_30d_usd, applied_at, from_usd, to_usd, reason_text
             FROM (SELECT * FROM overall_day_close ORDER BY day DESC LIMIT 1)
-            LEFT JOIN (SELECT applied_at, from_usd, to_usd, reason_text
-                       FROM overall_corrections ORDER BY applied_at DESC, id DESC LIMIT 1) ON 1 = 1""").fetchone()
+            LEFT JOIN (SELECT applied_at, SUM(from_usd) AS from_usd, SUM(to_usd) AS to_usd, GROUP_CONCAT(reason_text, ' ') AS reason_text
+                       FROM (SELECT * FROM overall_corrections
+                             WHERE applied_at = (SELECT MAX(applied_at) FROM overall_corrections) ORDER BY id)) ON 1 = 1""").fetchone()
     except (sqlite3.Error, AttributeError):
         return None
     if row is None:

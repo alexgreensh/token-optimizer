@@ -166,7 +166,9 @@ function readUsage(usage: Record<string, unknown>) {
   const cacheWrite5m = nonNeg(cacheCreation.ephemeral_5m_input_tokens ?? usage.ephemeral_5m_input_tokens ?? usage.cacheWrite5m ?? 0);
   const cacheWrite = nonNeg(usage.cacheCreationInputTokens ?? usage.cache_creation_input_tokens
     ?? usage.cacheWrite ?? (cacheWrite1h + cacheWrite5m));
-  return { input, inputForCost, output, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m };
+  const native = usage.input != null && usage.inputTokens == null && usage.input_tokens == null;
+  const promptTokens = native ? inputForCost + cacheRead + cacheWrite : 0;
+  return { input, inputForCost, output, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m, promptTokens };
 }
 
 /** Common prefixes to strip before extracting a topic. */
@@ -340,6 +342,7 @@ export function parseSessionLines(
   let exactCostUsd = 0;
   let pricedUsageSeen = false;
   let messageCount = 0;
+  let lastPromptTokens: number | undefined;
   const requestUsage = new Map<string, UsageBucket>();
   const modelUsage: Map<string, number> = new Map();
   const modelTokenBuckets: NonNullable<AgentRun["modelTokenBuckets"]> = Object.create(null);
@@ -387,7 +390,9 @@ export function parseSessionLines(
         (record.usage as Record<string, unknown>);
 
       if (usage) {
-        const { inputForCost, output: out, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m } = readUsage(usage);
+        const { inputForCost, output: out, cacheRead, cacheWrite, cacheWrite1h, cacheWrite5m, promptTokens } = readUsage(usage);
+        // A failed request records zeros and says nothing about the context.
+        if (promptTokens > 0) lastPromptTokens = promptTokens;
 
         const modelId =
           (msg?.model as string) ?? (record.model as string) ?? "unknown";
@@ -510,6 +515,7 @@ export function parseSessionLines(
     sessionId,
     agentName,
     project: agentName, // OpenClaw scopes by agent, not project
+    ...(lastPromptTokens === undefined ? {} : { lastPromptTokens }),
     timestamp: firstTs ?? new Date(),
     durationSeconds,
     tokens,

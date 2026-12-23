@@ -24,6 +24,11 @@ export type RunType = "manual" | "heartbeat" | "cron";
 export type Outcome = "success" | "failure" | "empty" | "abandoned";
 export type Severity = "low" | "medium" | "high" | "critical";
 
+/** How full the context is now. tokens.input is a sum over all requests, so it only stands in when nothing better is known. */
+export function contextTokens(run: Pick<AgentRun, "tokens" | "lastPromptTokens">): number {
+  return run.lastPromptTokens ?? run.tokens.input;
+}
+
 export interface AgentRun {
   system: "openclaw";
   sessionId: string;
@@ -32,6 +37,8 @@ export interface AgentRun {
   timestamp: Date;
   durationSeconds: number;
   tokens: TokenBreakdown;
+  /** Prompt size of the last request, known where usage has OpenClaw's own names. */
+  lastPromptTokens?: number;
   costUsd: number;
   model: string;
   rawModel?: string;

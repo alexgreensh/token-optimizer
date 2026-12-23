@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.EXPENSIVE_MODELS = void 0;
 exports.totalTokens = totalTokens;
 exports.billableTokens = billableTokens;
+exports.contextTokens = contextTokens;
 function totalTokens(t) {
     return t.input + t.output + t.cacheRead + t.cacheWrite;
 }
@@ -15,6 +16,10 @@ function totalTokens(t) {
  */
 function billableTokens(t) {
     return t.input + t.cacheWrite + t.output;
+}
+/** How full the context is now. tokens.input is a sum over all requests, so it only stands in when nothing better is known. */
+function contextTokens(run) {
+    return run.lastPromptTokens ?? run.tokens.input;
 }
 /** Models considered expensive (should not be used for heartbeat/cron tasks). */
 exports.EXPENSIVE_MODELS = new Set([

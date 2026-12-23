@@ -656,6 +656,7 @@ decision. The policy file goes one way, the receipts go the other.
 | both halves present | RECORDED once; replaying the queue adds nothing |
 | shorter name list, but the recorded sent text lacks the grouped names | that list earns nothing |
 | a request wrote the list again, and the one before had the same list and model | the moved schemas count at the write price, no charge for the cold list |
+| a tool loaded later, then a compaction | its charge ends there; loaded again, it is charged again |
 | a request found the list cold in any other case | read price, and the whole rewrite is charged |
 | subagent: its own waiting list does not name the tool the parent's receipt moved | stays NONE: it may never have had the tool |
 | request copied from another transcript (a fork) | counted only for the first session that claims it |

@@ -229,6 +229,18 @@ def test_a_loaded_tool_is_charged_as_a_write_again_when_it_is_written_again(faca
     assert after - before == pytest.approx(1000 * (6.0 - 0.30) / 1e6, abs=2e-6)
 
 
+def test_the_charge_for_a_loaded_tool_ends_at_a_compaction(facade, conn, tmp_path):
+    """Loaded at 100,000 tokens, three requests later the context is summarized: ten more requests carry nothing."""
+    load = [("ToolSearch", {"query": "select:Workflow"})]
+    requests = [(100_000, 0)] * 4 + [(20_000, 0)] * 10
+    once = priced(facade, conn, tmp_path / "a", requests, calls={0: load})["detour_usd"]
+    trip = lambda prompt: (prompt + 10) * 0.30 + 180 * 6.0 + 120 * 15.0  # noqa: E731
+    assert once == pytest.approx((trip(100_000) + 1000 * (6.0 + 3 * 0.30)) / 1e6, abs=2e-6)
+    conn.execute("DELETE FROM savings_events")
+    twice = priced(facade, conn, tmp_path / "b", requests, calls={0: load, 5: load})["detour_usd"]
+    assert twice - once == pytest.approx((trip(20_000) + 1000 * (6.0 + 8 * 0.30)) / 1e6, abs=2e-6)
+
+
 @pytest.mark.parametrize("requests, writes", [
     ([(15_000, 5_000), (20_000, 100), (15_000, 5_300)], 2), ([(19_990, 10), (20_000, 100), (20_100, 100)], 0)])
 def test_a_shorter_list_counts_at_the_write_price_where_it_was_written(facade, conn, tmp_path, requests, writes):

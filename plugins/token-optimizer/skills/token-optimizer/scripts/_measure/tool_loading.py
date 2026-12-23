@@ -35,7 +35,8 @@ Invariants:
   - A shorter name list is credited per list Claude Code recorded, never above
     the cut the receipt reports, and only until the next compaction.
   - Every doubt is charged to us: a request that found our tool list cold pays for
-    writing all of it, and each tool loaded later pays its whole round trip. Moved
+    writing all of it, and each tool loaded later pays its round trip and its place in every
+    request until the next compaction. Moved
     schemas are credited at the cache-read price. The one exception for both: the
     request before had the same list on the same model, and this one wrote it again.
     Then the stock list had expired too: write price, and no charge.
@@ -313,13 +314,17 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
     calls: dict[int, list[str]] = {}
     for index, text in facts["loads"]:
         calls.setdefault(index, []).append(text)
+    prompts = [lever_savings._turn_prompt_tokens(request) for request in facts["requests"]]
+    ends = [i for i in range(1, len(prompts)) if prompts[i] < 0.6 * prompts[i - 1]] + [len(prompts)]
+    in_prompt: set[str] = set()
     for index, request in enumerate(facts["requests"]):
         sent = request.get("sent")
         gone = [n for n in moved if sent is not None and n not in sent["eager"]]
-        prompt = lever_savings._turn_prompt_tokens(request)
+        prompt = prompts[index]
         before, compacted, previous = previous, prompt < 0.6 * previous, prompt
         if compacted:
             shorter, lists = 0.0, []  # the list is sent again, and recorded again
+            later, in_prompt = [], set()  # a loaded tool waits again: to use it, it has to be loaded again
         new = min(cut, facts["cuts"].get(index, 0)) / LIST_CHARS_PER_TOKEN
         shorter += new
         if new:
@@ -365,13 +370,14 @@ def record_session(facade, conn: sqlite3.Connection, *, session_uuid: str, facts
             cost += prefix * (r_write - r_read)
             cold_requests += 1
         for text in calls.get(index, ()):
-            hit = [n for n in gone if n not in loaded and (text == n or re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text))]
+            hit = [n for n in gone if n not in in_prompt and (text == n or re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text))]
             for name in hit:
                 loaded.add(name)
+                in_prompt.add(name)
                 later.append((prompt, size[name], size[name]))
                 trip = (prompt * r_read + DETOUR_INPUT_TOKENS * r_write
                         + DETOUR_OUTPUT_TOKENS * float(card.get("output") or 5 * fresh))
-                carry = size[name] * (r_write + r_read * (len(facts["requests"]) - index - 1))
+                carry = size[name] * (r_write + r_read * (next(end for end in ends if end > index) - index - 1))
                 detour += trip + carry
                 cost += trip + carry
         announced = announced or bool(gone)

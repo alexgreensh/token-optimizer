@@ -72,6 +72,8 @@ def compute_delta(old_content, new_content, filename="file"):
     - Diff output exceeds MAX_DELTA_CHARS
     - Content is identical
     """
+    # A Read shows \r\n as \n, and the text kept after an Edit has \n only.
+    old_content, new_content = old_content.replace("\r\n", "\n"), new_content.replace("\r\n", "\n")
     if old_content == new_content:
         return None, None
 

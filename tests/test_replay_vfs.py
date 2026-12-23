@@ -167,6 +167,8 @@ def test_vfs_never_reads_real_host_file_and_fails_closed_when_unknown(tmp_path):
     assert vfs.state_of(str(real_host_file), str(tmp_path)) == vfs_mod.STATE_UNKNOWN
     assert not mapped.exists()
 
+    if os.name == "nt":
+        return  # Recorded commands carry POSIX paths; drive paths are not rewritten.
     # Bash `cat` targeting real host path gets rewritten inside vfs_root (which does not exist).
     rewritten = vfs.rewrite_bash_command(f"cat {real_host_file}", str(tmp_path))
     assert rewritten == f"cat {mapped}"

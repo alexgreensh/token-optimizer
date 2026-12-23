@@ -1580,7 +1580,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
                     session_id=session_id, mode=mode, language=language, quiet=quiet,
                     save_hook_context_enabled=save_hook_context_enabled,
                     current_stat=current_stat, new_hash=digest, safe_new_content=current,
-                    delta_text=delta, delta_stats=stats, old_tokens=estimate_host_billed_tokens(current, ext=ext),
+                    delta_text=delta, delta_stats=stats, old_tokens=estimate_host_billed_tokens(current.replace("\r\n", "\n"), ext=ext),
                     emit_fn=_emit_pretool_response, log_decision_fn=_log_decision,
                     log_savings_fn=_log_savings_event, reset_fn=_reset_replacement_state,
                     estimate=estimate_tokens, within_cap=_additional_context_within_cap,
@@ -1614,7 +1614,7 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
         )
         return
 
-    tokens_est = estimate_host_billed_tokens(current, ext=ext)
+    tokens_est = estimate_host_billed_tokens(current.replace("\r\n", "\n"), ext=ext)
     summary: Optional[StructureMapResult] = None
     reason_code = "unsupported_language"
     if is_structure_supported_file(file_path):

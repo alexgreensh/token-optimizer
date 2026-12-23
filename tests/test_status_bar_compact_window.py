@@ -143,12 +143,12 @@ def test_compact_window_env_beats_settings(sb, monkeypatch):
 
 
 def test_compact_window_pct_override_counts_as_override(sb, monkeypatch):
-    """The pct override alone still shrinks the window: tokens is an int."""
+    """The pct override alone still shrinks the window, counted from the full 1M: tokens is an int."""
     monkeypatch.setenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "50")
     _seed_transcript(sb)
     _write_settings(sb, {})
     cw = sb.status_bar_payload(SID)["compactWindow"]
-    assert cw["tokens"] == 367000 * 50 // 100
+    assert cw["tokens"] == 967000 * 50 // 100
     assert "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" in cw["source"]
 
 

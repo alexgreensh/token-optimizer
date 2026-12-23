@@ -96,7 +96,7 @@ def test_the_template_makes_a_page_that_can_be_shown(cli):
     cli.DASHBOARD_PATH.write_text(page, encoding="utf-8")
     with pytest.raises(ValueError):
         page_at_once.Shown([str(cli.DASHBOARD_PATH)])
-    data = json.dumps({"generated_at": "2026-12-01T10:00:00.5"})
+    data = json.dumps({"generated_at": "2026-12-01T10:00:00.500000"})
     cli.DASHBOARD_PATH.write_text(page.replace("window.__TOKEN_DATA__ = null;", "window.__TOKEN_DATA__ = %s;" % data, 1), encoding="utf-8")
     shown = page_at_once.Shown([str(cli.DASHBOARD_PATH)])
     assert shown.time == time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1)) + 0.5

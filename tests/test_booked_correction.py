@@ -55,10 +55,11 @@ def db(m):
 
 
 def book(m, event_type, n, days, tokens, usd, detail):
+    """Local time, on the clock of the transcripts: this file may have been loaded minutes ago."""
     with db(m) as conn:
         return conn.execute(
             "INSERT INTO savings_events(timestamp,event_type,tokens_saved,cost_saved_usd,session_id,session_uuid,detail,model)"
-            " VALUES(?,?,?,?,?,?,?,?)", ((datetime.now() - timedelta(days=days)).isoformat(), event_type, tokens, usd,
+            " VALUES(?,?,?,?,?,?,?,?)", (at(days).astimezone().replace(tzinfo=None).isoformat(), event_type, tokens, usd,
                                          sid(n), sid(n), detail, MODEL)).lastrowid
 
 

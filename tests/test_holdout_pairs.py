@@ -587,6 +587,27 @@ def test_real_pilot_commands_run_once_score_pause_and_restore(local):
     assert restored["net_tokens"] == -1700 and restored["paused"] is None
 
 
+def test_the_host_gets_our_input_and_output_on_windows(local, monkeypatch, tmp_path):
+    import measure  # noqa: F401  the command line always has it loaded
+    from _measure import pilot_report
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0)
+
+    with open(tmp_path / "in", "w+") as given, open(tmp_path / "out", "w+") as shown:
+        for name, stream in (("stdin", given), ("stdout", shown), ("stderr", shown)):
+            monkeypatch.setattr(sys, name, stream)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(subprocess, "run", run)
+        code = pilot_report.main(["--run", "job", "--family", "f", "--model", "m", "--effort", "high",
+                                  "--context", "clean", "--feature", "bash", "--", "host"])
+        monkeypatch.undo()
+        assert code == 0
+        assert [seen.get(k) for k in ("stdin", "stdout", "stderr")] == [given, shown, shown]
+
+
 def test_scoring_requires_the_right_complete_job_once(local, monkeypatch):
     job = holdout.start_job("job", **JOB)
     _observe(monkeypatch, job, "one")

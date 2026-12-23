@@ -750,7 +750,10 @@ def _trial_command(args, facade):
         started = time.monotonic()
         try:
             # No shell, replay, redirection or inspection of the user's command.
-            child = subprocess.run(args[separator + 1:], env={**os.environ, holdout.JOB_ENV: job})
+            # Windows hands input and output on only when they are named.
+            from .runtime import _windows_stdio_kwargs
+            child = subprocess.run(args[separator + 1:], env={**os.environ, holdout.JOB_ENV: job},
+                                   **_windows_stdio_kwargs())
             return child.returncode
         finally:
             holdout.end_run(job, round(1000 * (time.monotonic() - started)))

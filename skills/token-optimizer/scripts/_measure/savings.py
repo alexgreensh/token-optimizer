@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo, install_spend
+from . import _compat, dated_cards, install_baseline, baseline_provenance, own_price_card, like_for_like, counted_markers, counted_orphans, counted_subagents, headline, structural_report, savings_story, transcript_stream, token_type_split, upgrade_drain_control, limit_units, capacity_gain, pilot_report, routing_credit, run_memo, install_spend
 
 def _counted_event_utc(ts):
     """Convert local event timestamps to UTC, respecting local DST."""
@@ -761,8 +761,8 @@ def _counted_marker_backfill(conn, max_files=None,
                              deadline_seconds=None,
                              quiet=None):
     """One-time representation of the pre-ledger era (before
-    _COUNTED_LEDGER_ERA_START) from the transcripts' own "Full result archived"
-    markers -- the Mar-Apr ledger logged 17 events against 305 physical markers.
+    _COUNTED_LEDGER_ERA_START) from the tool results in the transcripts that
+    end in our own pointer (counted_markers).
     Cursor-resumable over collect passes. Completed passes retry changed source
     evidence; unavailable history retains its coverage and refresh status."""
     _measure_facade = _compat.facade()
@@ -774,7 +774,7 @@ def _counted_marker_backfill(conn, max_files=None,
         return {**stats, "done": True}
     try:
         _measure_facade._reprice_counted_rows_once(conn)
-        stored = _measure_facade._counted_stored_rows(conn)
+        stored = counted_markers.proven(_measure_facade, _measure_facade._counted_stored_rows(conn))
         pending_markers = [r for r in stored.values() if r["source"] == "mk"
                            and (_measure_facade._counted_pricing_detail(r.get("pricing_detail")).get("version") != _measure_facade._COUNTED_PRICING_VERSION
                                 or _measure_facade._counted_pricing_detail(r.get("pricing_detail")).get("refresh_incomplete"))]
@@ -881,7 +881,6 @@ def _counted_marker_backfill(conn, max_files=None,
                         index = int(old["event_key"].rsplit(":", 1)[1])
                         marker_dt, marker_tokens = markers[index]
                         marker_dt = marker_dt or turns[0][0]
-                        marker_tokens = int(marker_tokens or _measure_facade._COUNTED_MARKER_MEDIAN_TOKENS)
                         previous = _measure_facade._counted_score_detail(turns, compacts, marker_dt, marker_tokens, tier_data)
                         continuous = (continuous and old["event_ts"] == marker_dt.isoformat()
                                       and old["tokens"] == marker_tokens and previous["observed"]
@@ -900,14 +899,14 @@ def _counted_marker_backfill(conn, max_files=None,
                 continue
             sid = _measure_facade.Path(sp).stem
             for i, (m_dt, m_tok) in enumerate(markers):
-                tok = int(m_tok or _measure_facade._COUNTED_MARKER_MEDIAN_TOKENS)
+                tok = int(m_tok)
                 ev_dt = m_dt or turns[0][0]
                 score = _measure_facade._counted_score_detail(
                     turns, compacts, ev_dt, tok, tier_data)
-                key = f"mk:{sid}:{i}"
+                key = counted_markers.row_key(sid, i)
                 if _measure_facade._counted_store_score(conn, key, "mk", sid, ev_dt.isoformat(), tok,
                                         score, path.stat().st_mtime, proof, old=stored.get(key),
-                                        magnitude_basis="sized_marker" if m_tok else "estimated_marker",
+                                        magnitude_basis=counted_markers.BASIS,
                                         identity_verified=True):
                     stats["rows_written"] += 1
         if paths and last == paths[-1]:

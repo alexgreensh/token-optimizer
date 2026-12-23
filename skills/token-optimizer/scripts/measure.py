@@ -3569,19 +3569,16 @@ _COUNTED_CE_EXCLUDED_FEATURES = (
     "delta_read", "delta_read_reread", "read_retry_cost",  # signed effects belong to savings_events
     "structure_map", "big_read_preview", "contextignore_block", "redundant_block",  # same: savings_events owns it
 )
-# Ledger events count from here; earlier months use transcript markers instead
-# (the Mar-Apr ledger logged 4+13 events against 73+232 physical markers).
+# Ledger events count from here; earlier months use the pointers in the
+# transcripts' tool results instead (_measure/counted_markers.py).
 _COUNTED_LEDGER_ERA_START = "2026-05-01"
-# Old-format markers carry no size; median of the 33 sized Mar-May markers.
-_COUNTED_MARKER_MEDIAN_TOKENS = 3100
-_COUNTED_MARKER_RX = re.compile(r"Full result archived(?: \(([0-9,]+) chars\))?")
 # Per-collect-pass caps: the backlog drains over flushes (same philosophy as
 # _COLLECT_MAX_PER_RUN); `counted-backfill` runs uncapped interactively.
 _COUNTED_MAX_SESSIONS_PER_PASS = 8
 _COUNTED_MARKER_FILES_PER_PASS = 120
 _COUNTED_PASS_DEADLINE_SECONDS = 6.0
-_COUNTED_META_MARKER_DONE = "counted_marker_backfill_done"
-_COUNTED_META_MARKER_CURSOR = "counted_marker_backfill_cursor"
+_COUNTED_META_MARKER_DONE = "counted_result_pointer_backfill_done"
+_COUNTED_META_MARKER_CURSOR = "counted_result_pointer_backfill_cursor"
 
 
 _counted_event_utc = _measure_compat.bind(_measure_providers['savings']._counted_event_utc, __name__)

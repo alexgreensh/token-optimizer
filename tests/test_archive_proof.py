@@ -55,6 +55,8 @@ def _log(m, path, session=SID):
 
 
 def _an_hour_later(m, db):
+    from _measure import archive_proof
+    archive_proof._searched.clear()
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='token_optimizer_meta'").fetchone():
         db.execute("DELETE FROM token_optimizer_meta WHERE key='archive_proof_pass'")
         db.commit()
@@ -280,9 +282,63 @@ def test_one_build_searches_once_however_many_totals_it_asks_for(m, tmp_path, mo
         m._savings_since_install()
         return [page["archive_open_sessions"] for page in pages]
     assert build() == [2, 2, 2] and read == ["s0.jsonl"]
-    clock = archive_proof.time.time
-    monkeypatch.setattr(archive_proof.time, "time", lambda: clock() + archive_proof.PASS_SECONDS + 1)
+    clock, later = archive_proof.time.time, [archive_proof.LEFT_SECONDS + 1]
+    monkeypatch.setattr(archive_proof.time, "time", lambda: clock() + later[0])
+    assert build() == [2, 2, 2] and read == ["s0.jsonl"]  # a build that takes long
+    archive_proof._searched.clear()  # the next process
     assert build() == [1, 1, 1] and read == ["s0.jsonl", "s1.jsonl"]
+    later[0] += archive_proof.PASS_SECONDS + 1  # the same process, a server
+    assert build() == [0, 0, 0] and len(read) == 3
+
+
+def test_with_nothing_left_the_next_pass_waits_an_hour(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    clock, later = archive_proof.time.time, [0]
+    monkeypatch.setattr(archive_proof.time, "time", lambda: clock() + later[0])
+    path = tmp_path / "s.jsonl"
+    path.write_text(_lines("toolu_a", SHORT))
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        archive_proof.search(db)
+        _row(m, "toolu_a", path)
+        for seconds, left in ((archive_proof.LEFT_SECONDS + 1, 1), (archive_proof.PASS_SECONDS + 1, 0)):
+            later[0] = seconds
+            archive_proof._searched.clear()
+            archive_proof.search(db)
+            assert len(archive_proof._open(db)) == left
+
+
+def test_the_full_pass_does_not_wait_for_the_last_one(m, tmp_path):
+    from _measure import archive_proof
+    path = tmp_path / "s.jsonl"
+    path.write_text(_lines("toolu_a", SHORT))
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        archive_proof.search(db)
+        _row(m, "toolu_a", path)
+        archive_proof.search(db)
+        assert len(archive_proof._open(db)) == 1
+        archive_proof.search(db, everything=True)
+        assert archive_proof._open(db) == {}
+
+
+def test_a_pass_stopped_half_way_leaves_the_rest_pending(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    for i in range(3):
+        path = tmp_path / f"s{i}.jsonl"
+        path.write_text(_lines(f"toolu_{i}", SHORT, days=3 + i))
+        _row(m, f"toolu_{i}", path, days=3 + i, session=f"{SID[:-1]}{i}")
+    turns = iter((None, KeyboardInterrupt))
+
+    def checkpoint():
+        stop = next(turns, None)
+        if stop:
+            raise stop
+    monkeypatch.setattr(archive_proof.report_work, "checkpoint", checkpoint)
+    monkeypatch.setattr(archive_proof, "_search", lambda *_: ({}, []))
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        with pytest.raises(KeyboardInterrupt):
+            archive_proof.search(db)
+        assert archive_proof.open_sessions(db) == 2
+        assert archive_proof._read(db, archive_proof._PASS)["left"] is True  # so the next one comes in ten minutes
 
 
 def test_a_row_that_turns_a_day_old_between_two_builds_hides_nothing(m, tmp_path, monkeypatch):

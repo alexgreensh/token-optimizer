@@ -5,7 +5,7 @@ misses a result written to a subagent's own file, one that a long session has
 pushed out of the last 16 MB, and every row logged before the proof table existed.
 This pass reads the session's main file and its subagent files once, line by line,
 for all of its open rows together. It runs in the report build, at most once an
-hour, never in a hook.
+hour (every ten minutes while it has work left), never in a hook.
 
 What it stores in archive_verifications:
   pointer  the short version is in the transcript: the saving counts
@@ -31,10 +31,12 @@ from pathlib import Path
 import archive_verify
 from . import report_work, transcript_stream
 
-PASS_BYTES = 128 * 1024 * 1024  # per pass
+PASS_BYTES = 512 * 1024 * 1024  # per pass
 # One build asks for several totals, and they must rest on the same proof. The mark
-# is in the store, so other processes and the next report within the hour skip it too.
-PASS_SECONDS = 3600
+# is in the store, so the next report skips it too: for an hour, or for ten minutes
+# while a pass has left something over. A process never searches twice within the hour.
+PASS_SECONDS, LEFT_SECONDS = 3600, 600
+_searched = {}  # store file: when this process last searched for it
 GIVE_UP_DAYS = 3
 _PASS, _FAILED = 'archive_proof_pass', 'archive_proof_failed'  # keys in token_optimizer_meta
 REST_BYTES = 4 * 1024 * 1024
@@ -229,10 +231,21 @@ def search(conn, everything=False):
     if os.environ.get('TOKEN_OPTIMIZER_HOOK_STARTED_WALL') or conn.in_transaction:
         return
     now, cutoff = time.time(), _cutoff()
-    if not everything and 0 <= now - _read(conn, _PASS).get('at', 0) < PASS_SECONDS:
-        return
+    store = conn.execute('PRAGMA database_list').fetchone()[2]
+    if not everything:
+        last = _read(conn, _PASS)
+        rest = LEFT_SECONDS if last.get('left') else PASS_SECONDS
+        if 0 <= now - last.get('at', 0) < rest or 0 <= now - _searched.get(store, 0) < PASS_SECONDS:
+            return
     waiting = _open(conn, last=cutoff)
-    _write(conn, _PASS, {'at': now, 'cutoff': cutoff})
+    # Written first: a pass that is stopped half way has left something over.
+    _searched[store] = now
+    _write(conn, _PASS, {'at': now, 'cutoff': cutoff, 'left': bool(waiting)})
+    _settle(conn, waiting, everything)
+    _write(conn, _PASS, {'at': now, 'cutoff': cutoff, 'left': bool(_open(conn, last=cutoff))})
+
+
+def _settle(conn, waiting, everything):
     failed = _read(conn, _FAILED)
     spent, rollouts = 0, None
     for session, (called, older) in waiting.items():

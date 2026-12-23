@@ -131,7 +131,11 @@ def test_a_running_build_keeps_signing_and_a_killed_one_stops(cli, monkeypatch):
 def test_a_closed_terminal_is_a_failed_renewal(cli, monkeypatch, name):
     _old_page(cli)
     before = signal.getsignal(getattr(signal, name))
-    monkeypatch.setattr(cli, "generate_standalone_dashboard", lambda **_kw: os.kill(os.getpid(), getattr(signal, name)))
+
+    def build(**_kw):
+        assert signal.getsignal(getattr(signal, name)) != signal.SIG_DFL, "it would end without a word"
+        os.kill(os.getpid(), getattr(signal, name))
+    monkeypatch.setattr(cli, "generate_standalone_dashboard", build)
     signal.signal(getattr(signal, name), signal.SIG_DFL)
     try:
         assert _run(cli, ["dashboard", "--user"]) == 128 + getattr(signal, name)

@@ -139,6 +139,7 @@ def test_a_week_of_activity_is_parsed_once_per_window(measure, tmp_path, monkeyp
     # Another start is another slice, and an end before the last write is never kept.
     assert price(start + timedelta(days=2), now)["api_calls"] == 1 and len(parsed) == 2
     assert price(start, datetime(2026, 9, 5, tzinfo=timezone.utc))["api_calls"] == 1 and len(parsed) == 3
+    assert price(start, now) == first and len(parsed) == 4, "the cut week was not kept as the whole one"
     conn.close()
 
 

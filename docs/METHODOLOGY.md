@@ -638,9 +638,10 @@ removal day using the same cohort as section 3.3. Each day has a durable close
 in `counted_day_close`. The lifetime subtotal sums those closes across all
 history and retains the days covered by source retention.
 
-A lower reading stays on hold for seven days. Copies of one session that
-an older version counted are the exception: they come off once, on the first page
-build after the update, with that reason beside the number. A completed pricing update can
+A lower reading stays on hold for seven days. Two things an older
+version counted are the exception: copies of one session, and results from the
+first versions without proof that Claude received a shorter text. Each comes off
+once, on the first page build after the update, with its reason beside the number. A completed pricing update can
 correct it immediately. A newly observed day with net costs records a debit
 correction when first booked. Each decrease records the previous value, the
 revised value and the reason. The headline shows the most recent correction

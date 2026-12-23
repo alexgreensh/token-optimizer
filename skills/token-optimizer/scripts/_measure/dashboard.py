@@ -1,6 +1,6 @@
 """Definition-only implementations; mutable state belongs to measure."""
 from __future__ import annotations
-from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality
+from . import _compat, dated_cards, coverage_report, dashboard_history, feature_health, holdout_report, own_price_card, structural_ledger, archive_health, capacity_gain, codex_quality, page_at_once
 
 def _daemon_is_running():
     """Return True iff the dashboard daemon identity probe passes.
@@ -2587,28 +2587,6 @@ def _dispatch_dashboard(args):
                 _measure_facade.sys.exit(1)
             serve = True
 
-    def _note_hook_bounded():
-        """One stderr line when this run is bounded as a hook.
-
-        A piped-stdin invocation (an agent's shell tool, a runner script) is
-        indistinguishable from a real hook, so the 20s budget can kill a heavy
-        rebuild and the run exits 1 with no explanation -- the "dashboard
-        quietly skips itself" report. Real hook launchers pass --quiet, so
-        gating on it keeps hook logs clean while every non-quiet bounded run
-        says why and names the --user escape hatch. stderr only: stdout stays
-        clean for the `Dashboard:` line consumers parse.
-        """
-        if "--quiet" in args or "-q" in args:
-            return
-        print(
-            "[Token Optimizer] dashboard: stdin is not a terminal, so this run "
-            "is treated as a hook and the rebuild is capped at a "
-            f"{_measure_facade._dashboard_hook_budget_seconds():g}s budget; it "
-            "may be killed before it finishes or opens. Pass --user to force "
-            "an interactive run.",
-            file=_measure_facade.sys.stderr,
-        )
-
     if not cp:
         choice = dashboard_history.load(_measure_facade.RUNTIME_DIR)
         explicit = False
@@ -2633,9 +2611,13 @@ def _dispatch_dashboard(args):
             None if (serve or not _measure_facade._running_under_hook()) else _measure_facade._install_hook_budget(_measure_facade._dashboard_hook_budget_seconds())
         )
         if deadline is not None:
-            _note_hook_bounded()
+            page_at_once.note_hook_bounded(args)
         timed_out = False
+        shown = out = None
+        # The last page covers the saved number of days; another number has to wait.
+        at_once = not (quiet or serve or explicit or _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"))
         try:
+            shown = page_at_once.show(_measure_facade) if at_once else None
             lock = (_measure_facade._dashboard_selfheal_build_lock()
                     if _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1"
                     else _measure_facade.nullcontext(True))
@@ -2652,6 +2634,9 @@ def _dispatch_dashboard(args):
         except _measure_facade._HookTimeout:
             out = None
             timed_out = True
+        except BaseException:
+            page_at_once.finish(_measure_facade, shown, None)
+            raise
         finally:
             _measure_facade._clear_hook_budget(deadline)
         # Bug B self-heal: a bounded hook regen that the 20s budget killed leaves
@@ -2661,8 +2646,8 @@ def _dispatch_dashboard(args):
         # the detached retry must ALSO bypass the 60s write throttle or it
         # throttle-skips and the file stays stale (the PR #154 version guard still
         # applies, so a forced heal never clobbers a newer dashboard).
-        if timed_out:
-            _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
+        behind = timed_out and _measure_facade._spawn_detached_dashboard_selfheal(days=days, force=force)
+        page_at_once.finish(_measure_facade, shown, out, timed_out, behind)
         if out and explicit and not _measure_facade.os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"):
             try:
                 dashboard_history.save(_measure_facade.RUNTIME_DIR, choice)
@@ -2670,14 +2655,14 @@ def _dispatch_dashboard(args):
                 pass
         if out and serve:
             _measure_facade._serve_dashboard(out, port=serve_port, host=serve_host)
-        elif out and not quiet:
+        elif out and not quiet and shown is None:
             _measure_facade._open_dashboard(fallback_filepath=out)
         _measure_facade.sys.exit(0 if out else 1)
     deadline = (
         None if (serve or not _measure_facade._running_under_hook()) else _measure_facade._install_hook_budget(_measure_facade._dashboard_hook_budget_seconds())
     )
     if deadline is not None:
-        _note_hook_bounded()
+        page_at_once.note_hook_bounded(args)
     timed_out = False
     try:
         out = _measure_facade.generate_dashboard(cp)

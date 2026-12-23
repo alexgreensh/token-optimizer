@@ -117,9 +117,10 @@ def _background():
 
 
 def _someone_waits():
-    """A real terminal and a command that talks. Hooks, pipes and quiet runs have nobody waiting."""
+    """A real terminal or --user (a person, through Claude or a link), and a command that
+    talks. Hooks, pipes and quiet runs have nobody waiting."""
     try:
-        return sys.stderr.isatty() and not {"--quiet", "-q"} & set(sys.argv)
+        return ("--user" in sys.argv or sys.stderr.isatty()) and not {"--quiet", "-q"} & set(sys.argv)
     except (AttributeError, OSError, ValueError):
         return False
 
@@ -370,7 +371,9 @@ def guarded(operation):
                 return _defer(m, name)
             if worker:
                 _give_way()
-            elif not work.brisk:
+            elif work.brisk:
+                _give_way()  # the same pace for a terminal and for --user: no rests, everything else first
+            else:
                 _background()
             token = _active.set(work)
             try:

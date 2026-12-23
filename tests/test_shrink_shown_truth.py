@@ -25,6 +25,7 @@ import bash_compress_hook as bch  # noqa: E402
 import build_output_compress as boc  # noqa: E402
 import compression_log  # noqa: E402
 import hook_io  # noqa: E402
+from _refusals import Refusals  # noqa: E402
 
 LINES = [f"value_{i} = compute({i * 7}, 'some padding text here')" for i in range(1, 2001)]
 
@@ -339,8 +340,9 @@ def _counted(host):
 @pytest.mark.parametrize("agent", ["", "agent-a1"])
 @pytest.mark.parametrize("arrived,counted", [("short", 1), ("short+stderr", 1), ("raw", 0), ("nothing", 1)])
 def test_bash_saving_counts_only_if_the_host_used_it(host, agent, arrived, counted):
-    short = host.bash("terraform plan", PLAN, agent=agent)
-    assert short and short != PLAN
+    with Refusals() as refused:
+        short = host.bash("terraform plan", PLAN, agent=agent)
+    assert short and short != PLAN, str(refused)
     path = host.transcript
     if agent:
         path = host.transcript.with_suffix("") / "subagents" / f"{agent}.jsonl"

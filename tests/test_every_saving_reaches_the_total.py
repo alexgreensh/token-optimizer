@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -275,7 +276,8 @@ def test_shell_noise(facade, tmp_path, on):  # noqa: F811
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TOKEN_OPTIMIZER"))}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "data"),
                TOKEN_OPTIMIZER_RUNTIME="claude", TOKEN_OPTIMIZER_SHELL_NOISE="1" if on else "0")
-    line = f"{tmp_path}/.bash_profile: line {{}}: /opt/tool/env: No such file or directory\n"
+    home = re.sub(r"^([A-Za-z]):", lambda drive: "/" + drive.group(1).lower(), tmp_path.as_posix())  # as Git Bash writes it
+    line = f"{home}/.bash_profile: line {{}}: /opt/tool/env: No such file or directory\n"
     # As many lines as fit: the hook leaves a block over its limit alone, and the test folder's name is long.
     noise = "".join(line.format(n) for n in range(50, 50 + shell_noise._MAX_BLOCK_CHARS // len(line)))
     shown = []

@@ -29,6 +29,7 @@ import pipe_file_compress as pfc  # noqa: E402
 import refetch_fingerprint  # noqa: E402
 import session_store as ss  # noqa: E402
 import visibility_rule  # noqa: E402
+from _refusals import Refusals  # noqa: E402
 
 
 def _make_search_output(tag: str, rows: int = 90) -> str:
@@ -338,10 +339,11 @@ def test_kbc_interleaved_sessions_preserve_earlier_session_pointer(
     monkeypatch.setenv("TOKEN_OPTIMIZER_ARCHIVE_RETENTION_MAX_BYTES", str(len(raw_a) + 4096))
 
     monkeypatch.setenv("CLAUDE_SESSION_ID", sid_a)
-    delivered_a = visibility_rule.archived_preview(
-        cmd_a, raw_a, preview_a, feature="bash_compress_pipeline", exit_code=0
-    )
-    assert delivered_a is not None
+    with Refusals() as refused:
+        delivered_a = visibility_rule.archived_preview(
+            cmd_a, raw_a, preview_a, feature="bash_compress_pipeline", exit_code=0
+        )
+    assert delivered_a is not None, str(refused)
     key_a = _extract_expand_key(delivered_a)
 
     # Session B interleaves with silent archives and pointer attempts, then runs cleanup
@@ -366,6 +368,28 @@ def test_kbc_interleaved_sessions_preserve_earlier_session_pointer(
 
     archive_result.cleanup_old_archives(skip_session_id=sid_b)
     assert _expand_text(capsys, key_a, session_id=sid_a) == raw_a
+
+
+@pytest.mark.parametrize("planted,step", [
+    ("open file", "_atomic_write_json: PermissionError"), ("held lease", "acquire: False")])
+def test_a_refused_save_names_its_step(isolated_archive: Path, monkeypatch, planted, step):
+    import hook_runtime
+
+    monkeypatch.setenv("CLAUDE_SESSION_ID", "session-refused")
+    raw = _make_search_output("refused", 90)
+    command = "rg value_refused src/"
+    if planted == "open file":
+        def refuse(*_a, **_k):
+            raise PermissionError(13, "the file is open")
+        monkeypatch.setattr(os, "replace", refuse)
+    else:
+        monkeypatch.setattr(hook_runtime.LeaseLock, "_try_create", lambda self: False)
+    with Refusals() as refused:
+        shown = visibility_rule.archived_preview(
+            command, raw, bash_compress.compress(command, raw), feature="bash_compress_pipeline", exit_code=0
+        )
+    assert shown is None
+    assert step in str(refused)
 
 
 # ---------------------------------------------------------------------------

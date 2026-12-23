@@ -42,6 +42,8 @@ from . import _compat, lever_savings, listing_trim, shared_prefix_savings, skill
 from .lease_candidate_cleanup import owner_is_gone
 
 QUEUE_DIR_NAME = "lever-materialize.queue"
+OPEN_IDLE_S = 300  # an open session is counted once it pauses this long after a turn
+OPEN_WAIT_S = 1800  # and at the latest this long after a turn it was not counted for
 MAX_ATTEMPTS = 5
 SCHEMA_VERSION = 1
 
@@ -178,6 +180,58 @@ def enqueue_session(
     tmp_name = f"{job_id}.{os.getpid()}.writing"
     _atomic_write_json(pending, payload, tmp_name=tmp_name)
     return job_id
+
+
+def _at_turn_end(facade) -> bool:
+    argv = getattr(facade.sys, "argv", ()) or ()
+    return "--trigger" in argv and "stop" in argv
+
+
+def queue_collected(facade, *, session_uuid: str, transcript_path: Path, project: str, is_subagent: bool) -> None:
+    """Queue the session a collect has just read, or leave a note that it still has to be counted.
+
+    The collect after a turn reads the open session seconds after its last line. Counting it
+    after every turn would read long transcripts again and again, but no later collect opens
+    an unchanged file, so without the note a session left open would never be counted.
+    """
+    snap, now = Path(facade.SNAPSHOT_DIR), float(facade.time.time())
+    fields = {"session_uuid": str(session_uuid or ""), "project": str(project or ""), "is_subagent": bool(is_subagent)}
+    qdir = queue_dir(snap)
+    name = hashlib.sha256(str(Path(transcript_path).resolve()).encode("utf-8")).hexdigest()[:32]
+    note = qdir / f"{name}.waiting"
+    if not _at_turn_end(facade) or now - Path(transcript_path).stat().st_mtime >= OPEN_IDLE_S:
+        enqueue_session(snap, transcript_path=transcript_path, trigger="collect", **fields)
+        if not qdir.is_symlink():
+            note.unlink(missing_ok=True)
+        return
+    if qdir.is_symlink() or note.exists():  # the first note's time stays: it says how long the session has waited
+        return
+    _atomic_write_json(note, {**fields, "transcript_path": str(transcript_path), "since": now},
+                       tmp_name=f"{name}.{os.getpid()}.writing")
+
+
+def queue_waiting(facade) -> int:
+    """Queue the noted sessions that paused for five minutes or have waited for half an hour."""
+    snap, now, queued = Path(facade.SNAPSHOT_DIR), float(facade.time.time()), 0
+    qdir = queue_dir(snap)
+    if qdir.is_symlink() or not qdir.is_dir():
+        return queued
+    at_turn_end = _at_turn_end(facade)
+    for note in sorted(qdir.glob("*.waiting")):
+        try:
+            job = json.loads(note.read_text(encoding="utf-8"))
+            path, since = Path(job["transcript_path"]), float(job["since"])
+            fields = {key: job[key] for key in ("session_uuid", "project", "is_subagent")}
+            paused = now - path.stat().st_mtime
+        except (OSError, ValueError, KeyError, TypeError):
+            note.unlink(missing_ok=True)  # the transcript is gone or the note is damaged: nothing left to wait for
+            continue
+        if at_turn_end and paused < OPEN_IDLE_S and 0 <= now - since < OPEN_WAIT_S:
+            continue
+        enqueue_session(snap, transcript_path=path, trigger="collect", **fields)
+        note.unlink(missing_ok=True)
+        queued += 1
+    return queued
 
 
 def parse_flush_args(args: Sequence[str]) -> dict[str, str]:

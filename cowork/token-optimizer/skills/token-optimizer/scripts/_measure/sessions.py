@@ -4495,17 +4495,9 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
             if not rebuild:
                 try:
                     from . import lever_materialize
-                    _argv = getattr(_measure_facade.sys, "argv", ()) or ()
-                    _is_stop = ("--trigger" in _argv and "stop" in _argv)
-                    if not _is_stop or (_measure_facade.time.time() - float(mtime or 0)) >= 300:
-                        lever_materialize.enqueue_session(
-                            _measure_facade.SNAPSHOT_DIR,
-                            session_uuid=session_uuid or str(filepath.stem),
-                            transcript_path=filepath,
-                            project=project_name or "",
-                            is_subagent=bool(parsed.get("is_sidechain")),
-                            trigger="collect",
-                        )
+                    lever_materialize.queue_collected(
+                        _measure_facade, session_uuid=session_uuid or str(filepath.stem), transcript_path=filepath,
+                        project=project_name or "", is_subagent=bool(parsed.get("is_sidechain")))
                 except Exception:
                     pass
             new_count += 1
@@ -4579,6 +4571,10 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
                 pass
         try:
             from . import lever_materialize
+            try:
+                lever_materialize.queue_waiting(_measure_facade)
+            except OSError:
+                pass  # the notes stay for the next collect
             lever_materialize.drain_queue(
                 _measure_facade, conn, limit=32,
                 deadline=_measure_facade.time.monotonic() + (10.0 if drain == "full" else 2.0),

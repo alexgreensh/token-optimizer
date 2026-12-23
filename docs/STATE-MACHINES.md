@@ -981,13 +981,14 @@ summary already says it; failed checks, open items, rules and files stay whole.
 
 ## 20m. Queue that books session savings (`_measure/lever_materialize.py`)
 
-Session end drops a small job file. A detached worker or a collect turns it into savings rows.
+Session end or a collect drops a small job file. A detached worker or a collect turns it into
+savings rows. A session that stays open is counted too: later counts bring its rows up to date.
 
 **Job:** `WRITING -> PENDING -> (APPLIED | CANCELED) -> CLEANED`, or `FAILED`
 
 | From | Guard | Next |
 |---|---|---|
-| none | session ended; the job id is a hash of session, transcript path, size and time | WRITING (`.writing` file) |
+| none | session ended, or a collect read a changed session; the job id is a hash of session, transcript path, size and time | WRITING (`.writing` file) |
 | WRITING | flushed to disk | PENDING (renamed to `.pending`) |
 | WRITING | its process died | file swept by the next drain |
 | PENDING | transcript has usage of its own | APPLIED: rows and receipt in one transaction |
@@ -996,6 +997,17 @@ Session end drops a small job file. A detached worker or a collect turns it into
 | PENDING | any other error | PENDING with one more attempt; FAILED (`.failed`, message on stderr) at the 5th |
 | PENDING | file is not a valid job | FAILED |
 | APPLIED, CANCELED | committed | CLEANED: `.pending` removed |
+
+**Open session:** `none -> WAITING -> queued`. The collect after a turn reads the session seconds
+after its last line and leaves a note (`.waiting`, one per transcript) instead of a job.
+
+| From | Guard | Next |
+|---|---|---|
+| none | collect after a turn, transcript changed within 5 minutes | WAITING |
+| WAITING | another turn | WAITING, the first note's time stays |
+| WAITING | any collect: the transcript is quiet for 5 minutes, or the note is 30 minutes old | queued as PENDING, note removed |
+| WAITING | a collect that does not follow a turn | queued as PENDING, note removed |
+| WAITING | transcript gone or note damaged | note removed |
 
 **Invariants:** a receipt exists for every finished job, so a crash between commit and removal
 books nothing twice; rows carry a unique key per session and lever; a request is credited to one
@@ -1350,7 +1362,7 @@ for approval before any public issue is filed.
 | Lines already shown (20f), Bash saving check (20g) | `tests/test_shrink_shown_truth.py`, `tests/test_carry_result_shrink.py` |
 | Skill-list policy (20h) | `tests/test_skill_listing_policy.py`, `tests/test_skill_listing_delivery.py`, `tests/test_skill_listing_integration_review.py` |
 | Upgrade correction (20i) | `tests/test_booked_correction.py`, `tests/test_meter_review.py` |
-| Queue that books session savings (20m) | `tests/test_lever_materialize.py` |
+| Queue that books session savings (20m) | `tests/test_lever_materialize.py`, `tests/test_every_saving_reaches_the_total.py` |
 | Cache lifetime (20n) | `tests/test_cache_ttl_causal_cohorts.py`, `tests/test_cache_ttl_launch_delivery.py`, `tests/test_cache_ttl_integration_review.py` |
 | MCP cache stability (20o) | `tests/test_mcp_cache_stability.py`, `tests/test_meter_review.py` |
 | Setup trims (20p) | `tests/test_structural_ledger.py`, `tests/test_meter_review.py`, `tests/test_booked_correction.py` |

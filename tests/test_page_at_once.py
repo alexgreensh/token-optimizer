@@ -150,17 +150,16 @@ def test_a_person_who_waits_gets_the_fast_build(cli, monkeypatch):
         assert report_work._someone_waits() is fast, argv
 
 
-def test_a_fast_build_gives_way_to_everything_else(cli, monkeypatch):
+def test_every_build_gives_way_to_everything_else(cli, monkeypatch):
     from _measure import report_work
     pace = []
     monkeypatch.setattr(report_work, "_give_way", lambda: pace.append("gives way"))
-    monkeypatch.setattr(report_work, "_background", lambda: pace.append("rests"))
     monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
-    for argv, expected in ((["measure.py", "dashboard", "--user"], "gives way"), (["measure.py", "dashboard"], "rests")):
+    for argv in (["measure.py", "dashboard", "--user"], ["measure.py", "dashboard"]):
         monkeypatch.setattr(report_work.sys, "argv", argv)
         monkeypatch.setattr(report_work.sys, "stderr", io.StringIO())
         assert report_work.guarded(lambda: "built")() == "built"
-        assert pace == [expected]
+        assert pace == ["gives way"]
         pace.clear()
 
 

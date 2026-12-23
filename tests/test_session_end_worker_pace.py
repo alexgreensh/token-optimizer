@@ -20,7 +20,6 @@ def run(monkeypatch):
         monkeypatch.setattr(report_work.time, "process_time", lambda: cpu[0])
         monkeypatch.setattr(report_work.time, "sleep", lambda _seconds: rests.append(round(cpu[0], 1)))
         monkeypatch.setattr(report_work, "_give_way", lambda: priority.append("give way"))
-        monkeypatch.setattr(report_work, "_background", lambda: priority.append("slow cores"))
         monkeypatch.setattr(report_work, "explicit_hook", lambda: False)
         monkeypatch.setattr(report_work, "report_lock", lambda _m, _name: contextlib.nullcontext(True))
         monkeypatch.setattr(report_work.Pass, "connect", lambda _self: None)
@@ -46,9 +45,9 @@ def test_a_worker_without_a_time_limit_rests_after_them(run):
     assert rests and min(rests) >= report_work.WORKER_CPU_SECONDS
 
 
-def test_other_quiet_work_still_rests_and_stays_on_the_slow_cores(run):
+def test_other_quiet_work_still_rests_and_gives_way(run):
     rests, priority = run("_quiet_report", ("dashboard", "--quiet"))
-    assert len(rests) > 30 and rests[0] < 1 and priority == ["slow cores"]
+    assert len(rests) > 30 and rests[0] < 1 and priority == ["give way"]
 
 
 @pytest.mark.skipif(not hasattr(report_work.os, "nice"), reason="no priorities here")

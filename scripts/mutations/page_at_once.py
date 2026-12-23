@@ -56,6 +56,6 @@ MUTATIONS = [
      [("        _on_stop(_stopped, signal.SIG_DFL)\n", "")]),
     ("page at once: --user builds at the resting pace", [A + "a_person_who_waits_gets_the_fast_build"], WORK,
      [('("--user" in sys.argv or sys.stderr.isatty())', "sys.stderr.isatty()")]),
-    ("page at once: a fast build does not give way", [A + "a_fast_build_gives_way_to_everything_else"], WORK,
-     [("            elif work.brisk:\n                _give_way()", "            elif work.brisk:\n                pass")]),
+    ("page at once: a build does not give way", [A + "every_build_gives_way_to_everything_else"], WORK,
+     [("            _give_way()\n            token = ", "            token = ")]),
 ]

@@ -494,6 +494,27 @@ def test_compaction_requires_same_precedence_under_lock(profile, per_model):
     assert json.loads(measure.SETTINGS_PATH.read_text()) == original
 
 
+def test_a_window_in_the_env_block_is_changed_there_and_undone(profile, monkeypatch):
+    advice, name = apply_safe.autocompact_advice, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
+    original = {'env': {name: '800000', 'OTHER': 'kept'}, 'modelSettings': {'model': {'autoCompactWindow': 600000}}}
+    measure.SETTINGS_PATH.write_text(json.dumps(original))
+    item = dict(model='model', target=400000, per_model=False, in_env=True)
+    monkeypatch.setenv(name, '700000')  # the shell's own value wins, so nothing is written
+    assert not advice.apply_item(measure, item)['ok']
+    monkeypatch.setenv(name, '800000')  # Claude Code hands the env block to every command
+    assert not advice.apply_item(measure, dict(item, in_env=False))['ok']
+    assert json.loads(measure.SETTINGS_PATH.read_text()) == original
+    result = advice.apply_item(measure, item)
+    assert result['ok'] and result['place'] == 'env'
+    changed = json.loads(measure.SETTINGS_PATH.read_text())
+    assert changed == {**original, 'env': {name: '400000', 'OTHER': 'kept'}}
+    assert advice.undo_item(measure, result)
+    assert json.loads(measure.SETTINGS_PATH.read_text()) == original
+    changed['env'][name] = '500000'
+    measure.SETTINGS_PATH.write_text(json.dumps(changed))
+    assert not advice.undo_item(measure, result)  # a later edit stays
+
+
 def test_changed_command_before_and_during_approval(profile, monkeypatch):
     plan = mcp_plan()
     monkeypatch.setattr(apply_safe, 'build_plan', lambda _: mcp_plan())

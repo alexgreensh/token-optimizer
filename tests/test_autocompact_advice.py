@@ -78,7 +78,22 @@ def test_small_context_model_is_not_recommended(monkeypatch):
 
 def test_environment_override_blocks_recommendation(monkeypatch):
     monkeypatch.setenv('CLAUDE_CODE_AUTO_COMPACT_WINDOW', '700000')
-    assert autocompact_advice.recommend(object())['blocked'] == 'env'
+    facade = SimpleNamespace(_read_settings_json=lambda: ({}, True))
+    assert autocompact_advice.recommend(facade)['blocked'] == 'env'
+
+
+@pytest.mark.parametrize('process', [None, '700000'])
+def test_a_window_in_the_env_block_gets_the_offer(monkeypatch, process):
+    name = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
+    facade = _fixture(monkeypatch, [600000] * 40)
+    facade._read_settings_json = lambda: ({'env': {name: '700000'}, 'modelSettings': {'model-full': {'autoCompactWindow': 600000}}}, True)
+    facade.effective_compact_window = lambda *args, **kwargs: (700000, 'env')
+    if process:
+        monkeypatch.setenv(name, process)
+    offer = autocompact_advice.plan_item(facade)
+    assert offer['in_env'] and not offer['per_model'] and offer['current'] == 700000
+    monkeypatch.setenv(name, '650000')
+    assert autocompact_advice.recommend(facade)['blocked'] == 'env'
 
 
 def test_recommends_the_400k_window(monkeypatch):

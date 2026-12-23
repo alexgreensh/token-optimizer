@@ -56,6 +56,14 @@ MUTATIONS = [
      ["tests/test_autocompact_advice.py::test_a_page_build_books_before_it_shows_the_total"],
      ADVICE, [("if not explicit and report_work.building() != 'generate_standalone_dashboard':", "if not explicit:")]),
 
+    ("earlier compaction: the button overrides a window from the shell",
+     ["tests/test_apply_safe_scope.py::test_a_window_in_the_env_block_is_changed_there_and_undone"],
+     ADVICE, [("if theirs or in_env is not bool(item.get('in_env')):", "if in_env is not bool(item.get('in_env')):")]),
+
+    ("earlier compaction: undo overwrites a later edit in the env block",
+     ["tests/test_apply_safe_scope.py::test_a_window_in_the_env_block_is_changed_there_and_undone"],
+     ADVICE, [("str(env.get(earlier_compaction.ENV_NAME)) != str(receipt.get('after'))", "False")]),
+
     ("earlier compaction: the preview already writes",
      [T + "test_a_preview_writes_nothing_and_a_yes_writes_once"],
      REPLAY, [("        if not confirmed:\n", "        if False:\n")]),

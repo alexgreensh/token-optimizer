@@ -119,8 +119,8 @@ def build(summary, dashboard_url=DASHBOARD_SAVINGS_URL):
         usd_30d = action_net + realized
         tokens_30d = _count(headline.get("total_tokens"))
         usd_week = None
-        # A saving with a price missing is not quoted in dollars. The tokens need no price,
-        # and such a gap can stay for ever, so the line must not wait for it.
+        # A saving with a price missing is not quoted in dollars, only in tokens. Such a
+        # gap can stay for ever, so the line must not wait for it.
         quoted = 0.0 if action.get("pricing_complete") is False and usd_30d > 0 else usd_30d
         url = dashboard_url if isinstance(dashboard_url, str) and dashboard_url else DASHBOARD_SAVINGS_URL
         return {

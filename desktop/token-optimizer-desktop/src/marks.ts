@@ -246,14 +246,15 @@ export function cards(s: Snapshot, opts: FormatOptions = {}): Card[] {
 /** `text` is the line's short words; `tiny` the narrowest ("$764 saved · 30d"), empty when the headline carries no figure. */
 export type SavingsPill = { text: string; tiny: string; url: string | null }
 
-/** The narrowest savings words, from the headline's own figures: "$764 saved · 30d". Empty when it carries none. */
+/** The narrowest savings words, from the headline's own figures: "$764 saved · 30d". Empty when it carries none.
+ * A headline without a kind (keep-warm while the count is unfinished) quotes no figure, and a loss is never "saved". */
 export function tinySavings(h: Snapshot['savingsHeadline']): string {
   const d = h?.display
   if (!h || !d) return ''
-  const usd = (v: number) => `$${Math.round(v).toLocaleString('en-US')} saved`
+  const usd = (v: number) => `$${Math.round(Math.abs(v)).toLocaleString('en-US')} ${v < 0 ? 'extra' : 'saved'}`
   if (d.kind === 'week' && h.usdWeek != null) return `${usd(h.usdWeek)} · week`
-  if (d.kind !== 'tokens' && h.usd30d != null) return `${usd(h.usd30d)} · 30d`
-  if (h.tokens30d != null) return `${tokens(h.tokens30d)} kept out · 30d`
+  if (d.kind === '30d' && h.usd30d != null) return `${usd(h.usd30d)} · 30d`
+  if (d.kind && h.tokens30d != null) return `${tokens(h.tokens30d)} kept out · 30d`
   return ''
 }
 
@@ -261,7 +262,7 @@ export function tinySavings(h: Snapshot['savingsHeadline']): string {
 function shortSavings(h: NonNullable<Snapshot['savingsHeadline']>): string {
   const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`
   const kind = h.display?.kind
-  if (kind === '30d' && h.usd30d != null) return `${money(h.usd30d)} saved in 30 days`
+  if (kind === '30d' && h.usd30d != null && h.usd30d >= 0) return `${money(h.usd30d)} saved in 30 days`
   if (kind === 'week' && h.usdWeek != null) return `${money(h.usdWeek)} saved this week`
   return h.display?.short || h.display?.long || ''
 }

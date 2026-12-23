@@ -15,8 +15,9 @@ def _start(home):
     for marker in (home / "token-optimizer").glob("once-*"):
         marker.unlink()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TOKEN_OPTIMIZER", "CODEX"))}
-    env.update(HOME=str(home.parent), USERPROFILE=str(home.parent), CLAUDE_CONFIG_DIR=str(home),
-               TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(home / "token-optimizer"), TOKEN_OPTIMIZER_RUNTIME="claude")
+    # Quoted keys: tests/test_host_safety_guard.py looks for "HOME" written this way.
+    env.update({"HOME": str(home.parent), "USERPROFILE": str(home.parent), "CLAUDE_CONFIG_DIR": str(home),
+                "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(home / "token-optimizer"), "TOKEN_OPTIMIZER_RUNTIME": "claude"})
     done = subprocess.run([sys.executable, str(MEASURE), "ensure-health", "--once-mark"], env=env, input="{}",
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr

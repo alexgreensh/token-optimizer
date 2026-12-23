@@ -150,3 +150,19 @@ def test_what_was_already_shown_is_remembered_without_fchmod(m, monkeypatch):
     path = carry._index_path("windows-store")
     carry._save_index("windows-store", {"files": {"a": []}})
     assert path.is_file() and not list(path.parent.glob("*.tmp"))
+
+
+def test_a_page_somebody_has_open_is_replaced_a_moment_later(m, monkeypatch):
+    """Windows refuses os.replace on an open file. The new page took minutes and is not given up for that."""
+    from _measure import page_at_once
+    monkeypatch.setattr(page_at_once, "_WINDOWS", True, raising=False)
+    real, refused = os.replace, []
+
+    def replace(src, dst, **kw):
+        if str(dst) == str(m.DASHBOARD_PATH) and len(refused) < 3:
+            refused.append(dst)
+            raise PermissionError(13, "in use", str(dst))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(os, "replace", replace)
+    m.generate_standalone_dashboard(quiet=True, force=True)
+    assert len(refused) == 3 and m.DASHBOARD_PATH.exists()

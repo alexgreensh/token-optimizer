@@ -7,7 +7,7 @@ with the saving switched off, and must show 0 and leave no row.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -268,7 +268,8 @@ def test_prompt_guesses_paused(facade, tmp_path, on):  # noqa: F811
 @pytest.mark.parametrize("on", [True, False])
 def test_shell_noise(facade, tmp_path, on):  # noqa: F811
     """The real hook, four Bash results with the same startup error, then ten more requests."""
-    path = write(tmp_path, "s1", requests(2))
+    sid = "3f0c1a52-7d1e-4b7a-9c55-0a1b2c3d4e5f"  # a cut is matched to its session by the UUID every real session has
+    path = write(tmp_path, sid, requests(2))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TOKEN_OPTIMIZER"))}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "data"),
                TOKEN_OPTIMIZER_RUNTIME="claude", TOKEN_OPTIMIZER_SHELL_NOISE="1" if on else "0")
@@ -277,14 +278,14 @@ def test_shell_noise(facade, tmp_path, on):  # noqa: F811
     noise = "".join(line.format(n) for n in range(50, 50 + shell_noise._MAX_BLOCK_CHARS // len(line)))
     shown = []
     for i in range(4):
-        payload = {"session_id": "s1", "tool_name": "Bash", "tool_use_id": f"t{i}", "transcript_path": str(path), "cwd": str(tmp_path),
+        payload = {"session_id": sid, "tool_name": "Bash", "tool_use_id": f"t{i}", "transcript_path": str(path), "cwd": str(tmp_path),
                    "tool_input": {"command": f"./step{i}"},
                    "tool_response": {"stdout": noise + "alpha\nbeta\n", "stderr": "", "interrupted": False, "isImage": False}}
         done = subprocess.run([sys.executable, str(SCRIPTS / "bash_compress_hook.py")], env=env, input=json.dumps(payload),
                               text=True, capture_output=True, timeout=60)
         shown.append("updatedToolOutput" in done.stdout)
     assert shown == ([False, True, True, True] if on else [False] * 4)
-    later = tools.NOW + timedelta(minutes=1)
+    later = datetime.now(timezone.utc) + timedelta(seconds=2)  # after the cuts, however slow the run is
     with Path(path).open("a", encoding="utf-8") as stream:
         for i in range(10):
             stream.write(json.dumps(reply(f"n{i}", later + timedelta(seconds=i), model=MODEL, cr=60_000, w1=300)) + "\n")

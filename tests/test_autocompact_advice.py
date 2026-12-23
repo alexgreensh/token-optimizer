@@ -78,7 +78,22 @@ def test_small_context_model_is_not_recommended(monkeypatch):
 
 def test_environment_override_blocks_recommendation(monkeypatch):
     monkeypatch.setenv('CLAUDE_CODE_AUTO_COMPACT_WINDOW', '700000')
-    assert autocompact_advice.recommend(object())['blocked'] == 'env'
+    facade = SimpleNamespace(_read_settings_json=lambda: ({}, True))
+    assert autocompact_advice.recommend(facade)['blocked'] == 'env'
+
+
+@pytest.mark.parametrize('process', [None, '700000'])
+def test_a_window_in_the_env_block_gets_the_offer(monkeypatch, process):
+    name = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
+    facade = _fixture(monkeypatch, [600000] * 40)
+    facade._read_settings_json = lambda: ({'env': {name: '700000'}, 'modelSettings': {'model-full': {'autoCompactWindow': 600000}}}, True)
+    facade.effective_compact_window = lambda *args, **kwargs: (700000, 'env')
+    if process:
+        monkeypatch.setenv(name, process)
+    offer = autocompact_advice.plan_item(facade)
+    assert offer['in_env'] and not offer['per_model'] and offer['current'] == 700000
+    monkeypatch.setenv(name, '650000')
+    assert autocompact_advice.recommend(facade)['blocked'] == 'env'
 
 
 def test_recommends_the_400k_window(monkeypatch):
@@ -175,27 +190,6 @@ def test_negative_recorded_estimate_subtracts_from_total():
     assert parts['total_usd'] == 3
 
 
-def test_compaction_estimate_net_positive_and_negative(monkeypatch):
-    from datetime import datetime, timedelta
-    facade = SimpleNamespace()
-    monkeypatch.setattr(autocompact_advice.limit_units, '_resolve_card', lambda *a, **kw: {'input': 1, 'cache_read': 1, 'cache_write': 1, 'cache_write_1h': 2, 'output': 1})
-    stamp = datetime(2026, 1, 1, 12)
-    prior = {'stamp': stamp - timedelta(seconds=10), 'model': 'model-full', 'cache_creation_1h': 0}
-    later = [{'stamp': stamp + timedelta(seconds=n), 'model': 'model-full', 'cache_read': 400000} for n in range(1, 11)]
-    event = {'stamp': stamp, 'before': 450000, 'after': 50000, 'window': 450000, 'previous_window': 800000}
-    result = autocompact_advice.estimate_compaction(facade, event, prior, later, 10)
-    assert round(result['cost_saved_usd'], 2) == 3.45
-    assert result['tokens_saved'] == 4000000
-    negative = autocompact_advice.estimate_compaction(facade, event, prior, later[:1], 10)
-    assert round(negative['cost_saved_usd'], 2) == -.15
-
-
-def test_compaction_at_previous_window_is_not_credited(monkeypatch):
-    from datetime import datetime
-    event = {'stamp': datetime(2026, 1, 1), 'before': 450000, 'after': 50000, 'window': 450000, 'previous_window': 450000}
-    assert autocompact_advice.estimate_compaction(object(), event, {}, [], 10) is None
-
-
 @pytest.mark.parametrize("before,after,booked", [
     (967000, 400000, []),                    # Claude Code compacts there by itself today
     (967000, 300000, [(300000, 367000)]),    # smaller than today's default, measured against it
@@ -215,12 +209,6 @@ def test_old_receipts_are_measured_against_todays_default(monkeypatch, before, a
     assert [(a["window"], a["previous_window"]) for a in got] == booked
 
 
-def test_manual_receipt_prevents_auto_booking(monkeypatch):
-    from datetime import datetime
-    event = {'stamp': datetime(2026, 1, 1), 'before': 450000, 'after': 50000, 'window': 450000, 'previous_window': 800000, 'manual_overlap': True}
-    assert autocompact_advice.estimate_compaction(object(), event, {}, [], 10) is None
-
-
 def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_path, monkeypatch):
     import sqlite3
     from datetime import datetime, timedelta
@@ -232,12 +220,12 @@ def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_pa
     conn.commit()
     conn.close()
     stamp = datetime(2026, 1, 1, 12)
-    prior = {'stamp': stamp - timedelta(seconds=10), 'model': 'model-full', 'cache_creation_1h': 0}
-    later = [{'stamp': stamp + timedelta(seconds=n), 'model': 'model-full', 'cache_read': 400000} for n in range(1, 11)]
+    prior = {'stamp': stamp - timedelta(seconds=10), 'model': 'model-full', 'cache_creation_1h': 0, 'context': 450000}
+    later = [{'stamp': stamp + timedelta(seconds=n), 'model': 'model-full', 'cache_read': 90000, 'context': 90000} for n in range(1, 11)]
     sessions = [(list([prior] + later), [stamp], str(tmp_path / (name + '.jsonl'))) for name in ['main', 'a', 'b', 'c', 'd', 'e']]
-    event = {'stamp': stamp, 'before': 450000, 'after': 50000, 'boundary_id': 'boundary'}
+    event = {'stamp': stamp, 'before': 450000, 'after': 50000, 'boundary_id': 'boundary', 'summary_chars': 30000}
     facade = SimpleNamespace(Path=Path, _extract_session_uuid=lambda sid: (sid, False), _init_trends_db=lambda: sqlite3.connect(db))
-    monkeypatch.setattr(autocompact_advice, '_applications', lambda _: [{'start': stamp - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': None}])
+    monkeypatch.setattr(autocompact_advice, '_applications', lambda *_: [{'start': stamp - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': None}])
     monkeypatch.setattr(autocompact_advice, '_recent_sessions', lambda *a, **kw: sessions)
     monkeypatch.setattr(autocompact_advice, '_automatic_boundaries', lambda path: [dict(event)] if Path(path).stem == 'main' else [])
     monkeypatch.setattr(autocompact_advice.limit_units, '_resolve_card', lambda *a, **kw: {'input': 1, 'cache_read': 1, 'cache_write': 1, 'output': 1})
@@ -252,12 +240,13 @@ def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_pa
     rows = conn.execute("SELECT event_type,cost_saved_usd,detail FROM savings_events").fetchall()
     conn.close()
     assert len(rows) == 1 and rows[0][0] == 'autocompact_window_estimated'
-    assert round(rows[0][1], 2) == 3.45
+    # 450K read, 20K summary, 60K back in, 4 x 150K extra requests = 1.13; nine later requests x 300K = 2.70
+    assert round(rows[0][1], 2) == 1.57
     assert json.loads(rows[0][2])['basis'] == 'pessimistic estimate'
     sessions[0] = ([prior] + later[:1], [stamp], str(tmp_path / 'main.jsonl'))
     assert autocompact_advice.refresh_bookings(facade) == 0
     conn = sqlite3.connect(db)
-    assert round(conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0], 2) == -.15
+    assert round(conn.execute('SELECT cost_saved_usd FROM savings_events').fetchone()[0], 2) == -1.13
     conn.close()
     conn = sqlite3.connect(db)
     conn.execute("INSERT INTO compression_events VALUES('main','main','mod_clean','compaction_id=boundary')")
@@ -275,9 +264,10 @@ def test_auto_boundary_parser_ignores_manual_records(tmp_path):
         {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2026-01-01T12:00:00Z', 'uuid': 'a', 'compactMetadata': {'trigger': 'auto', 'preTokens': 450000, 'postTokens': 50000}},
         {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2026-01-01T12:01:00Z', 'uuid': 'b', 'compactMetadata': {'trigger': 'manual', 'preTokens': 450000, 'postTokens': 50000}},
     ]
-    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    rows.insert(1, {'type': 'user', 'isCompactSummary': True, 'message': {'role': 'user', 'content': 'summary'}})
+    path.write_text(''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in rows))
     events = autocompact_advice._automatic_boundaries(path)
-    assert len(events) == 1 and events[0]['boundary_id'] == 'a'
+    assert len(events) == 1 and events[0]['boundary_id'] == 'a' and events[0]['summary_chars'] == 7
     assert events[0]['before'] == 450000 and events[0]['after'] == 50000
 
 
@@ -304,14 +294,14 @@ def test_transcript_to_ledger_with_real_parser(tmp_path, monkeypatch):
             req = f'{sid}-{turn}'
             rows.append({'type': 'assistant', 'requestId': req, 'timestamp': ts.isoformat(), 'sessionId': sid,
                          'message': {'id': req, 'model': model, 'role': 'assistant', 'content': [],
-                                     'usage': {'input_tokens': 1, 'output_tokens': 1, 'cache_read_input_tokens': 400000, 'cache_creation_input_tokens': 0}}})
+                                     'usage': {'input_tokens': 1, 'output_tokens': 1, 'cache_read_input_tokens': 400000 if turn < 1 else 90000, 'cache_creation_input_tokens': 0}}})
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
         day = stamp.date().isoformat()
         conn.execute('INSERT INTO session_log(jsonl_path,date,last_activity_day,session_uuid,is_sidechain) VALUES(?,?,?,?,0)', (str(path), day, day, sid))
     conn.commit()
     conn.close()
     naive = stamp.replace(tzinfo=None)
-    monkeypatch.setattr(autocompact_advice, '_applications', lambda _: [{'start': naive - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': model}])
+    monkeypatch.setattr(autocompact_advice, '_applications', lambda *_: [{'start': naive - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': model}])
     assert autocompact_advice.refresh_bookings(measure) == 1
     assert autocompact_advice.refresh_bookings(measure) == 0
     conn = measure._init_trends_db()
@@ -328,3 +318,16 @@ def test_hook_process_never_refreshes_compaction_history(monkeypatch):
     monkeypatch.setattr(autocompact_advice, '_last_refresh', 0.0)
     autocompact_advice.refresh_if_allowed(object())
     assert calls == []
+
+
+@pytest.mark.parametrize('building,booked', [('generate_standalone_dashboard', [True]), ('_run_session_end_flush_worker', []), (None, [])])
+def test_a_page_build_books_before_it_shows_the_total(monkeypatch, building, booked):
+    # The page is built by `measure.py dashboard`, whoever starts it.
+    calls = []
+    monkeypatch.setattr(autocompact_advice.sys, 'argv', ['measure.py', 'dashboard'])
+    from _measure import report_work
+    monkeypatch.setattr(report_work, 'building', lambda: building)
+    monkeypatch.setattr(autocompact_advice, 'refresh_bookings', lambda _: calls.append(True))
+    monkeypatch.setattr(autocompact_advice, '_last_refresh', -100.0)
+    autocompact_advice.refresh_if_allowed(object())
+    assert calls == booked

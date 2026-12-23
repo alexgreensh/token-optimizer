@@ -185,9 +185,10 @@ def _refresh_counted(facade, conn, today, stamp, version):
 def _recorded_costs(facade, conn, since, now):
     """Read the cost evidence eligible for the same since-install summary."""
     table = facade._counted_table(conn, "savings_events")
-    compaction = conn.execute(f"""SELECT COALESCE(-SUM(cost_saved_usd), 0)
+    # One session's rows can be above and below zero: only a loss of the whole line is a cost.
+    compaction = conn.execute(f"""SELECT MAX(0, COALESCE(-SUM(cost_saved_usd), 0))
         FROM {table} WHERE event_type = 'autocompact_window_estimated'
-        AND timestamp >= ? AND cost_saved_usd < 0""", (since,)).fetchone()[0]
+        AND timestamp >= ?""", (since,)).fetchone()[0]
     start = facade._keepwarm_iso_to_epoch(since)
     warm = facade.keepwarm_spend_summary(days=max(0, now - start) / 86400, now=now)["spend_usd"]
     recovery = conn.execute(f"""SELECT COALESCE(SUM(ABS(cost_saved_usd)),0) FROM {table}

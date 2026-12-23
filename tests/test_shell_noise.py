@@ -370,3 +370,15 @@ def test_parallel_first_copies_are_all_shown_and_the_next_one_is_cut(world):
         "stdout"] == "[same shell startup errors: /etc/profile:7]\n" + BODY
     assert last.wait() == 0
     assert not list((world.snap / "shell-noise").glob("*.tmp"))
+
+
+@pytest.mark.parametrize("home,shell", [
+    ("C:\\Users\\Ann Lee", "/c/Users/Ann Lee"), ("d:/u/", "/d/u"), ("/home/u/", "/home/u"), ("/", "")])
+def test_the_home_folder_is_compared_as_the_shell_writes_it(monkeypatch, home, shell):
+    """Git Bash on Windows says /c/Users/u, Python says C:\\Users\\u, so nothing was ever recognized there."""
+    monkeypatch.setattr(shell_noise.os.path, "expanduser", lambda _path: home)
+    assert shell_noise._home() == shell
+    if shell:
+        block = shell + "/.bash_profile: line 26: /opt/tool/env: No such file or directory\n"
+        found, spots = shell_noise.split_block(block + BODY)
+        assert found == block and shell_noise.short_line(spots) == "[same shell startup errors: ~/.bash_profile:26]"

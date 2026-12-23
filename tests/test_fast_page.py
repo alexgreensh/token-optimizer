@@ -1,6 +1,7 @@
 """A dashboard build in which nothing changed does not read old sessions again (5.13.89)."""
 import contextlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -140,6 +141,33 @@ def test_a_week_of_activity_is_parsed_once_per_window(measure, tmp_path, monkeyp
     assert price(start + timedelta(days=2), now)["api_calls"] == 1 and len(parsed) == 2
     assert price(start, datetime(2026, 9, 5, tzinfo=timezone.utc))["api_calls"] == 1 and len(parsed) == 3
     assert price(start, now) == first and len(parsed) == 4, "the cut week was not kept as the whole one"
+    conn.close()
+
+
+def test_a_line_written_while_the_week_is_read_is_not_lost(measure, tmp_path, monkeypatch):  # noqa: F811
+    from _measure import report_work
+    path = tmp_path / "week.jsonl"
+    path.write_text(json.dumps(_call("one", "2026-09-04T00:00:00Z")) + "\n")
+    conn = measure._init_trends_db()
+    conn.execute("INSERT INTO session_log (jsonl_path,date,input_tokens,output_tokens,api_calls) VALUES (?,?,?,?,?)",
+                 (str(path), "2026-09-04", 1, 0, 1))
+    conn.commit()
+    monkeypatch.setattr(measure, "_find_subagent_jsonl_files", lambda p: [])
+    start, now = datetime(2026, 9, 3, tzinfo=timezone.utc), datetime.now(timezone.utc) + timedelta(minutes=1)
+    real, late = report_work.checkpoint, now + timedelta(seconds=1)
+
+    def rest():  # the pause between two files, right before this one is read
+        real()
+        if path.read_text().count("\n") == 1:
+            with path.open("a") as out:
+                out.write(json.dumps(_call("two", late.strftime("%Y-%m-%dT%H:%M:%SZ"))) + "\n")
+            os.utime(path, (late.timestamp(), late.timestamp()))
+    monkeypatch.setattr(report_work, "checkpoint", rest)
+    calls = []
+    for until in (now, now + timedelta(minutes=5)):
+        with _report(measure):
+            calls.append(measure._price_parent_activity_window(conn, start, until, "anthropic")["api_calls"])
+    assert calls == [1, 2]
     conn.close()
 
 

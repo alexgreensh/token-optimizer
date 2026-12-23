@@ -184,6 +184,7 @@ def test_copilot_bridge_does_not_approve_destructive_commands(command, monkeypat
     assert hook_out is None or "permissionDecision" not in hook_out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="shell rewriting is disabled on native Windows")
 @pytest.mark.parametrize("command", INSPECTION_ONLY)
 def test_copilot_bridge_approves_inspection_rewrites(command, monkeypatch, capsys):
     # Control: proves the destructive test above reaches the approval decision.

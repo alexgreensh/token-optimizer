@@ -45,7 +45,8 @@ MUTATIONS = [
      [('        measure._emit_hook_stdout_envelope,\n        combined,\n        "UserPromptSubmit",',
        '        measure._emit_hook_stdout_envelope,\n        combined,\n        "SessionStart",')]),
     ("#162 SessionStart in a remote session stamped 'UserPromptSubmit' (event from env, not stdin)",
-     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[compact-cloud-kit]"],
+     # A fresh start: after a compaction this hook is silent there and the next prompt speaks.
+     [WIRE + "::test_session_start_speaks_valid_json_under_its_own_event[startup-cloud-kit]"],
      SS_RUNNER,
      [('    return "SessionStart" if event != "SessionStart" else event',
        '    return "UserPromptSubmit" if os.environ.get("CLAUDE_CODE_REMOTE") else "SessionStart"')]),

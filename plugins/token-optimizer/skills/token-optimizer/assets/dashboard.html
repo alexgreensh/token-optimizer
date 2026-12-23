@@ -1790,7 +1790,7 @@ html { -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; 
 .st-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--s-3); }
 .st-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s-5); }
 .st-mega__row--hero { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--s-4); }
-.st-mega__row--hero .st-mega { font-size: clamp(60px, 6.2vw, 96px); }
+.st-mega__row--hero .st-mega { font-size: clamp(60px, 6.2vw, 96px); } .st-three { grid-column: 1 / -1; min-width: 0; } .st-three__row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3) var(--s-4); margin-top: 12px; align-items: start; } .st .st-mega__row--hero:has(.st-three) .st-mega, .st .st-three .st-mega { font-size: clamp(32px, 3.6vw, 58px); line-height: 1; } .st-mega__row--quad:has(.st-three) { grid-auto-rows: auto; }
 .st-mega__row--quad { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: var(--s-6, 48px) var(--s-4); }
 @media (min-width: 901px) { .st-mega__row--quad .st-mega__item:nth-child(even) .st-tipcard { left: auto; right: 0; } }
 button.st-mega { text-align: left; align-self: flex-start; }
@@ -1829,14 +1829,14 @@ button.st-mega { text-align: left; align-self: flex-start; }
 @media (max-width: 900px) {
   .st-grid, .st-bands, .st-mega__row--hero, .st-mega__row--quad, .st-table__body, .st-cols, .st-limits-card { grid-template-columns: 1fr; }
   .st-grid > :last-child:nth-child(odd) { grid-column: auto; }
-  .st-mega__row--hero .st-mega { font-size: 72px; }
+  .st-mega__row--hero .st-mega { font-size: 72px; } .st-three__row { grid-template-columns: 1fr; } .st .st-mega__row--hero:has(.st-three) .st-mega, .st .st-three .st-mega { font-size: 44px; }
   .st-tipcard { max-width: min(360px, 100%); }
 }
 @media (max-width: 520px) {
   .st-limits__bottom, .st-reread__body { flex-wrap:wrap; } .st-limits__bottom { gap:0 16px; } .st-reread__body { gap:8px; }
   .st .card { padding: var(--s-3); }
   .st-hero { padding: var(--s-4) var(--s-3) var(--s-3) !important; }
-  .st-hero .st-rows { display: none; }
+  .st-hero .st-rows:not(.st-stays) { display: none; }
   .st-bands { gap: var(--s-2); }
   .st-mega, .st-mega__row--hero .st-mega { font-size: 64px; }
   .st-mega--card { font-size: 56px; }

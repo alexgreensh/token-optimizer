@@ -320,21 +320,16 @@ function savingsStoryHtml(data, extras) {
     if (tipRemoved > 0) tipTokParts.push(tok(tipRemoved) + ' removed from context');
     if (num(th.reload_avoided_tokens) > 0) tipTokParts.push(tok(th.reload_avoided_tokens) + ' not reloaded after compaction');
     if (tipTokParts.length) tipTokLines.push({ html: 'Mostly from: ' + tipTokParts.join(', ') + '.' });
-    var tipSinceLines = [];
-    if (SIh && SIh.measured !== 0) tipSinceLines.push({ html: 'Measured: ' + usd(SIh.measured) });
-    if (SIh && SIh.estimated !== 0) tipSinceLines.push({ html: 'Estimated: ' + usd(SIh.estimated) });
-    if (SIh && SIh.routing !== 0) tipSinceLines.push({ html: 'Model routing (estimate): ' + usd(SIh.routing) });
-    var lifetimeLabel = '<span class="st-mega__unit">saved since you installed';
+    var tipSinceLines = !SIh ? [] : [['Measured: ', SIh.measured], ['Estimated: ', SIh.estimated], ['Model routing (estimate): ', SIh.routing]].filter(function(l) { return l[1] !== 0; }).map(function(l) { return { html: l[0] + usd(l[1]) }; });
     var hasDailyClose = Object.prototype.hasOwnProperty.call(s, 'overall_headline');
     if (SIh && SIh.all < 0) overall = { usd: SIh.all };
     var oldSince = !hasDailyClose && SIh && SIh.all > 0
       ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-since">' + usd(SIh.all) + '</button>' +
-        tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) +
-        lifetimeLabel + soFar(soFarAll) + '</span></div>' : '';
-    var rolling = '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + usd(bigTotal) + '</button>' +
-        tipCard('st-tip-total', 'What makes up ' + usd(bigTotal), tipTotalLines) +
-        '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + savingsN(days, 'day') + (hasDailyClose ? ' (moves as days roll off)' : '') + soFar(soFar30) + '</span>' +
-        savingsStaysNote(bandCents.total / 100 + ownCost, ownCost, bandCents.total / 100) + '</div>';
+        tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) + '<span class="st-mega__unit">saved since you installed' + soFar(soFarAll) + '</span></div>' : '';
+    var shown30 = ownCost ? savingsCents(bandCents.total / 100) : usd(bigTotal), span30 = savingsN(days, 'day') + (hasDailyClose || ownCost ? ' (moves as days roll off)' : '') + soFar(soFar30);
+    var tip30 = '<button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + shown30 + '</button>' + tipCard('st-tip-total', 'What makes up ' + shown30, tipTotalLines);
+    var rolling = ownCost ? savingsThree((incomplete ? 'Priced subtotal, last ' : 'Last ') + span30, bandCents.total / 100 + ownCost, ownCost, bandCents.total / 100, bandCents.routing / 100, tip30) :
+      '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + span30 + '</span></div>';
     var tokenLabel = (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ';
     var capacity = !incomplete && bigTotal >= 0 && !(SIh && SIh.all < 0) && s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
@@ -417,8 +412,9 @@ function savingsCapacityNote(cg) {
 
 function savingsOverallAmount(overall, soFar, data) {
   var SI = savingsSinceInstall(data) || {}, gap = overall.usd - SI.all, fits = SI.all >= 0 && (gap > 1 || Math.abs(gap) < 0.005) && ((data.savings.since_install || {}).all_in || {}).estimates_usd;
-  return '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' + (fits ? savingsStaysNote(overall.usd + SI.cost, SI.cost, overall.usd) : '') +
-    (overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '') + '</div>';
+  var again = overall.rechecking ? '<p class="st-sub">Rechecking an earlier savings figure.</p>' : '';
+  return fits && SI.cost >= 0.005 ? savingsThree('Since you installed' + (soFar || ''), overall.usd + SI.cost, SI.cost, overall.usd, SI.routing, '', again) :
+    '<div class="st-mega__item"><span class="st-mega st-mega--usd">' + savingsStoryFmt().usd(overall.usd) + '</span><span class="st-mega__unit">saved since you installed' + (soFar || '') + '</span>' + again + '</div>';
 }
 // The latest correction of the headline, with its reason: in the fold, never beside the number.
 function savingsCorrectionNote(change) {
@@ -463,11 +459,16 @@ function savingsCents(v) {
   return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Saved, Token Optimizer's own cost by name, what stays: a sentence under a headline, rows in a fold (stays == null: only the cost).
-function savingsStaysNote(saved, cost, stays) { return cost >= 0.005 ? '<p class="st-sub">Saved ' + savingsCents(saved) + '. Own notes and fetching back shortened results cost ' + savingsCents(cost) + '. ' + savingsCents(stays) + ' stays.</p>' : ''; }
+// Saved, Token Optimizer's own cost by name, what stays: three figures at the top, rows in a fold (stays == null: only the cost).
+function savingsThree(title, saved, cost, stays, routing, tip, extra) {
+  function fig(html, label, sub) { return '<div class="st-mega__item">' + html + '<span class="st-mega__unit">' + label + '</span>' + (sub ? '<span class="st-sub">' + sub + '</span>' : '') + '</div>'; }
+  var guess = routing > 0 ? (routing > saved / 2 ? 'Mostly an estimate: about ' : 'Partly an estimate: about ') + savingsStoryFmt().usd(routing) + ' from cheaper models.' : '';
+  return '<div class="st-three"><p class="st-mega__unit">' + title + '</p><div class="st-three__row">' + fig('<span class="st-mega st-mega--usd">' + savingsCents(saved) + '</span>', 'saved', guess) +
+    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', 'Notes and fetching back shortened results.') + fig(tip || '<span class="st-mega st-mega--usd">' + savingsCents(stays) + '</span>', 'stays') + '</div>' + (extra || '') + '</div>';
+}
 function savingsStays(saved, cost, stays, netted) {
   function line(label, v, tag) { return '<li><span><' + tag + '>' + label + '</' + tag + '></span><span class="st-v"><' + tag + '>' + savingsCents(v) + '</' + tag + '></span></li>'; }
-  return !(cost >= 0.005) ? '' : '<ul class="st-rows">' + (stays == null ? '' : line('Saved', saved, 'strong')) + line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost, 'span') + (stays == null ? '' : line('What stays', stays, 'strong')) + '</ul>';
+  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + (stays == null ? '' : line('Saved', saved, 'strong')) + line('Own costs: notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost, 'span') + (stays == null ? '' : line('What stays', stays, 'strong')) + '</ul>';
 }
 // Why the since-install headline is above its own lines, then what was saved and what stays.
 function savingsEarlierCounts(s, SI) {
@@ -871,10 +872,9 @@ function savingsSinceInstall(data) {
   if (!parts.length && !num(ai.routing_usd) && !num(ai.total_usd)) return null;
   var date = si.install_date ? new Date(si.install_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   var base = parts.reduce(function(a, p) { return a + num(p[1]); }, 0);
-  var routing = (has(c.routing_estimated) || has(c.routing_measured))
+  var routing = ai.routing_pending ? 0 : (has(c.routing_estimated) || has(c.routing_measured))
     ? num(c.routing_estimated) + num(c.routing_measured)
     : (has(ai.routing_usd) ? num(ai.routing_usd) : 0);
-  if (ai.routing_pending) routing = 0;
   var all = has(ai.total_usd) ? num(ai.total_usd) : base + routing - ownCost;
   return { parts: parts, total: base - ownCost, all: all, cost: Math.max(0, base - estimated) + Math.max(0, estimated) + Math.max(0, routing) - all, routing: routing, estimated: estimated, measured: base - estimated,
            days: num(si.days), date: date, excluded: si.excluded_usd || null };

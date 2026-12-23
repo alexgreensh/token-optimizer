@@ -131,10 +131,20 @@ def test_a_share_is_never_below_zero():
     assert not re.search(r'-\d[\d.]*%', text)
 
 
-def test_the_30_day_number_names_what_was_saved_beside_it():
-    hero = re.sub(r'<[^>]+>', ' ', story(last_days({'hint_followed': 5.0, 'injected_context': -25.0})).split('<details')[0])
-    saved, cost, stays = amounts(hero[hero.index('Saved $', hero.index('days roll off') if 'days roll off' in hero else 0):])[-3:]
-    assert cost == 25.0 and round(saved - cost, 2) == stays
+def figures(html):
+    """The three figures of every headline block, in page order, with their labels."""
+    head = html.split('<details')[0]
+    return [re.findall(r'class="(st-mega(?: [^"]*)?)"[^>]*>(\$[\d,.]+)<.*?class="st-mega__unit">([^<]*)<', block, re.S)
+            for block in head.split('class="st-three"')[1:]]
+
+
+def test_the_30_day_block_shows_saved_costs_and_what_stays_at_one_size():
+    (block,) = figures(story(last_days({'hint_followed': 5.0, 'injected_context': -25.0})))
+    assert [label for _, _, label in block[:3]] == ['saved', 'own costs', 'stays']
+    saved, cost, stays = [float(v[1:].replace(',', '')) for _, v, _ in block[:3]]
+    assert cost == 25.0 and round(saved - cost, 2) == stays > 0
+    assert all('--card' not in cls for cls, _, _ in block[:3])
+    assert figures(story(last_days({'hint_followed': 5.0}))) == []      # no cost: one number, as before
 
 
 def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
@@ -145,10 +155,22 @@ def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
     assert 'lower' not in head and '244.79' not in head and 'corrected' not in head
 
 
-def test_the_since_install_number_names_what_was_saved_beside_it():
+def test_the_since_install_block_shows_the_same_three_and_says_what_is_an_estimate():
     split = {'estimates_usd': {'resume_lean_verified': 128.0, 'injected_context': -216.04}}
-    head = re.sub(r'<[^>]+>', ' ', story(payload(estimated=-88.04, **split)).split('<details')[0])
-    assert 'Saved $1,016.22. Own notes and fetching back shortened results cost $216.04. $800.18 stays.' in head
+    html = story(payload(estimated=-88.04, **split))
+    block = figures(html)[0]
+    assert [(v, label) for _, v, label in block[:3]] == [('$1,016.22', 'saved'), ('$216.04', 'own costs'), ('$800.18', 'stays')]
+    assert 'from cheaper models' not in html.split('<details')[0].split('class="st-three"')[1]
     # Without the split only the net is known, and without a cost there is nothing to name.
     for data in (payload(estimated=-88.04), payload()):
-        assert ' stays.' not in story(data).split('<details')[0]
+        assert figures(story(data)) == []
+
+
+@pytest.mark.parametrize('routing,word', [(2000.0, 'Mostly'), (200.0, 'Partly')])
+def test_the_estimate_for_cheaper_models_is_named_beside_the_number(routing, word):
+    data = payload(estimated=-216.04, headline=93.96 + routing, estimates_usd={'injected_context': -216.04})
+    ai = data['savings']['since_install']['all_in']
+    ai.update(total_usd=93.96 + routing, routing_usd=routing)
+    ai['components_usd'] = dict(ai['components_usd'], routing_estimated=routing, routing_measured=0.0)
+    head = re.sub(r'<[^>]+>', ' ', story(data).split('<details')[0].split('class="st-three"')[1])
+    assert f'{word} an estimate: about ${routing:,.0f} from cheaper models.' in head

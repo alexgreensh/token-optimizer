@@ -61,7 +61,7 @@ def _answers(env, runtime):
     return json.loads(out.stdout)
 
 
-@pytest.mark.parametrize("home,own", itertools.product(STATES, STATES))
+@pytest.mark.parametrize("home,own", list(itertools.product(STATES, STATES)))
 def test_codex_short_route_hands_over_or_agrees(tmp_path, home, own):
     base, data, env = _box(tmp_path, "codex")
     _put(base / "token-optimizer" / "config.json", home, tmp_path)

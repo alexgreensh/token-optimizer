@@ -15,11 +15,15 @@ from pathlib import Path
 import platform
 import random
 import re
-import resource
 import subprocess
 import sys
 import tempfile
 import time
+
+try:
+    import resource
+except ImportError:  # Windows: this module still loads there, for its fixtures and arithmetic
+    resource = None
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:

@@ -356,8 +356,10 @@ def test_a_child_killed_after_commit_is_not_replayed(rig):
 
 # --- cancellation ---------------------------------------------------------- #
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["term", "kill"])
+# By name: Windows skips this test, but has to load it, and has no SIGKILL.
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGKILL"], ids=["term", "kill"])
 def test_stopping_the_hook_stops_its_work_and_its_children(rig, sig):
+    sig = getattr(signal, sig)
     rig.warm()
     proc = rig.start(b'{"sleep": 30, "child": 47}')
     pid = _wait(rig.runs, what="the hook to start")[0]["pid"]

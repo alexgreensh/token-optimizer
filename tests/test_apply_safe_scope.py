@@ -554,8 +554,12 @@ def test_restore_collision_never_overwrites_and_retry_preserves_edit(profile, mo
 def test_codex_plugin_only_shell_detection(tmp_path, command):
     doc = (SCRIPTS.parents[2] / 'commands' / (command + '.md')).read_text()
     block = doc.split('```bash\n', 1)[1].split('\nfi\n', 1)[0]
-    env = {'HOME': str(tmp_path), 'CLAUDE_PLUGIN_ROOT': str(tmp_path / '.codex/plugins/pkg')}
-    got = subprocess.run(['bash', '-c', block + '\nfi\nprintf %s "$RUNTIME"'], env=env, capture_output=True, check=True)
+    from test_windows_hook_launcher import _hook_runtime_bash  # plain "bash" is WSL on a Windows runner
+    codex = tmp_path / '.codex'
+    env = {'HOME': str(tmp_path), 'CLAUDE_PLUGIN_ROOT': (codex / 'plugins/pkg').as_posix()}
+    if os.name == 'nt':  # Git Bash turns HOME into /c/..., so name the Codex folder itself
+        env.update(CODEX_HOME=codex.as_posix(), SYSTEMROOT=os.environ['SYSTEMROOT'])
+    got = subprocess.run([_hook_runtime_bash() or 'bash', '-c', block + '\nfi\nprintf %s "$RUNTIME"'], env=env, capture_output=True, check=True)
     assert got.stdout == b'codex'
 
 

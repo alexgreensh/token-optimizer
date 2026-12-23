@@ -252,8 +252,9 @@ def test_lean_restore_cuts_stale_and_duplicate_bloat_versus_legacy(m, monkeypatc
     assert "toolu_arch_001" in legacy_out
     assert "Use full jitter capped at 8 seconds per attempt for 503 responses." in legacy_out
 
-    # Lean mode (default on)
+    # Lean mode (default on). With the list of ranges on, Claude Code takes this way too.
     monkeypatch.delenv(pcr.ENV_MODE_KEY, raising=False)
+    monkeypatch.setenv("TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER", "on")
     buf_lean = io.StringIO()
     with contextlib.redirect_stdout(buf_lean):
         mod.compact_restore(session_id=SID, is_compact=True, cwd=str(proj))
@@ -567,7 +568,9 @@ def test_differential_parity_direct_vs_sessionstart_runner(tmp_path: Path) -> No
     pl = payload("SessionStart", None, tp, project)
     pl["session_id"] = SID
     pl["source"] = "compact"
-    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, tmp_path / "raises.jsonl")
+    # Claude Code takes this way only with the list of ranges on; its default is test_postcompact_note.py.
+    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, tmp_path / "raises.jsonl",
+                    extra_env={"TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER": "on"})
     assert proc.returncode == 0, proc.stderr[-1500:]
     hook_ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
 

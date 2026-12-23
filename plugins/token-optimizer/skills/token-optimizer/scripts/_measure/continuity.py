@@ -1794,6 +1794,10 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
                 body = _measure_facade._remove_checkpoint_section(body, title)
                 break
         if is_compact:
+            import postcompact_note
+            if postcompact_note.set_aside_for(_measure_facade, body=body, pinned=next_action_block, session_id=sid_safe,
+                                              checkpoint_path=cp_path, label=prefix_msg):
+                return "aside"
             import postcompact_restore as _pcr
             body, next_action_block, merged_body = _pcr.apply_in_compact_restore(
                 _measure_facade, body=body, pinned=next_action_block,
@@ -1955,11 +1959,14 @@ def compact_restore(session_id=None, cwd=None, is_compact=None, new_session_only
             merged = _measure_facade._merge_earlier_checkpoint_context(best_cp, earlier)
             _cp_q = best_cp["sidecar"].get("quality") if isinstance(best_cp.get("sidecar"), dict) else None
             _cp_m = _cp_q.get("model") if isinstance(_cp_q, dict) else ""
-            if not _print_checkpoint_body(best_cp["path"], label, merged_body=merged, external=best_cp["external"], cp_model=_cp_m or ""):
+            printed = _print_checkpoint_body(best_cp["path"], label, merged_body=merged, external=best_cp["external"], cp_model=_cp_m or "")
+            if not printed:
                 continue
             # The tool ledger is keyed by ID alone. It cannot separate projects.
             if not shared_id:
                 _print_intel_digest(sid_safe)
+            if printed == "aside":  # the next hook says what is missing, no credit for that
+                return
             # Only the estimated avoided working set is a credit. The injected
             # checkpoint itself adds context and is never a savings floor.
             # The event is logged even at zero credit so a successful restore

@@ -489,6 +489,19 @@ def _sub_quality_cache_warn(hook_input: dict) -> None:
     )
 
 
+def _sub_postcompact_note(hook_input: dict):
+    """What Claude Code's summary left out, when no tool call came first. Returns the claim."""
+    snap, sid = str(measure.SNAPSHOT_DIR), hook_input.get("session_id")
+    if not sid or hook_input.get("agent_id") or not os.path.isdir(os.path.join(snap, "postcompact-note")):
+        return None
+    import postcompact_note  # noqa: PLC0415
+    text, claim = postcompact_note.take(snap, sid, recover=True)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": text}}))
+    return claim
+
+
 def _sub_prompt_continuity(hook_input: dict) -> None:
     """``prompt-continuity --quiet`` (always runs). Mirrors __main__ L40602."""
     budget = _runner_budget(8)
@@ -857,6 +870,7 @@ def main() -> int:
         _clear_runner_deadline()
         return 0
     _capture("attachment-guard", _sub_attachment_guard, hook_input)
+    note_claim = _capture("postcompact-note", _sub_postcompact_note, hook_input)
 
     # 1-3: always-on subcommands. Ordering: the cheap,
     # user-visible subcommands (prompt-continuity, verbosity-steer) run BEFORE
@@ -894,6 +908,9 @@ def main() -> int:
     # Collapse all subcommand stdout into ONE host-valid JSON envelope.
     # systemMessage -> user (tax-free), bare text + additionalContext -> model.
     answer.on_time(_emit_stdout_envelope, _stdout_bufs)
+    if note_claim:
+        import postcompact_note  # noqa: PLC0415
+        postcompact_note.settle(note_claim)
 
     _clear_runner_deadline()
     return 0

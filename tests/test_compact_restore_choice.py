@@ -81,7 +81,9 @@ def _precompact(home, project, tpath, log) -> Path:
 def _restore(home, project, tpath, log) -> str:
     pl = payload("SessionStart", None, tpath, project)
     pl["source"] = "compact"
-    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, log)
+    # The long note shows which save was chosen; the short one (test_postcompact_note.py) shows no task.
+    proc = run_hook(hook_command("SessionStart"), REPO, pl, home, log,
+                    extra_env={"TOKEN_OPTIMIZER_POSTCOMPACT_LEAN": "off"})
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
 

@@ -53,6 +53,13 @@ def _write(path: Path, rows: list) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _long_way(monkeypatch):
+    """The shortened long note: other hosts, and Claude Code with the list of ranges switched on.
+    Claude Code's default is test_postcompact_note.py."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER", "on")
+
+
 def _restore(mod, tp: Path, proj: Path) -> str:
     mod.hook_input = {"session_id": SID, "transcript_path": str(tp), "source": "compact", "cwd": str(proj)}
     buf = io.StringIO()

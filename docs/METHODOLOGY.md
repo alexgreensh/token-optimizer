@@ -117,8 +117,19 @@ carried — is an estimate, and lives in section 3.4, never here.
   images by pixel formula (bounded `[85, 1600]`, fallback `1600`), PDFs by page (`1500/page`),
   and strips embedded base64 data URIs or JSON media payloads before text estimation via
   `token_estimate.size_content`. Base64 image text is never credited as saved tokens.
+- **After a compaction Claude Code gets only what its own summary left out.** Checked on
+  1,785 real compactions of one person: the recovery note averaged 1,266 tokens and was
+  read again by 87 requests on average, and almost nothing in it was both missing from the
+  summary and used later. Now only rules the person stated, open requirements, a tracked
+  next step and an unconfirmed fix can go out, each only when neither the summary nor a
+  message Claude Code kept word for word says it: 79 tokens on average, no note in 61%.
+  A line counts as said when it is quoted, or when 80% of its words, all its numbers and
+  its "never" stand in one passage. The full text stays in the checkpoint file. What is no
+  longer sent was our own cost, so it is not booked as a saving. Not measured: other hosts,
+  which keep the longer note, and a rule Claude would have broken without it.
 - **Post-compact re-read guide defaults:** restore-time working-file range hints
   (`TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_GUIDE`, default on) cost zero extra turns.
+  In Claude Code they come only with the steer below switched on.
   The PreToolUse Read steer (`TOKEN_OPTIMIZER_POSTCOMPACT_REREAD_STEER` /
   `config.json` `postcompact_reread_steer_mode`) defaults to **off** (opt-in) because
   the corrected best-case ceiling is 0.05-0.08% of bill and a PreToolUse steer can

@@ -536,13 +536,9 @@ def _entry_budget(module_name, argv, fallback):
 # --------------------------------------------------------------------------- #
 # The PostToolUse stdout envelope.
 #
-# The six share one stdout, and two JSON documents on it (or one with a stray
-# plain-text line) do not parse. Only two of the six ever write to stdout:
-#
-#   bash_compress_hook  {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-#                        "updatedToolOutput": {...}}}   -- only when tool == Bash
-#   archive_result      {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-#                        "updatedMCPToolOutput": "..."}} -- only when "__" in tool
+# All handlers share one stdout, and two JSON documents on it do not parse. Only two write:
+#   bash_compress_hook  {"hookSpecificOutput": {..., "updatedToolOutput": {...}}}   Bash only
+#   archive_result      {"hookSpecificOutput": {..., "updatedMCPToolOutput": "..."}}  "__" tools only
 #
 # A tool is never both, so AT MOST ONE document exists and goes out byte for
 # byte. The merge below keeps the stream valid should both ever fire.
@@ -968,20 +964,10 @@ def _subcommand_table():
 # --------------------------------------------------------------------------- #
 # PostToolUseFailure (matcher "Bash|PowerShell", its own hooks.json entry).
 #
-# Claude Code delivers a failed Bash call on this event, not on PostToolUse --
-# and the Windows PowerShell tool is the same event's other shell consumer.
-# The payload carries the exit status in ``error`` ("Exit code N\n<output>")
-# and there is no tool_response to rewrite. The only consumer is the thrash
-# guard, which gets the authoritative exit code; a nudge, if any, goes out as
-# ``additionalContext`` (the one output field this event supports). Nothing is
-# emitted when there is nothing to say, and any failure here is swallowed: a
-# broken hook must never turn a tool failure into a worse one.
-#
-# Why PowerShell is safe here: the guard is byte-level (identical command +
-# byte-identical output streaks, same-command burn streaks) -- both signals
-# are tool-agnostic. Its Bash-only smarts (heredoc bodies) simply never match
-# PowerShell syntax; the ``command`` field name is shared by both tools; and
-# any error string not shaped "Exit code N\n..." fails the regex and no-ops.
+# Claude Code delivers a failed Bash call here, not on PostToolUse. ``error`` holds
+# "Exit code N\n<output>". The only consumer is the thrash guard; a nudge goes out as
+# ``additionalContext``. Errors here are swallowed. PowerShell is safe: the guard
+# compares bytes, and an error of another shape does nothing.
 # --------------------------------------------------------------------------- #
 
 # "Exit code N" followed by the command's output (may be empty, may be
@@ -1019,6 +1005,20 @@ def _handle_post_tool_use_failure(hook_input: dict) -> None:
 
 def main() -> int:
     hook_input = _read_hook_input()
+    try:
+        import hook_state_markers as marks
+        folder = str(marks.fast_snapshot_dir())
+        sid = marks._safe_sid(str(hook_input.get("session_id") or ""))
+        waiting = os.path.exists(os.path.join(folder, "postcompact-note", sid + ".pending"))
+    except Exception:
+        waiting = False
+    if waiting:  # first tool call after a compaction, see postcompact_note
+        import postcompact_note
+        return postcompact_note.run_with_note(hook_input, folder, lambda: _run(hook_input))
+    return _run(hook_input)
+
+
+def _run(hook_input: dict) -> int:
     tool_name = str(hook_input.get("tool_name") or "")
     if hook_input.get("hook_event_name") == "PostToolUseFailure":
         # Shared per-handler deadline bounds the failure branch too.

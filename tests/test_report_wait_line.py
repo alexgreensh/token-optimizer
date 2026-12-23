@@ -73,21 +73,21 @@ def _report(monkeypatch, tmp_path, seconds, *, argv=("savings",), tty=True, spen
     return clock.did
 
 
-def test_someone_at_a_terminal_waits_without_rests_for_five_minutes_only(monkeypatch, tmp_path):
-    assert _report(monkeypatch, tmp_path, 299.9) == []
-    did = _report(monkeypatch, tmp_path, 302)
-    assert did[:2] == [("background", 300.0), ("rest", 300.0)]
+def test_someone_at_a_terminal_waits_without_rests_for_ten_minutes_only(monkeypatch, tmp_path):
+    assert _report(monkeypatch, tmp_path, 599.9) == []
+    did = _report(monkeypatch, tmp_path, 602)
+    assert did[:2] == [("background", 600.0), ("rest", 600.0)]
     assert [what for what, _ in did].count("background") == 1
     assert len(did) >= 5 and all(b - a < 0.6 for (_, a), (_, b) in zip(did, did[1:]))
 
 
-def test_several_reports_in_one_command_share_the_five_minutes(monkeypatch, tmp_path):
-    did = _report(monkeypatch, tmp_path, 200, times=3)
-    assert min(at for _, at in did) == 300.0
-    assert ("background", 400.0) in did                       # the third one starts resting at once
+def test_several_reports_in_one_command_share_the_ten_minutes(monkeypatch, tmp_path):
+    did = _report(monkeypatch, tmp_path, 400, times=3)
+    assert min(at for _, at in did) == 600.0
+    assert ("background", 800.0) in did                       # the third one starts resting at once
 
 
-@pytest.mark.parametrize("nobody", [{"tty": False}, {"argv": ("dashboard", "--quiet")}, {"spent": 300.0}])
+@pytest.mark.parametrize("nobody", [{"tty": False}, {"argv": ("dashboard", "--quiet")}, {"spent": 600.0}])
 def test_a_run_nobody_waits_for_rests_from_the_start(monkeypatch, tmp_path, nobody):
     start = nobody.get("spent", 0.0)
     did = _report(monkeypatch, tmp_path, 1, **nobody)

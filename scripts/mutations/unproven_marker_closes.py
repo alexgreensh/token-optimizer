@@ -6,7 +6,7 @@ _T = "tests/test_unproven_marker_closes.py::"
 MUTATIONS = [
     ("unproven markers: whoever has the copies correction never gets this one",
      [_T + "test_they_come_off_once_also_after_the_copies_correction"], _S + "structural_dedupe.py",
-     [('    ("unproven_markers_corrected",\n', '    ("copied_sessions_corrected",\n')]),
+     [('WHERE key = ?", (kind[0],)).fetchone()]', 'WHERE key = ?", ("copied_sessions_corrected",)).fetchone()]')]),
     ("unproven markers: since install keeps them while session files are gone",
      [_T + "test_since_install_falls_by_exactly_them_although_session_files_are_gone"], _S + "structural_dedupe.py",
      [("            previous = lower\n    return previous\n", "    return previous\n")]),

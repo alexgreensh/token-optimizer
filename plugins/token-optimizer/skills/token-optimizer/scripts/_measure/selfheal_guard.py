@@ -20,6 +20,7 @@ import threading
 import time
 
 BACKOFF_NAME = "dashboard.heal.backoff"
+HANDOVER_NAME = "dashboard.heal.handover"
 RESULTS_NAME = "report-inputs.db"
 MAX_ROUNDS = 4
 ROUND_WINDOW_SECONDS = 24 * 3600
@@ -177,6 +178,48 @@ def _write_backoff(snapshot_dir, reason):
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+def after_page(facade):
+    """The session-end worker built a page. It has seconds, so it reads little of an
+    old history: the background build reads the rest of the last 30 days."""
+    from . import archive_proof, booked_correction, report_work, session_effect
+    left = session_effect.take_left()
+    if left is None:
+        return  # the page was fresh enough and nothing was counted
+    conn = facade._open_trends_db_readonly(timeout=1.0)
+    try:
+        left += archive_proof.open_sessions(conn, (facade.datetime.now() - facade.timedelta(days=30)).isoformat())
+        left += not booked_correction.receipt(conn).get("done")
+    finally:
+        conn.close()
+    report_work.after_release(lambda: hand_over(facade, left))
+
+
+def hand_over(facade, left, now=None):
+    """Start the background build when sessions are left over. What it cannot settle
+    must not start it forever: again only once fewer are left than the last time,
+    and 15 minutes later, or after a day."""
+    now, path = int(time.time() if now is None else now), facade.SNAPSHOT_DIR / HANDOVER_NAME
+    try:
+        before, at = map(int, path.read_text(encoding="ascii").split())
+        if 0 <= now - at < ROUND_WINDOW_SECONDS and (left >= before or now - at < RETRY_SECONDS):
+            return False
+    except (OSError, ValueError):
+        pass  # never handed over
+    if not left:
+        return False
+    try:
+        path.write_text("%d %d" % (left, now), encoding="ascii")
+    except OSError:
+        return False  # without the note it could not stop
+    if facade._spawn_detached_dashboard_selfheal(force=True):
+        return True
+    try:
+        path.unlink()  # one is running or resting: nothing was handed over
+    except OSError:
+        pass  # then the next one waits a day
+    return False
 
 
 def check(snapshot_dir, started, now=None, rss_mb=None):

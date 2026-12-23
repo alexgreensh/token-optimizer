@@ -44,7 +44,11 @@ _REQUEST_RE = re.compile(rb'"requestId"\s*:\s*"([^"]+)"')
 _MESSAGE_RE = re.compile(rb'"message"\s*:\s*\{[^{}]*?"id"\s*:\s*"([^"]+)"')
 _TS_RE = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
 _ASSISTANT_RE = re.compile(rb'"type"\s*:\s*"assistant"')
-DEFAULT_SCAN_BUDGET_S = 20.0
+DEFAULT_SCAN_BUDGET_S = 20.0  # the status line, hook workers and other readers
+# A page or report build reads up to this much instead, for all of its windows
+# together. Time says little there: such a build rests more than it works.
+BUILD_BYTES = 8 * 1024 * 1024 * 1024
+_left_30_days = None
 _PARALLEL_EVIDENCE_MIN = 256
 
 
@@ -184,10 +188,22 @@ def _ensure_cache(conn):
         return False
 
 
+def _report_build():
+    """The page or report build this runs in, with what it has read so far, or None."""
+    from . import archive_proof, report_work
+    if report_work.building() not in archive_proof.REPORTS:
+        return None
+    work = report_work.current()
+    work.notes_read = getattr(work, 'notes_read', 0)
+    return work
+
+
 def _evidence(conn, paths, budget_s, left=None):
     """{path: scan or None}. Cached per (size, mtime, scanner version). New
-    transcripts are scanned first, then changed ones, until the budget runs
-    out. After that a changed one keeps its last scan; a new one is left out
+    transcripts are scanned first, then changed ones, the latest first in both,
+    until the budget runs out: ``budget_s``, and in a report build BUILD_BYTES
+    for all its windows. The last one started is always finished, or one larger
+    than the whole budget would never be read. After that a changed one keeps its last scan; a new one is left out
     (the caller reports it as unknown, never as not_ran) and lands in ``left``.
     A transcript that grows while it is scanned counts as done."""
     left = set() if left is None else left
@@ -219,17 +235,21 @@ def _evidence(conn, paths, budget_s, left=None):
             out[path] = last[path]
             continue
         pending.append((path, st))
-    pending.sort(key=lambda item: item[0] in last)
+    pending.sort(key=lambda item: (item[0] in last, -item[1].st_mtime))
     from . import report_work
+    build = _report_build()
     for i, (path, st) in enumerate(pending):
         report_work.checkpoint()
-        if deadline is not None and time.monotonic() > deadline:
+        if (deadline is not None and time.monotonic() > deadline) or (
+                build and build.notes_read >= BUILD_BYTES):
             for path, _ in pending[i:]:
                 if path in last:
                     out[path] = last[path]
                 else:
                     left.add(path)
             break
+        if build:
+            build.notes_read += st.st_size
         scan = scan_transcript(path)
         if scan is None:
             continue
@@ -551,23 +571,36 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
 
 def summary(days, since=None):
     """Facade entry: the window ending now, priced on the exact model cards."""
+    global _left_30_days
     facade = _compat.facade()
+    _left_30_days = 0
     if facade.detect_runtime() != 'claude' or not facade.TRENDS_DB.exists():
         return {'available': False, 'reason': 'counted ledger is Claude Code only'}
     now = facade.datetime.now()
     start = since or (now - facade.timedelta(days=max(1, int(days or 30)))).isoformat()
+    budget = None if _report_build() else DEFAULT_SCAN_BUDGET_S
     try:
-        budget = float(os.environ.get('TOKEN_OPTIMIZER_EFFECT_SCAN_BUDGET_S', DEFAULT_SCAN_BUDGET_S))
-    except ValueError:
-        budget = DEFAULT_SCAN_BUDGET_S
+        budget = float(os.environ['TOKEN_OPTIMIZER_EFFECT_SCAN_BUDGET_S'])
+    except (KeyError, ValueError):
+        pass
 
     def price(models):
         return facade._cost_from_model_breakdown(models)
     conn = facade._init_trends_db()
     try:
-        return compute(conn, start, now.isoformat(), scan_budget_s=budget, price=price, facade=facade)
+        result = compute(conn, start, now.isoformat(), scan_budget_s=budget, price=price, facade=facade)
+        if not since:
+            _left_30_days = (result.get('overhead') or {}).get('pending_sessions', 0)
+        return result
     finally:
         conn.close()
+
+
+def take_left():
+    """Sessions the page built just now could not read, or None when none was built."""
+    global _left_30_days
+    left, _left_30_days = _left_30_days, None
+    return left
 
 
 def _pct(x):

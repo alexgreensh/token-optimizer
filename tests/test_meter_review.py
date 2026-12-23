@@ -300,7 +300,7 @@ class Shop:
 
     def run(self, *args):
         return subprocess.run([sys.executable, str(MEASURE), *args], env=self.env, cwd=str(self.cwd),
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300).stdout
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=300).stdout
 
     def session(self, days):
         self.count += 1

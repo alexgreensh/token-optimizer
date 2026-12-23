@@ -257,7 +257,10 @@ def _epoch(stamp):
 
 
 def _requests(paths):
-    """Deduplicate streaming chunks and resumed copies before applying the time boundary."""
+    """Deduplicate streaming chunks and resumed copies before applying the time boundary.
+
+    [(first time, id, cache read tokens, model, (fetches, other tool calls))]
+    """
     seen = {}
     for path in paths:
         try:
@@ -279,8 +282,11 @@ def _requests(paths):
                     if not isinstance(key, str) or ts is None:
                         continue
                     usage = msg.get("usage") or row.get("usage")
-                    entry = seen.setdefault(key, [ts, None, ""])
+                    entry = seen.setdefault(key, [ts, None, "", {}])
                     entry[0] = min(entry[0], ts)
+                    for block in msg.get("content") if isinstance(msg.get("content"), list) else []:
+                        if isinstance(block, dict) and block.get("type") == "tool_use":
+                            entry[3][str(block.get("id"))] = _is_fetch(block)
                     if not isinstance(usage, dict):
                         continue
                     model = msg.get("model") or row.get("model")
@@ -291,7 +297,22 @@ def _requests(paths):
                         entry[1] = max(entry[1] or 0, count)
         except OSError:
             continue
-    return sorted((ts, key, count, model) for key, (ts, count, model) in seen.items())
+    return sorted(((ts, key, count, model, (sum(tools.values()), len(tools) - sum(tools.values())))
+                   for key, (ts, count, model, tools) in seen.items()), key=lambda request: request[:2])
+
+
+def _is_fetch(block):
+    """A tool call that brings an archived result back: measure.py expand, or a tool of that name."""
+    command = block.get("input").get("command") if isinstance(block.get("input"), dict) else ""
+    return "expand" in str(block.get("name")).lower() or bool(re.search(r"\bexpand\b", str(command or "")))
+
+
+def _was_coming_anyway(requests, i, denial):
+    """Another tool call went out beside the fetch, so its next request is not ours to pay."""
+    if not i:
+        return False
+    fetches, others = requests[i - 1][4]
+    return fetches + others > 1 if denial else bool(fetches and others)
 
 
 def reconcile(facade, conn):
@@ -308,7 +329,7 @@ def reconcile(facade, conn):
         pending.setdefault(row[1], []).append(row)
     if not pending:
         return
-    updates, reasons = [], []
+    updates, reasons, shared = [], [], []
     for session, rows in pending.items():
         paths = [p for (p,) in conn.execute("SELECT DISTINCT jsonl_path FROM session_log "
                                             "WHERE session_uuid=? AND jsonl_path IS NOT NULL", (session,))]
@@ -321,24 +342,28 @@ def reconcile(facade, conn):
             i = bisect.bisect_right(times, start)
             if i == len(times):
                 continue
-            stamp, request, count, model = requests[i]
+            stamp, request, count, model, _tools = requests[i]
             rates = model_card_ratios(facade, model, as_of=stamp)
             if kind == "refetch_denial":
                 if rates:
                     reasons.append((rates["input_rate_per_m"], model, detail[:-9], event_id, detail))
+                continue
+            if _was_coming_anyway(requests, i, "(refetch_denial)" in detail):
+                shared.append((detail.rsplit(" round_trip_unknown", 1)[0] + " no extra request", event_id, detail))
                 continue
             if count is None:
                 continue
             rate = rates["cache_read_rate_per_m"] if rates else None
             tag = hashlib.sha256(request.encode()).hexdigest()
             updates.append((event_id, detail, tag, model, count, rate))
-    if not updates and not reasons:
+    if not updates and not reasons and not shared:
         return
     # Acquire the lock only after reading transcripts. Recheck the pending marker
     # inside the transaction so a concurrent refresh cannot book a second charge.
     with conn:
         conn.executemany("UPDATE savings_events SET cost_saved_usd=tokens_saved*?/1000000.0, model=?, detail=? "
                          "WHERE id=? AND detail=?", reasons)
+        conn.executemany("UPDATE savings_events SET detail=? WHERE id=? AND detail=?", shared)
         for event_id, detail, tag, model, count, rate in updates:
             suffix = " request=" + tag
             base = detail.rsplit(" round_trip_unknown", 1)[0]
@@ -361,9 +386,19 @@ def reconcile_pending(facade, conn):
         reconcile(facade, conn)
     except (sqlite3.Error, OSError, ValueError):
         pass  # An old or read-only store keeps the pending markers.
+    from . import archive_proof
+    try:
+        archive_proof.for_report(conn)
+    except (sqlite3.Error, OSError, ValueError):
+        pass  # They stay open, and the totals say so.
     archive_verify.reconcile(conn)
     import compression_verify
     compression_verify.reconcile(conn)
+
+
+def open_archives(conn, cutoff):
+    from . import archive_proof
+    return archive_proof.open_sessions(conn, cutoff)
 
 
 def trip_rows(conn, table, cutoff):

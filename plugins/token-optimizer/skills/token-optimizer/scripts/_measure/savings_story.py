@@ -59,14 +59,18 @@ def pricing_complete(summary, counted):
 
 
 def costs_pending(summary):
-    """Whether Token Optimizer's own cost is still being read from transcripts.
+    """Whether transcripts are still being read for Token Optimizer's own cost or for proof.
 
-    Until every readable transcript was scanned the totals are too high.
+    Until every readable one was scanned the totals are too high. An archived
+    result nobody has looked for yet is a saving that is still missing, and until the
+    one-time correction is done, wrongly booked savings are still in.
     """
     effect = summary.get("session_effect") or {}
     left = _number((effect.get("overhead") or {}).get("pending_sessions"))
-    pending = left > 0 or effect.get("reason") == "deferred"
-    return {"costs_pending": pending, "costs_pending_sessions": left,
+    proofs = _number(summary.get("archive_open_sessions"))
+    older = proofs > 0 or bool(summary.get("correction_open"))
+    pending = left > 0 or older or effect.get("reason") == "deferred"
+    return {"costs_pending": pending, "costs_pending_sessions": max(left, proofs), "proofs_pending": older,
             "costs_counted": bool(effect.get("available")) and not pending}
 
 
@@ -75,8 +79,9 @@ def so_far(action):
     if not action.get("costs_pending"):
         return ""
     left = action.get("costs_pending_sessions") or 0
-    return ", so far\n  i  Still counting what Token Optimizer itself added{}. This total can go down.".format(
-        " (" + n(left, "session") + " left)" if left else "")
+    doing = "checking older sessions" if action.get("proofs_pending") else "counting what Token Optimizer itself added"
+    return ", so far\n  i  Still {}{}. This total can still go up or down.".format(
+        doing, " (" + n(left, "session") + " left)" if left else "")
 
 
 def verbosity_logged(summary):

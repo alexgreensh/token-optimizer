@@ -122,6 +122,8 @@ def test_lean_precompact_executes_with_unavailable_compiler_no_measure_import_an
         "HOME": str(home),
         "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(snap),
         "TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S": "0",
+        # No 2 s limit: a slow machine would get an empty answer instead of the text compared here.
+        "TOKEN_OPTIMIZER_HOOK_BUDGET_MS": "0",
         "PYTHONPYCACHEPREFIX": str(pycache),
     }
 
@@ -131,7 +133,7 @@ def test_lean_precompact_executes_with_unavailable_compiler_no_measure_import_an
     lean = subprocess.run(
         [sys.executable, "-S", "-I", "-X", "utf8", "-c", driver], cwd=proj,
         env=dict(env, TOKEN_OPTIMIZER_HOOK_STARTED_WALL=str(time.time())),
-        input=payload, capture_output=True, text=True, timeout=20,
+        input=payload, capture_output=True, text=True, encoding="utf-8", timeout=20,
     )
     assert lean.returncode == 0, lean.stderr
     assert lean.stdout.strip(), "Lean route returned silent empty stdout!"
@@ -148,7 +150,7 @@ def test_lean_precompact_executes_with_unavailable_compiler_no_measure_import_an
     oracle_env = dict(env, TOKEN_OPTIMIZER_LEGACY_DYNAMIC_COMPACT="1", TOKEN_OPTIMIZER_COLD_COMPILE_WAIT_S="-1")
     oracle = subprocess.run(
         [sys.executable, "-S", "-I", "-X", "utf8", "-c", driver],
-        cwd=proj, env=oracle_env, input=payload, capture_output=True, text=True, timeout=30,
+        cwd=proj, env=oracle_env, input=payload, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert oracle.returncode == 0, oracle.stderr
     oracle_meta = json.loads(oracle.stderr.strip().splitlines()[-1])

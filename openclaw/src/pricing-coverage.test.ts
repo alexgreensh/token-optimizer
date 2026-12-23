@@ -24,3 +24,12 @@ test("every generated OpenAI and Gemini card is reachable by a dated id", () => 
     expect([key, pricedPrefixKey(key + "-2099-01-01", DEFAULT_PRICING)]).toEqual([key, key]);
   }
 });
+
+test("a name with a reasoning effort at its end is priced as its model", () => {
+  for (const model of ["gemini-4-neon", "gpt-6.3-astra"]) {
+    for (const effort of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+      expect([effort, pricedPrefixKey(`${model}-${effort}`, DEFAULT_PRICING)]).toEqual([effort, model]);
+    }
+  }
+  expect(pricedPrefixKey("gpt-5.1-codex-max", DEFAULT_PRICING)).toBe("gpt-5.1-codex-max");
+});

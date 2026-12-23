@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import measure  # noqa: E402
 import refresh_prices  # noqa: E402
+from helpers.planted_models import generation  # noqa: E402
 
 TABLES = ("PRICING_TIERS", "OPENAI_MODEL_PRICING", "OPENAI_LONG_CONTEXT_PRICING",
           "GEMINI_MODEL_PRICING", "GEMINI_LONG_CONTEXT_PRICING")
@@ -213,10 +214,28 @@ def _bundled_cards(mod, doc, section):
     return cards
 
 
+def _newer_than(key, literals):
+    """A generation above every one of its family that the literals hold."""
+    new = generation(key)
+    known = [generation(k)[1] for k in literals if new and (generation(k) or ("",))[0] == new[0]]
+    return bool(known) and new[1] > max(known)
+
+
+def test_only_a_newer_generation_may_be_missing():
+    literals = {"opus": 0, "opus_5": 0, "opus_5_6": 0}
+    assert _newer_than("opus_5_7", literals) and _newer_than("opus_6", literals)
+    for key in ("opus_5_5", "opus_4_1", "opus_5_6", "opus", "saga_1", "sonnet_legacy"):
+        assert not _newer_than(key, literals), key
+
+
 def test_fallback_literals_equal_the_bundled_table(monkeypatch):
     """when prices.json is absent/disabled, the literals alone must
     price every Claude card the bundled table carries -- first-party rates on
-    anthropic / vertex-global / bedrock, +10% on vertex-regional."""
+    anthropic / vertex-global / bedrock, +10% on vertex-regional.
+
+    Except a model newer than all of its family here: the daily refresh ships the table
+    and may not edit code (price_patch.ALLOWED). A missing older card, a card the table
+    lost, or another price for a known model still fails."""
     mod = _fresh_measure_no_bundled(monkeypatch)
     doc = json.loads(
         (REPO / "skills" / "token-optimizer" / "pricing" / "prices.json").read_text(encoding="utf-8"))
@@ -227,10 +246,13 @@ def test_fallback_literals_equal_the_bundled_table(monkeypatch):
         for tier_name, tier in mod.PRICING_TIERS.items():
             mult = 1.1 if tier_name == "vertex-regional" else 1.0
             literal = tier[table]
-            assert set(literal) == set(bundled), (
-                f"{tier_name}.{table}: cards {sorted(set(literal) ^ set(bundled))} "
+            newer = {k for k in set(bundled) - set(literal) if _newer_than(k, tier["claude_models"])}
+            assert set(literal) == set(bundled) - newer, (
+                f"{tier_name}.{table}: cards {sorted(set(literal) ^ (set(bundled) - newer))} "
                 "differ from the bundled table")
             for key, card in bundled.items():
+                if key in newer:
+                    continue
                 want = {f: round(v * mult, 6) for f, v in card.items()}
                 assert literal[key] == want, f"{tier_name}.{table}[{key}]: {literal[key]} != {want}"
 

@@ -1,8 +1,12 @@
 """U4 — Antigravity session normalizer."""
+import json
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "token-optimizer" / "scripts"))
 
 from antigravity_session import (  # noqa: E402
@@ -119,7 +123,7 @@ def test_flash_lite_is_not_priced_as_flash():
 
 
 def test_unknown_gemini_variants_do_not_borrow_a_family_card():
-    assert model_id_for_display_name("Gemini 3.5 Flash Lite") is None
+    assert model_id_for_display_name("Gemini 3.5 Flash Tiny") is None
     assert model_id_for_display_name("Gemini 2.5 Flash Image") is None
     assert model_id_for_display_name("Gemini 3.5 Flash Live") is None
     assert model_id_for_display_name("Gemini 3.1 Pro Ultra") is None
@@ -130,7 +134,7 @@ def test_unknown_gemini_variants_do_not_borrow_a_family_card():
 def test_model_id_mapping():
     assert model_id_for_display_name("Gemini 3.5 Flash (Medium)") == "gemini-3.5-flash"
     assert model_id_for_display_name("Gemini 3.6 Flash") == "gemini-3.6-flash"
-    assert model_id_for_display_name("Gemini 3.7 Flash (High)") is None
+    assert model_id_for_display_name("Gemini 99.7 Flash (High)") is None
     assert model_id_for_display_name("Some Future Model") is None
     assert model_id_for_display_name("") is None
     assert model_id_for_display_name(None) is None
@@ -177,3 +181,24 @@ def test_tool_calls_never_carry_a_total_key():
     s = normalize_session(_raw(tool_calls_by_name={"total": 3}))
     assert s is not None
     assert s["tool_calls"] == {}
+
+
+PRICES = json.loads((REPO / "skills" / "token-optimizer" / "pricing" / "prices.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("card", sorted(PRICES["gemini"]))
+def test_every_priced_gemini_model_is_found_by_its_display_name(card):
+    # Read from the price table, so a model added by the daily refresh is covered here too.
+    shown = " ".join(part.capitalize() for part in card.split("-"))
+    for name in (shown, *(f"{shown} ({effort})" for effort in ("Low", "Medium", "High", "XHigh")), card, card + "-high"):
+        assert model_id_for_display_name(name) == card, name
+
+
+def test_a_gemini_name_without_a_version_has_no_price():
+    for name in ("Gemini Neon (High)", "Gemini Carbon", "Gemini 4", "Gemini"):
+        assert model_id_for_display_name(name) is None
+
+
+def test_older_names_that_left_the_table_are_still_found():
+    assert model_id_for_display_name("Gemini 3.1 Pro (High)") == "gemini-3.1-pro"
+    assert model_id_for_display_name("Gemini 3 Flash") == "gemini-3-flash"

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -91,7 +92,7 @@ def test_a_shared_file_first_gives_up_only_what_its_own_repository_keeps(env):
     _, (offer,) = _offers(env["project_md"])            # what is left is only in the person's own file
     assert offer["target_scope"]["paragraph_hashes"] == [ia.sha256_text(PRIVATE)]
     assert offer["default_selected"] is False
-    assert "shared through git" in offer["label"] and "~/.claude/CLAUDE.md" in offer["basis"]
+    assert "shared through git" in offer["label"] and str(Path("~/.claude/CLAUDE.md")) in offer["basis"]
     assert "teammates, CI and cloud sessions no longer get these rules" in offer["basis"]
     assert "zero loss" not in offer["basis"]
 

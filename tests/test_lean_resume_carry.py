@@ -268,7 +268,8 @@ def test_verified_carry_follows_receiver_and_rejects_live_old_session(m, tmp_pat
            'tokens_saved': 1000, 'cost_saved_usd': .01, 'model': 'opus', 'detail': 'warm cache-read receiver=' + receiver}
     tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
     result = carry._score_verified_event(row, mod, tier)
-    assert result['eligible'] and result['turns'] == 2 and result['carry_tokens'] == 2000
+    # The first request is the avoided reload itself; only the second one re-reads it.
+    assert result['eligible'] and result['turns'] == 2 and result['carry_tokens'] == 1000
     old.write_text(old.read_text() + _turn('2026-01-01T10:00:20Z', 'old2', 5200) + '\n')
     assert not carry._score_verified_event(row, mod, tier)['eligible']
     row['detail'] = ''
@@ -286,9 +287,9 @@ def test_verified_summary_credits_only_delivered_stopped_session(m, tmp_path, mo
              'tokens_saved': 1000, 'cost_saved_usd': .01, 'model': 'opus', 'detail': 'warm cache-read receiver=' + receiver}]
     monkeypatch.setattr(carry, '_events', lambda **kw: rows)
     out = carry.verified_summary(days=30)
-    assert out['events'] == 1 and out['tokens_saved'] == 2000
+    assert out['events'] == 1 and out['tokens_saved'] == 1000
     rate = mod._counted_exact_card('claude-opus-5', mod.PRICING_TIERS[mod._load_pricing_tier()])['cache_read']
-    assert out['cost_saved_usd'] == pytest.approx(2 * 1000 * rate / 1e6)
+    assert out['cost_saved_usd'] == pytest.approx(1000 * rate / 1e6)
     old.write_text(old.read_text() + _turn('2026-01-01T10:00:20Z', 'old2', 5200) + '\n')
     assert carry.verified_summary(days=30)['events'] == 0
 
@@ -311,5 +312,39 @@ def test_verified_carry_thin_history_stops_at_users_compaction_window(m, tmp_pat
     assert result['eligible'] and result['turns'] == 2 and result['threshold_source'] == 'effective_compact_window'
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "300000")
     result = carry._score_verified_event(row, mod, tier)
-    assert result['turns'] == 1 and result['carry_tokens'] == 120000
+    assert result['turns'] == 1 and result['carry_tokens'] == 0
     assert result['stopped_by'] == 'counterfactual_compaction'
+
+
+def _usage_turn(ts, rid, read, write_1h=0, write_5m=0):
+    turn = json.loads(_turn(ts, rid, 5000))
+    turn["message"]["usage"] = {
+        "input_tokens": 0, "output_tokens": 10, "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": write_1h + write_5m,
+        "cache_creation": {"ephemeral_1h_input_tokens": write_1h, "ephemeral_5m_input_tokens": write_5m}}
+    return json.dumps(turn)
+
+
+@pytest.mark.parametrize("basis,first_key", [("cold 1h cache-write", "cache_write_1h"), ("warm cache-read", "cache_read")])
+@pytest.mark.parametrize("third,third_key", [
+    ((5100, 100), "cache_read"),             # the cache was still there
+    ((3000, 2300), "cache_write_1h"),        # after a pause the conversation was written again
+    ((3000, 0, 2300), "cache_write"),        # the same with a 5 minute cache
+    ((4900, 400), "cache_read"),             # only the newest messages were written
+])
+def test_each_request_after_a_resume_is_priced_once_at_what_it_really_did(m, tmp_path, monkeypatch, basis, first_key, third, third_key):
+    mod, carry = m
+    receiver = 'efab5678-1111-2222-3333-444455556666'
+    old = _transcript(mod, tmp_path, monkeypatch, [_turn('2026-01-01T09:50:00Z', 'old1', 5000)])
+    injection = json.dumps({'type': 'attachment', 'timestamp': '2026-01-01T10:00:00Z', 'attachment': {'type': 'hook_additional_context', 'content': '[Token Optimizer] Cold-resume lean (session abcd1234, 2026-01-01): context'}})
+    (old.parent / (receiver + '.jsonl')).write_text('\n'.join([
+        injection, _usage_turn('2026-01-01T10:00:05Z', 'new1', 3000, 2000),
+        _usage_turn('2026-01-01T10:00:10Z', 'new2', 5000, 100), _usage_turn('2026-01-01T12:00:10Z', 'new3', *third)]))
+    row = {'id': 1, 'timestamp': '2026-01-01T10:00:00', 'session_id': SID, 'session_uuid': SID,
+           'tokens_saved': 100000, 'cost_saved_usd': 1, 'model': 'opus', 'detail': basis + ' receiver=' + receiver}
+    tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
+    card = mod._counted_exact_card('claude-opus-5', tier)
+    result = carry._score_verified_event(row, mod, tier)
+    assert result['turns'] == 3 and result['carry_tokens'] == 200000
+    assert result['oneshot_usd'] == pytest.approx(0.1 * card[first_key])
+    assert result['carry_cost_usd'] == pytest.approx(0.1 * (card['cache_read'] + card[third_key]))

@@ -119,11 +119,30 @@ def _prompt_tokens(m, usage):
         return 0
 
 
+def _cache_class(usage):
+    """(written, 1h share, 5m share, read) of one request, as the counted pass keeps it."""
+    def number(value):
+        return int(value) if isinstance(value, (int, float)) and value > 0 else 0
+    written = number(usage.get("cache_creation_input_tokens"))
+    split = usage.get("cache_creation")
+    hour = min(written, number(split.get("ephemeral_1h_input_tokens"))) if isinstance(split, dict) else 0
+    return written, hour, written - hour, number(usage.get("cache_read_input_tokens"))
+
+
+def _carry_rate(m, card, turn, first):
+    """What the avoided context would have cost in one request after the first: a
+    cache read, or a write where this request wrote the conversation again (a
+    pause over the cache lifetime, a model switch). Same rule as shortened results."""
+    from _measure import counted_pricing_v5
+    rewritten = max(1, first[2] - turn[3][3])  # the avoided part is as old as the first request
+    return counted_pricing_v5.reread_turn_rate(card, turn[3], rewritten, m._counted_oneshot_rate, turn[2], first[2])[0]
+
+
 def _walk(path, ev_floor, avoided, m, threshold):
     """Post-event turns until real or counterfactual compaction or the growth cap.
 
     Returns (turns, stopped_by) where turns is a list of
-    (utc-naive datetime, raw model, context tokens). Never raises; returns
+    (utc-naive datetime, raw model, context tokens, cache class). Never raises; returns
     (None, 'unreadable') when the file cannot be opened.
     """
     turns = []
@@ -173,7 +192,7 @@ def _walk(path, ev_floor, avoided, m, threshold):
                             del turns[index:]
                             stopped_by = "counterfactual_compaction"
                             break
-                        turns[index] = (dt, model or turns[index][1], ctx)
+                        turns[index] = (dt, model or turns[index][1], ctx, _cache_class(usage))
                     continue
                 if ctx + avoided >= threshold:
                     stopped_by = "counterfactual_compaction"
@@ -183,7 +202,7 @@ def _walk(path, ev_floor, avoided, m, threshold):
                 elif ctx - first_prompt > avoided:
                     stopped_by = "growth_cap"
                     break
-                turns.append((dt, model, ctx))
+                turns.append((dt, model, ctx, _cache_class(usage)))
                 if rid is not None:
                     seen[rid] = len(turns) - 1
                 if len(turns) >= _TURN_CAP:
@@ -277,7 +296,7 @@ def _score_event(row, m, tier_data):
     out["stopped_by"] = stopped_by or "eof"
     fallback_key = row.get("model")
     cost = 0.0
-    for dt, model, ctx in turns:
+    for dt, model, ctx, _class in turns:
         card = _card_for(m, model, ctx, tier_data, fallback_key, dt)
         cost += avoided * _cache_read_rate(card) / 1_000_000.0
     out["turns"] = len(turns)
@@ -477,7 +496,7 @@ def _score_verified_event(row, m, tier_data, compactions=None):
     old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2], ev) if old_latest and old_latest[1] else None
     if not key or not old_card or not isinstance(old_card.get(key), (int, float)):
         return result
-    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx in turns]
+    cards = [m._counted_exact_card(model, tier_data, ctx, dt) if model else None for dt, model, ctx, _class in turns]
     if any(not card or not isinstance(card.get('cache_read'), (int, float)) for card in cards):
         return result
     try:
@@ -485,10 +504,12 @@ def _score_verified_event(row, m, tier_data, compactions=None):
             return dict(result, unread=True)
     except OSError:
         return dict(result, unread=True)
-    weights = [survival.weight(ctx) if survival.usable else 1.0 for _dt, _model, ctx in turns]
+    # The first request is the avoided reload, already in oneshot_usd; carry starts with the second.
+    weights = [survival.weight(turn[2]) if survival.usable else 1.0 for turn in turns[1:]]
+    rates = [_carry_rate(m, card, turn, turns[0]) for card, turn in zip(cards[1:], turns[1:])]
     result.update(eligible=True, receiver=receiver, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
                   carry_tokens=int(round(sum(avoided * w for w in weights))),
-                  carry_cost_usd=round(sum(avoided * w * card['cache_read'] / 1e6 for w, card in zip(weights, cards)), 6),
+                  carry_cost_usd=round(sum(avoided * w * rate / 1e6 for w, rate in zip(weights, rates)), 6),
                   weighted_turns=round(sum(weights), 4), compactions_above=survival.above,
                   stopped_by=stopped, threshold_source=source)
     return result
@@ -530,7 +551,7 @@ def _stored_score(row, m, tier_data, compactions, receiver, key):
                    for model, largest, tokens, window in value['asked'] for out in (resolve(model, largest),))
 
     return report_work.cached('lean-score:%s' % row.get('id'), receiver, compute, priced=True, valid=same_settings, extra=(
-        getattr(m, 'TOKEN_OPTIMIZER_VERSION', None), hashlib.sha256(repr(key).encode()).hexdigest()))['score']
+        getattr(m, 'TOKEN_OPTIMIZER_VERSION', None), 'carry starts with the second request', hashlib.sha256(repr(key).encode()).hexdigest()))['score']
 
 
 def _score_paths(row, m):

@@ -321,19 +321,22 @@ def resolve_slash_targets(
     cmd_name: str,
     components: Optional[Dict[str, Any]],
     local_builtins: Iterable[str] = DEFAULT_LOCAL_COMMANDS,
+    idx: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """Resolve a slash command name to canonical skill identifier(s) to record.
 
     Preserves plugin-only qualified names (e.g. 'pkg:review') and protects all
     plausible local/project alias matches. Built-in commands that do not match
-    any installed skill return [].
+    any installed skill return []. A caller that asks for many names passes its
+    own build_skill_index(components) as `idx`, so it is not built again each time.
     """
     if not cmd_name or not isinstance(cmd_name, str):
         return []
     if mcp_server_from_tool(cmd_name):
         return []  # Handled by MCP prompt tracking, not skill stats.
 
-    idx = build_skill_index(components)
+    if idx is None:
+        idx = build_skill_index(components)
     local_dirs = idx["local_dirs"]
     alias_to_dirs = idx["alias_to_dirs"]
     plugin_skills = idx["plugin_skills"]
@@ -436,6 +439,7 @@ def extract_indirect_skills(
     record: Dict[str, Any],
     components: Optional[Dict[str, Any]],
     seen_tool_ids: Optional[Set[str]] = None,
+    idx: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """Detect indirect skill usage from a single transcript record.
 
@@ -447,6 +451,7 @@ def extract_indirect_skills(
     Never counts:
       - skill_listing attachments (inventory listing)
       - pasted prose examples or tool_result echoing <command-name>
+    Runs on every line of a transcript: pass the file's `idx` (build_skill_index).
     """
     if not isinstance(record, dict):
         return []
@@ -455,13 +460,14 @@ def extract_indirect_skills(
     if isinstance(attachment, dict) and attachment.get("type") == "skill_listing":
         return []
 
-    idx = build_skill_index(components)
+    if idx is None:
+        idx = build_skill_index(components)
     found: List[str] = []
 
     def _add_match(name: str) -> None:
         if not name:
             return
-        targets = resolve_slash_targets(name, components) or (
+        targets = resolve_slash_targets(name, components, idx=idx) or (
             [name] if name in idx["local_dirs"] or name in idx["plugin_skills"] else []
         )
         for t in targets:

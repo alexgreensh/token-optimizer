@@ -772,14 +772,14 @@ def _parse_session_jsonl(filepath, window_start=None, window_end=None):
                             tool_calls[_ptool] = tool_calls.get(_ptool, 0) + 1
                             continue
                         for _sk in usage_evidence.resolve_slash_targets(
-                            _cn, _comp_snapshot, _measure_facade._LOCAL_SLASH_COMMANDS
+                            _cn, _comp_snapshot, _measure_facade._LOCAL_SLASH_COMMANDS, _skill_idx
                         ):
                             skills_used[_sk] = skills_used.get(_sk, 0) + 1
 
                 # Count indirect skill usage (SKILL.md reads, frontmatter loads,
                 # hook/shell executions, and result-only launch evidence).
                 for _ind_sk in usage_evidence.extract_indirect_skills(
-                    record, _comp_snapshot, seen_tool_ids=seen_tool_use_ids
+                    record, _comp_snapshot, seen_tool_use_ids, _skill_idx
                 ):
                     skills_used[_ind_sk] = skills_used.get(_ind_sk, 0) + 1
 

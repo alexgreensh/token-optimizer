@@ -435,6 +435,8 @@ def detect_shortened_skill_invocations(
     restore_events = 0
     restore_tokens = 0
     pending_skill_tool_ids: Dict[str, str] = {}
+    known = dict(components) if components else None
+    idx = usage_evidence.build_skill_index(known)
 
     def _match_shortened(candidate: str) -> Optional[str]:
         if candidate in short_set:
@@ -485,7 +487,7 @@ def detect_shortened_skill_invocations(
                             tid = str(blk.get("id") or "")
                             if tid:
                                 pending_skill_tool_ids[tid] = hit
-        for ind in usage_evidence.extract_indirect_skills(dict(rec), dict(components) if components else None):
+        for ind in usage_evidence.extract_indirect_skills(dict(rec), known, idx=idx):
             hit = _match_shortened(ind)
             if hit:
                 invoked.add(hit)

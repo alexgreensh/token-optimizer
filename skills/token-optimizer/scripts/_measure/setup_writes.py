@@ -119,7 +119,10 @@ def never_sent(observations):
 
     Claude Code notes the list in the transcript when it sends one; versions before it did so keep it
     in a tool text that is not on record. So a missing note proves something only from the oldest
-    version on that is seen to write it. Built-in agents are always listed: no list, no agent tool."""
+    version on that is seen to write it. Built-in agents are always listed: no list, no agent tool.
+    Only the notes before the first request are looked at. The few main sessions that get the list after
+    it lose their credit here: too little, never too much. Subagents get theirs that way and are not
+    part of this step at all."""
     noted = [_number(o.get("version")) for o in observations if "agents" in (o.get("components") or {})]
     oldest = min((v for v in noted if v), default=None)
     for o in observations:

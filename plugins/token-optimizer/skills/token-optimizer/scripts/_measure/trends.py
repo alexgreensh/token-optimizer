@@ -612,7 +612,11 @@ def _ensure_counted_views(conn):
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (compression_fixture_void.TABLE,)).fetchone() and compression_fixture_void.applies(_measure_facade):
             statements[1] += " AND " + compression_fixture_void.view_filter("c")
         import compression_verify
+        from . import structural_dedupe
         statements[1] += compression_verify.view_filter(conn, "c")
+        for i, (alias, table) in enumerate((("e", "savings_events"), ("c", "compression_events"))):
+            if {"backfill_key", "origin"} <= {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                statements[i] += " AND " + structural_dedupe.copied_booking_filter(alias, table)
         for statement in statements:
             conn.execute(statement)
         # Probe lazy view resolution so older schemas can fall back safely.

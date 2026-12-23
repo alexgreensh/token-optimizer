@@ -17,6 +17,10 @@ credited twice:
     copy). Only the copy that owns the request carries its calls; the other
     copies hold calls = 0. A zero-call claim is a duplicate share and credits
     nothing. Only a legacy row with no call count (NULL) counts as one call.
+
+A copy can also carry a session id of its own (a session resumed or restored
+under a new id). Bookings the backfill rebuilt from such copies name the same
+tool call; copied_booking_filter() lets one of them count.
 """
 from __future__ import annotations
 
@@ -89,3 +93,18 @@ def canonical_sessions(conn, is_foreign):
         for row in rows:
             canon[row["path"]] = best
     return winners, canon
+
+
+def copied_booking_filter(alias, table):
+    """SQL condition of the counted views: a rebuilt booking counts once per tool call.
+
+    transcript_backfill keys its rows "<session id>:<tool call id>". When several
+    sessions hold the same call, the copy with the most requests counts (it holds
+    the shared part and went on longest), then the oldest row. The others stay
+    stored. The inner list does not depend on the outer row, so it is read once
+    per statement, through the partial index on backfill_key.
+    """
+    return (f"({alias}.backfill_key IS NULL OR {alias}.id NOT IN (SELECT id FROM (SELECT b.id AS id, ROW_NUMBER() OVER ("
+            "PARTITION BY substr(b.backfill_key, instr(b.backfill_key, ':') + 1) ORDER BY COALESCE("
+            "(SELECT MAX(s.api_calls) FROM main.session_log s WHERE s.session_uuid = b.session_uuid), 0) DESC, b.id) AS place "
+            f"FROM main.{table} b WHERE b.backfill_key IS NOT NULL AND b.origin = 'transcript_backfill') WHERE place > 1))")

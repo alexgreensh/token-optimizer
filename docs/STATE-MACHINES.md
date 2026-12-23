@@ -64,7 +64,7 @@ Inventoried in full (states, invariants, transitions below):
 | 20q | Duplicate-rule offers | `prefix_instruction_levers.py`, `instruction_audit.py`, `_measure/apply_safe.py` | `apply_safe_receipts.jsonl`, `apply-safe-backups/`, `structural_trims.jsonl` |
 | 20r | Warm hook worker | `hooks/hook_client.pl`, `hooks/hook_worker.py` | `~/.cache/token-optimizer/hook-worker/`: socket, `.lock`, `.try`, `off` |
 | 20s | Rows already sent | `desktop/token-optimizer-desktop/hooks/sent-rows.ts` | in memory, read from the conversation |
-| 20t | Resumes logged by 5.11.4 to 5.13.0 | `_measure/lean_resume_receivers.py`, `lean_resume_carry.py` | `trends.db`: `lean_receiver_candidates`, `lean_receiver_scans`, `lean_receiver_generations` |
+| 20u | Resumes logged by 5.11.4 to 5.13.0 | `_measure/lean_resume_receivers.py`, `lean_resume_carry.py` | `trends.db`: `lean_receiver_candidates`, `lean_receiver_scans`, `lean_receiver_generations` |
 
 Inventory-only (states listed, transitions not yet tabulated here):
 
@@ -1209,7 +1209,7 @@ everything before it, and the cache is lost from the first change on.
 
 ---
 
-## 20t. Resumes logged by 5.11.4 to 5.13.0 (`_measure/lean_resume_receivers.py`, `lean_resume_carry.py`)
+## 20u. Resumes logged by 5.11.4 to 5.13.0 (`_measure/lean_resume_receivers.py`, `lean_resume_carry.py`)
 
 Up to 5.12.4 their note used an older wording, and up to 5.13.0 their row a size that is not usable: every cache write of the old session.
 
@@ -1227,7 +1227,21 @@ Up to 5.12.4 their note used an older wording, and up to 5.13.0 their row a size
 read within an hour, after that a one hour cache write; later requests as for rows logged today, up to the first compaction.
 **Invalid:** the stored size in an amount; a wording taken out of `NOTES`; a note written with other words than `NOTES[0]`.
 **Invariants:** older rows and rows logged today keep separate scan records (`older:` in front), so this search never takes back
-a receiver already proven; it reads only transcripts from the time of these rows, in the background pass.
+a receiver already proven; it reads only transcripts from the time of these rows.
+
+**Search:** `OPEN -> SEARCHING -> CLOSED`, once per installation (`older_resumes_searched` in `token_optimizer_meta`)
+
+| From | Guard | Next |
+|---|---|---|
+| no older row | none | CLOSED, no transcript is looked at |
+| OPEN | a page or report build, before it adds anything up | SEARCHING |
+| SEARCHING | stopped, or 10 seconds with a person waiting | OPEN; every file already read stays read |
+| SEARCHING | through all files | CLOSED, also when some grew, vanished or could not be read |
+| CLOSED | a day later, in the next build | looks for files indexed since; the page stays complete meanwhile |
+
+**While OPEN** the page says that older sessions are still being checked and shows no total as final, because the notes
+are charged already and their savings are not found yet. A session end only counts what is left and starts the background build.
+**Invalid:** this search in a hook, at a session end or while collecting; a ledger locked while the search rests.
 **Other side of the same gap:** notes printed as plain text at SessionStart and UserPromptSubmit are charged like
 the others (`session_effect.py`, scan format 7); plain text of other events does not reach the model and costs nothing.
 **Kill switch:** none, nothing is written into a session.

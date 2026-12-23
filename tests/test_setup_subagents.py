@@ -243,3 +243,29 @@ def test_two_copies_of_a_delegated_run_count_once(m, tmp_path, monkeypatch):
     conn.commit()
     conn.close()
     assert _row(m, monkeypatch, trims)["delegated_requests"] == 2
+
+
+def test_a_bill_of_an_unrelated_run_or_without_calls_is_not_counted(m, tmp_path, monkeypatch):
+    steps = [LIST, (0, 20_000), (20_000, 500)]
+    trims = _run(m, tmp_path, steps, owner="another run")
+    assert _row(m, monkeypatch, trims)["delegated_requests"] == 0
+    conn = m._init_trends_db()
+    _bill(conn, m, tmp_path / "projects/p/run.jsonl", "run", calls=0)
+    conn.commit()
+    conn.close()
+    assert _row(m, monkeypatch, trims)["delegated_requests"] == 0
+
+
+def test_a_run_from_before_the_trim_that_went_on_after_it_saves_nothing(m, tmp_path, monkeypatch):
+    trims = _run(m, tmp_path, [LIST, (0, 20_000), (20_000, 500)])
+    now = datetime.now().timestamp() - 60
+    os.utime(tmp_path / "projects/p/run.jsonl", (now, now))
+    trims[0]["ts_epoch"] = (DAY + timedelta(minutes=5)).timestamp()
+    assert _row(m, monkeypatch, trims)["delegated_requests"] == 0
+
+
+def test_what_a_delegated_run_showed_outlives_its_transcript(m, tmp_path, monkeypatch):
+    trims = _run(m, tmp_path, [LIST, (0, 20_000), (20_000, 500)])
+    first = _row(m, monkeypatch, trims)
+    (tmp_path / "projects/p/run.jsonl").unlink()
+    assert first["delegated_requests"] == 2 and _row(m, monkeypatch, trims) == first

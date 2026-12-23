@@ -139,7 +139,7 @@ def test_a_step_prices_the_calls_that_wrote_the_list_at_the_write_price(tmp_path
     assert "owners" not in out
 
 
-def _history(tmp_path, m, note, turns, foreign=()):
+def _history(tmp_path, m, note, turns, foreign=(), first=(15_000, 30_000)):
     """50 sessions around one agent trim. note(i): the agent list note of session i. turns: its requests after
     the first as (read, written), or a record as it stands. foreign: requests of subagents billed under it."""
     data = tmp_path / "data"
@@ -153,7 +153,7 @@ def _history(tmp_path, m, note, turns, foreign=()):
     for i in range(50):
         path, ts = tmp_path / ("h%d.jsonl" % i), (T0 + timedelta(hours=i)).isoformat()
         rows, bills = [note(i), {"type": "user", "message": {"role": "user", "content": "x" * 400}}], []
-        for n, turn in enumerate([(15_000, 45_000 if i < 25 else 30_000), *turns]):
+        for n, turn in enumerate([(15_000, 45_000) if i < 25 else first, *turns]):
             if not isinstance(turn, tuple):
                 rows.append(turn)
                 continue
@@ -210,6 +210,12 @@ def test_requests_of_subagents_take_no_write_away_and_add_none(tmp_path, m):
 def test_after_a_compaction_without_a_new_list_everything_stays_at_the_read_price(tmp_path, m):
     step = _history(tmp_path, m, lambda i: _list("mine"), [SMALL, (20_000, 12_000), (0, 40_000)])
     assert step["usd"] == _dollars(2, 1)
+
+
+def test_a_first_request_that_may_have_read_the_list_is_not_priced_as_a_write(tmp_path, m):
+    # it wrote 1,550 tokens, enough for the list (1,500), but the list and the prompt together are 1,600
+    step = _history(tmp_path, m, lambda i: _list("mine"), [(45_000, 50)], first=(43_450, 1_550))
+    assert step["calls_since"] == 25 * 2 and step["usd"] == _dollars(2, 0)
 
 
 def test_without_the_transcript_reading_the_bills_give_the_least(tmp_path, m, monkeypatch):

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -87,10 +88,12 @@ def test_a_repeat_after_a_note_would_be_billed_again(tmp_path, db):
     assert _notes(db) == (200, 200, 0)
 
 
-def test_a_file_named_by_two_rows_is_billed_once(tmp_path, db):
+@pytest.mark.parametrize("second", ["main", "other"])
+def test_a_file_named_by_two_rows_is_billed_once(tmp_path, db, second):
     main = _write(tmp_path / "main.jsonl", [_inject(NOTE), _assistant("a"), _assistant("b")])
     _session(db, "main", main, 900, 1000)
-    _session(db, "main", main, 900, 1000, side=1)
+    _session(db, second, main, 900, 1000, side=1)
+    assert _notes(db, scan_budget_s=-1.0) == (0, 0, 1)
     assert _notes(db) == (100, 100, 0)
 
 
@@ -187,21 +190,34 @@ def test_a_deleted_transcript_without_a_scan_is_unknown_not_pending(deleted, db)
     assert out["coverage"]["unknown_sessions"] == 1
 
 
-@pytest.mark.parametrize("where", ["stat", "open"])
-def test_a_transcript_that_cannot_be_read_just_now_is_not_deleted(deleted, db, monkeypatch, where):
-    if where == "stat":
-        real = os.stat
+def _no_stat(monkeypatch, path, error):
+    real = os.stat
 
-        def stat(path, *args, **kw):
-            if str(path) == str(deleted):
-                raise PermissionError(13, "busy")
-            return real(path, *args, **kw)
-        monkeypatch.setattr(se.os, "stat", stat)
-    else:
-        with deleted.open("a") as handle:
-            handle.write(_assistant("c") + "\n")
-        scan = se.scan_transcript
-        monkeypatch.setattr(se, "scan_transcript", lambda path: None if path == str(deleted) else scan(path))
-    assert _notes(db) == (200, 200, 1)
+    def stat(name, *args, **kw):
+        if str(name) == str(path):
+            raise error
+        return real(name, *args, **kw)
+    monkeypatch.setattr(se.os, "stat", stat)
+
+
+@pytest.mark.parametrize("error,still_open", [(OSError(5, "drive gone"), 1), (PermissionError(13, "not yours"), 0)])
+def test_a_transcript_without_an_answer_keeps_its_cost(deleted, db, monkeypatch, error, still_open):
+    _no_stat(monkeypatch, deleted, error)
+    assert _notes(db) == (200, 200, still_open)
+    db.execute("DELETE FROM to_session_evidence")
+    assert _notes(db) == (100, 100, still_open)  # the subagent file is there
+
+
+@pytest.mark.parametrize("days,still_open", [(2.9, 1), (3.1, 0)])
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_transcript_that_does_not_open_waits_three_days(deleted, db, monkeypatch, days, still_open, stored):
+    with deleted.open("a") as handle:
+        handle.write(_assistant("c") + "\n")
+    os.utime(deleted, (time.time() - days * 86400,) * 2)
+    if not stored:
+        db.execute("DELETE FROM to_session_evidence")
+    scan = se.scan_transcript
+    monkeypatch.setattr(se, "scan_transcript", lambda path: None if path == str(deleted) else scan(path))
+    assert _notes(db) == ((200, 200, still_open) if stored else (100, 100, still_open))
     monkeypatch.undo()
-    assert _notes(db) == (200, 300 if where == "open" else 200, 0)
+    assert _notes(db) == (200, 300, 0)

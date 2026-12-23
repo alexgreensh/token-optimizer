@@ -51,6 +51,9 @@ DEFAULT_SCAN_BUDGET_S = 20.0  # the status line, hook workers and other readers
 # A page or report build reads up to this much instead, for all of its windows
 # together. Time says little there: such a build rests more than it works.
 BUILD_BYTES = 12 * 1024 * 1024 * 1024
+# A transcript that does not open may do so soon; one that nobody touched for this
+# long is not ours to read (written by another user, say) and holds no total open.
+UNREADABLE_SECONDS = 3 * 86400
 _left_30_days = None
 _PARALLEL_EVIDENCE_MIN = 256
 
@@ -250,7 +253,8 @@ def _evidence(conn, paths, budget_s, left=None):
     than the whole budget would never be read. After that a changed one keeps its last scan; a new one is left out
     (the caller reports it as unknown, never as not_ran) and lands in ``left``.
     A deleted transcript keeps its stored scan: what it was billed stays billed.
-    One that cannot be read just now keeps it too, but stays in ``left``.
+    One that cannot be read just now keeps it too and stays in ``left``, but not
+    for ever: see UNREADABLE_SECONDS. Without permission there is nothing to wait for.
     A transcript that grows while it is scanned counts as done."""
     left = set() if left is None else left
     cached = {}
@@ -272,7 +276,7 @@ def _evidence(conn, paths, budget_s, left=None):
             scan = _stored(row, deleted=True)
             if scan:
                 out[path] = scan
-            if isinstance(error, OSError) and not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            if isinstance(error, OSError) and not isinstance(error, (FileNotFoundError, NotADirectoryError, PermissionError)):
                 left.add(path)
             continue
         scan = _stored(row)
@@ -299,7 +303,8 @@ def _evidence(conn, paths, budget_s, left=None):
             build.notes_read += st.st_size
         scan = scan_transcript(path)
         if scan is None:
-            left.add(path)
+            if time.time() - st.st_mtime < UNREADABLE_SECONDS:
+                left.add(path)
             if path in last:
                 out[path] = last[path]
             continue
@@ -434,13 +439,19 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         cur['path'] = cur['path'] or path
     window = {su: v for su, v in sessions.items()
               if not v['side'] and (v['traffic'] > 0 or su in saved)}
-    # Our own notes are charged wherever a saving can be counted, delegated or not.
-    kept = _stored_subagents(conn)
-    charged = {su: list(dict.fromkeys(f for path in v['files'] for f in _transcripts(path) + kept.get(path, [])))
-               for su, v in sessions.items() if v['dated'] or su in saved or su in logged}
+    # Our own notes are charged wherever a saving can be counted, delegated or not,
+    # and each file once: the first session that names it pays.
+    kept, payer = _stored_subagents(conn), {}
+    for su, v in sessions.items():
+        if v['dated'] or su in saved or su in logged:
+            for path in v['files']:
+                for name in _transcripts(path) + kept.get(path, []):
+                    payer.setdefault(name, su)
+    charged = {}
+    for name, su in payer.items():
+        charged.setdefault(su, []).append(name)
     left = set()  # their cost is not in the totals yet, whatever class the session has
-    evidence = _evidence(conn, list(dict.fromkeys(f for files in charged.values() for f in files)),
-                         scan_budget_s, left)
+    evidence = _evidence(conn, list(payer), scan_budget_s, left)
 
     def overhead(path):
         ev = evidence.get(path) or {}

@@ -152,4 +152,5 @@ def test_the_full_backfill_reports_no_coverage_for_old_rows(m, tmp_path, monkeyp
         _old_row(conn, path, "estimated_marker", version=m._COUNTED_PRICING_VERSION)
         stats = m._counted_backfill_all(conn, quiet=True)
     assert stats["marker_backfill_done"] is True
-    assert stats["pricing_coverage"]["total_usd"] == 0
+    # The number of rows, not the money: a row without a valid price is worth $0 either way.
+    assert stats["pricing_coverage"]["events"] == 0

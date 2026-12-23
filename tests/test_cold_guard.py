@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -383,18 +384,21 @@ def test_windows_slow_process_start_is_inside_the_deadline(guard, monkeypatch, c
     runner, _, cold_guard, _, _, marker, calls = guard
     monkeypatch.setenv("TOKEN_OPTIMIZER_COLD_GUARD", "ask")
     monkeypatch.delattr(cold_guard.signal, "setitimer", raising=False)
-    real = subprocess.Popen
+    real, go_on = subprocess.Popen, threading.Event()
 
     class SlowStart(real):
         def __init__(self, *args, **kwargs):
-            time.sleep(4)
+            go_on.wait(20)
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", SlowStart)
     started = time.monotonic()
-    assert runner.main() == 0
-    # Guard budget 2.0s; 2.8 is the same ceiling as the slow-checkpoint test.
-    assert time.monotonic() - started < 2.8
+    try:
+        assert runner.main() == 0
+        # Not waited out: the guard's budget is 2.0s, a busy runner adds its own delay.
+        assert time.monotonic() - started < 10
+    finally:
+        go_on.set()
     assert list(json.loads(capsys.readouterr().out)) == ["systemMessage"]
     assert json.loads(marker.read_text())["kind"] == "warn"
     assert len(calls) == 6

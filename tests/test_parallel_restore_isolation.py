@@ -148,7 +148,9 @@ def test_interleaved_parallel_sessions_restore_their_own_transcripts(tmp_path):
         path = path.with_name(sid + ".jsonl")
         sidechain = {"type": "user", "isSidechain": True, "sessionId": sid,
                      "uuid": "sidechain", "message": {"role": "user", "content": "Sidechain instruction not for parent"}}
-        path.write_text(text + json.dumps(sidechain) + "\n")
+        rule = {"type": "user", "sessionId": sid, "cwd": str(cwd), "uuid": "rule", "timestamp": "2026-10-19T09:00:06.000Z",
+                "message": {"role": "user", "content": f"Never touch module number {n}."}}
+        path.write_text(text + json.dumps(rule) + "\n" + json.dumps(sidechain) + "\n")
         request = payload("PreCompact", None, path, cwd)
         request["session_id"] = sid
         sessions.append((sid, path, n, cwd, request))
@@ -161,16 +163,25 @@ def test_interleaved_parallel_sessions_restore_their_own_transcripts(tmp_path):
         results = list(pool.map(capture, sessions))
     assert all(result.returncode == 0 for result in results), [result.stderr for result in results]
 
-    for sid, path, n, cwd, _ in reversed(sessions):
+    # All three notes wait at the same time, then each session's next prompt takes its own.
+    for sid, path, _, cwd, _ in sessions:
         request = payload("SessionStart", None, path, cwd)
         request.update(session_id=sid, source="compact")
         result = run_hook(hook_command("SessionStart"), REPO, request, home, log)
+        assert result.returncode == 0 and not result.stdout.strip(), (result.stdout, result.stderr)
+
+    for sid, path, n, cwd, _ in reversed(sessions):
+        prompt = payload("UserPromptSubmit", None, path, cwd)
+        prompt["session_id"] = sid
+        result = run_hook(hook_command("UserPromptSubmit"), REPO, prompt, home, log)
         assert result.returncode == 0, result.stderr
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
-        assert f"Distinct task number {n}" in context
+        assert f"Never touch module number {n}." in context
         assert "Sidechain instruction not for parent" not in context
-        assert all(f"Distinct task number {other}" not in context for other in range(3) if other != n)
+        assert all(f"number {other}" not in context for other in range(3) if other != n)
         assert "Cross-session checkpoint" not in context
+        request = payload("SessionStart", None, path, cwd)
+        request["session_id"] = sid
         request["source"] = "resume"
         resumed = run_hook(hook_command("SessionStart"), REPO, request, home, log)
         assert resumed.returncode == 0, resumed.stderr

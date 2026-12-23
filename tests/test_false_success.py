@@ -58,13 +58,18 @@ def _sandbox_env(home: Path) -> dict:
 @pytest.mark.usefixtures("hook_route")
 def test_precompact_hook_writes_the_checkpoint_the_restore_injects(tmp_path):
     """PreCompact (real hooks.json command) -> a checkpoint on disk holding this
-    session's task and decision -> SessionStart(source=compact) (real command)
-    puts that same content into the model's context. Exit 0 alone proves nothing:
-    #253's hook exited 0 with no checkpoint written."""
+    session's task, decision and rule -> SessionStart(source=compact) and the next
+    prompt (real commands) put the rule into the model's context, once. Exit 0
+    alone proves nothing: #253's hook exited 0 with no checkpoint written."""
     home = consented_home(tmp_path)
     project = tmp_path / "proj"
     project.mkdir()
     tpath = transcript(project, home)
+    rule = "Never rename the public functions in app.py."
+    with tpath.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "user", "sessionId": SESSION_ID, "cwd": str(project), "uuid": "u4",
+                             "timestamp": "2026-10-19T09:00:06.000Z",
+                             "message": {"role": "user", "content": rule}}) + "\n")
     log = tmp_path / "raises.jsonl"
 
     capture = hook_command("PreCompact", "compact-capture --trigger auto")
@@ -80,6 +85,7 @@ def test_precompact_hook_writes_the_checkpoint_the_restore_injects(tmp_path):
     # Hand-checked against the transcript in _hook_harness.transcript().
     assert "Please refactor the parser in app.py and add tests." in body
     assert "Decided to split the parser into tokenize() and parse()" in body
+    assert rule in body
     meta = written[-1].with_suffix(".json")
     assert meta.is_file() and json.loads(meta.read_text(encoding="utf-8"))["trigger"] == "auto"
 
@@ -88,11 +94,16 @@ def test_precompact_hook_writes_the_checkpoint_the_restore_injects(tmp_path):
     pl["source"] = "compact"
     proc = run_hook(restore, REPO, pl, home, log)
     assert proc.returncode == 0, proc.stderr[-2000:]
-    out = json.loads(proc.stdout)
-    ctx = out["hookSpecificOutput"]["additionalContext"]
-    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
-    assert "Decided to split the parser into tokenize() and parse()" in ctx, ctx[:1500]
-    assert "Please refactor the parser in app.py and add tests." in ctx, ctx[:1500]
+    # Claude Code's summary is not on disk yet: the lines wait for the next hook (postcompact_note).
+    assert not proc.stdout.strip(), proc.stdout[:1500]
+    prompt = payload("UserPromptSubmit", None, tpath, project)
+    proc = run_hook(hook_command("UserPromptSubmit"), REPO, prompt, home, log)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert out["hookEventName"] == "UserPromptSubmit"
+    assert rule in out["additionalContext"], out["additionalContext"][:1500]
+    again = run_hook(hook_command("UserPromptSubmit"), REPO, prompt, home, log)
+    assert again.returncode == 0 and rule not in again.stdout, again.stdout[:1500]
 
 
 # --------------------------------------------------------------------------- #

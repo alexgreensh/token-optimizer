@@ -214,8 +214,8 @@ def test_structural_value(m, same):
 @pytest.mark.parametrize("projected,want", [(False, 0.3), (True, 0.4)])
 def test_structural_trims_use_the_request_day_and_projections_the_current_card(m, monkeypatch, projected, want):
     from _measure import structural_value as sv
-    rows = [("o", day, ARGON, 1, 1, 0, 0, 0, 0) for day in ("2026-11-30", "2026-12-01")]
-    monkeypatch.setattr(sv, "load_requests", lambda *a: rows)
+    groups = [("o", day, ARGON, 1, 1, 1) for day in ("2026-11-30", "2026-12-01")]
+    monkeypatch.setattr(sv, "load_groups", lambda *a: groups)
     monkeypatch.setenv("TOKEN_OPTIMIZER_PRICING_AS_OF", "2026-12-01")
     trim = {"id": "t", "scope": "global", "tokens": 1_000_000, "ts_epoch": 0.0, "closed_at": None}
     out = sv.value_trims(None, [trim], "2026-11-30", "2026-12-01", sv.card_resolver(m), "/h", projected=projected,
@@ -407,7 +407,7 @@ EXPECTED_DAYS = {
     "cold_guard.py": {"when"}, "continuity.py": {"dated_cards.today(_measure_facade)"},  # logged as it happens
     "lean_resume_carry.py": {"when", "ev", "dt"}, "lever_savings.py": {"as_of"},
     "mod_compaction_booking.py": {"turn[0]"}, "mod_fresh_booking.py": {"cutoff"},
-    "output_reread.py": {"turn[0]"}, "postcompact_reread_savings.py": {"as_of"}, "postcompact_savings.py": {"as_of"}, "savings.py": {"turns[i][0]", "day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
+    "output_reread.py": {"turn[0]"}, "postcompact_reread_savings.py": {"as_of"}, "postcompact_savings.py": {"as_of"}, "savings.py": {"turns[i][0]", "day"}, "session_effect.py": {"day"}, "structural_value.py": {"day"}, "transcript_backfill.py": {"day"},
 }
 
 

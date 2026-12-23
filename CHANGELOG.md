@@ -26,6 +26,8 @@
 - **Safer cleanup and upgrades.** Cleanup touches only what you approved, undo restores only what was changed, a status line you set up yourself is never replaced, the setting that keeps your transcripts longer is written once and stays away if you remove it, and updating from 5.13.88 keeps every session and savings row.
 - **Private things stay private.** The dashboard's list of costly prompts could show a password or key you had typed into a prompt, in a file on your own computer. It is now removed before anything is saved. The history database is readable only by you, and the privacy page says exactly what is stored and for how long.
 - **The npm package has every part of the dashboard.** Several cards were missing there.
+- **Hooks no longer crash on Windows.** A hook could end with an error when the app kept its input open.
+- **Grok on Windows: output shortening is off.** It was written for Mac and Linux shells, and in PowerShell it could make simple commands such as `git status` fail. Grok with Git Bash loses the shortening too, for now.
 - **For long sessions with big skills, off by default.** After a compaction, long skill texts can come back in short form. Turn it on with `TOKEN_OPTIMIZER_SKILL_BODIES=1`.
 - **Stricter where there was no proof.** Results counted twice or never shown to be shorter, screenshots booked as shortened, and two estimates without proof no longer count, and our own notes are now taken off. Depending on your history, your total can go up or down once; the reason is on the page. After the update your sessions are counted again; until that is done, the total says so.
 

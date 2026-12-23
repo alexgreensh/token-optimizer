@@ -84,7 +84,7 @@ def test_lower_day_is_held_then_recounted(ledger):
     h = headline.build(measure, ledger)
     assert h["usd"] == 109 and not h["rechecking"]
     assert h["last_correction"]["delta_usd"] == -31
-    assert h["display"]["short"] == "Saved $109 since Mar 2026 (corrected, $31 lower)"
+    assert h["display"]["short"] == "Saved $109 since Mar 2026"  # the reason is in the long form and in the page's fold
     assert ledger.execute("SELECT reason_code, from_usd, to_usd FROM counted_corrections").fetchall() == [
         ("recount", 140, 109)]
 
@@ -445,7 +445,7 @@ def test_failed_correction_rolls_back_the_whole_refresh(ledger):
     assert ledger.execute("SELECT COUNT(*) FROM counted_corrections").fetchone() == (0,)
 
 
-def test_stored_lifetime_total_leads_and_correction_is_visible():
+def test_stored_lifetime_total_leads_and_its_correction_is_in_the_fold():
     from test_savings_story_render import _visible, hero, render_savings, routed
 
     s = routed()
@@ -463,7 +463,8 @@ def test_stored_lifetime_total_leads_and_correction_is_visible():
     vis = _visible(h)
     assert vis.index('$3,812') < vis.index('$145')
     assert 'Last 30 days (moves as days roll off)' in vis
-    assert 'A recount adjusted the earlier savings total (Nov 19, $22.00 lower).' in vis
+    note = 'A recount adjusted the earlier savings total (Nov 19, $22.00 lower).'
+    assert note not in vis and h.split('<details')[1].count(note) == 1
     assert '$3,834' not in html and 'Counted since' not in vis and '$310.00' not in vis
     assert 'Counted since Nov 1, 2025 $310.00' in h.split('<details')[1]
     assert 'Could save (not saved yet)' in html

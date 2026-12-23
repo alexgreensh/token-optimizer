@@ -33,9 +33,8 @@ def _money(value):
     return "$" + format(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP), ",")
 
 
-def _change(value, *, whole=False):
-    amount = _money(abs(value)) if whole else f"${abs(value):,.2f}"
-    return amount + (" lower" if value < 0 else " higher")
+def _change(value):
+    return f"${abs(value):,.2f}" + (" lower" if value < 0 else " higher")
 
 
 def _headline(balance, url, *, overall=False):
@@ -54,7 +53,6 @@ def _headline(balance, url, *, overall=False):
     else:
         display = savings_headline._display(0, None, tokens, url)
     if display and correction:
-        display["short"] += f" (corrected, {_change(correction['delta_usd'], whole=True)})"
         display["long"] += f". {correction['reason']}"
     return {"schema": 1, "usd": usd, "tokens": tokens, "since": since,
             "rechecking": balance["held_days"] > 0, "held_days": balance["held_days"],

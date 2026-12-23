@@ -77,13 +77,13 @@ def test_a_copy_whose_kept_booking_does_not_count_waits_like_any_drop(upgraded):
     assert _counted(upgraded) == []
 
 
-def test_the_since_install_line_falls_with_the_reason_beside_it(upgraded, monkeypatch):
+def test_the_since_install_line_keeps_the_reason_in_its_long_form(upgraded, monkeypatch):
     monkeypatch.setattr(headline, "_today", NOW.date)      # the line names corrections of the last 14 days
     _refresh(upgraded, 140)
     line = headline.build_overall(measure, upgraded)
     assert (line["usd"], line["held_days"], line["last_correction"]["delta_usd"]) == (140, 0, -30)
     assert line["last_correction"]["reason"] == REASON
-    assert line["display"]["long"].endswith(REASON) and "$30 lower" in line["display"]["short"]
+    assert line["display"]["long"].endswith(REASON) and "lower" not in line["display"]["short"]
     _refresh(upgraded, 140, days=1)
     assert closes.total_overall(upgraded)["usd"] == 140
     assert upgraded.execute("SELECT count(*) FROM overall_corrections").fetchone()[0] == 1

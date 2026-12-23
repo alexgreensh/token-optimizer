@@ -102,9 +102,10 @@ def test_a_total_below_zero_shows_zero_and_is_stored_as_it_is(measure, monkeypat
 def test_the_since_install_line(overall):
     out = counted_headline._headline(balance(-6.0), "u", overall=overall)
     assert out["usd"] == -6.0 and out["display"]["short"].startswith("Saved $0 since ") and not MINUS.search(out["display"]["long"])
-    # A correction downwards says so in words. Zero there would be untrue.
-    fixed = counted_headline._headline(balance(100.0, -31.0), "u", overall=overall)["display"]["short"]
-    assert fixed.endswith("(corrected, $31 lower)") and not MINUS.search(fixed)
+    # The status line never reads as a drop; the correction stays in the data and its reason in the long form.
+    fixed = counted_headline._headline(balance(100.0, -31.0), "u", overall=overall)
+    assert re.fullmatch(r"Saved \$100 since [A-Za-z0-9 ]+", fixed["display"]["short"])
+    assert fixed["last_correction"]["delta_usd"] == -31.0 and fixed["last_correction"]["reason"] in fixed["display"]["long"]
 
 
 def test_the_since_install_command(monkeypatch, capsys):

@@ -11,8 +11,8 @@ from test_savings_story_render import base, call, story
 
 EARLIER = ' more comes from earlier, less strict counts that the lines above no longer include.'
 AGAIN = 'They are being checked again.'
-COST = " comes off the total: Token Optimizer's own notes and fetching back shortened results."
-NET_COST = " comes off the total: what Token Optimizer's own notes and fetching back shortened results cost beyond the estimated savings."
+COST = 'Own costs: notes and fetching back shortened results '
+NET_COST = 'Own costs: notes and fetching back shortened results, beyond the estimated savings '
 
 
 def payload(headline=800.18, estimated=40.0, rechecking=False, **all_in):
@@ -26,14 +26,14 @@ def payload(headline=800.18, estimated=40.0, rechecking=False, **all_in):
 
 def both(data):
     """The hero's fold and the full ledger: the two places that list the lines."""
-    return [re.sub(r'<[^>]+>', ' ', call(name, data).replace('&#39;', "'"))
+    return [re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', call(name, data).replace('&#39;', "'")))
             for name in ('savingsStoryHtml(data)', 'savingsLedgerHtml(data)')]
 
 
 def test_the_gap_is_named_with_its_amount_at_both_breakdowns():
     for text in both(payload()):
         assert text.count('$450.18' + EARLIER) == 1
-        assert 'comes off the total' not in text
+        assert 'Own costs' not in text
 
 
 @pytest.mark.parametrize('headline', [None, 350.0, 350.99, 351.0, 300.0])
@@ -53,7 +53,7 @@ def test_a_cost_the_lines_cannot_show_is_named_so_the_lines_add_up():
     # Lines show $310.00 and $0.00. 310.00 - 88.04 + 578.22 = 800.18
     for text in both(payload(estimated=-88.04)):
         assert '$578.22' + EARLIER in text
-        assert 'Another $88.04' + NET_COST in text
+        assert NET_COST + '$88.04' in text
         assert '-$' not in text
 
 
@@ -76,28 +76,28 @@ def amounts(block):
 def test_the_last_30_days_show_the_saving_and_the_cost_each_in_full():
     data = last_days({'hint_followed': 5.0, 'expand_overhead': -1.0, 'injected_context': -24.0})
     ledger = both(data)[1].split('Since you installed')[0]
-    *shown, total, cost = amounts(ledger)
-    assert cost == 25.0 and 5.0 in shown
-    assert round(sum(shown) - cost, 2) == total > 0
+    *shown, saved, cost, stays = amounts(ledger)
+    assert cost == 25.0 and 5.0 in shown and round(sum(shown), 2) == saved
+    assert round(saved - cost, 2) == stays > 0
     for text in both(data):
-        assert text.count('Another $25.00' + COST) == 1 and '-$' not in text
+        assert text.count(COST + '$25.00 What stays') == 1 and '-$' not in text
 
 
 def test_since_install_shows_the_saving_and_the_cost_each_in_full():
     # Lines 310.00 + 128.00, costs 216.04: 221.96. The headline adds 578.22.
     data = payload(estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
     ledger = both(data)[1].split('Since you installed')[1]
-    *shown, gap, cost = amounts(ledger)
-    assert (shown[-1], gap, cost) == (128.0, 578.22, 216.04)
-    assert round(sum(shown) + gap - cost, 2) == 800.18
+    *shown, gap, saved, cost, stays = amounts(ledger)
+    assert (shown[-1], gap, cost, stays) == (128.0, 578.22, 216.04, 800.18)
+    assert round(sum(shown) + gap, 2) == saved and round(saved - cost, 2) == stays
     for text in both(data):
-        assert 'Another $216.04' + COST in text and '$128.00' in text and '-$' not in text
+        assert 'Saved $1,016.22 ' + COST + '$216.04 What stays $800.18' in text and '$128.00' in text and '-$' not in text
 
 
 def test_a_page_from_before_the_update_keeps_the_net_wording():
     # Only the net is known: it must not be called the whole cost.
     for text in both(payload(estimated=-88.04)):
-        assert 'Another $88.04' + NET_COST in text and COST not in text
+        assert NET_COST + '$88.04 What stays $800.18' in text and COST + '$' not in text
 
 
 def test_the_page_data_carries_the_since_install_entries():
@@ -111,13 +111,13 @@ def test_the_page_data_carries_the_since_install_entries():
 
 def test_since_install_names_the_cost_without_a_headline_too():
     data = payload(None, estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
-    *shown, total, cost = amounts(both(data)[1].split('Since you installed')[1])
-    assert cost == 216.04 and round(sum(shown) - cost, 2) == total == 221.96
+    *shown, saved, cost, stays = amounts(both(data)[1].split('Since you installed')[1])
+    assert cost == 216.04 and round(sum(shown), 2) == saved and round(saved - cost, 2) == stays == 221.96
 
 
 def test_without_a_cost_the_last_30_days_say_nothing_about_one():
     for text in both(last_days({'hint_followed': 5.0})):
-        assert COST not in text
+        assert 'Own costs' not in text and 'What stays' not in text
 
 
 def test_a_share_is_never_below_zero():
@@ -129,3 +129,31 @@ def test_a_share_is_never_below_zero():
     assert 'typical 0%, top quarter 0% or more' in text
     assert 'where Token Optimizer ran: 0%.' in text
     assert not re.search(r'-\d[\d.]*%', text)
+
+
+def test_the_30_day_number_names_what_was_saved_beside_it():
+    hero = re.sub(r'<[^>]+>', ' ', story(last_days({'hint_followed': 5.0, 'injected_context': -25.0})).split('<details')[0])
+    saved, cost, stays = amounts(hero[hero.index('Saved $', hero.index('days roll off') if 'days roll off' in hero else 0):])[-3:]
+    assert cost == 25.0 and round(saved - cost, 2) == stays
+
+
+def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
+    data = payload()
+    data['savings']['overall_headline']['last_correction'] = {'date': '2026-12-23', 'delta_usd': -244.79, 'reason': 'Copies were counted twice.'}
+    head, fold = story(data).split('<details', 1)
+    assert 'Copies were counted twice (Dec 23, $244.79 lower).' in fold
+    assert 'lower' not in head and '244.79' not in head and 'corrected' not in head
+
+
+def test_the_token_size_correction_has_its_own_line_and_its_cost_joins_ours():
+    size = 'Token size, measured per model'
+    entries = {'hint_followed': 5.0, 'token_size_measured': 30.0, 'token_size_cost': -4.0, 'injected_context': -25.0}
+    data = last_days(entries)
+    data['savings']['since_install']['all_in'].update(estimated_usd=6.0, total_usd=316.0, estimates_usd=entries)
+    for block in both(data)[1].split('Since you installed'):
+        *shown, saved, cost, stays = amounts(block)
+        assert cost == 29.0 and 30.0 in shown and 5.0 in shown and block.count(size + ' $30.00') == 1
+        assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays
+    assert both(data)[0].count(size + ': $30.00') == 2
+    for text in both(last_days({'hint_followed': 5.0})):
+        assert size not in text

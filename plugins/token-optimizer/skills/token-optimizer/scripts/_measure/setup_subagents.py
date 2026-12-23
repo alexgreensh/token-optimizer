@@ -1,4 +1,4 @@
-"""The part of an agent-list trim that subagents carried.
+"""The part of an agent-list trim that subagents and delegated runs carried.
 
 The first-call step (setup_step) knows main sessions only. A subagent gets its agent list
 after its first request, so the first call says nothing about it. Its own transcript does:
@@ -14,6 +14,10 @@ after its first request, so the first call says nothing about it. Its own transc
     the first-call step counts, do not include it. The one exception is a subagent's first
     request, which can be the session's own, copied in: it never counts.
   * A request that another main session holds too counts nothing: that session's calls have it.
+
+A delegated run is a whole session that another agent started with a prompt. The step leaves it
+out like a subagent, and the same rules hold: its own transcript, its own bill. Its first
+request is its own, so that one counts when the list stands before it.
 
 Each transcript is read once and remembered as request figures and hashed names, no text.
 """
@@ -31,13 +35,18 @@ def owners(path, f):
     """Hashes the bills of this subagent can be stored under: its session's and, once that is gone, its own."""
     path = Path(path)
     session = path.parent.parent
-    return [f._stable_hash63(k) for k in (session.name, str(session) + ".jsonl", path.stem, str(path))]
+    above = (session.name, str(session) + ".jsonl") if _subagent(path) else ()
+    return [f._stable_hash63(k) for k in (*above, path.stem, str(path))]
+
+
+def _subagent(path):
+    return Path(path).parent.name == "subagents"
 
 
 def observe(path, f):
-    """{"start", "owners", "own", "names", "requests": [[request hash, epoch, model, prompt, cc, one hour, wrote]]} or None."""
+    """{"start", "delegated", "owners", "own", "names", "requests": [[request hash, epoch, model, prompt, cc, one hour, wrote]]} or None."""
     start = last = size = None
-    below, fresh, names, requests, own = 0, False, set(), [], None
+    below, fresh, names, requests, own, copied = 0, False, set(), [], None, _subagent(path)
     with open(path, "rb") as stream:
         for raw in stream:
             if b"agent_listing_delta" not in raw and b'"usage"' not in raw and b"compact_boundary" not in raw:
@@ -71,7 +80,7 @@ def observe(path, f):
             if base is None or epoch is None or base == last:
                 continue
             first, last, start = start is None, base, epoch if start is None else start
-            if size is None or first:
+            if size is None or (first and copied):
                 continue
             split = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
             read, written, plain = (int(usage.get(k) or 0) for k in (
@@ -81,7 +90,7 @@ def observe(path, f):
             wrote, fresh = written >= size and (fresh or read <= below), False
             requests.append([f._stable_hash63(base), epoch, model, read + written + plain, written,
                              int(split.get("ephemeral_1h_input_tokens") or 0), int(wrote)])
-    return {"start": start, "owners": owners(path, f), "own": own, "names": sorted(names), "requests": requests} if requests else None
+    return {"start": start, "delegated": not copied, "owners": owners(path, f), "own": own, "names": sorted(names), "requests": requests} if requests else None
 
 
 class Cache(setup_observation_cache.Cache):
@@ -113,10 +122,11 @@ class Cache(setup_observation_cache.Cache):
 
 
 def _seen(conn, data_dir, since, f):
-    """What the subagents of every session showed, the ones written to since then and those now gone."""
+    """What the subagents of every session and the delegated runs showed, those written to since then and those now gone."""
     cache, out, there = Cache(data_dir, f), [], set()
-    for (path,) in conn.execute("SELECT DISTINCT jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL").fetchall():
-        files = [path] if Path(path).parent.name == "subagents" else f._session_subagent_files(path)
+    for path, run in conn.execute("SELECT DISTINCT jsonl_path, COALESCE(is_sidechain,0)=1 AND sidechain_reason='osrc_prompt' "
+                                  "FROM session_log WHERE jsonl_path IS NOT NULL").fetchall():
+        files = [path] if _subagent(path) else [*([path] if run else ()), *f._session_subagent_files(path)]
         for name in files:
             name = str(name)
             if name in there:
@@ -155,8 +165,8 @@ def _bills(conn, seen, f):
 
 
 def carried(conn, data_dir, start, end, since, card, f, own=False):
-    """One entry per subagent with an agent list: (start epoch, hashed names, requests, writes,
-    dollars per token read, written for an hour, written for five minutes), for the days start to end.
+    """One entry per subagent or delegated run with an agent list: (start epoch, hashed names, requests, writes,
+    dollars per token read, written for an hour, written for five minutes, delegated), for the days start to end.
     since: epoch of the oldest trim, no transcript last written before it is opened.
     own: main sessions since then list agents of the user's own."""
     lo = datetime.strptime(start, "%Y-%m-%d").astimezone().timestamp()
@@ -190,12 +200,12 @@ def carried(conn, data_dir, start, end, since, card, f, own=False):
             else:
                 read += float(cards[at].get("cache_read") or 0) / 1e6
         if calls:
-            out.append((one["start"], frozenset(one["names"]), calls, writes, read, hour, five))
+            out.append((one["start"], frozenset(one["names"]), calls, writes, read, hour, five, one["delegated"]))
     return out
 
 
 def add(t, r, subagents):
-    """Row r of a trim proven by a step, plus what subagents carried of it."""
+    """Row r of a trim proven by a step, plus what subagents and delegated runs carried of it."""
     if t.get("component") != "agents" or not t.get("item"):
         return r
     name, closed = _hash63(t["item"]), ledger.to_epoch(t["closed_at"]) if t.get("closed_at") else None
@@ -205,7 +215,8 @@ def add(t, r, subagents):
     per_call = t["step"]["drop"] * int(t["tokens"]) / t["step"]["size"]
     calls, writes = sum(s[2] for s in mine), sum(s[3] for s in mine)
     read, hour, five = (per_call * sum(s[i] for s in mine) for i in (4, 5, 6))
-    return {**r, "requests": r["requests"] + calls, "subagent_requests": calls,
+    runs = sum(s[2] for s in mine if s[7])
+    return {**r, "requests": r["requests"] + calls, "subagent_requests": calls - runs, "delegated_requests": runs,
             "read_tokens": r["read_tokens"] + int(per_call * (calls - writes)),
             "write_tokens": r["write_tokens"] + int(per_call * writes), "usd": r["usd"] + read + hour + five,
             "read_usd": r["read_usd"] + read, "write_1h_usd": r["write_1h_usd"] + hour, "write_5m_usd": r["write_5m_usd"] + five}

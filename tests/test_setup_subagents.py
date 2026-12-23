@@ -18,13 +18,14 @@ LIST = {"type": "agent_listing_delta", "addedTypes": ["general-purpose", "Explor
 SMALL = {"type": "system", "subtype": "compact_boundary"}
 
 
-def _file(folder, name, steps, at=DAY, session="parent"):
+def _file(folder, name, steps, at=DAY, session="parent", run=False):
     """A subagent transcript: an int pair is a request (read, written), anything else a record as it stands."""
     path, n = folder / "projects" / "p" / session / "subagents" / ("agent-%s.jsonl" % name), 0
+    path = folder / "projects" / "p" / (name + ".jsonl") if run else path
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as out:
         for i, step in enumerate(steps):
-            row = {"timestamp": (at + timedelta(seconds=i)).astimezone().isoformat(), "isSidechain": True}
+            row = {"timestamp": (at + timedelta(seconds=i)).astimezone().isoformat(), "isSidechain": not run}
             if isinstance(step, tuple):
                 n += 1
                 row.update(type="assistant", requestId="%s-%d" % (name, n), message={
@@ -187,3 +188,58 @@ def test_the_first_call_memory_still_works_beside_the_subagent_memory(tmp_path):
     from _measure import setup_observation_cache, setup_subagents
     first, own = setup_observation_cache.Cache(tmp_path), setup_subagents.Cache(tmp_path, None)
     assert first.version["code"] and own.version["code"] and first.path != own.path and first.version != own.version
+
+
+def _run(m, tmp_path, steps, owner="run", names=("run",), calls=1, model="claude-opus-5-6"):
+    """A delegated run: a whole session, marked by its first prompt, with its own bill."""
+    trims = _setup(m, tmp_path, {})
+    conn = m._init_trends_db()
+    for name in names:
+        path = _file(tmp_path, name, steps, run=True)
+        _session(conn, m, name, LOCAL, DAY, path=str(path))
+        conn.execute("UPDATE session_log SET is_sidechain=1, sidechain_reason='osrc_prompt' WHERE session_uuid=?", (name,))
+    _bill(conn, m, tmp_path / "projects/p/run.jsonl", owner, calls=calls, model=model)
+    conn.commit()
+    conn.close()
+    return trims
+
+
+def test_a_delegated_run_pays_the_list_with_its_first_request(m, tmp_path, monkeypatch):
+    row = _row(m, monkeypatch, _run(m, tmp_path, [LIST, (15_000, 9_000), (24_000, 500)]))
+    assert (row["requests"], row["subagent_requests"], row["delegated_requests"]) == (12, 0, 2)
+    assert (row["read_tokens"], row["write_tokens"]) == (11_000, 1_000)
+    assert row["cost_saved_usd"] == pytest.approx(MAIN + 1000 * 5.0 / 1e6 + 1000 * 0.2 / 1e6)
+
+
+def test_a_delegated_run_without_a_list_or_without_a_price_saves_nothing(m, tmp_path, monkeypatch):
+    assert _row(m, monkeypatch, _run(m, tmp_path, [(0, 20_000), (20_000, 900)]))["delegated_requests"] == 0
+    conn = m._init_trends_db()
+    conn.execute("DELETE FROM session_log")
+    conn.execute("DELETE FROM usage_request_claims")
+    conn.commit()
+    conn.close()
+    assert _row(m, monkeypatch, _run(m, tmp_path, [LIST, (0, 20_000)], model=None))["delegated_requests"] == 0
+
+
+def test_a_delegated_run_a_main_session_holds_too_is_not_counted(m, tmp_path, monkeypatch):
+    trims = _run(m, tmp_path, [LIST, (0, 20_000), (20_000, 500)])
+    conn = m._init_trends_db()
+    _session(conn, m, "main", LOCAL, DAY)
+    _bill(conn, m, tmp_path / "projects/p/run.jsonl", "main", calls=0)
+    conn.commit()
+    conn.close()
+    assert _row(m, monkeypatch, trims)["delegated_requests"] == 0
+
+
+def test_two_copies_of_a_delegated_run_count_once(m, tmp_path, monkeypatch):
+    trims = _run(m, tmp_path, [LIST, (0, 20_000), (20_000, 500)])
+    copy = tmp_path / "projects/p/copy.jsonl"
+    copy.write_bytes((tmp_path / "projects/p/run.jsonl").read_bytes())
+    os.utime(copy, (DAY.timestamp(), DAY.timestamp()))
+    conn = m._init_trends_db()
+    _session(conn, m, "copy", LOCAL, DAY, path=str(copy))
+    conn.execute("UPDATE session_log SET is_sidechain=1, sidechain_reason='osrc_prompt' WHERE session_uuid='copy'")
+    _bill(conn, m, copy, "copy", calls=0)
+    conn.commit()
+    conn.close()
+    assert _row(m, monkeypatch, trims)["delegated_requests"] == 2

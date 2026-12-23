@@ -143,7 +143,8 @@ def compute(days=30, now=None, f=None, home=None, trims=None, projection_days=30
                 "projected_30d_tokens": p["read_tokens"] + p["write_tokens"],
                 "projected_30d_usd": p["usd"],
                 **({"step_measured": True, "step_share": t["step"]["share"],
-                    "subagent_requests": r.get("subagent_requests", 0)} if t.get("step") else {}),
+                    "subagent_requests": r.get("subagent_requests", 0),
+                    "delegated_requests": r.get("delegated_requests", 0)} if t.get("step") else {}),
             })
         tiers = {k: [r for r in rows if r["tier"] == k] for k in ("measured", "estimated", "unattributed")}
         meas = tiers["measured"]

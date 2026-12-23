@@ -243,7 +243,7 @@ function savingsStoryHtml(data, extras) {
       var opts = sd.attested_options || [];
       var formula = valuedTrims.map(function(t) {
         return '<li>' + esc(t.label || t.item || 'Setup cleanup') + ': ' + savingsN(num(t.tokens_per_call) * (t.step_measured ? num(t.step_share) : 1), 'token') + ' per call &times; ' + savingsN(t.requests, 'call') +
-          (t.step_measured ? '; priced on main-thread calls since the trim' + (num(t.subagent_requests) > 0 ? ' and on ' + savingsN(t.subagent_requests, 'subagent call') + ' that carried the shorter list' : '') + ', at the cache-read rate, or the cache-write rate where a call wrote the setup text' : ' since') + (num(t.projected_30d_usd) > 0 ? '. Estimated next 30 days at the recent rate: ' + (num(t.projected_30d_usd) < 1 ? '' : 'about ') + usd(t.projected_30d_usd) + '.' : '.') + '</li>';
+          (t.step_measured ? '; priced on main-thread calls since the trim' + (num(t.subagent_requests) + num(t.delegated_requests) > 0 ? ' and on ' + [[t.subagent_requests, 'subagent call'], [t.delegated_requests, 'delegated session call']].filter(p => num(p[0]) > 0).map(p => savingsN(p[0], p[1])).join(' and ') + ' that carried the shorter list' : '') + ', at the cache-read rate, or the cache-write rate where a call wrote the setup text' : ' since') + (num(t.projected_30d_usd) > 0 ? '. Estimated next 30 days at the recent rate: ' + (num(t.projected_30d_usd) < 1 ? '' : 'about ') + usd(t.projected_30d_usd) + '.' : '.') + '</li>';
       }).join('');
       if (setupRows) {
         setupDetail = '<p><strong>Setup cleanup, item by item</strong></p><ul class="st-rows">' + setupRows + '</ul>' +

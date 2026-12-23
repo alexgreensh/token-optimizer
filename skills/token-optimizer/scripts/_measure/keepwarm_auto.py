@@ -785,7 +785,7 @@ def health_block(facade):
 
 
 def status_headline(facade, headline, keepwarm):
-    """Preserve the status bar's existing display contract and signed estimate."""
+    """Preserve the status bar's existing display contract; the estimate shows at zero or above."""
     from . import keepwarm_safety
 
     stopped = keepwarm_safety.headless_disabled(facade) == 'headless-proof'
@@ -793,10 +793,11 @@ def status_headline(facade, headline, keepwarm):
     if not (stopped or has_activity):
         return None
     net = float(keepwarm['cost_saved_usd']) if has_activity else None
-    short = 'Keep-warm stopped' if stopped else f"Keep-warm {'-' if net < 0 else '+'}${abs(net):.2f} est."
+    amount = f"{'+' if net > 0 else ''}${max(0, net):.2f} est." if has_activity else ''  # never below zero
+    short = 'Keep-warm stopped' if stopped else f"Keep-warm {amount}"
     note = HEADLESS_STOP if stopped else None
     if has_activity and stopped:
-        short += f" {'-' if net < 0 else '+'}${abs(net):.2f} est."
+        short += f" {amount}"
     if headline.get('display'):
         headline['display'] = {**headline['display'],
                                'short': headline['display']['short'] + ' · ' + short,
@@ -867,7 +868,7 @@ def main(facade, args):
             if result.get('models_stopped'):
                 print(f"Stopped for a week from their last misses: {', '.join(result['models_stopped'])}.")
             net = result['net_usd_7d']
-            print(f"Estimated net at API rates: ${net:.2f}." if net is not None else 'Estimated net is unavailable.')
+            print(f"Estimated net at API rates: ${max(0, net):.2f}." if net is not None else 'Estimated net is unavailable.')
     elif len(args) == 2 and args[0] == 'watch':
         from . import keepwarm_safety
         return keepwarm_safety.continue_watch(facade, args[1])

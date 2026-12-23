@@ -69,7 +69,7 @@ def test_losses_survive_all_reports(m, monkeypatch):
     data.update(session_effect={"available": True}, overall_headline={"usd": 4},
                 before_after={"transformation_state": "ok", "actual_monthly_usd": 100, "counterfactual_monthly_usd": 190})
     html = call("savingsStoryHtml(data)", {"savings": data, "runway": {}})
-    assert "-$6" in html and "Net change at API rates" in html
+    assert "-$" not in html and ">$0<" in html and "What Token Optimizer saved" in html  # signed above, zero on the page
     assert "Your limits go further" not in html and "Your weekly limit lasts longer" not in html
 
 

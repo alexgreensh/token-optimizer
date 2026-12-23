@@ -86,7 +86,7 @@ def test_routing_offsets_action_costs_without_a_floor(action_net, expected):
     assert h["usd_30d"] == expected
     assert h["display"] is not None
     if expected < 0:
-        assert h["display"]["short"] == "Extra cost $30.00 in the last 30 days"
+        assert h["display"]["short"] == "Saved $0 in the last 30 days"
 
 
 def test_missing_inputs_read_as_zero_and_hide_display():
@@ -128,8 +128,9 @@ def test_a_missing_price_shows_tokens_instead_of_no_line_at_all():
     assert h["usd_30d"] == 5000.0  # the amount itself is unchanged, only not quoted
 
 
-def test_a_missing_price_never_hides_a_loss():
-    assert _unpriced(-30.0, 55_101_358)["display"]["short"] == "Extra cost $30.00 in the last 30 days"
+def test_a_missing_price_never_turns_a_loss_into_a_token_win():
+    h = _unpriced(-30.0, 55_101_358)
+    assert h["display"]["short"] == "Saved $0 in the last 30 days" and h["usd_30d"] == -30.0
 
 
 def test_a_missing_price_shows_no_line_while_costs_are_still_counted():

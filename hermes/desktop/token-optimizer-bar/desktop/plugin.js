@@ -61,7 +61,7 @@ function cacheClock(clock, now) {
   if (expires !== null && now < expires) return { value: `≤${fmt(expires - now)}`, text: 'cache · uncertain', title: 'The cache may already have expired' }
   return { value: '—', text: 'cache', title: 'No reliable expiration available' }
 }
-const tokens = n => `${Math.round(n).toLocaleString('en-US')} tokens`
+const tokens = n => `${Math.round(Math.max(0, n)).toLocaleString('en-US')} tokens`
 function dashboardUrl(port) { return Number.isInteger(port) && port >= 1 && port <= 65535 ? `http://127.0.0.1:${port}/token-optimizer` : null }
 function checkpointLabel(data, now) {
   if (Number.isFinite(data.checkpoint_at)) return `Checkpoint ${Math.max(0, Math.floor((now / 1000 - data.checkpoint_at) / 60))}m ago`

@@ -15,7 +15,7 @@ function leverEstimatedRows(s, est, num) {
   var prrUsd = num(est.postcompact_reread_savings);
   return [
     { key: 'autocompact_window_estimated', label: 'Earlier auto-compact', usd: num(est.autocompact_window_estimated), tok: num((s.autocompact_window_estimated || {}).tokens_saved), on: num(est.autocompact_window_estimated) !== 0 },
-    { key: 'keepwarm_estimated', label: kwUsd < 0 ? 'Keep-warm net loss' : 'Keep-warm net', usd: kwUsd, tok: 0, on: kwUsd !== 0 },
+    { key: 'keepwarm_estimated', label: 'Keep-warm net', usd: kwUsd, tok: 0, on: kwUsd !== 0 },
     { key: 'cache_prefix_stabilized_estimated', label: 'Cache prefix stabilized', usd: num(est.cache_prefix_stabilized_estimated), tok: num((s.cache_prefix_stabilized_estimated || {}).tokens_saved), on: num(est.cache_prefix_stabilized_estimated) !== 0 },
     { key: 'attachment_waste_estimated', label: 'Attachment waste avoided', usd: num(est.attachment_waste_estimated), tok: num((s.attachment_waste_estimated || {}).tokens_saved), on: num(est.attachment_waste_estimated) !== 0 },
     { key: 'task_boundary_restart_estimated', label: 'Task-boundary clean restarts', usd: num(est.task_boundary_restart_estimated), tok: num((s.task_boundary_restart_estimated || {}).tokens_saved), on: num(est.task_boundary_restart_estimated) !== 0 },
@@ -76,19 +76,17 @@ function leverSavingsHtml(data) {
     order.push({ key: 'postcompact_reread', label: prrItem.label || 'Post-compact re-read guide', defTier: 'estimated', item: prrItem });
   }
   function fmtUsd(v) {
-    var n = Number(v);
-    if (!isFinite(n)) return 'not measured yet';
-    var a = Math.abs(n), digits = (a > 0 && a < 0.005) ? 4 : 2;
-    return (n < 0 ? '-$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    if (!isFinite(Number(v))) return 'not measured yet';
+    var a = Math.max(0, Number(v)), digits = (a > 0 && a < 0.005) ? 4 : 2;  // a saving never shows below zero
+    return '$' + a.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
   }
   function fmtTok(v) {
-    var n = Number(v);
-    if (!isFinite(n) || n === 0) return '';
-    var a = Math.abs(n), sign = n < 0 ? '-' : '';
-    if (a >= 1e9) return sign + (a / 1e9).toFixed(2) + 'B tokens';
-    if (a >= 1e6) return sign + (a / 1e6).toFixed(1) + 'M tokens';
-    if (a >= 1e3) return sign + Math.round(a / 1e3) + 'K tokens';
-    return sign + Math.round(a).toLocaleString('en-US') + (Math.round(a) === 1 ? ' token' : ' tokens');
+    var a = Number(v);
+    if (!isFinite(a) || a <= 0) return '';
+    if (a >= 1e9) return (a / 1e9).toFixed(2) + 'B tokens';
+    if (a >= 1e6) return (a / 1e6).toFixed(1) + 'M tokens';
+    if (a >= 1e3) return Math.round(a / 1e3) + 'K tokens';
+    return Math.round(a).toLocaleString('en-US') + (Math.round(a) === 1 ? ' token' : ' tokens');
   }
   // A missing tier is shown as estimated, never as the stronger claim.
   function renderRow(key, label, item) {
@@ -102,21 +100,19 @@ function leverSavingsHtml(data) {
     }
     var tier = (item.tier === 'measured' || item.tier === 'observed') ? item.tier : 'estimated';
     var usdVal = Number(item.cost_saved_usd);
-    var isLoss = usdVal < 0;
     var tokText = fmtTok(item.tokens_saved);
     var ev = Math.round(Number(item.events) || 0);
     var subParts = [];
     if (tokText) subParts.push(tokText);
     if (item.avoided_rewrite_usd != null && item.ping_cost_usd != null &&
         isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
-      subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ' - pings ' + fmtUsd(item.ping_cost_usd));
+      subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ', pings ' + fmtUsd(item.ping_cost_usd));
     }
     if (key !== 'skill_listing_policy' && tier === 'measured' && item.estimated_events > 0 && item.estimated_usd != null && isFinite(Number(item.estimated_usd))) {
       subParts.push('plus ' + fmtUsd(item.estimated_usd) + ' [estimated] separate');
     }
     if (item.cohort_ttl_events > 0 && item.cohort_ttl_usd != null && isFinite(Number(item.cohort_ttl_usd))) {
-      var cohUsd = Number(item.cohort_ttl_usd);
-      subParts.push('cohort TTL ' + fmtUsd(cohUsd) + (cohUsd < 0 ? ' net loss' : '') + ' [estimated]');
+      subParts.push('cohort TTL ' + fmtUsd(item.cohort_ttl_usd) + ' [estimated]');
     }
     if (ev > 0) subParts.push(ev.toLocaleString('en-US') + (ev === 1 ? ' event' : ' events'));
     if (key === 'postcompact_restore') subParts.push('against a longer note, not in the total');
@@ -125,10 +121,8 @@ function leverSavingsHtml(data) {
       subParts.push('last session: ' + item.guides + (item.guides === 1 ? ' MCP server' : ' MCP servers'));
     }
     var sub = subParts.length ? '<span class="st-sub">' + esc(subParts.join(' · ')) + '</span>' : '';
-    var lossAttr = isLoss ? ' data-loss="true"' : '';
-    var valText = fmtUsd(usdVal) + (isLoss ? ' net loss' : '');
-    return '<li data-lever="' + esc(key) + '"' + lossAttr + ' data-tier="' + esc(tier) + '"><span>' + esc(label) + sub +
-      '</span><span class="st-v">' + esc(valText) +
+    return '<li data-lever="' + esc(key) + '" data-tier="' + esc(tier) + '"><span>' + esc(label) + sub +
+      '</span><span class="st-v">' + esc(fmtUsd(usdVal)) +
       ' <span class="st-sub">[' + esc(tier) + ']</span></span></li>';
   }
   var rows = order.map(function(spec) {

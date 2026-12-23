@@ -449,16 +449,13 @@ def resolve(
 
 
 def _format_usd(val: float) -> str:
-    sign = "-" if val < 0 else ""
-    mag = abs(val)
-    if 0.0 < mag < 0.005:
-        return f"{sign}${mag:,.4f}"
-    return f"{sign}${mag:,.2f}"
+    from _measure.savings_headline import shown
+    val = shown(val)
+    return f"${val:,.4f}" if 0.0 < val < 0.005 else f"${val:,.2f}"
 
 
 def _format_display_value(usd: float) -> str:
-    suffix = " net loss" if usd < 0 else ""
-    return f"{_format_usd(usd)}{suffix} [estimated]"
+    return f"{_format_usd(usd)} [estimated]"
 
 
 def summarize_from_db(facade, conn: Optional[sqlite3.Connection], cutoff: str) -> dict[str, Any]:
@@ -531,8 +528,7 @@ def format_pilot_line(entry: Mapping[str, Any]) -> str:
     label = str(entry.get("pilot_label") or entry.get("label") or PILOT_LABEL)
     if entry.get("status") == "ok" and entry.get("cost_saved_usd") is not None:
         usd = float(entry["cost_saved_usd"])
-        loss = " net loss" if usd < 0 else ""
-        return f"{label}: {_format_usd(usd)}{loss} [estimated]"
+        return f"{label}: {_format_usd(usd)} [estimated]"
     return f"{label}: {NOT_MEASURED}"
 
 
@@ -543,7 +539,7 @@ def print_savings_line(summary: Mapping[str, Any], est_cents: Mapping[str, int],
         return
     usd = float(row.get("cost_saved_usd") or 0.0)
     if usd < 0:
-        print(f"  - est. {LABEL}: {_format_display_value(usd)}")
+        print(f"  + est. {LABEL}: {_format_display_value(usd)}")
         return
     cents = int(est_cents.get(SUMMARY_KEY) or 0)
     if cents <= 0:

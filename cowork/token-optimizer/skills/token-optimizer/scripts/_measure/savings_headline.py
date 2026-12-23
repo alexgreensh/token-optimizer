@@ -20,6 +20,14 @@ _MONTH_MIN_USD = 60.0
 _TOKENS_MIN = 1_000_000
 
 
+def shown(value):
+    """A saving as people see it: zero when it did not save, never a loss (Alex, 2026-12-23).
+
+    Only for text, and only after netting. Stored amounts, totals and the brakes keep the
+    signed number, so a total is the floor of the net and never a sum of floored lines."""
+    return max(0, value or 0)
+
+
 def _usd(value):
     """A finite dollar figure, or None."""
     try:
@@ -44,7 +52,7 @@ def _usd_text(value):
 
 def _token_text(value):
     """One decimal for K/M/B, matching the dashboard's token format."""
-    v = float(value or 0)
+    v = shown(float(value or 0))
     if v >= 1e9:
         return "{:.1f}B".format(v / 1e9)
     if v >= 1e6:
@@ -58,7 +66,7 @@ def _display(usd_30d, usd_week, tokens_30d, url):
     """Pick the one number a surface may show, or None."""
     if usd_30d < 0:
         kind = "30d"
-        short = long = "Extra cost ${:,.2f} in the last 30 days".format(-usd_30d)
+        short, long = "Saved $0 in the last 30 days", "$0 saved in the last 30 days"
     elif usd_week is not None and usd_week >= _WEEK_MIN_USD:
         kind = "week"
         amount = _usd_text(usd_week)

@@ -486,10 +486,10 @@ def test_apply_undo_restores_the_default_for_a_user_who_had_no_preference(m, mon
     assert safety.headless_disabled(facade) is None
 
 
-def test_status_bar_keeps_signed_amount_even_below_headline_threshold(policy):
+def test_status_bar_shows_keep_warm_at_zero_and_never_below(policy):
     headline = {'display': None}
     assert auto.status_headline(policy, headline, {'events': 1, 'cost_saved_usd': -.12}) is None
-    assert headline['display']['short'] == 'Keep-warm -$0.12 est.'
+    assert headline['display']['short'] == 'Keep-warm $0.00 est.'
     safety._headless_latch(policy).touch()
     assert auto.status_headline(policy, {'display': None}, None) == auto.HEADLESS_STOP
 
@@ -529,7 +529,7 @@ def test_resume_during_headless_reservation_cancels_without_spend(m, monkeypatch
     assert safety.headless_disabled(facade) is None
 
 
-def test_dashboard_and_limits_expose_same_signed_net(policy):
+def test_dashboard_and_limits_show_the_same_net_never_below_zero(policy):
     root = Path(__file__).resolve().parents[1] / 'skills/token-optimizer/assets'
     data = {'runway': {}, 'cache_health': {'keepwarm': {}, 'keepwarm_auto': {
         'state': 'on', 'headless_state': 'stopped', 'headless_reason': 'headless-proof',
@@ -542,7 +542,7 @@ def test_dashboard_and_limits_expose_same_signed_net(policy):
     health, limits = json.loads(proc.stdout)
     assert 'Automatic keep-warm is on, inside open sessions only.' in health
     assert 'warm-up failed the cache proof' in health
-    assert all('&minus;$0.12 estimated at API rates' in panel for panel in (health, limits))
+    assert all('$0.00 estimated at API rates' in panel and '0.12' not in panel for panel in (health, limits))
 
 
 def test_scheduler_keeps_proven_desktop_arm_until_the_return(m):

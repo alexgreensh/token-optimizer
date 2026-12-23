@@ -446,7 +446,7 @@ def test_archive_fold_shows_net_and_bash_debit_separately():
                         'bash_compress_pipeline': {'tokens_saved': 5000, 'cost_saved_usd': 5},
                         'bash_archive_reexpand': {'tokens_saved': -3000, 'cost_saved_usd': -2}}
     out = story({'savings': s})
-    assert 'Tool archive, net of re-expands' in out and '-$1' in out
+    assert 'Tool archive, net of re-expands' in out and '-$' not in out
     assert 'Bash compression, net of re-expands: $3' in out
 
 

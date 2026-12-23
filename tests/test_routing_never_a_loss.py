@@ -68,8 +68,8 @@ def test_our_own_costs_still_make_the_total_negative(measure, name):  # noqa: F8
     s = base()
     s.update(action_savings=action, model_routing=_dearer(), since_install={}, structural_potential={})
     page = story({"runtime": "claude", "savings": s})
-    assert "Net change, last 30 days" in page
-    assert re.search(r"[-\u2212]\$7(\.00)?<", page)
+    assert re.search(r"st-tip-total\">\$0<", page)
+    assert not re.search(r"([-\u2212]|&minus;)\$|Net change|net loss", page)
 
 
 

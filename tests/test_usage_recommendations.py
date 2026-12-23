@@ -913,23 +913,22 @@ def test_win_lines_put_the_sign_before_the_dollar(m, rec, before, after,
                               improved, time.time() - 10 * 86400)
     assert line
     assert "$-" not in line and "$+" not in line, line
-    if after <= -0.005:
-        assert f"-${abs(after):.2f}" in line, line
+    assert "-$" not in line, line
 
 
-def test_win_line_negative_net_reads_minus_dollar(m):
+def test_win_line_without_a_saving_reads_zero(m):
     mod, _s, _h = m
     line = mod._recs_win_line("subagent_cache", "1h", 5.0, -2.0, False,
                               time.time() - 10 * 86400)
-    assert "-$2.00" in line and "+$5.00" in line
+    assert "net is $0.00" in line and "+$5.00" in line and "2.00" not in line
 
 
-def test_doctor_cache_row_negative_net_reads_minus_dollar(m, capsys):
+def test_doctor_cache_row_without_a_saving_reads_zero(m, capsys):
     mod, _s, _h = m
     _verdict(m, requests=500, saved=0.40, premium=1.0)   # net -0.60
     mod.doctor()
     out = capsys.readouterr().out
-    assert "estimated net -$0.60" in out
+    assert "estimated net $0.00" in out and "-$" not in out
     assert "$-" not in out
 
 

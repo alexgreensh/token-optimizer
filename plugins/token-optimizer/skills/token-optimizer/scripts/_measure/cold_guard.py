@@ -846,8 +846,7 @@ def print_estimate(summary, cents, format_cents, period):
     row = summary.get(ESTIMATE_KEY) or {}
     if row.get("events"):
         amount = cents.get(ESTIMATE_KEY, 0)
-        sign = "-" if amount < 0 else ""
-        print(f"  + est. {LABEL}: {sign}${format_cents(abs(amount))}{period} "
+        print(f"  + est. {LABEL}: ${format_cents(max(0, amount))}{period} "
               f"({savings_story.n(row['events'], 'fresh start')}, net of handover writes) [estimated]")
     if row.get("unpriced_events"):
         print(f"  i  {LABEL}: {savings_story.n(row['unpriced_events'], 'fresh start')} without complete cache-write pricing")

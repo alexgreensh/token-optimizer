@@ -2,17 +2,16 @@ function keepwarmAutoHealth(data) {
   return (((data || {}).cache_health || {}).keepwarm_auto || {});
 }
 
-function keepwarmFmtAbs(v) {
-  var a = Math.abs(Number(v) || 0);
+// A saving never shows below zero; what the pings cost never is.
+function keepwarmFmt(v) {
+  var a = Math.max(0, Number(v) || 0);
   return a > 0 && a < 0.005 ? a.toFixed(4) : a.toFixed(2);
 }
 
 function keepwarmNetHtml(data) {
   var auto = keepwarmAutoHealth(data);
   if (!Number(auto.pings_7d) || auto.net_usd_7d == null) return '';
-  var net = Number(auto.net_usd_7d), sign = net < 0 ? '&minus;' : '';
-  var head = net < 0 ? 'Keep-warm net loss over 7 days: ' : 'Keep-warm net over 7 days: ';
-  return '<p>' + head + sign + '$' + keepwarmFmtAbs(net) +
+  return '<p>Keep-warm net over 7 days: $' + keepwarmFmt(auto.net_usd_7d) +
     ' estimated at API rates (' + Number(auto.pings_7d) + (auto.pings_7d == 1 ? ' ping, ' : ' pings, ') +
     Number(auto.proof_failed_7d || 0) + (auto.proof_failed_7d == 1 ? ' failed proof)' : ' failed proofs)') + '.</p>';
 }
@@ -56,7 +55,7 @@ function keepwarmHealthHtml(data) {
       ' percentage points per ping (' + Number(sample.n || 0) + ' samples).</p>';
   }
   var paused = {
-    'negative-net': '30-day net value is negative.',
+    'negative-net': 'it did not pay for itself in the last 30 days.',
     'accounting-unavailable': 'cost accounting is unavailable.',
     'kill-switch': 'the environment switch is off.',
     'settings-disabled': 'keep-warm is off in settings.',
@@ -64,14 +63,11 @@ function keepwarmHealthHtml(data) {
     'tripwire-off': 'the safety tripwire stopped it.'
   };
   var auto = keepwarmStateHtml(data);
-  var net30 = Number(kw.net_usd || 0);
-  var net30Amt = (net30 < 0 ? '-' : '') + '$' + keepwarmFmtAbs(net30);
   var net30Breakdown = (kw.realized_usd != null && kw.spend_usd != null &&
       (Number(kw.pings_30d) > 0 || Number(kw.realized_usd) > 0 || Number(kw.spend_usd) > 0))
-    ? ' (avoided $' + keepwarmFmtAbs(kw.realized_usd) + ' minus pings $' + keepwarmFmtAbs(kw.spend_usd) + ')'
+    ? ' (avoided $' + keepwarmFmt(kw.realized_usd) + ', pings $' + keepwarmFmt(kw.spend_usd) + ')'
     : '';
-  var net30Line = '<p>' + (net30 < 0 ? 'Estimated net loss: ' : 'Estimated net value: ') +
-    net30Amt + ' at API rates' + net30Breakdown + '.</p>';
+  var net30Line = '<p>Estimated net value: $' + keepwarmFmt(kw.net_usd) + ' at API rates' + net30Breakdown + '.</p>';
   return '<div class="card wide"><div class="card-header"><span>Keep-warm</span></div>' +
     (auto || '<p>Keep-warm: no automatic pings yet. State: keepwarm-decide status</p>' +
       (paused[kw.gate_reason] ? '<p>Also paused because ' + paused[kw.gate_reason] + '</p>' : '')) +

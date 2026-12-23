@@ -837,16 +837,13 @@ def _reconcile_carry_from_db(facade, conn: sqlite3.Connection, cutoff: str) -> N
 
 
 def _format_usd(val: float) -> str:
-    sign = "-" if val < 0 else ""
-    mag = abs(val)
-    if 0.0 < mag < 0.005:
-        return f"{sign}${mag:,.4f}"
-    return f"{sign}${mag:,.2f}"
+    from .savings_headline import shown
+    val = shown(val)
+    return f"${val:,.4f}" if 0.0 < val < 0.005 else f"${val:,.2f}"
 
 
 def _format_display_value(usd: float, tier: str) -> str:
-    suffix = " net loss" if usd < 0 else ""
-    return f"{_format_usd(usd)}{suffix} [{tier}]"
+    return f"{_format_usd(usd)} [{tier}]"
 
 
 def _lever_entry(key: str, *, tier: str, events: int, tokens_saved: int,
@@ -1046,8 +1043,7 @@ def format_pilot_line(lever: Mapping[str, Any]) -> str:
     if lever.get("status") == "ok" and lever.get("cost_saved_usd") is not None:
         usd = float(lever["cost_saved_usd"])
         tier = str(lever.get("tier") or "estimated")
-        loss = " net loss" if usd < 0 else ""
         av, pg = _finite_float(lever.get("avoided_rewrite_usd")), _finite_float(lever.get("ping_cost_usd"))
-        detail = f" (avoided {_format_usd(av)} - pings {_format_usd(pg)})" if (av is not None and pg is not None) else ""
-        return f"{label}: {_format_usd(usd)}{loss}{detail} [{tier}]"
+        detail = f" (avoided {_format_usd(av)}, pings {_format_usd(pg)})" if (av is not None and pg is not None) else ""
+        return f"{label}: {_format_usd(usd)}{detail} [{tier}]"
     return f"{label}: {NOT_MEASURED}"

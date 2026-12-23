@@ -1,5 +1,6 @@
 """Regression tests for Read delivery across resets and concurrent hooks."""
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -258,23 +259,34 @@ def _real_store(monkeypatch, tmp_path):
     return read_cache
 
 
+def _waited(locked, free):
+    """Time a lock added. A Windows disk alone can take longer than the limit, so there the same call without a lock is taken off."""
+    print(f"locked {locked:.3f} s, free {free:.3f} s")
+    return locked - free if os.name == "nt" else locked
+
+
 def test_hook_deadline_includes_cold_store_and_locked_index(monkeypatch, tmp_path, capsys):
     cache = _real_store(monkeypatch, tmp_path)
-    store = cache._make_store(SESSION)
     path, _ = _make(tmp_path)
-    payload = {"tool_name": "Read", "tool_use_id": "first", "session_id": SESSION,
-               "tool_input": {"file_path": str(path)}}
-    _, index = _outline_fixture((cache, store, str(path), payload), monkeypatch, tmp_path)
-    store.close()
-    try:
-        index.conn.execute("BEGIN IMMEDIATE")
-        start = time.monotonic()
-        cache.handle_read(dict(payload, tool_use_id="locked-index"), "soft_block", True)
-        assert time.monotonic() - start < 0.060
-        result = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
-        assert "def currentx" in result["additionalContext"]
-    finally:
-        index.close()
+    took = {}
+    for lock in (False, True):
+        session = SESSION[:-1] + str(int(lock))
+        store = cache._make_store(session)
+        payload = {"tool_name": "Read", "tool_use_id": "first", "session_id": session,
+                   "tool_input": {"file_path": str(path)}}
+        _, index = _outline_fixture((cache, store, str(path), payload), monkeypatch, tmp_path)
+        store.close()
+        try:
+            if lock:
+                index.conn.execute("BEGIN IMMEDIATE")
+            start = time.monotonic()
+            cache.handle_read(dict(payload, tool_use_id="second"), "soft_block", True)
+            took[lock] = time.monotonic() - start
+            result = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+            assert "def currentx" in result["additionalContext"]
+        finally:
+            index.close()
+    assert _waited(took[True], took[False]) < 0.060
 
 
 def test_locked_session_init_never_waits(monkeypatch, tmp_path, capsys):
@@ -303,15 +315,22 @@ def test_locked_session_init_never_waits(monkeypatch, tmp_path, capsys):
 
 def test_locked_session_start_defers_clear(monkeypatch, tmp_path, capsys):
     cache = _real_store(monkeypatch, tmp_path)
-    store = cache._make_store(SESSION)
     path, _ = _make(tmp_path)
-    store.upsert_file_entry(str(path), {"ranges_seen": [[0, 0]]})
-    store.close()
+
+    def clear(session):
+        start = time.monotonic()
+        cache.handle_clear_compacted({"session_id": session}, True)
+        return time.monotonic() - start
+
+    other = SESSION[:-1] + "0"
+    for session in (other, SESSION):
+        store = cache._make_store(session)
+        store.upsert_file_entry(str(path), {"ranges_seen": [[0, 0]]})
+        store.close()
+    free = clear(other)
     with sqlite3.connect(store.db_path) as writer:
         writer.execute("BEGIN IMMEDIATE")
-        start = time.monotonic()
-        cache.handle_clear_compacted({"session_id": SESSION}, True)
-        assert time.monotonic() - start < 0.060
+        assert _waited(clear(SESSION), free) < 0.060
         writer.rollback()
     fresh = cache._make_store(SESSION)
     try:

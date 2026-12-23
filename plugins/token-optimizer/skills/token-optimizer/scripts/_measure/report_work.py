@@ -123,7 +123,7 @@ def _say_working(work):
     work.told = True
     try:
         if _someone_waits():
-            print("  Reading your history. The first time after an update this can take a few minutes."
+            print("  Reading your history. This can take a few minutes, longest the first time after an update."
                   if getattr(work, "brisk", False) else "  Still reading your history. "
                   "It now rests in between so your computer stays cool.", file=sys.stderr, flush=True)
     except (AttributeError, OSError, ValueError):

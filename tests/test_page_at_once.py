@@ -250,7 +250,7 @@ def test_a_page_of_a_newer_version_gets_no_note(cli, monkeypatch):
 
 
 HARNESS = """
-var said = [], reloads = 0, ticks = [], asked = [], answers = ANSWERS;
+var said = [], reloads = 0, ticks = [], asked = [], answers = ANSWERS, a;
 var box = {style: {}, setAttribute: function () {}, set textContent(v) { said.push(v); }};
 var document = {getElementById: function () { return box; }, querySelector: function () { return null; },
   body: {insertBefore: function () {}, firstChild: null}};
@@ -258,9 +258,10 @@ var window = {scrollY: 0, scrollTo: function () {}};
 var sessionStorage = {getItem: function () { return null; }, setItem: function () {}, removeItem: function () {}};
 var location = {protocol: PROTOCOL, pathname: '/p', reload: function () { reloads++; }};
 var setInterval = function (f) { ticks.push(f); return 1; };
-var fetch = function (path, how) { asked.push(how.method); var a = how.method === 'HEAD' && answers.length > 1 ? answers.shift() : answers[0];
-  return Promise.resolve({ok: true, text: function () { return Promise.resolve(a[2]); }, headers: {get: function (n) {
-    return n === 'Content-Length' ? a[1] : new Date(a[0] * 1000).toUTCString(); }}}); };
+var fetch = function (path, how) { asked.push(how.method);
+  if (how.method === 'HEAD') a = answers.length > 1 ? answers.shift() : answers[0];  // GET fetches what HEAD has seen
+  var now = a; return Promise.resolve({ok: true, text: function () { return Promise.resolve(now[2]); }, headers: {get: function (n) {
+    return n === 'Content-Length' ? now[1] : new Date(now[0] * 1000).toUTCString(); }}}); };
 SCRIPT
 (async function () {
   for (var i = 0; i < 3; i++) { await new Promise(function (r) { setTimeout(r, 1); }); ticks[0](); }

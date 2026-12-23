@@ -251,12 +251,33 @@ def test_an_older_note_waits_until_every_transcript_that_could_hold_it_was_searc
     assert lr.resolved(conn) == {1: RECEIVER}  # delivered to two sessions: nobody's
 
 
-def test_the_two_wordings_do_not_prove_each_other(tmp_path):
+def test_an_older_row_is_proven_by_either_wording(tmp_path):
+    """5.13.0 already wrote today's note, but still logged the older row."""
     conn = _ledger(tmp_path)
     _add_session(conn, tmp_path, 2, 'june', '2026-01-05', _marker('2026-01-05T10:00:30Z', SECOND))
     _older_event(conn)
     lr.collect(conn, CONVERT.__func__, max_files=None)
-    assert lr.resolved(conn) == {1: RECEIVER}
+    assert lr.resolved(conn) == {1: RECEIVER, 2: 'june'}
+
+
+# Every opening of the note in any released version, from the git tags v5.11.4 to v5.13.88.
+# Transcripts keep them for ever: never take one out, add a new one in front of NOTES.
+SHIPPED = ('Cold-resume-lean reconstruction (session ', 'Cold-resume lean (session ')
+
+
+@pytest.mark.parametrize('opening', SHIPPED)
+@pytest.mark.parametrize('form', [
+    lambda text: {'type': 'hook_additional_context', 'content': text},
+    lambda text: {'type': 'hook_additional_context', 'content': [text]},
+    lambda text: {'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': text},
+    lambda text: {'type': 'hook_success', 'hookEvent': 'SessionStart', 'content': text},
+], ids=['text', 'list', 'printed with a prompt', 'printed at the start'])
+def test_every_wording_ever_shipped_is_found_in_every_form_the_model_got_it(tmp_path, opening, form):
+    path = tmp_path / 't.jsonl'
+    path.write_text(json.dumps({'type': 'attachment', 'timestamp': '2026-01-05T10:00:30Z',
+                                'attachment': form('[Token Optimizer] ' + opening + 'abcd1234, 2026-01-05): work')}) + '\n')
+    assert [prefix for prefix, _when in lr._deliveries(path)] == ['abcd1234']
+    assert opening in lr.NOTES
 
 
 def test_only_transcripts_from_the_time_of_the_older_notes_are_searched(tmp_path):

@@ -20,7 +20,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from _measure import lean_resume_receivers, lean_resume_threshold, run_memo
+from _measure import lean_resume_receivers, lean_resume_threshold, run_memo, session_effect
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
@@ -411,10 +411,9 @@ if __name__ == "__main__":
 
 
 def _older_size(last, delivered, ev, m):
-    """(tokens avoided, rate key) of a resume logged by 5.11.4 to 5.12. Those rows hold every
+    """(tokens avoided, rate key) of a resume logged by 5.11.4 to 5.13.0. Those rows hold every
     cache write the old session ever made; reopening it would have loaded its last context.
     Same rule as rows logged today: that context less what every session loads, less the note."""
-    from _measure import session_effect
     warm = (ev - last[0]).total_seconds() < m._RESUME_LEAN_WARM_WINDOW_SECONDS
     note = m._estimate_tokens(session_effect._injection_text(delivered) or '')
     return last[2] - m._RESUME_LEAN_SHARED_PREFIX_TOKENS - note, 'cache_read' if warm else 'cache_write_1h'
@@ -459,16 +458,17 @@ def _score_verified_event(row, m, tier_data, compactions=None):
                     msg = obj['message']
                     old_latest = (stamp, msg.get('model'), _prompt_tokens(m, msg['usage']))
         older = lean_resume_receivers.is_older(row.get('detail'))
-        marker = (lean_resume_receivers.OLDER_NOTE if older else 'Cold-resume lean (session ') + target[:8]
+        prefix = target[:8].lower()
         with new_path.open(encoding='utf-8', errors='replace') as f:
             for line in f:
-                if marker not in line:
+                if not any(note in line for note in lean_resume_receivers.NOTES):
                     continue
                 try: obj = json.loads(line)
                 except ValueError: continue
                 stamp = _parse_ts(obj.get('timestamp'))
                 attachment = obj.get('attachment') or {}
-                if obj.get('type') == 'attachment' and attachment.get('type') == 'hook_additional_context' and stamp and abs((stamp - ev).total_seconds()) <= 180 and re.search(re.escape(marker) + r'(?=[, )])', json.dumps(attachment)):
+                if obj.get('type') == 'attachment' and session_effect.reaches_model(attachment) and stamp and abs((stamp - ev).total_seconds()) <= 180 and any(
+                        found.group(1).lower() == prefix for found in lean_resume_receivers._MARK.finditer(json.dumps(attachment))):
                     delivered = attachment
                     break
     except OSError:

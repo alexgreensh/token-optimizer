@@ -82,13 +82,18 @@ def _percentile(values, num, den):
     return values[min(len(values) - 1, (num * len(values)) // den)]
 
 
+def reaches_model(attachment):
+    """Whether Claude Code puts this hook output into the conversation the model reads."""
+    kind = attachment.get('type')
+    return kind == 'hook_additional_context' or (kind == 'hook_success' and attachment.get('hookEvent') in _PLAIN_EVENTS)
+
+
 def _injection_text(attachment):
     """TO's own injected text, or None. Only content that starts with TO's
     exact marker counts; a quote of the marker elsewhere never does."""
     if not isinstance(attachment, dict):
         return None
-    if attachment.get('type') not in _EVIDENCE_TYPES and not (
-            attachment.get('type') == 'hook_success' and attachment.get('hookEvent') in _PLAIN_EVENTS):
+    if attachment.get('type') not in _EVIDENCE_TYPES and not reaches_model(attachment):
         return None
     content = attachment.get('content')
     parts = content if isinstance(content, list) else [content]
@@ -133,7 +138,7 @@ def scan_transcript(path):
             if text is None:
                 continue
             out['markers'] += 1
-            if attachment['type'] == 'hook_system_message':
+            if not reaches_model(attachment):
                 continue  # shown to the user, not sent to the model
             tokens = _tokens(text)
             if text.lstrip().startswith(_RESTORE_PREFIXES):

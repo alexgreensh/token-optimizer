@@ -6,15 +6,18 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from . import upgrade_drain_control
+from . import session_effect, upgrade_drain_control
 
-_MARK = re.compile(r'Cold-resume lean \(session ([0-9a-fA-F]{8})(?=[, )])')
-# 5.11.4 to 5.12 worded the note differently and logged it with this detail. These rows
-# are searched for on their own, under their own scan records, so nothing the search for
-# the newer wording has proved is held back while old transcripts are read once more.
+# Every wording of the note a continued session receives, newest first. The writer takes
+# the first one, every reader takes all of them: a new wording goes in front, and none is
+# ever removed, because the transcripts that hold it stay.
+NOTES = ('Cold-resume lean (session ',               # since 5.13.0
+         'Cold-resume-lean reconstruction (session ')  # 5.11.4 to 5.12.4
+_MARK = re.compile('(?:' + '|'.join(map(re.escape, NOTES)) + r')([0-9a-fA-F]{8})(?=[, )])')
+# 5.11.4 to 5.13.0 logged the row with this detail. These rows are searched for on their
+# own, under their own scan records, so nothing the search for the other rows has proved is
+# held back while old transcripts are read once more.
 OLDER_DETAIL = 'lean resume vs --resume cold rewrite'
-OLDER_NOTE = 'Cold-resume-lean reconstruction (session '
-_OLDER_MARK = re.compile(r'Cold-resume-lean reconstruction \(session ([0-9a-fA-F]{8})(?=[, )])')
 _OLDER_SCAN = 'older:'
 
 
@@ -91,14 +94,14 @@ def _in_span(start_day, mtime_s, span):
 
 
 def _coverage(conn, older=False):
-    """{generation: highest event id its scans looked for}, of one wording."""
+    """{generation: highest event id its scans looked for}, of one kind of row."""
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_generations (generation TEXT PRIMARY KEY, max_event_id INTEGER)')
     return {generation: top for generation, top in conn.execute('SELECT generation,max_event_id FROM lean_receiver_generations')
             if generation.startswith(_OLDER_SCAN) == older}
 
 
 def collect(conn, to_utc, max_files=8, deadline_seconds=None):
-    """One pass for the newer wording, then with what is left of it one for the older."""
+    """One pass for the rows logged today, then with what is left of it one for the older."""
     started = time.monotonic()
     out = _search(conn, to_utc, max_files, deadline_seconds, older=False)
     more = _search(conn, to_utc, None if max_files is None else max(0, max_files - out['scanned']),
@@ -108,7 +111,6 @@ def collect(conn, to_utc, max_files=8, deadline_seconds=None):
 
 def _search(conn, to_utc, max_files, deadline_seconds, older):
     started = time.monotonic()
-    mark, text = (_OLDER_MARK, OLDER_NOTE) if older else (_MARK, 'Cold-resume lean (session ')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_candidates (event_id INTEGER, receiver TEXT, path TEXT, size INTEGER, mtime_ns INTEGER, PRIMARY KEY(event_id,receiver,path,size,mtime_ns))')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_scans (path TEXT, size INTEGER, mtime_ns INTEGER, generation TEXT, PRIMARY KEY(path,size,mtime_ns,generation))')
     conn.execute('CREATE TABLE IF NOT EXISTS lean_receiver_state (id INTEGER PRIMARY KEY, complete INTEGER, generation TEXT)')
@@ -163,7 +165,7 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
         try:
             with open(path, 'r', encoding='utf-8', errors='replace') as stream:
                 for line in stream:
-                    if text not in line:
+                    if not any(note in line for note in NOTES):
                         continue
                     try:
                         obj = json.loads(line)
@@ -171,9 +173,9 @@ def _search(conn, to_utc, max_files, deadline_seconds, older):
                     except (ValueError, TypeError):
                         continue
                     att = obj.get('attachment') or {}
-                    if obj.get('type') != 'attachment' or obj.get('isSidechain') or att.get('type') != 'hook_additional_context':
+                    if obj.get('type') != 'attachment' or obj.get('isSidechain') or not session_effect.reaches_model(att):
                         continue
-                    for match in mark.finditer(json.dumps(att)):
+                    for match in _MARK.finditer(json.dumps(att)):
                         possible = [(ident, target) for ident, target, stamp in targets.get(match.group(1).lower(), ())
                                     if receiver != target and abs((when - stamp).total_seconds()) <= 180]
                         if len(possible) == 1:
@@ -211,24 +213,24 @@ _INLINE_BYTES = 256 * 1024 * 1024
 
 
 def _deliveries(path):
-    """[(session prefix, epoch seconds)] of every lean-resume marker, in either
-    wording, delivered in a transcript, or None when it cannot be read."""
+    """[(session prefix, epoch seconds)] of every lean-resume marker delivered in
+    a transcript, or None when it cannot be read."""
     out = []
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as stream:
             for line in stream:
-                if 'Cold-resume lean (session ' not in line and OLDER_NOTE not in line:
+                if not any(note in line for note in NOTES):
                     continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
                 att = obj.get('attachment') or {}
-                if obj.get('type') != 'attachment' or obj.get('isSidechain') or att.get('type') != 'hook_additional_context':
+                if obj.get('type') != 'attachment' or obj.get('isSidechain') or not session_effect.reaches_model(att):
                     continue
                 when = _epoch(obj.get('timestamp'))
                 if when is not None:
-                    out.extend((match.group(1).lower(), when) for mark in (_MARK, _OLDER_MARK) for match in mark.finditer(json.dumps(att)))
+                    out.extend((match.group(1).lower(), when) for match in _MARK.finditer(json.dumps(att)))
     except OSError:
         return None
     return out

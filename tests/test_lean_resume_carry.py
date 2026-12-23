@@ -387,5 +387,19 @@ def test_an_older_resume_without_proof_or_size_counts_nothing(m, tmp_path, monke
     assert not carry._score_verified_event(row, mod, tier)['eligible']  # the old session went on
     row, _, _ = _older_resume(mod, tmp_path, monkeypatch, size=30100)
     assert not carry._score_verified_event(row, mod, tier)['eligible']  # nothing above what every session loads
-    row, _, _ = _older_resume(mod, tmp_path, monkeypatch, note='Cold-resume lean')
-    assert not carry._score_verified_event(row, mod, tier)['eligible']  # not the note this row stands for
+    row, _, _ = _older_resume(mod, tmp_path, monkeypatch, note='Another note')
+    assert not carry._score_verified_event(row, mod, tier)['eligible']  # no note in the new session
+
+
+@pytest.mark.parametrize('note', ['Cold-resume-lean reconstruction', 'Cold-resume lean'])
+@pytest.mark.parametrize('printed', [False, True])
+def test_an_older_row_counts_with_every_note_that_went_with_it(m, tmp_path, monkeypatch, note, printed):
+    mod, carry = m
+    row, _, old = _older_resume(mod, tmp_path, monkeypatch, note=note)
+    if printed:  # as plain text, not as an answer in JSON
+        recv = next(p for p in old.parent.iterdir() if p != old)
+        first, rest = recv.read_text().split('\n', 1)
+        line = json.loads(first)
+        line['attachment'] = {'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': line['attachment']['content'][0]}
+        recv.write_text(json.dumps(line) + '\n' + rest)
+    assert carry._score_verified_event(row, mod, mod.PRICING_TIERS[mod._load_pricing_tier()])['eligible']

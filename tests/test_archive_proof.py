@@ -81,8 +81,15 @@ def _search(m, **kw):
         return dict(db.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
 
 
+def _build(m):
+    """The 30 days as a page build sees them, and every verdict that build itself has settled."""
+    summary = _in(m, "generate_standalone_dashboard", lambda: m._get_savings_summary(days=30))
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        return summary, dict(db.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
+
+
 def _counted(m):
-    return m._get_savings_summary(days=30)["by_category"].get("tool_archive", {}).get("tokens_saved", 0)
+    return _build(m)[0]["by_category"].get("tool_archive", {}).get("tokens_saved", 0)
 
 
 def test_a_result_in_a_subagents_own_file_counts(m, tmp_path):
@@ -136,16 +143,17 @@ def test_a_result_that_arrived_in_full_never_counts(m, tmp_path):
     _row(m, "toolu_a", main)
     _row(m, None, main)
     _log(m, main)
-    assert _counted(m) == 0
-    assert set(_search(m).values()) == {"full", "absent"}
+    summary, verdicts = _build(m)
+    assert set(verdicts.values()) == {"full", "absent"}
+    assert "tool_archive" not in summary["by_category"]
 
 
 def test_a_missing_transcript_stays_out_and_is_settled(m, tmp_path):
     _row(m, "toolu_a", tmp_path / "gone.jsonl")
     _row(m, None, None)
-    summary = m._get_savings_summary(days=30)
+    summary, verdicts = _build(m)
+    assert len(verdicts) == 2 and set(verdicts.values()) == {"gone"}
     assert "tool_archive" not in summary["by_category"] and summary["archive_open_sessions"] == 0
-    assert set(_search(m).values()) == {"gone"}
 
 
 def test_a_row_the_old_day_limit_gave_up_on_is_looked_at_once_more(m, tmp_path):
@@ -164,7 +172,9 @@ def test_a_young_row_waits_for_its_running_session(m, tmp_path):
     main.write_text("{}\n")
     _row(m, "toolu_a", main, days=.5)
     assert _search(m) == {"toolu_a": None}
-    assert m._get_savings_summary(days=30)["archive_open_sessions"] == 0
+    _an_hour_later(m, sqlite3.connect(m.TRENDS_DB))
+    summary, verdicts = _build(m)
+    assert verdicts == {"toolu_a": None} and summary["archive_open_sessions"] == 0
 
 
 def test_rows_older_than_the_proof_table_need_the_same_proof(m, tmp_path):

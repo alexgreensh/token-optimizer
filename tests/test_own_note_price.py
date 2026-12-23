@@ -24,7 +24,8 @@ def _ask(ident, model=DEAR, written=0, read=0, hour=True, fresh=10):
 def _cost(m, tmp_path, lines, cheap_lines=()):
     """Notes sit in one session; every saving, so every average rate, comes from another."""
     from _measure import session_effect
-    db = _db(tmp_path)
+    (tmp_path / "effect").mkdir()  # the module fixture keeps its own store in tmp_path
+    db = _db(tmp_path / "effect")
     _session(db, "dear", _write(tmp_path / "dear.jsonl", lines), 1000, 1000)
     _session(db, "cheap", _write(tmp_path / "cheap.jsonl", [_ask("c", CHEAP), *cheap_lines]), 1000, 1000)
     _counted(db, "cheap", 1_000_000, 1_000_000, usd=1.1)  # half a dollar per million, both kinds

@@ -3,15 +3,15 @@
 Claude Code keeps its own summary and the last messages word for word. The long
 note repeated both and was read again with every later request. Checked on 1,785
 real compactions: files, decisions, direction and the last statement were already
-known or never used again. Three things stay, because a rule that is obeyed leaves
-no trace a check could find:
+known or hardly ever used again. Three things stay, because a rule that is obeyed
+leaves no trace a check could find:
 
   - rules the person stated,
   - open requirements and a tracked next step,
   - an error whose fix was tried and never confirmed.
 
-A fourth stays because Opus 5.6 did use it later: the paths, file names, numbers
-and ids of the commands that ran, each once, newest first, up to CHECKS_CHARS.
+The commands that ran stay too: Opus 5.6 went back to them more often than chance
+explains, and a list of only the names in them did not make up for it.
 
 SessionStart runs before the summary is on disk. So it only puts these lines
 aside (PENDING). The first hook of the main session after it, a tool call or a
@@ -43,9 +43,6 @@ _TAIL_BYTES = 8 * 1024 * 1024
 
 _NEXT_STEP = "next action"
 _UNCONFIRMED = "tried, not confirmed:"
-# Characters of names from commands one note may carry. 0: the section whole.
-CHECKS_CHARS = 600
-_CHECKS, _USED = "checks run", "Used in commands"
 _FAILURE = re.compile(r"\b(?:error|fail(?:s|ed|ing|ure|ures)?|crash\w*|exception|traceback)\b", re.IGNORECASE)
 # Pasted material the rule finder picked up: chat and meeting lines, compiler
 # output, table rows, harness tags, bare links. A bullet or a cut beginning is no
@@ -91,65 +88,8 @@ def _unconfirmed_errors(lines):
     return kept
 
 
-_NAME = re.compile(r"(?:~?[./]+)?[A-Za-z0-9_@#][A-Za-z0-9_@#.:/~+-]{4,}")
-_FILE_ENDINGS = frozenset(
-    "py ts tsx js mjs md sh json jsonl txt log html css sql yml yaml toml mdx csv png svg pdf db out lock swift rs go".split())
-_TEMP = re.compile(r"(?:^|/)tmp/|scratchpad|/var/folders|(?:^|/)dev/null$")
-_CUT_WIDTH = re.compile(r"(?:^|/)[cn]?\d{1,4}[-,]\d{1,4}p?$")
-_DATE = re.compile(r"20\d\d-\d\d-\d\d|\d{1,2}:\d\d")
-_NUMBER = re.compile(r"[a-z]?\d+(?:[,-]\d+)*[a-z]?|[\d.,:/+-]+|[0-9a-f-]{7,40}")
-_CLIPPED = re.compile(r"\S*…")
-_COMMAND_CHARS = 200  # checkpoint_state cuts a command here and leaves no mark
-
-
-def _base(name: str) -> str:
-    return name.lower().rsplit("/", 1)[-1]
-
-
-def _tells(name: str) -> bool:
-    """A path, a file name, a long number or an id. No temp files, cut widths, dates or method calls."""
-    low = name.lower()
-    if len(name) < 6 or _TEMP.search(low) or _CUT_WIDTH.search(low) or _DATE.match(low):
-        return False
-    if "/" in low:
-        return bool(re.search("[a-z]{3}", low))
-    return bool(_NUMBER.fullmatch(low) and re.search(r"\d", low)) or ("." in low and low.rsplit(".", 1)[-1] in _FILE_ENDINGS)
-
-
-def _command(line: str) -> str:
-    """The command of a "- Bash <command>: <outcome>" line, without a name that was cut in half."""
-    text = _item(line).split(" ", 1)[-1].rsplit(": ", 1)[0]
-    if len(text) >= _COMMAND_CHARS:
-        text = text[:-len(re.search(r"\S*$", text).group(0)) or None]
-    return _CLIPPED.sub(" ", text)
-
-
-def _names(lines):
-    """What the commands named, each once, newest first (the section lists them oldest first)."""
-    seen, out = set(), []
-    for line in reversed(lines):
-        for name in _NAME.findall(_command(line)):
-            name = name.rstrip(".:-/+~")
-            if _tells(name) and _base(name) not in seen:
-                seen.add(_base(name))
-                out.append(name)
-    return out
-
-
-def _used(names, told: str) -> str:
-    """The names nobody told the model yet, as many as fit."""
-    out, size = [], 0
-    for name in names:
-        if _base(name) in told:
-            continue
-        size += len(name) + 2
-        if size > CHECKS_CHARS:
-            break
-        out.append(name)
-    return ", ".join(out)
-
-
-_KEPT = {"user constraints": _rules, "requirements": _open, "error context": _unconfirmed_errors}
+_CHECKS = "checks run"
+_KEPT = {"user constraints": _rules, "requirements": _open, "error context": _unconfirmed_errors, _CHECKS: list}
 
 
 def essentials(body: str, pinned: str = "") -> str:
@@ -162,16 +102,14 @@ def essentials(body: str, pinned: str = "") -> str:
             sections.append((title, []))
         elif title is not None and line.strip():
             sections[-1][1].append(line)
-    seen, out, names = set(), [], []
+    sections.sort(key=lambda s: s[0].lower() == _CHECKS)  # last, so a cut at the end never takes a rule
+    seen, out = set(), []
     for title, lines in sections:
         low = title.lower()
-        if low == _CHECKS and CHECKS_CHARS:
-            names = _names(lines)
-            continue
         if low == _NEXT_STEP:
             picked = [ln for ln in lines if not ln.strip().startswith("(basis:")]
         else:
-            picked = _KEPT[low](lines) if low in _KEPT else lines if low == _CHECKS else []
+            picked = _KEPT[low](lines) if low in _KEPT else []
         fresh = []
         for line in picked:
             key = re.sub(r"^\[.\]\s*", "", " ".join(_item(line).lower().split()))
@@ -180,8 +118,6 @@ def essentials(body: str, pinned: str = "") -> str:
                 fresh.append(line)
         if fresh:
             out.append(f"## {title}\n" + "\n".join(fresh))
-    if names:  # last: a cut at the end of the text takes the oldest names, never a rule
-        out.append(f"## {_USED}\n" + "\n".join(names))
     return "\n\n".join(out)
 
 
@@ -233,18 +169,10 @@ class Known:
 
 
 def only_missing(text: str, texts) -> str:
-    """Drop what the model still has. A section with no line left goes too. ``texts`` None: nothing is known."""
-    known, out = Known(texts or []), []
+    """Drop what the model still has. A section with no line left goes too."""
+    known, out = Known(texts), []
     for block in text.split("\n\n"):
         title, *lines = block.split("\n")
-        if title == f"## {_USED}":
-            line = _used(lines, "\n".join([*(texts or []), *out]).lower())
-            if line:
-                out.append(f"{title}\n{line}")
-            continue
-        if texts is None:
-            out.append(block)
-            continue
         kept, skip = [], False
         for line in lines:
             if line.strip().lower().startswith(_UNCONFIRMED):
@@ -383,7 +311,7 @@ def take(snapshot_dir, session_id, *, recover=False):
         with open(claim, encoding="utf-8") as fh:
             saved = json.load(fh)
         texts, delivered = still_there(saved["transcript"])
-        text = "" if delivered else only_missing(saved["text"], texts)
+        text = "" if delivered else saved["text"] if texts is None else only_missing(saved["text"], texts)
         if text:
             return "\n".join([saved["label"], DATA_LINE, with_pointer(text, saved["checkpoint"])]), claim
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

@@ -29,7 +29,7 @@ def test_memory_ceiling(monkeypatch):
 def test_bad_env_values_fall_back_to_defaults(monkeypatch):
     monkeypatch.setenv("TOKEN_OPTIMIZER_SELFHEAL_MAX_SECONDS", "nope")
     monkeypatch.setenv("TOKEN_OPTIMIZER_SELFHEAL_MAX_MB", "-5")
-    assert selfheal_guard.max_seconds() == 600
+    assert selfheal_guard.max_seconds() == 1500
     assert selfheal_guard.max_mb() == 1536
 
 

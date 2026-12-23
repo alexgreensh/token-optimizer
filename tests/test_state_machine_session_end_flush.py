@@ -69,7 +69,7 @@ def test_selfheal_guard_backoff_and_ceilings(tmp_path):
     snap = tmp_path / "snap"
     assert selfheal_guard.backoff_active(snap) is False
     assert selfheal_guard.check(snap, started=0.0, now=10.0, rss_mb=100.0) is None
-    assert selfheal_guard.check(snap, started=0.0, now=700.0, rss_mb=100.0) is not None
+    assert selfheal_guard.check(snap, started=0.0, now=1600.0, rss_mb=100.0) is not None
     assert selfheal_guard.check(snap, started=0.0, now=10.0, rss_mb=2000.0) is not None
 
     selfheal_guard._write_backoff(snap, "time 700s > 600s")

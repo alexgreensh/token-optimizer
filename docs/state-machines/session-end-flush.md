@@ -7,7 +7,7 @@
   - Refresh throttle: `<SNAPSHOT_DIR>/.last-session-end-refresh` (2 min window, touched at attempt time).
   - Deep backfill state: `<SNAPSHOT_DIR>/.initial-backfill-attempts` (integer 0..5), `<SNAPSHOT_DIR>/.initial-backfill-done`.
   - Dashboard hook backoff: `<SNAPSHOT_DIR>/dashboard.hook.backoff` (version-stamped, active up to 1h while on-disk dashboard is newer).
-  - Dashboard self-heal claim & backoff: `<SNAPSHOT_DIR>/dashboard.heal.claim.guard` (OS flock), `<SNAPSHOT_DIR>/dashboard.heal.lock` (PID), `<SNAPSHOT_DIR>/dashboard.heal.backoff` (24h cap after 600s time / 1536 MB RSS trip), `<SNAPSHOT_DIR>/dashboard.selfheal.build.lock` (build flock).
+  - Dashboard self-heal claim & backoff: `<SNAPSHOT_DIR>/dashboard.heal.claim.guard` (OS flock), `<SNAPSHOT_DIR>/dashboard.heal.lock` (PID), `<SNAPSHOT_DIR>/dashboard.heal.backoff` (reason, round, start times and wait; 15 min after a 1500s stop that stored new results, else 24h), `<SNAPSHOT_DIR>/dashboard.selfheal.build.lock` (build flock).
   - Status-bar refresh lock: `<SNAPSHOT_DIR>/status-bar-lock` + striped `.status-refresh-guard-<0..f>` + temp `.status-refresh-owner-<pid>-<32hex>.tmp`.
 - **Writers**: `session_flush_lock`, `_run_session_end_flush_worker`, `dashboard_heal_claim`, `selfheal_guard`, `status_bar_lock`.
 - **Readers**: `_run_session_end_flush_worker`, `_session_refresh_due`, `_dashboard_hook_backoff_active`, `selfheal_guard.backoff_active`, `status_bar_lock`.
@@ -25,7 +25,7 @@
 `UNBACKFILLED` -> `ATTEMPTING_1..4` -> `BACKFILL_DONE` (either completed cleanly OR reached `attempts >= 5`, retiring unconditionally even under `_HookTimeout`).
 
 ### 3. Dashboard Self-Heal (`dashboard_heal_claim` + `selfheal_guard`)
-`IDLE` -> `CLAIMED` (`dashboard.heal.lock` created `O_EXCL` with PID) -> `INFLIGHT` (child holds `dashboard.selfheal.build.lock`) -> (`COMPLETED` | `BACKED_OFF_24H` via `dashboard.heal.backoff`).
+`IDLE` -> `CLAIMED` (`dashboard.heal.lock` created `O_EXCL` with PID) -> `INFLIGHT` (child holds `dashboard.selfheal.build.lock`) -> (`COMPLETED` | `BACKED_OFF_15M` | `BACKED_OFF_24H` via `dashboard.heal.backoff`). A round is new progress only through a result in `report-inputs.db` about a file last changed before the first round; at most 4 rounds in any 24 h.
 
 ### 4. Status-Bar Refresh Lock (`status_bar_lock.py`)
 `FREE` -> `CLAIMED_BY_PARENT` (`<token> <parent_pid>` published with `fsync` + `os.replace`) -> `ADOPTED_BY_CHILD` (`adopt()` re-publishes `<token> <child_pid>`) -> `FREE` (`release()` checks token match and unlinks).
@@ -40,8 +40,11 @@
 | `STALE_NO_OWNER` | Next worker `acquire()` | `age > max_age_seconds` (120s) | `rmdir`, `mkdir`, write new `owner` | `LOCKED` |
 | `UNBACKFILLED` | Flush runs (`not .initial-backfill-done`) | Always | Increment `.initial-backfill-attempts` BEFORE `collect_sessions`; if `>= 5` or `collect_sessions` finishes, touch `.initial-backfill-done` | `ATTEMPTING` or `BACKFILL_DONE` |
 | `IDLE` (self-heal) | Hook dashboard regen hits `_HookTimeout` | `not backoff_active` and `not inflight` | `dashboard_heal_claim.claim()` creates `dashboard.heal.lock` (`O_EXCL`), spawns detached child | `CLAIMED` |
-| `INFLIGHT` (self-heal) | Child exceeds 600s or 1536 MB RSS | `selfheal_guard.check()` returns reason | `_write_backoff("dashboard.heal.backoff")`, `os._exit(3)` | `BACKED_OFF_24H` |
-| `BACKED_OFF_24H` | 24h elapsed or `clear_backoff()` | `age >= 86400` or file unlinked | `backoff_active()` returns `False` | `IDLE` |
+| `INFLIGHT` (self-heal) | Child exceeds 1500s | New results stored, fewer than 4 rounds in 24h | `_write_backoff` with `wait 900`, `os._exit(3)` | `BACKED_OFF_15M` |
+| `INFLIGHT` (self-heal) | Child exceeds 1500s or 1536 MB RSS | Memory, no new results, or 4th round | `_write_backoff` with the full wait, `os._exit(3)` | `BACKED_OFF_24H` |
+| `INFLIGHT` (self-heal) | Build returns | Page file changed (`finished()`) | Unlink `dashboard.heal.backoff`; an unchanged page keeps the rounds | `IDLE` |
+| `BACKED_OFF_15M` | 15 min elapsed or `clear_backoff()` | `age >= 900` or file unlinked | `backoff_active()` returns `False`, next hook starts the next round | `IDLE` |
+| `BACKED_OFF_24H` (also a damaged or older marker) | 24h elapsed or `clear_backoff()` | `age >= 86400` or file unlinked | `backoff_active()` returns `False` | `IDLE` |
 
 ## State Diagram
 

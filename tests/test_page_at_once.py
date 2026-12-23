@@ -8,6 +8,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -212,6 +213,50 @@ def test_what_must_wait_for_the_new_page(cli, flags, opened):
     assert _run(cli, ["dashboard", "--user", *flags]) == 0
     assert [row for row in cli.log if row[0] == "open"] == [("open", PAGE % "new")] * opened
     assert cli.log[0] == ("build",)
+
+
+def _quiet_hook(mod, monkeypatch, popen):
+    """The old SessionEnd hooks run this in a home without a page. Only the child process is a stand-in."""
+    monkeypatch.setattr(mod.sys, "argv", ["measure.py", "dashboard", "--quiet"])
+    monkeypatch.setattr(mod, "_running_under_hook", lambda: True)
+    monkeypatch.setattr(mod.subprocess, "Popen", popen)
+    assert not mod.DASHBOARD_PATH.exists()
+    return _run(mod, ["dashboard", "--quiet"])
+
+
+@pytest.mark.parametrize("build", ["started here", "started by another", "running"])
+def test_a_quiet_run_is_no_failure_while_the_page_is_being_made(m, monkeypatch, build):  # noqa: F811
+    started = []
+
+    def popen(argv, **_kw):
+        started.append(argv)
+        return SimpleNamespace(pid=os.getppid())
+    m.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    if build == "running":
+        with m._dashboard_selfheal_build_lock() as held:
+            assert held
+            assert _quiet_hook(m, monkeypatch, popen) == 0
+    else:
+        if build == "started by another":
+            (m.SNAPSHOT_DIR / m._DASHBOARD_HEAL_LOCK_NAME).write_text(str(os.getppid()))
+        assert _quiet_hook(m, monkeypatch, popen) == 0
+    assert len(started) == (build == "started here")
+
+
+@pytest.mark.parametrize("why", ["cannot start", "old marker", "the build itself fails"])
+def test_a_quiet_run_without_a_page_or_a_build_is_a_failure(m, monkeypatch, why):  # noqa: F811
+    def popen(argv, **_kw):
+        raise OSError("process table full")
+    m.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    marker = m.SNAPSHOT_DIR / m._DASHBOARD_HEAL_LOCK_NAME
+    if why == "old marker":  # its number may belong to any program by now
+        marker.write_text(str(os.getppid()))
+        os.utime(marker, (OLD, OLD))
+    if why == "the build itself fails":
+        marker.write_text(str(os.getpid()))
+        monkeypatch.setenv("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL", "1")
+        monkeypatch.setattr(m, "generate_standalone_dashboard", lambda **_kw: None)
+    assert _quiet_hook(m, monkeypatch, popen) == 1
 
 
 def test_the_first_page_has_a_waiting_line(cli, capsys):

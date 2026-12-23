@@ -2657,7 +2657,7 @@ def _dispatch_dashboard(args):
             _measure_facade._serve_dashboard(out, port=serve_port, host=serve_host)
         elif out and not quiet and shown is None:
             _measure_facade._open_dashboard(fallback_filepath=out)
-        _measure_facade.sys.exit(0 if out else 1)
+        _measure_facade.sys.exit(0 if out or (quiet and page_at_once.being_made(_measure_facade)) else 1)
     deadline = (
         None if (serve or not _measure_facade._running_under_hook()) else _measure_facade._install_hook_budget(_measure_facade._dashboard_hook_budget_seconds())
     )

@@ -211,6 +211,21 @@ def finish(facade, shown, out, timed_out=False, behind=False):
         print("  [Error] The page could not be renewed. The open page still shows the numbers as of %s." % shown.clock())
 
 
+def being_made(facade):
+    """Is a background build making the page? Then a quiet run without one has not failed:
+    the SessionEnd hooks of older versions run it, and its code ends their session."""
+    if os.environ.get("TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL") == "1":
+        return False  # this is that build, and it has no page
+    if facade._dashboard_selfheal_inflight():
+        return True
+    marker = facade.SNAPSHOT_DIR / facade._DASHBOARD_HEAL_LOCK_NAME
+    try:  # started, but not at its lock yet
+        fresh = time.time() - marker.stat().st_mtime <= facade._DASHBOARD_HEAL_LOCK_STALE_SECONDS
+        return fresh and facade._pid_is_running(int(marker.read_text(encoding="ascii")))
+    except (OSError, ValueError):
+        return False
+
+
 def _report_running(facade):
     from . import report_work
     with report_work.single_flight(facade.SNAPSHOT_DIR) as held:

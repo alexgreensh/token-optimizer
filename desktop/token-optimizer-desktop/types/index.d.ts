@@ -53,7 +53,8 @@ export type TokenOptimizerDesktopSession = {
   contextPercent: number | null
   contextTokens: number | null
   contextWindow: number | null
-  /** A smaller env ceiling invalidates full-window quality-cache fill. */
+  contextBasis?: 'model' | 'model-auto-off' | 'auto-reported' | 'auto-configured' | 'unknown'
+  /** A smaller auto-compact window invalidates full-window quality-cache fill. */
   contextWindowReduced?: boolean
   /** The model's own window when contextWindowReduced; null otherwise. */
   contextModelWindow?: number | null

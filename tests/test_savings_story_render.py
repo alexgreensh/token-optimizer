@@ -714,7 +714,7 @@ def test_setup_rows_group_by_day_and_sum_to_the_breakdown_lines():
     out = story({'savings': s})
     assert 'measured by the first-call step' in out
     assert 'agent-a<span class="st-sub">' not in out  # grouped, not one archive row per agent
-    assert "main-thread calls since the trim, at each call&rsquo;s cache-read rate" in out
+    assert "main-thread calls since the trim, at the cache-read rate, or the cache-write rate where a call wrote the setup text" in out
     bands = json.loads(call('JSON.stringify(savingsStoryBands(data))', {'savings': s}))
     assert any(r['label'].endswith('(realized, measured)') for r in bands['measured'])
 

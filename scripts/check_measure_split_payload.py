@@ -20,7 +20,7 @@ SOURCES += ('status_bar_lock.py', 'session_flush_lock.py', 'context_reset_marker
 SOURCES += ('keepwarm_safety.py', 'keepwarm_economics.py', 'keepwarm_budget.py', 'keepwarm_linux.py', 'mod_action_booking.py', 'mod_compaction_booking.py', 'mod_fresh_booking.py', 'nudge_followthrough.py', 'runway_all_in.py', 'routing_default.py', 'mod_action_diagnostics.py', 'mod_action_selftest.py', 'install_baseline.py', 'routing_credit.py', 'session_activity.py', 'routing_savings.py', 'pt_resume_cues.py', 'subscription_audits.py', 'limit_units.py', 'local_adapt.py', 'prefix_cost.py', 'poc_commands.py', 'counted_closes.py', 'counted_headline.py', 'apply_safe.py', 'autocompact_advice.py', 'cold_guard.py', 'keepwarm_auto.py', 'keepwarm_rearm.py', 'next_actions.py', 'change_list.py')
 
 
-SOURCES += ('cleanup_targets.py', 'schema_cost.py', 'session_cleanup.py', 'usage_coverage.py', 'usage_evidence.py', 'lever_savings.py', 'lever_materialize.py', 'shared_prefix_savings.py', 'suggestion_savings.py', 'skill_listing_savings.py', 'booked_correction.py', 'tool_loading.py', 'listing_trim.py', 'skill_bodies.py', 'instruction_reach.py', 'trim_truth.py', 'carry_netting.py', 'booked_rows.py', 'archive_proof.py', 'own_note_price.py')
+SOURCES += ('cleanup_targets.py', 'schema_cost.py', 'session_cleanup.py', 'usage_coverage.py', 'usage_evidence.py', 'lever_savings.py', 'lever_materialize.py', 'shared_prefix_savings.py', 'suggestion_savings.py', 'skill_listing_savings.py', 'booked_correction.py', 'tool_loading.py', 'listing_trim.py', 'skill_bodies.py', 'instruction_reach.py', 'trim_truth.py', 'carry_netting.py', 'booked_rows.py', 'archive_proof.py', 'own_note_price.py', 'setup_writes.py')
 
 
 def verify(payload, canonical=REPO):

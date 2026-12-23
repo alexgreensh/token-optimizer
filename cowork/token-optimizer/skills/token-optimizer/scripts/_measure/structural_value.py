@@ -4,7 +4,8 @@ For every trim of S tokens and every billed request in a session where the
 trimmed component loads (scope), that started after the trim and before the
 item came back:
 
-  * each call is valued at S times its own model's cache-read rate.
+  * each call is valued at S times its own model's cache-read rate, or at the
+    cache-write rate it paid where it is shown to have written that text (setup_writes).
 
 Claims have a day but no timestamp. Calls on the trim day in a session that
 started earlier are excluded because their order cannot be established.
@@ -25,7 +26,7 @@ import json
 from bisect import bisect_left
 from datetime import datetime, timedelta
 
-from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo, trim_truth
+from . import _compat, dated_cards, own_price_card, structural_dedupe as dedupe, run_memo, setup_writes, trim_truth
 
 
 def _hash63(text):
@@ -152,19 +153,24 @@ def _requests(conn, start_day, end_day, card_fn):
             for owner, day, model, calls, cr, cc, _1h, _5m, inp in load_requests(conn, start_day, end_day)]
 
 
-def _price(card, s, cr, cc, cc_1h, cc_5m):
-    """(read_tokens, write_tokens, read_usd, write_1h_usd, write_5m_usd) for
-    one request and S trimmed tokens."""
+def _price(card, s, cr, cc, cc_1h, cc_5m, wrote=False):
+    """(read_tokens, write_tokens, read_usd, write_1h_usd, write_5m_usd) for one request and
+    S trimmed tokens. wrote: this request is shown to have written the setup text (setup_writes)."""
+    if wrote:
+        return (0, s, 0.0) + setup_writes.price(card, s, cc, cc_1h)
     return s, 0, s * float(card.get("cache_read", 0) or 0) / 1e6, 0.0, 0.0
 
 
-def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False, sessions=None):
+def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False, sessions=None, observed=None):
     """Per-trim and per-day value over [start_day, end_day] (local days).
 
     projected=True values each still-open trim as if it held for the whole
     window (the forward run-rate); realized values only sessions that started
     inside the trim's life. Returns {"trims": {id: {...}}, "days": {...},
     "requests": n, "unmatched_requests": n, "unpriced_tokens": n}.
+
+    A request counts at the cache-read price, and at the cache-write price it paid where it is shown
+    to have written the setup text. observed: {owner hash: first-call observation} (setup_step).
     """
     sessions = load_sessions(conn) if sessions is None else sessions
     rows = _requests(conn, start_day, end_day, card_fn)
@@ -187,6 +193,18 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
     card_at = (None if projected else getattr(card_fn, 'on_day', None)) or (lambda model, prompt, _day: card_fn(model, prompt))
     scope_cache = {}
     price_cache = {}
+
+    def holds(t, sess, day):
+        """Was the trim in force for this session's requests on this day?"""
+        project, start, foreign = sess
+        if (foreign and t["scope"] == "global") or not scope_matches(t["scope"], project, home):
+            return False
+        if projected:
+            return True
+        trim_day, closed_day = trim_days[t["id"]]
+        return not (day < trim_day or (day == trim_day and (start is None or start < t["ts_epoch"]))
+                    or (closed_day is not None and day >= closed_day))
+
     for owner, day, model, prompt, n, claims in rows:
         sess = sessions.get(owner)
         if sess is None:
@@ -219,8 +237,8 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
                 price_key = (t["tokens"], cache_read)
                 if price_key not in price_cache:
                     price_cache[price_key] = _price(card, t["tokens"], prompt, 0, 0, 0)
-                    if any(price_cache[price_key][i] for i in (1, 3, 4)):
-                        raise RuntimeError("structural pricing assumes no cache-write savings")
+                    if any(price_cache[price_key][i] for i in (1, 3, 4)):  # writes are priced one by one, below
+                        raise RuntimeError("structural pricing by group assumes no cache-write savings")
                 r, w, ur, u1, u5 = price_cache[price_key]
                 if not (r or w):
                     continue
@@ -233,6 +251,32 @@ def value_trims(conn, trims, start_day, end_day, card_fn, home, projected=False,
                 d["usd"] += usd * n
     for acc in per.values():
         acc["read_usd"] = acc["usd"]
+    observed = observed or {}
+    for owner, written in setup_writes.candidates(conn, setup_writes.most_read(observed.values())).items():
+        sess = sessions.get(owner)
+        if sess is None:
+            continue
+        for day, model, n, cr, cc, one_hour, prompt in written:
+            if not start_day <= day <= end_day:
+                continue
+            for t in live:
+                if not (setup_writes.wrote(setup_writes.limit(observed.get(owner), t["component"], t["tokens"]), cr, cc)
+                        and holds(t, sess, day)):
+                    continue
+                card = card_at(model, prompt, day)
+                if card is None:
+                    continue
+                as_read = _price(card, t["tokens"], cr, cc, one_hour, 0)[2]
+                _, w, _, u1, u5 = _price(card, t["tokens"], cr, cc, one_hour, 0, wrote=True)
+                acc = per[t["id"]]
+                acc["read_tokens"] -= w * n
+                acc["write_tokens"] += w * n
+                acc["read_usd"] -= as_read * n
+                acc["write_1h_usd"] += u1 * n
+                acc["write_5m_usd"] += u5 * n
+                acc["usd"] += (u1 + u5 - as_read) * n
+                days.setdefault(day, {"tokens": 0, "usd": 0.0})["usd"] += (u1 + u5 - as_read) * n
+    for acc in per.values():
         for k in ("usd", "read_usd", "write_1h_usd", "write_5m_usd"):
             acc[k] = round(acc[k], 4)
     for d in days.values():

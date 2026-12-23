@@ -422,15 +422,21 @@ def test_first_call_card_leads_with_the_latest_median_and_change_since_the_first
 
 def test_a_stepped_trim_is_priced_on_main_thread_calls_since_the_trim_in_the_window():
     from _measure import structural_report
-    t = {"tokens": 400, "step": {"share": 1.0, "drop": 800, "size": 800,
-                                  "carried": [(datetime(2030, 1, 5, 12).timestamp(), 10, 2e-6),
-                                              (datetime(2030, 1, 6, 12).timestamp(), 5, None),
-                                              (datetime(2029, 12, 1, 12).timestamp(), 99, 2e-6)]}}
+    wrote = {"skills": (3, 9e-6, 4e-6)}                  # 3 of the 10 calls, dollars per token
+    t = {"tokens": 400, "component": "skills",
+         "step": {"share": 1.0, "drop": 800, "size": 800,
+                  "carried": [(datetime(2030, 1, 5, 12).timestamp(), 10, 2e-6, wrote),
+                              (datetime(2030, 1, 6, 12).timestamp(), 5, None, {}),
+                              (datetime(2029, 12, 1, 12).timestamp(), 99, 2e-6, wrote)]}}
     r0 = {"requests": 777, "read_tokens": 1, "write_tokens": 2, "usd": 9.0, "read_usd": 9.0, "write_1h_usd": 1.0,
           "write_5m_usd": 0.0, "unpriced_tokens": 0}
     r, p = structural_report._step_value(t, r0, dict(r0), "2030-01-01", "2030-01-30")
-    assert r["requests"] == 15 and r["read_tokens"] == 400 * 15 and r["write_tokens"] == 0
-    assert abs(r["usd"] - 400 * 10 * 2e-6) < 1e-12 and r["write_1h_usd"] == 0
+    assert r["requests"] == 15 and r["read_tokens"] == 400 * 12 and r["write_tokens"] == 400 * 3
+    assert abs(r["read_usd"] - 400 * 7 * 2e-6) < 1e-12
+    assert abs(r["write_1h_usd"] - 400 * 9e-6) < 1e-12 and abs(r["write_5m_usd"] - 400 * 4e-6) < 1e-12
+    assert abs(r["usd"] - (r["read_usd"] + r["write_1h_usd"] + r["write_5m_usd"])) < 1e-12
+    other, _ = structural_report._step_value({**t, "component": "claude_md"}, r0, dict(r0), "2030-01-01", "2030-01-30")
+    assert other["write_tokens"] == 0 and abs(other["usd"] - 400 * 10 * 2e-6) < 1e-12  # not shown to be written
 
 
 def test_large_transcripts_counts_only_in_window_files_over_the_cap(tmp_path, monkeypatch):

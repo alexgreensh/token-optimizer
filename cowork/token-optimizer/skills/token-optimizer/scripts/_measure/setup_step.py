@@ -4,7 +4,8 @@ A dated trim (the trim ledger, or a dated archive folder) says WHEN setup text
 left the context that rides on every call. This module checks whether the
 first-call series shows it: the median of the 20 sessions before the trim
 against the median of the 20 after. The drop, times the calls that carried it
-since, priced at each call's cache-read rate, is the measured saving.
+since, is the measured saving. A call is priced at its cache-read rate, and at the
+cache-write rate it paid where it is shown to have written that text (setup_writes).
 
 Rules, fixed before any measurement:
   * The series is the PREFIX of the first call: measured first-call input minus
@@ -53,8 +54,9 @@ def prefix_of(obs):
 
 
 def measure_step(sessions, trim_epoch, closed_epoch=None, other_trim_epochs=(), rate_fn=None, window=WINDOW,
-                 cap_tokens=None):
-    """One trim's step. ``sessions``: dicts with ts_epoch, total, components, api_calls, model.
+                 cap_tokens=None, shares=None):
+    """One trim's step. ``sessions``: dicts with ts_epoch, total, components, api_calls, model and
+    optionally wrote (setup_writes.of_session). ``shares``: component -> its part of the trimmed tokens.
 
     Returns a dict with ``status`` in measured | no_step | pending | overlap |
     cannot_measure, the two medians, the drop, the calls that carried it and
@@ -105,11 +107,14 @@ def measure_step(sessions, trim_epoch, closed_epoch=None, other_trim_epochs=(), 
             except Exception:
                 rate = None
         calls += n
-        carried.append((s["ts_epoch"], n, rate))
+        wrote = (s.get("wrote") or {}) if rate is not None else {}
+        carried.append((s["ts_epoch"], n, rate, wrote))
         if rate is None:
             unpriced += n
         else:
             usd += drop_tokens * n * rate
+            for component, (times, hour, five) in wrote.items():
+                usd += drop_tokens * (shares or {}).get(component, 0.0) * (hour + five - times * rate)
     return {**base, "status": "measured", "tier": "measured", "reason": "", "drop_tokens": drop_tokens,
             "calls_since": calls, "tokens_saved": drop_tokens * calls, "usd": round(usd, 4),
             "unpriced_calls": unpriced, "observed_drop_tokens": observed_drop, "carried": carried}
@@ -124,7 +129,10 @@ def measure_all(sessions, trims, rate_fn=None, window=WINDOW):
         closes = [t["closed_epoch"] for t in group if t.get("closed_epoch") is not None]
         closed = min(closes) if len(closes) == len(group) else None
         size = sum(int(t.get("tokens") or 0) for t in group)
-        result = measure_step(sessions, epoch, closed, [e for e in epochs if e != epoch], rate_fn, window, size)
+        shares = {}
+        for t in group:
+            shares[t.get("component")] = shares.get(t.get("component"), 0.0) + int(t.get("tokens") or 0) / max(1, size)
+        result = measure_step(sessions, epoch, closed, [e for e in epochs if e != epoch], rate_fn, window, size, shares)
         result["trim_epoch"] = epoch
         result["trims"] = len(group)
         result["estimated_tokens"] = size
@@ -158,10 +166,40 @@ def observe_step(rows, estimate):
     last = seen[-1]
     message = last.get("message") or {}
     model = message.get("model") if isinstance(message.get("model"), str) else None
-    return {**obs, "ts": last.get("timestamp"), "model": model}
+    try:
+        read = int((message.get("usage") or {}).get("cache_read_input_tokens") or 0)
+    except (TypeError, ValueError):
+        read = None
+    return {**obs, "ts": last.get("timestamp"), "model": model, "read": read}
+
+
+def _write_evidence(conn, observed, card_fn):
+    """Add wrote to each session in observed (path -> session), and return {owner hash: observation}
+    for every name its billed requests can be stored under."""
+    from . import setup_writes
+    from .structural_dedupe import _hash63
+    try:
+        names = conn.execute("SELECT session_uuid, jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
+                             "AND COALESCE(is_sidechain,0)=0").fetchall()
+    except sqlite3.Error:
+        return {}
+    requests = setup_writes.candidates(conn, setup_writes.most_read(observed.values()))
+    card_at = getattr(card_fn, "on_day", None) or (lambda model, prompt, _day: card_fn(model, prompt))
+    owners = {}
+    for uuid, name in names:
+        session = observed.get(name)
+        if session is None:
+            continue
+        keys = {_hash63(k) for k in (uuid, name) if k}
+        owners.update((k, session) for k in keys)
+        if card_fn is not None and "wrote" not in session:
+            session["wrote"] = setup_writes.of_session(
+                session, [r for k in sorted(keys) for r in requests.get(k, ())], int(session["api_calls"] or 0), card_at)
+    return owners
 
 
 _MEMO = {}
+_OWNERS = {}
 
 
 def measured_epochs(db_path, data_dir, claude_dir=None, card_fn=None):
@@ -179,7 +217,16 @@ def measured_epochs(db_path, data_dir, claude_dir=None, card_fn=None):
                                         "carried": s.get("carried", [])}
                       for s in found.get("steps", [])
                       if s.get("status") == "measured" and s.get("estimated_tokens")}
+        _OWNERS[key] = found.get("owners") or {}
     return _MEMO[key]
+
+
+def observed_owners(db_path, data_dir, claude_dir=None):
+    """{owner hash: first-call observation} of the scan measured_epochs made for this DB state."""
+    try:
+        return _OWNERS.get((str(db_path), str(data_dir), str(claude_dir), Path(db_path).stat().st_mtime_ns), {})
+    except OSError:
+        return {}
 
 
 def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False):
@@ -198,7 +245,7 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
         if not trims:
             return {"available": True, "steps": [], "measured_usd": 0.0, "measured_tokens": 0,
                     "measured_trims": 0, "why": "no dated trims"}
-        sessions = []
+        sessions, observed = [], {}
         with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
             rows = conn.execute("SELECT DISTINCT jsonl_path, api_calls FROM session_log "
                                 "WHERE jsonl_path IS NOT NULL AND COALESCE(is_sidechain,0)=0").fetchall()
@@ -208,8 +255,11 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
             epoch = ledger.to_epoch(obs.get("ts")) if obs else None
             if obs and epoch is not None:
                 sessions.append({"ts_epoch": epoch, "total": obs["total"], "components": obs["components"],
-                                 "api_calls": api_calls, "model": obs.get("model")})
+                                 "api_calls": api_calls, "model": obs.get("model"), "read": obs.get("read")})
+                observed[name] = sessions[-1]
         cache.save()
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
+            owners = _write_evidence(conn, observed, card_fn)
         rate_fn = None
         if card_fn is not None:
             def rate_fn(model):
@@ -220,6 +270,7 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
                     card = card_fn.on_day(model, 0, when)
                     return float(card["cache_read"]) / 1e6 if card else None
                 rate_fn.on_day = on_day
-        return summarize(measure_all(sessions, trims, rate_fn), keep_carried)
+        out = summarize(measure_all(sessions, trims, rate_fn), keep_carried)
+        return {**out, "owners": owners} if keep_carried else out
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         return {"available": False, "why": "ledger unreadable"}

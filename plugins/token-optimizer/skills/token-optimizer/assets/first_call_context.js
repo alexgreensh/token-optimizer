@@ -49,7 +49,7 @@ function firstCallContextHtml(result) {
       if (s.status === 'measured') {
         var calls = n(s.calls_since) + (s.calls_since == 1 ? ' main-thread call' : ' main-thread calls') + ' since the trim', usd = Number(s.usd);
         line = 'first call context fell from ' + n(s.before_median) + ' to ' + n(s.after_median) + (s.after_median == 1 ? ' token' : ' tokens') + (s.observed_drop_tokens > s.drop_tokens ? '; credited ' + n(s.drop_tokens) + ' per call, the trim\'s own size,' : ', a step of ' + n(s.drop_tokens)) +
-          ' carried by ' + calls + (usd > 0 ? ', about $' + usd.toFixed(2) + ' at each call\'s cache-read rate (measured)' : '') + '.';
+          ' carried by ' + calls + (usd > 0 ? ', about $' + usd.toFixed(2) + ' at the cache price each call paid (measured)' : '') + '.';
       } else if (s.status === 'no_step') {
         line = 'no step down is visible in the first call context, so nothing is credited here and any earlier estimate stands.';
       } else if (s.status === 'pending') {

@@ -228,7 +228,7 @@ Each key below is one line in the report. All are priced at the window's input-r
 | Key | What it estimates |
 |---|---|
 | `resume_lean_estimated` | Unverified historical proxy, excluded from totals. |
-| `resume_lean_verified` | Receiver-verified reload and carry estimate, capped at the old session's compaction window and the receiver's next compaction. |
+| `resume_lean_verified` | Receiver-verified reload and carry estimate. The new session's first request counts as the avoided reload, each later one as a cache read, or as a cache write where that request wrote the conversation again. Capped at the old session's compaction window and the receiver's next compaction. |
 | `checkpoint_restore_estimated` | Unverified restore estimate, excluded from totals. |
 | `structural_estimated` | Realized setup cleanup estimated from dated archives or owner-attested trims, priced at each eligible call's cache-read rate. |
 | `keepwarm_estimated` | Keep-warm, net and signed. The cache-rewrite cost avoided by verified warm resumes, minus the full cost of every warm-up ping (pings that never led to a return, and manual warm-ups booked from the Claude Code mod, included). A paused session is credited once however many warm-ups it received. Can be negative, and is then subtracted. |

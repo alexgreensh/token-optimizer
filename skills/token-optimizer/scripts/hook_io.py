@@ -15,6 +15,9 @@ import threading
 # The wait for the first byte, and the longest pause allowed while a payload is
 # still arriving. A host that opens stdin and then goes silent costs at most this.
 _STDIN_TIMEOUT = 0.5
+# After this pause a Windows reader checks whether the message is already complete,
+# so a host that never closes the pipe costs this and not the whole timeout.
+_STDIN_QUIET = 0.02
 # Hard ceiling for the whole read. A multi-MB tool result can take longer than
 # _STDIN_TIMEOUT to stream on a loaded machine; reading stops only when the host
 # goes quiet or this ceiling is reached, never mid-stream at the first 0.5 s.
@@ -107,11 +110,79 @@ def _preview_limit(limit):
     return 6 * MAX_BYTES + 262_144 if is_big_noncode_read_enabled() else limit
 
 
+def _windows_pipe_peek():
+    """(fd, peek) for a piped stdin on Windows. peek() is the number of bytes waiting.
+
+    It raises BrokenPipeError once the host has closed its end and everything is
+    read. Any other OSError means stdin is no pipe (a file, NUL, the console).
+    """
+    import _winapi
+    import msvcrt
+    fd = sys.stdin.fileno()
+    handle = msvcrt.get_osfhandle(fd)
+    return fd, lambda: _winapi.PeekNamedPipe(handle, 0)[0]
+
+
+def _whole_object(chunks):
+    """Whether these bytes are one complete JSON object, so nothing can follow."""
+    if not chunks[-1].rstrip().endswith(b"}"):
+        return False
+    try:
+        return isinstance(json.loads(b"".join(chunks)), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
 def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_576,
                         allow_preview=False, total_cap=_STDIN_TOTAL_CAP) -> str:
+    """What the host sent, also when it never closes the pipe.
+
+    A cut-off message is not valid JSON, so callers treat it as no input.
+    """
     import time
+    # time.monotonic moves in 15.6 ms steps there before Python 3.13.
+    clock = time.perf_counter
+    try:
+        fd, peek = _windows_pipe_peek()
+        peek()
+    except BrokenPipeError:
+        return ""
+    except (ImportError, AttributeError, OSError, ValueError):
+        return _read_stdin_thread(timeout, max_bytes, allow_preview, total_cap, clock)
     chunks = []
-    state = {"done": False, "last": time.monotonic()}
+    total = checked = 0
+    limit = max_bytes
+    start = last = clock()
+    while total < limit:
+        # Never read an empty pipe: a waiting read blocks every program that
+        # inherits this stdin. Look before the clock: what is there counts.
+        try:
+            chunk = os.read(fd, min(65536, limit - total)) if peek() else None
+        except OSError:
+            break  # the host closed its end
+        now = clock()
+        if chunk:
+            chunks.append(chunk)
+            total += len(chunk)
+            if allow_preview and total == max_bytes:
+                limit = _preview_limit(max_bytes)
+            last = now
+        if now - start >= total_cap or now - last >= timeout:
+            break  # the host went quiet: take what arrived
+        if chunk:
+            continue
+        if total != checked and now - last >= _STDIN_QUIET:
+            checked = total
+            if _whole_object(chunks):
+                break
+        time.sleep(0.001)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _read_stdin_thread(timeout, max_bytes, allow_preview, total_cap, clock) -> str:
+    """The same for a Windows stdin that is no pipe and cannot be asked first."""
+    chunks = []
+    state = {"done": False, "last": clock()}
 
     def _reader() -> None:
         try:
@@ -129,7 +200,7 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
                 total += len(chunk)
                 if allow_preview and total == max_bytes:
                     limit = _preview_limit(max_bytes)
-                state["last"] = time.monotonic()
+                state["last"] = clock()
         except Exception:
             pass
         state["done"] = True
@@ -137,17 +208,11 @@ def _read_stdin_windows(timeout: float = _STDIN_TIMEOUT, max_bytes: int = 1_048_
     deadline = state["last"] + total_cap
     t = threading.Thread(target=_reader, daemon=True)
     t.start()
-    # Keep waiting while bytes keep arriving; give up after `timeout` of silence
-    # or at the total ceiling. A partial payload is not valid JSON, so a cut-off
-    # read degrades to {} exactly as a timeout always did.
     while not state["done"]:
-        now = time.monotonic()
-        remaining = min(deadline, state["last"] + timeout) - now
+        remaining = min(deadline, state["last"] + timeout) - clock()
         if remaining <= 0:
             break
         t.join(min(0.05, remaining))
-    if not state["done"]:
-        return ""
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 

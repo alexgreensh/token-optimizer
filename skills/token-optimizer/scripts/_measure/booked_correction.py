@@ -1,13 +1,16 @@
 """One-time correction of savings that older versions booked and should not have.
 
 Runs once per history, the first time a savings summary is built after the
-upgrade. It re-checks two kinds of rows:
+upgrade. It re-checks three kinds of rows:
 
   followed nudges   Claude Code compacted the session by itself, so nobody
                     followed the nudge
   setup trims       the change was never proven ours, the file stopped loading,
                     the person put the thing back, or the session ran in a folder
                     whose name only starts the same
+  long outputs      Claude Code hands a hook the first 30,000 characters of a
+                    longer output and by itself shows the model only a short
+                    preview, so shortening those 30,000 saved nothing
 
 Nothing is deleted. A row that fails gets an entry in savings_voids with the
 reason and the amount, and the counted views leave it out. A trim gets a dated
@@ -17,20 +20,34 @@ is gone) stays as it is and is counted as unchecked in the receipt.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
+from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 TABLE = "savings_voids"
 META_KEY = "booked_correction_v1"
 SCAN_SECONDS = 20.0
 AUTO_COMPACTION = "Claude Code compacted this session by itself"
+LONG_OUTPUT = "Claude Code stored this output and shows a preview by itself"
+SHRINK = "compression:"               # event_type of a compression_events row in savings_voids
+HOST_LIMIT = 30_000
+PREVIEW_SINCE = (2, 1, 247)           # first Claude Code version seen to show the preview
+_STORED_BASH = re.compile(r"[a-z0-9]{6,12}\.txt")      # other tools' stored results are named differently
 
 
 def view_filter(alias):
     """Row ids can be reused after old rows are pruned, so type and time must match too."""
     return ("NOT EXISTS (SELECT 1 FROM main." + TABLE + " sv WHERE sv.event_id=" + alias + ".id AND sv.event_type="
             + alias + ".event_type AND sv.event_ts=" + alias + ".timestamp AND sv.restored_at IS NULL)")
+
+
+def shrink_view_filter(alias):
+    """The same for compression_events."""
+    return (" AND NOT EXISTS (SELECT 1 FROM main." + TABLE + " sv WHERE sv.event_id=" + alias + ".id AND sv.event_type='"
+            + SHRINK + "'||" + alias + ".feature AND sv.event_ts=" + alias + ".timestamp AND sv.restored_at IS NULL)")
 
 
 def has_table(conn):
@@ -172,6 +189,96 @@ def _trim_rows(facade, conn):
     return bad, unchecked
 
 
+# ------------------------------------------------------------------ long outputs
+
+def _epoch(stamp):
+    return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()     # without a zone: local time
+
+
+def _version(text):
+    return tuple(int(n) for n in re.findall(r"\d+", str(text or ""))[:3])
+
+
+def _bash_calls(path):
+    """[(asked, answered, command)] for the Bash calls of one transcript whose Claude Code shows a preview."""
+    asked, calls = {}, []
+    with open(path, "rb") as stream:
+        for line in stream:
+            if b'"tool_use"' not in line and b'"tool_result"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                stamp, content = _epoch(row["timestamp"]), row["message"]["content"]
+            except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                continue
+            for block in content if isinstance(content, list) else ():
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use" and block.get("name") == "Bash":
+                    given = block.get("input")         # an odd shape is a call without a name: it proves nothing
+                    asked[str(block.get("id"))] = stamp, str(given.get("command") or "") if isinstance(given, dict) else ""
+                elif block.get("type") == "tool_result" and str(block.get("tool_use_id")) in asked:
+                    start, command = asked.pop(str(block["tool_use_id"]))
+                    if _version(row.get("version")) >= PREVIEW_SINCE:
+                        calls.append((start, stamp, " ".join(command.split())))
+    return calls
+
+
+def _stored_outputs(folder):
+    """When each Bash output over the limit was stored for this session."""
+    times = []
+    for path in folder.glob("*.txt") if folder.is_dir() else ():
+        if _STORED_BASH.fullmatch(path.name) and path.stat().st_size > HOST_LIMIT:
+            if len(path.read_text(encoding="utf-8", errors="replace")) > HOST_LIMIT:
+                times.append(path.stat().st_mtime)
+    return times
+
+
+def _long_outputs(facade, conn, done, deadline):
+    """[event id] of shortened outputs that Claude Code had stored by itself. done["outputs"] is the last
+    session looked at, True when all are; a row without that proof stays."""
+    if done.get("outputs") is True or facade.detect_runtime() != "claude":
+        return [], True
+    try:
+        rows = conn.execute(
+            "SELECT id, timestamp, COALESCE(NULLIF(session_uuid,''), session_id), command_pattern FROM compression_events "
+            "WHERE verified=1 AND original_tokens>compressed_tokens AND original_tokens BETWEEN ? AND ? "
+            "AND COALESCE(command_pattern,'')<>'' AND COALESCE(NULLIF(session_uuid,''), session_id, '')<>''",
+            (int(HOST_LIMIT / 3.3) - 5, int(HOST_LIMIT / 3.3) + 1)).fetchall()      # what 30,000 characters were booked as
+    except sqlite3.OperationalError:
+        return [], True                                        # a history without that table
+    sessions = defaultdict(list)
+    for row in rows:
+        sessions[str(row[2])].append(row)
+    files, bad = {}, []
+    for path in (Path(facade.CLAUDE_DIR) / "projects").glob("*/*.jsonl") if sessions else ():
+        files.setdefault(path.stem, path)
+    for session in sorted(sessions):
+        if session <= str(done.get("outputs") or "") or session not in files:
+            continue
+        if time.monotonic() > deadline:
+            return bad, False
+        try:
+            base = files[session].with_suffix("")
+            stored = _stored_outputs(base / "tool-results")
+            calls = [call for path in (files[session], *base.glob("subagents/**/*.jsonl"))
+                     for call in _bash_calls(path)] if stored else []
+        except OSError:
+            continue
+        for event_id, stamp, _, pattern in sessions[session]:
+            try:
+                at = _epoch(stamp)
+            except (ValueError, OverflowError):
+                continue
+            head = " ".join(str(pattern).split())[:20]
+            running = [c for c in calls if c[0] - 1 <= at <= c[1] + 3 and head in c[2]]
+            if len(running) == 1 and any(running[0][0] - 1 <= t <= running[0][1] + 3 for t in stored):
+                bad.append(event_id)
+        done["outputs"] = session
+    done["outputs"] = True
+    return bad, True
+
+
 # ------------------------------------------------------------------ run and undo
 
 def run_once(facade, conn=None):
@@ -198,8 +305,9 @@ def run_once(facade, conn=None):
 def _run(facade, conn, done):
     from . import structural_ledger as ledger
     before = {t["id"]: t["closed_at"] for t in ledger.load_trims(facade.SNAPSHOT_DIR)}
-    finished = facade.detect_runtime() != "claude" or _settle_trims(
-        facade, conn, done, time.monotonic() + SCAN_SECONDS)
+    deadline = time.monotonic() + SCAN_SECONDS
+    finished = facade.detect_runtime() != "claude" or _settle_trims(facade, conn, done, deadline)
+    outputs, all_read = _long_outputs(facade, conn, done, deadline)
     closed = [t["id"] for t in ledger.load_trims(facade.SNAPSHOT_DIR) if t["closed_at"] != before.get(t["id"])]
     nudges, unread = _nudges(conn)
     trims, undated = _trim_rows(facade, conn)
@@ -210,9 +318,12 @@ def _run(facade, conn, done):
         for event_id, reason in nudges + trims:
             conn.execute("INSERT OR IGNORE INTO " + TABLE + " SELECT id, event_type, timestamp, tokens_saved, "
                          "cost_saved_usd, ?, ?, NULL FROM savings_events WHERE id=?", (reason, now, event_id))
+        for event_id in outputs:
+            conn.execute("INSERT OR IGNORE INTO " + TABLE + " SELECT id, ?||feature, timestamp, original_tokens-compressed_tokens, "
+                         "NULL, ?, ?, NULL FROM compression_events WHERE id=?", (SHRINK, LONG_OUTPUT, now, event_id))
         count, tokens, usd = conn.execute("SELECT COUNT(*), COALESCE(SUM(tokens_saved),0), "
                                           "COALESCE(SUM(cost_saved_usd),0) FROM " + TABLE).fetchone()
-        done.update(at=now, done=bool(finished), voided_rows=count, voided_tokens=tokens, voided_usd=round(usd, 4),
+        done.update(at=now, done=bool(finished and all_read), voided_rows=count, voided_tokens=tokens, voided_usd=round(usd, 4),
                     trims_closed=sorted(set(done.get("trims_closed", ())) | set(closed)), unchecked=unread + undated)
         conn.execute("INSERT OR REPLACE INTO token_optimizer_meta (key, value) VALUES (?, ?)",
                      (META_KEY, json.dumps(done, sort_keys=True)))

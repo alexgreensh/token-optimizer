@@ -840,7 +840,9 @@ checks them again, once per history.
 | COUNTED | followed nudge whose compaction the transcript marks `auto` | VOID |
 | COUNTED | setup row for a session that started at or after its trim closed | VOID |
 | COUNTED | setup row of a session proven to run in another folder (`shop-old`, not `shop/old`) | VOID |
+| COUNTED | shortened Bash output that Claude Code had stored itself: booked as cut at 30,000 characters, exactly one Bash call fits it, and a longer file from that call is still there | VOID |
 | COUNTED | transcript gone, trigger not recorded, or session start unknown | COUNTED, reported as unchecked |
+| COUNTED | shortened Bash output without that proof | COUNTED |
 | VOID | `undo()` | RESTORED: counted again, and no later pass voids it |
 
 **Setup trim:** `OPEN -> CLOSED -> REOPENED`

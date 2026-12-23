@@ -4194,7 +4194,7 @@ def collect_sessions(days=None, quiet=None, rebuild=None):
         _measure_facade._report_work.prepare_index(conn)
         _measure_facade._SESSION_DIR_INDEX.clear()
         version = conn.execute("PRAGMA data_version").fetchone() if rebuild else None
-        files = _measure_facade._find_all_jsonl_files(None)
+        files = history_rebuild.not_counted(conn, _measure_facade._find_all_jsonl_files(None))
         if not files:
             if not rebuild:
                 history_migration.upgrade(conn)

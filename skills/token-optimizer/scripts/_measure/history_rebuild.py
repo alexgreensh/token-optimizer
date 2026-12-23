@@ -2,6 +2,8 @@
 import json
 import sqlite3
 import tempfile
+from datetime import datetime
+from pathlib import Path
 
 from . import transcript_stream, report_work
 
@@ -336,3 +338,28 @@ def staged_transcripts(files, spool):
     for line in spool:
         index, evidence, stamp = json.loads(line)
         yield (*files[index], evidence, stamp)
+
+
+def not_counted(conn, files):
+    """`files` without the subagent files that a stored parent session already counts.
+
+    Claude Code can clean up a session's transcript and leave its subagent files.
+    The parent's row was read together with every subagent file there was at that
+    moment, so one that has not changed since would count twice as a session of
+    its own. Only leaves out files, never touches a row."""
+    parents, out = {}, []
+    for entry in files:
+        path = Path(entry[0])
+        if path.parent.name == "subagents":
+            parent = str(path.parent.parent) + ".jsonl"
+            if parent not in parents:
+                row = conn.execute("SELECT MAX(collected_at) FROM session_log WHERE jsonl_path=? "
+                                   "AND COALESCE(incomplete,0)=0", (parent,)).fetchone()
+                try:
+                    parents[parent] = datetime.fromisoformat(row[0]).timestamp()
+                except (TypeError, ValueError):
+                    parents[parent] = None
+            if parents[parent] is not None and entry[1] <= parents[parent]:
+                continue
+        out.append(entry)
+    return out

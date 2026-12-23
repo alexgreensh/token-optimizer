@@ -107,15 +107,6 @@ def _give_way():
     return True
 
 
-def _background():
-    if _give_way() and sys.platform == "darwin":
-        try:
-            import ctypes
-            ctypes.CDLL(None).pthread_set_qos_class_self_np(0x09, 0)  # QOS_CLASS_BACKGROUND
-        except (OSError, AttributeError):
-            pass
-
-
 def _someone_waits():
     """A real terminal or --user (a person, through Claude or a link), and a command that
     talks. Hooks, pipes and quiet runs have nobody waiting."""
@@ -150,7 +141,6 @@ def checkpoint():
     if time.process_time() >= work.deadline:
         if brisk:
             work.brisk = work.told = False
-            _background()
         _say_working(work)
         time.sleep(REST_SECONDS)
         work.deadline = time.process_time() + CPU_SECONDS
@@ -378,12 +368,8 @@ def guarded(operation):
                 if name == "generate_standalone_dashboard" and not kwargs.get("quiet", args[1] if len(args) > 1 else None):
                     print(_busy_line(m.DASHBOARD_PATH), file=sys.stderr)
                 return _defer(m, name)
-            if worker:
-                _give_way()
-            elif work.brisk:
-                _give_way()  # the same pace for a terminal and for --user: no rests, everything else first
-            else:
-                _background()
+            # Not the background class of macOS: it made the same work about three times as slow. The rests keep it cool.
+            _give_way()
             token = _active.set(work)
             try:
                 work.connect()

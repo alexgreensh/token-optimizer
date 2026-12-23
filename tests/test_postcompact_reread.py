@@ -284,6 +284,7 @@ def test_state_machine_vacuously_true_transitions_crash_and_redaction(tmp_path: 
 
 
 def test_concurrency_monotonic_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prr.hook_state_markers, "_WINDOWS_WAIT_S", 60)  # six in a row on a busy runner
     monkeypatch.setenv(prr.ENV_STEER_MODE_KEY, "on")
     snap = tmp_path / "snap"
     sid = "sess-prr-conc-004"

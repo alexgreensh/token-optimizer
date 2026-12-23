@@ -45,6 +45,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Optional, Sequence
 
+import hook_state_markers
 from postcompact_reread import _atomic_write_json
 
 LABEL = "Lean post-compact restore"
@@ -756,18 +757,11 @@ def _marker_lock(snapshot_dir: Path, session_id: str):
     fd = None
     try:
         fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
-        if os.name == "posix":
-            import fcntl  # noqa: PLC0415
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        hook_state_markers.lock_fd(fd)
         yield
     finally:
         if fd is not None:
-            try:
-                if os.name == "posix":
-                    import fcntl  # noqa: PLC0415
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
+            hook_state_markers.unlock_fd(fd)
             try:
                 os.close(fd)
             except OSError:

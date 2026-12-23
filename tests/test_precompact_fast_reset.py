@@ -19,6 +19,8 @@ for _p in (SCRIPTS, BENCH):
 import bench_hooks_fixtures as bhf  # noqa: E402
 import hook_bg_queue  # noqa: E402
 import hook_fast_reset  # noqa: E402
+import hook_io  # noqa: E402
+import hook_state_markers  # noqa: E402
 import session_store  # noqa: E402
 
 
@@ -130,6 +132,37 @@ def test_precompact_consolidated_matches_oracle_bit_for_bit_and_resets(tmp_path)
         assert st2.get_reset_epoch() == 1
     finally:
         st2.close()
+
+
+def _stdin(monkeypatch, data: bytes):
+    read, write = os.pipe()
+    os.write(write, data)
+    os.close(write)
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read, encoding="utf-8"))
+
+
+@pytest.mark.parametrize("sent, got", [
+    (b'{"session_id": "s-1"}', {"session_id": "s-1"}), (b"[1]", {}), (b"{", {}), (b"", {}),
+    (b'{"a": "' + b"x" * 200 + b'"}', {}),
+])
+def test_windows_hook_input_is_read_without_select(monkeypatch, sent, got):
+    """select() refuses a pipe on Windows. The payload was lost and the guidance stayed general."""
+    import select
+
+    def refuses(*_args):
+        raise OSError(10038, "not a socket")
+
+    monkeypatch.setattr(hook_io, "_prefetched", None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(select, "select", refuses)
+    _stdin(monkeypatch, sent)
+    assert hook_state_markers.read_stdin_json(100) == got
+
+
+def test_hook_input_the_dispatcher_already_read_is_used(monkeypatch):
+    monkeypatch.setattr(hook_io, "_prefetched", {"session_id": "s-1"})
+    _stdin(monkeypatch, b"")
+    assert hook_state_markers.read_stdin_json() == {"session_id": "s-1"}
 
 
 def test_fast_reset_prevents_stale_revival_and_preserves_nonzero_db_epoch(tmp_path):

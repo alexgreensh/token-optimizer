@@ -241,6 +241,12 @@ def test_unavailable_reread_price_is_not_claimed_as_part_of_total():
     assert 'came from re-reads avoided' not in out
 
 
+def test_rereads_without_a_price_are_not_worth_zero():
+    s = full(); s['counted_period']['reread_usd'] = 30
+    assert '. Worth $30 at API prices.' in story({'savings': s})
+    s['counted_period'].update(reread_usd=0, reread_unpriced_tokens=80000000)
+    card = story({'savings': s}).split('st-reread__body')[1].split('</p></div>')[0]
+    assert 'from being re-sent on later turns' in card and 'Worth' not in card
 def test_since_install_fold_names_exclusions_from_payload():
     s = full()
     s['since_install']['excluded_usd'] = {'routing': 101, 'lean_resumes': 20, 'verbosity': 9}

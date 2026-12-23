@@ -181,6 +181,33 @@ def test_a_formatter_change_is_not_hidden_from_the_next_diff(session, tmp_path, 
         assert "step seven" in denied[2]
 
 
+def test_line_endings_change_neither_the_diff_after_an_edit_nor_its_credit(session, tmp_path):
+    answers = []
+    for number, ending in enumerate(("\n", "\r\n")):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        path = _python(folder / "billing.py")
+        text = path.read_bytes().decode().replace("\r\n", "\n")
+
+        def save(content):
+            path.write_bytes(content.replace("\n", ending).encode())
+
+        save(text)
+        session.read(path)
+        edited = text.replace("return value_0\n\ndef func_1(", "return value_1\n\ndef func_1(")
+        save(edited)
+        session.edited(path, "return value_0\n\ndef func_1(", "return value_1\n\ndef func_1(")
+        save(edited.replace("# step 7", "# step seven", 1))
+        denied = session.ask(path)
+        assert denied and "2 lines changed (+1/-1)" in denied[2]
+        answers.append((denied[2].replace(str(folder), ""), session.rc.credits[-1]))
+    assert len(session.rc.credits) == 2 and answers[0] == answers[1]
+
+
+def test_line_endings_alone_are_no_difference():
+    assert delta_diff.compute_delta("a\nb\n", "a\r\nb\r\n") == (None, None)
+
+
 @pytest.mark.parametrize("tool,args,before,after,explained", [
     ("Edit", {"old_string": "a", "new_string": "b"}, "a a\n", "b a\n", True),
     ("Edit", {"old_string": "a", "new_string": "b", "replace_all": True}, "a a\n", "b b\n", True),

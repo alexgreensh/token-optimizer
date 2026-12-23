@@ -4,6 +4,7 @@ the time of its last change. An unchanged file has to count as delivered all the
 import hashlib
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -44,6 +45,7 @@ def newer(path):
 def restored(path):
     """Same size, another content, the old time put back. Only a path's ctime shows it."""
     before = os.stat(path)
+    time.sleep(0.02)  # past one step of the clock that sets ctime
     path.write_bytes(TEXT.upper().encode())
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 

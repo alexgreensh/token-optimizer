@@ -50,7 +50,7 @@ def _fixed_claims(source):
     found = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.search(
-                r"\d+(\.\d+)?\s*%\s*(cost|cheaper|less|off|of the (input )?price)|\$\s?\d", node.value):
+                r"\d+(\.\d+)?\s*%\s*(cost|cheaper|less|off|of the (input )?price)|\$\s?[\d.]+\s*(/|per )", node.value):
             found.append((node.lineno, node.value[:60]))
         elif isinstance(node, ast.Assign) and any(
                 isinstance(t, ast.Name) and re.search(r"RATE|PRICE|COST|USD", t.id) for t in node.targets):
@@ -60,6 +60,7 @@ def _fixed_claims(source):
 
 def test_the_scan_sees_both_old_forms():
     assert _fixed_claims('_INPUT_RATE = {"opus": 5.0}') and _fixed_claims('x = "hits (90% cost reduction)"')
+    assert _fixed_claims('x = "$5 per million"') and not _fixed_claims('x = "under $0.01"')  # a rounding text
 
 
 @pytest.mark.parametrize("path", sorted((SCRIPTS / "detectors").glob("*.py")), ids=lambda p: p.name)

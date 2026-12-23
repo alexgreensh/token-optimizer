@@ -1,9 +1,7 @@
 """Earlier compaction is counted against the window that was there before, with its costs."""
 import json
-import os
 import sqlite3
 import sys
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -128,17 +126,17 @@ def write_session(folder, sid, sizes, *, trigger="auto", boundary=None, prefix=N
 def ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path)
     monkeypatch.setattr(measure, "TRENDS_DB", tmp_path / "trends.db")
-    monkeypatch.setattr(advice, "_applications", lambda _: [
+    monkeypatch.setattr(advice, "_applications", lambda *_: [
         {"start": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1), "end": None, "window": 300_000,
          "previous_window": 500_000, "receipt_id": "r", "model": None}])
     folder = tmp_path / "projects"
     folder.mkdir()
 
     def add(sizes, **kw):
-        sid = kw.pop("sid", None) or str(uuid.uuid4())
+        sid, script = kw.pop("sid", None) or str(uuid.uuid4()), kw.pop("script", 0)
         path, day = write_session(folder, sid, sizes, **kw), datetime.now().date().isoformat()
         conn = measure._init_trends_db()
-        conn.execute("INSERT INTO session_log(jsonl_path,date,last_activity_day,session_uuid,is_sidechain) VALUES(?,?,?,?,0)", (str(path), day, day, sid))
+        conn.execute("INSERT INTO session_log(jsonl_path,date,last_activity_day,session_uuid,is_sidechain) VALUES(?,?,?,?,?)", (str(path), day, day, sid, script))
         conn.commit()
         conn.close()
         return sid, path
@@ -162,6 +160,11 @@ def test_gains_and_losses_are_both_booked_once(ledger):
     amounts = dict(first)
     assert amounts[gain] > 0 > amounts[loss]
     assert ledger.book() == 0 and ledger.rows() == first
+
+
+def test_sessions_a_script_started_count_with_their_loss(ledger):
+    ledger.add(SHORT, script=1)
+    assert ledger.book() == 1 and ledger.rows()[0][1] < 0
 
 
 def test_a_second_compaction_adds_to_the_first(ledger):
@@ -222,53 +225,108 @@ def test_text_already_removed_by_us_is_not_credited_a_second_time(ledger):
 
 # --- a change made without our button ------------------------------------
 
+DAY = datetime(2026, 11, 24, 16)
+
+
+def history(old=467_000, new=267_000, count=12, after=12):
+    """Compactions one hour apart: `count` at the old size, then `after` at the new one."""
+    return ([(DAY - timedelta(hours=count - n), old + n) for n in range(count)]
+            + [(DAY + timedelta(hours=n), new + n) for n in range(after)])
+
+
+def test_the_change_is_found_in_the_sessions():
+    found = ec.find_change(history(), 300_000)
+    assert (found["at"], found["before"], found["after"]) == (DAY, 12, 12)
+    assert ec.old_window(found["old_size"]) == 500_000
+
+
+def test_smaller_models_and_a_few_strays_do_not_hide_it():
+    strays = [(DAY - timedelta(hours=30), 267_000), (DAY + timedelta(minutes=90), 467_000)]
+    small = [(DAY + timedelta(hours=n, minutes=5), 167_000) for n in range(-9, 9)]
+    assert ec.find_change(sorted(history() + strays + small), 300_000)["at"] == DAY
+
+
+@pytest.mark.parametrize("sizes", [
+    [], history(count=9), history(after=9),
+    history()[:12] + [(DAY + timedelta(hours=n), 267_000 if n % 2 else 467_000) for n in range(24)],  # both sizes go on
+    [(DAY - timedelta(hours=n), 310_000 + 40_000 * n) for n in range(12, 0, -1)] + history(count=0),   # no one old size
+    history(old=267_000),                                                                              # always this size
+])
+def test_an_unclear_history_is_no_proof(sizes):
+    assert ec.find_change(sizes, 300_000) is None
+
+
+@pytest.mark.parametrize("size,window", [(467_080, 500_000), (967_000, 367_000), (367_200, 367_000), (767_000, 800_000)])
+def test_claude_codes_own_defaults_count_as_todays(size, window):
+    assert ec.old_window(size) == window
+
+
 @pytest.fixture
 def changed(tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "SNAPSHOT_DIR", tmp_path / "data")
     (tmp_path / "data").mkdir()
-    monkeypatch.setattr(measure, "SETTINGS_PATH", tmp_path / "settings.json")
     monkeypatch.setattr(measure, "_is_foreign_runtime", lambda: False)
-    now = {"env": {ec.ENV_NAME: "300000"}}
-    monkeypatch.setattr(measure, "_read_settings_json", lambda: (now, None))
-    moment = time.time() - 5 * 86400
-    old = tmp_path / "settings.json.before"
-
-    def backup(value="500000", when=moment):
-        old.write_text(json.dumps({"env": {ec.ENV_NAME: value}} if value else {"model": "x"}))
-        os.utime(old, (when, when))
-        return old
-    at = datetime.fromtimestamp(moment, timezone.utc).replace(tzinfo=None)
-    sizes = [(at - timedelta(hours=n), 467_000) for n in range(1, 6)] + [(at + timedelta(hours=n), 268_000) for n in range(1, 6)]
-    monkeypatch.setattr(ec, "_sizes", lambda facade, since: sizes)
-    return SimpleNamespace(backup=backup, settings=now, sizes=sizes, moment=moment,
-                           file=tmp_path / "data" / "apply_safe_receipts.jsonl")
+    for name in (ec.ENV_NAME, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
+        monkeypatch.delenv(name, raising=False)
+    now = SimpleNamespace(settings={"env": {ec.ENV_NAME: "300000"}}, sizes=history(), file=tmp_path / "data" / "apply_safe_receipts.jsonl",
+                          backup=tmp_path / "settings.json.before")
+    monkeypatch.setattr(measure, "_read_settings_json", lambda: (now.settings, None))
+    monkeypatch.setattr(ec, "_sizes", lambda facade: now.sizes)
+    monkeypatch.setattr(advice, "preview_usd", lambda facade, receipt: 12.5)
+    now.backup.write_text(json.dumps({"env": {ec.ENV_NAME: "500000"}}))
+    return now
 
 
-def test_a_preview_writes_nothing_and_a_yes_writes_once(changed, monkeypatch):
-    monkeypatch.delenv(ec.ENV_NAME, raising=False)
-    monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
-    shown = ec.record(measure, changed.backup())
-    assert shown["ok"] and not shown["written"] and not changed.file.exists()
-    done = ec.record(measure, changed.backup(), confirmed=True)
-    assert done["written"] and done["receipt"]["recorded_afterwards"] and "not with its button" in done["receipt"]["note"]
-    assert done["receipt"]["proof"]["median_before"] == 467_000
-    assert not ec.record(measure, changed.backup(), confirmed=True)["ok"]
-    assert len(changed.file.read_text().splitlines()) == 1
+@pytest.mark.parametrize("settings,models", [
+    ({"env": {ec.ENV_NAME: "300000"}, "autoCompactWindow": 400_000}, [None]),
+    ({"autoCompactWindow": 300_000}, [None]),
+    ({"modelSettings": {MODEL: {"autoCompactWindow": 300_000}, "other": {}}}, [MODEL]),
+])
+def test_a_preview_writes_nothing_and_a_yes_writes_once(changed, settings, models):
+    changed.settings = settings
+    shown = ec.record(measure)
+    assert shown["ok"] and not shown["written"] and shown["estimate_usd"] == 12.5 and not changed.file.exists()
+    done = ec.record(measure, confirmed=True)
+    assert done["written"] and "not with its button" in done["receipt"]["note"]
+    assert not ec.record(measure, confirmed=True)["ok"]
+    lines = changed.file.read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["confirmed_by_user"] is True
     found = advice._applications(measure)
-    assert [(a["window"], a["previous_window"]) for a in found] == [(300_000, 500_000)]
-    assert abs((found[0]["start"] - datetime.fromtimestamp(changed.moment, timezone.utc).replace(tzinfo=None)).total_seconds()) < 1
+    assert [(a["window"], a["previous_window"], a["model"], a["start"]) for a in found] == [(300_000, 500_000, m, DAY) for m in models]
 
 
-@pytest.mark.parametrize("case", ["no old value", "never bigger", "not our advice", "no compactions at the old size", "never took over", "unreadable"])
+@pytest.mark.parametrize("case", ["not our advice", "no change", "claude code did it itself", "backup disagrees", "backup unreadable"])
 def test_a_change_without_proof_is_refused(changed, case):
-    path = changed.backup({"no old value": None, "never bigger": "300000"}.get(case, "500000"))
+    backup = None
     if case == "not our advice":
-        changed.settings["env"][ec.ENV_NAME] = "250000"
-    elif case == "no compactions at the old size":
-        changed.sizes[:5] = [(stamp, 268_000) for stamp, _ in changed.sizes[:5]]
-    elif case == "never took over":
-        changed.sizes[5:] = [(stamp, 467_000) for stamp, _ in changed.sizes[5:]]
-    elif case == "unreadable":
-        path.write_text("{")
-    result = ec.record(measure, path, confirmed=True)
+        changed.settings = {"autoCompactWindow": 250_000}
+    elif case == "no change":
+        changed.sizes = history(old=267_000)
+    elif case == "claude code did it itself":
+        changed.settings, changed.sizes = {"autoCompactWindow": 400_000}, history(old=967_000, new=367_000)
+    else:
+        backup = changed.backup
+        backup.write_text("{" if case == "backup unreadable" else json.dumps({"env": {ec.ENV_NAME: "800000"}}))
+    result = ec.record(measure, backup, confirmed=True)
     assert not result["ok"] and result["error"] and not changed.file.exists()
+
+
+def test_a_backup_that_agrees_is_kept_as_extra_proof(changed):
+    proof = ec.record(measure, changed.backup)["receipt"]["proof"]
+    assert len(proof["backup_sha256"]) == 64 and proof["median_before"] == 467_005
+
+
+def test_the_preview_shows_what_the_booking_books(ledger, monkeypatch):
+    ledger.add(LONG)
+    ledger.add(SHORT)
+    shown = advice.preview_usd(measure, {})
+    assert ledger.rows() == []
+    ledger.book()
+    assert shown == pytest.approx(sum(value for _, value in ledger.rows()), abs=1e-5)
+
+
+def test_the_command_needs_no_window_typed_in(changed, capsys):
+    assert advice.main(measure, ["--record-earlier"]) == 0
+    text = capsys.readouterr().out
+    assert "from 500,000 to 300,000" in text and "$12.50" in text and "Nothing is recorded yet" in text
+    assert advice.main(measure, ["--record-earlier", "a", "b"]) == 2 and not changed.file.exists()

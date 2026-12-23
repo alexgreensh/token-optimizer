@@ -24,11 +24,15 @@ def print_savings_line(summary, cents, period, money):
 
 
 def _recent_sessions(facade, include_paths=False, days=30, wanted=None):
-    """Read deduplicated per-request usage and compaction boundaries, off hook paths."""
+    """Read deduplicated per-request usage and compaction boundaries, off hook paths.
+
+    With `wanted`, every session it accepts is read, also those a script started: they
+    compact at the same window, often at a loss, so the booking must not leave them out."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None)
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
-        paths = conn.execute('SELECT DISTINCT jsonl_path FROM session_log WHERE COALESCE(last_activity_day,date) >= ? AND COALESCE(is_sidechain,0)=0', (cutoff.date().isoformat(),)).fetchall()
+        paths = conn.execute('SELECT DISTINCT jsonl_path FROM session_log WHERE COALESCE(last_activity_day,date) >= ? AND (? OR COALESCE(is_sidechain,0)=0)',
+                             (cutoff.date().isoformat(), wanted is not None)).fetchall()
     finally:
         conn.close()
     sessions = []
@@ -100,9 +104,9 @@ def _automatic_boundaries(path):
 OLD_DEFAULT_WINDOW = 967000
 
 
-def _applications(facade):
+def _applications(facade, rows=None):
     from . import apply_safe
-    rows = apply_safe._receipts(facade)
+    rows = apply_safe._receipts(facade) if rows is None else rows
     settings, _ = facade._read_settings_json()
     if (os.environ.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None or
             (settings.get('env') or {}).get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') is not None):
@@ -174,12 +178,8 @@ def _store(conn, sid, session_uuid, event, estimate, old, model):
     return old is None
 
 
-def refresh_bookings(facade):
-    """Book observed automatic boundaries on an explicit report or dashboard path."""
-    applications = _applications(facade)
-    if not applications:
-        return 0
-    days = max(30, (datetime.now(timezone.utc).replace(tzinfo=None) - min(a['start'] for a in applications)).days + 1)
+def _counted(facade, conn, applications, owners):
+    """(session id, session uuid, event, estimate) for each compaction the new windows started."""
     from . import report_work
 
     def compactions(path):
@@ -187,10 +187,60 @@ def refresh_bookings(facade):
             return report_work.cached('auto-compact-sizes', path, lambda: _automatic_boundaries(path))
         except OSError:
             return []
+    days = max(30, (datetime.now(timezone.utc).replace(tzinfo=None) - min(a['start'] for a in applications)).days + 1)
     windows = {a['window'] for a in applications}
     # Reading every request is the slow part, so only sessions the new window compacted are read.
     sessions = _recent_sessions(facade, include_paths=True, days=days, wanted=lambda path: any(
         earlier_compaction.by_window(event['before'], window) for event in compactions(path) for window in windows))
+    for turns, all_boundaries, path in sessions:
+        sid = facade.Path(path).stem
+        session_uuid, unjoinable = facade._extract_session_uuid(sid)
+        if not session_uuid or unjoinable or not all_boundaries:
+            continue
+        events = []
+        for event in compactions(path):
+            event = dict(event, boundary_id=event['boundary_id'] or hashlib.sha256((sid + event['stamp'].isoformat() + str(event['before'])).encode()).hexdigest())
+            active = [a for a in applications if a['start'] <= event['stamp'] and (a['end'] is None or event['stamp'] < a['end'])]
+            if owners.get(event['boundary_id'], session_uuid) != session_uuid:
+                continue
+            prior = next((t for t in reversed(turns) if t['stamp'] <= event['stamp']), None)
+            active = [a for a in active if prior and a['model'] in (None, prior.get('model'))]
+            if not active:
+                continue
+            application = max(active, key=lambda item: item['start'])
+            old_fires_at = earlier_compaction.fires_at(application['previous_window'])
+            if not earlier_compaction.by_window(event['before'], application['window']) or event['before'] >= old_fires_at:
+                continue
+            event.update(old_fires_at=old_fires_at, receipt_id=application['receipt_id'], model=prior.get('model'))
+            if not _manual_overlap(conn, sid, session_uuid, event['boundary_id']):
+                events.append(event)
+            elif event['boundary_id'] in owners:
+                yield sid, session_uuid, event, {'tokens_saved': 0, 'cost_saved_usd': 0.0, 'net_limit_units': 0, 'own_cost_usd': 0.0,
+                                                 'turns': 0, 'basis': 'voided: manual compaction receipt'}
+        # The walk that finds every compaction, manual ones too, reports whole seconds.
+        counted = {event['stamp'].replace(microsecond=0) for event in events}
+        found = earlier_compaction.replay(facade, turns, events, [stop for stop in all_boundaries if stop.replace(microsecond=0) not in counted]) if events else {}
+        for event in events:
+            if event['boundary_id'] in found:
+                owners.setdefault(event['boundary_id'], session_uuid)
+                yield sid, session_uuid, event, found[event['boundary_id']]
+
+
+def preview_usd(facade, receipt):
+    """What this receipt would book today. Writes nothing."""
+    conn = facade._open_trends_db_readonly(timeout=1.0)
+    try:
+        applications = _applications(facade, [receipt])
+        return sum(row[3]['cost_saved_usd'] for row in _counted(facade, conn, applications, {})) if applications else 0.0
+    finally:
+        conn.close()
+
+
+def refresh_bookings(facade):
+    """Book observed automatic boundaries on an explicit report or dashboard path."""
+    applications = _applications(facade)
+    if not applications:
+        return 0
     conn = facade._init_trends_db()
     booked = 0
     try:
@@ -199,46 +249,17 @@ def refresh_bookings(facade):
                      'PRIMARY KEY(session_uuid,boundary_id))')
         conn.commit()
         # A copied session repeats the compactions of the original under a new id.
-        owners = {boundary: (owner, event_id) for owner, boundary, event_id in
-                  conn.execute('SELECT session_uuid,boundary_id,event_id FROM autocompact_receipts')}
-        for turns, all_boundaries, path in sessions:
-            sid = facade.Path(path).stem
-            session_uuid, unjoinable = facade._extract_session_uuid(sid)
-            if not session_uuid or unjoinable or not all_boundaries:
-                continue
-            events, void = [], []
-            for event in compactions(path):
-                event = dict(event, boundary_id=event['boundary_id'] or hashlib.sha256((sid + event['stamp'].isoformat() + str(event['before'])).encode()).hexdigest())
-                active = [a for a in applications if a['start'] <= event['stamp'] and (a['end'] is None or event['stamp'] < a['end'])]
-                if not active or owners.get(event['boundary_id'], (session_uuid,))[0] != session_uuid:
-                    continue
-                application = max(active, key=lambda item: item['start'])
-                old_fires_at = earlier_compaction.fires_at(application['previous_window'])
-                prior = next((t for t in reversed(turns) if t['stamp'] <= event['stamp']), None)
-                if (prior is None or (application['model'] and prior.get('model') != application['model'])
-                        or not earlier_compaction.by_window(event['before'], application['window']) or event['before'] >= old_fires_at):
-                    continue
-                event.update(old_fires_at=old_fires_at, receipt_id=application['receipt_id'], model=prior.get('model'))
-                (void if _manual_overlap(conn, sid, session_uuid, event['boundary_id']) else events).append(event)
-            # The walk that finds every compaction, manual ones too, reports whole seconds.
-            counted = {event['stamp'].replace(microsecond=0) for event in events}
-            found = earlier_compaction.replay(facade, turns, events, [stop for stop in all_boundaries if stop.replace(microsecond=0) not in counted]) if events else {}
-            nothing = {'tokens_saved': 0, 'cost_saved_usd': 0.0, 'net_limit_units': 0, 'own_cost_usd': 0.0, 'turns': 0,
-                       'basis': 'voided: manual compaction receipt'}
-            wanted = [(event, found[event['boundary_id']]) for event in events if event['boundary_id'] in found]
-            wanted += [(event, nothing) for event in void if event['boundary_id'] in owners]
-            if not wanted:
-                continue
-            conn.execute('BEGIN IMMEDIATE')
-            try:
-                for event, estimate in wanted:
-                    old = conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, event['boundary_id'])).fetchone()
-                    booked += _store(conn, sid, session_uuid, event, estimate, old and old[0], event['model'])
-                    owners.setdefault(event['boundary_id'], (session_uuid, None))
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+        owners = {boundary: owner for owner, boundary in conn.execute('SELECT session_uuid,boundary_id FROM autocompact_receipts')}
+        rows = list(_counted(facade, conn, applications, owners))
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            for sid, session_uuid, event, estimate in rows:
+                old = conn.execute('SELECT event_id FROM autocompact_receipts WHERE session_uuid=? AND boundary_id=?', (session_uuid, event['boundary_id'])).fetchone()
+                booked += _store(conn, sid, session_uuid, event, estimate, old and old[0], event['model'])
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     finally:
         conn.close()
     return booked
@@ -248,11 +269,10 @@ _last_refresh = 0.0
 
 
 def refresh_if_allowed(facade, explicit=False):
-    """Never walk transcripts from hooks; refresh only reports and dashboard processes."""
+    """Never walk transcripts from hooks; refresh only reports and page builds."""
+    from . import report_work
     global _last_refresh
-    program = os.path.basename(sys.argv[0]).lower()
-    dashboard = program == 'dashboard-server.py'
-    if not explicit and not dashboard:
+    if not explicit and report_work.building() != 'generate_standalone_dashboard':
         return
     if time.monotonic() - _last_refresh < 60:
         return
@@ -277,7 +297,8 @@ def _median_compaction_cost(facade):
 # Token Optimizer's recommended compact window for 1M-context models: past
 # about 300K tokens every turn re-reads a long history for little extra recall.
 # Claude Code's own default since 2.1.334, so only a larger window gets the offer.
-# A 300K window earns nothing on top of it: more sessions lose than win.
+# On top of it a 300K window came out ahead on one person's sessions (a replay), but
+# more sessions lose than win and its effect on answers is not tested, so it is not offered.
 RECOMMENDED_WINDOW = 400000
 _SUMMARY_TOKENS = 20000
 

@@ -210,7 +210,7 @@ def test_auto_booking_is_deduplicated_and_manual_receipts_take_precedence(tmp_pa
     sessions = [(list([prior] + later), [stamp], str(tmp_path / (name + '.jsonl'))) for name in ['main', 'a', 'b', 'c', 'd', 'e']]
     event = {'stamp': stamp, 'before': 450000, 'after': 50000, 'boundary_id': 'boundary', 'summary_chars': 30000}
     facade = SimpleNamespace(Path=Path, _extract_session_uuid=lambda sid: (sid, False), _init_trends_db=lambda: sqlite3.connect(db))
-    monkeypatch.setattr(autocompact_advice, '_applications', lambda _: [{'start': stamp - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': None}])
+    monkeypatch.setattr(autocompact_advice, '_applications', lambda *_: [{'start': stamp - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': None}])
     monkeypatch.setattr(autocompact_advice, '_recent_sessions', lambda *a, **kw: sessions)
     monkeypatch.setattr(autocompact_advice, '_automatic_boundaries', lambda path: [dict(event)] if Path(path).stem == 'main' else [])
     monkeypatch.setattr(autocompact_advice.limit_units, '_resolve_card', lambda *a, **kw: {'input': 1, 'cache_read': 1, 'cache_write': 1, 'output': 1})
@@ -286,7 +286,7 @@ def test_transcript_to_ledger_with_real_parser(tmp_path, monkeypatch):
     conn.commit()
     conn.close()
     naive = stamp.replace(tzinfo=None)
-    monkeypatch.setattr(autocompact_advice, '_applications', lambda _: [{'start': naive - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': model}])
+    monkeypatch.setattr(autocompact_advice, '_applications', lambda *_: [{'start': naive - timedelta(days=1), 'end': None, 'window': 450000, 'previous_window': 800000, 'receipt_id': 'receipt', 'model': model}])
     assert autocompact_advice.refresh_bookings(measure) == 1
     assert autocompact_advice.refresh_bookings(measure) == 0
     conn = measure._init_trends_db()
@@ -303,3 +303,16 @@ def test_hook_process_never_refreshes_compaction_history(monkeypatch):
     monkeypatch.setattr(autocompact_advice, '_last_refresh', 0.0)
     autocompact_advice.refresh_if_allowed(object())
     assert calls == []
+
+
+@pytest.mark.parametrize('building,booked', [('generate_standalone_dashboard', [True]), ('_run_session_end_flush_worker', []), (None, [])])
+def test_a_page_build_books_before_it_shows_the_total(monkeypatch, building, booked):
+    # The page is built by `measure.py dashboard`, whoever starts it.
+    calls = []
+    monkeypatch.setattr(autocompact_advice.sys, 'argv', ['measure.py', 'dashboard'])
+    from _measure import report_work
+    monkeypatch.setattr(report_work, 'building', lambda: building)
+    monkeypatch.setattr(autocompact_advice, 'refresh_bookings', lambda _: calls.append(True))
+    monkeypatch.setattr(autocompact_advice, '_last_refresh', -100.0)
+    autocompact_advice.refresh_if_allowed(object())
+    assert calls == booked

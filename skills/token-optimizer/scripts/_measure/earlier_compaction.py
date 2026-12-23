@@ -5,10 +5,11 @@ with the old window. Each later request is worth the difference at its own rate,
 the old window would have compacted too. From there the other session can be the smaller
 one, so the difference may go below zero, and those requests count with their minus.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 import statistics
+import uuid
 
 from . import limit_units
 
@@ -28,6 +29,8 @@ CHARS_PER_TOKEN = 3
 UNKNOWN_SUMMARY = 20000
 # Windows Token Optimizer has recommended. Any other value was not our advice.
 ADVISED_WINDOWS = (300000, 400000)
+# Compactions needed on each side before a change counts as seen.
+AT_LEAST = 10
 ENV_NAME = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
 
 
@@ -122,85 +125,123 @@ def env_value(facade, settings, use_process=True):
     return None if raw is None else lean_resume_threshold.env_window(facade, raw, os.environ) or 0
 
 
-def _window_in(facade, settings):
-    """(place, window) a settings file asks for, its environment block first."""
-    window = env_value(facade, settings, use_process=False)
-    return ('env', window) if window is not None else ('settings', settings.get('autoCompactWindow'))
+def _in_force(facade, settings, use_process=True):
+    """[(place, model, window)] of the windows set: the environment beats every model, a model beats the rest."""
+    window = env_value(facade, settings, use_process)
+    if window is not None:
+        return [('env', None, window)]
+    models = settings.get('modelSettings')
+    found = [('settings', name, entry.get('autoCompactWindow')) for name, entry in (models.items() if isinstance(models, dict) else ())
+             if isinstance(entry, dict) and entry.get('autoCompactWindow') is not None]
+    if settings.get('autoCompactWindow') is not None:
+        found.append(('settings', None, settings['autoCompactWindow']))
+    return found
 
 
-def _sizes(facade, since):
-    """(time, size) of each automatic compaction still on disk."""
+def _sizes(facade):
+    """(time, size) of each automatic compaction still on disk, oldest first."""
     from . import autocompact_advice, report_work
     conn = facade._open_trends_db_readonly(timeout=1.0)
     try:
-        paths = [row[0] for row in conn.execute('SELECT DISTINCT jsonl_path FROM session_log WHERE COALESCE(last_activity_day,date) >= ? '
-                                                'AND COALESCE(is_sidechain,0)=0', (since.date().isoformat(),)) if row[0]]
+        paths = [row[0] for row in conn.execute('SELECT DISTINCT jsonl_path FROM session_log WHERE COALESCE(is_sidechain,0)=0') if row[0]]
     finally:
         conn.close()
     found = {}
     for path in paths:
         try:
             for event in report_work.cached('auto-compact-sizes', path, lambda: autocompact_advice._automatic_boundaries(path)):
-                if event['stamp'] >= since:
-                    found[event['boundary_id'] or (path, event['stamp'])] = (event['stamp'], event['before'])
+                found[event['boundary_id'] or (path, event['stamp'])] = (event['stamp'], event['before'])
         except OSError:
             continue
-    return list(found.values())
+    return sorted(found.values())
 
 
-def plan_record(facade, backup_path):
-    """The receipt for a change made on our advice but without our button, or why not.
+def find_change(sizes, window):
+    """When compactions moved from one larger size to this window's own, or None.
 
-    Nothing is taken on trust: the old window must be in the backup, the new one in
-    force now, and the sizes at which Claude Code compacted must show both."""
+    Needs AT_LEAST on each side, one clear old size, and hardly any large ones after."""
+    larger = [size > window for _, size in sizes]
+    ours = [by_window(size, window) for _, size in sizes]
+    best = score = None
+    before = after = 0
+    total_ours = sum(ours)
+    seen_larger = seen_ours = 0
+    for n in range(len(sizes)):
+        if ours[n]:
+            now = seen_larger + (total_ours - seen_ours)
+            if score is None or now > score:
+                best, score, before, after = n, now, seen_larger, total_ours - seen_ours
+        seen_larger += larger[n]
+        seen_ours += ours[n]
+    if best is None or before < AT_LEAST or after < AT_LEAST:
+        return None
+    large_after = sum(larger[best:])
+    small_before = sum(ours[:best])
+    if large_after * 10 > after or small_before * 2 > before:
+        return None
+    old = sorted(size for (_, size), big in zip(sizes[:best], larger[:best]) if big)
+    group = max(([size for size in old if abs(size - middle) <= middle * .03] for middle in old), key=len)
+    if len(group) < AT_LEAST or len(group) * 2 < len(old):
+        return None
+    return {'at': sizes[best][0], 'old_size': int(statistics.median(group)), 'before': len(group), 'after': after,
+            'new_size': int(statistics.median(size for (_, size), own in zip(sizes[best:], ours[best:]) if own))}
+
+
+def old_window(size):
+    """The window that fires at this size. Claude Code's own defaults count as today's default."""
+    if any(abs(size - default) <= default * .03 for default in DEFAULT_FIRING_SIZES):
+        return DEFAULT_FIRING_SIZES[0]
+    return int(round((size + RESERVE) / 10000.0)) * 10000
+
+
+def plan_record(facade, backup_path=None):
+    """The receipt for a change made on our advice but without our button, or why there is none.
+
+    The change is read from the person's own sessions, never typed in. A settings backup
+    is extra proof: it names the exact old window and has to agree with the sessions."""
     from . import apply_safe
-    path = facade.Path(backup_path).expanduser()
-    try:
-        raw = path.read_bytes()
-        backup = json.loads(raw.decode('utf-8'))
-        changed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-    except (OSError, ValueError):
-        return None, 'That settings backup cannot be read.'
     settings, _ = facade._read_settings_json()
-    if not isinstance(backup, dict) or not isinstance(settings, dict):
-        return None, 'That file is not a settings backup.'
-    place, before = _window_in(facade, backup)
-    now_place, after = _window_in(facade, settings)
-    if type(before) is not int or before <= 0:
-        return None, 'That backup holds no compact window, so the old value is not proven.'
-    if place != now_place or after not in ADVISED_WINDOWS:
-        return None, 'The window in force now is not one Token Optimizer recommended.'
-    if after >= before:
-        return None, 'The window did not get smaller.'
+    now = [entry for entry in _in_force(facade, settings if isinstance(settings, dict) else {}) if entry[2] in ADVISED_WINDOWS]
+    if not now:
+        return None, 'The compact window set now is not one Token Optimizer recommended.'
+    window = now[0][2]
     rows = apply_safe._receipts(facade)
     undone = {row.get('undo_of') for row in rows if row.get('ok')}
     if any(item.get('kind') == 'autocompact_window' and item.get('ok') and row.get('status') == 'complete' and row.get('receipt_id') not in undone
            for row in rows for item in row.get('items', [])):
         return None, 'A compact window change is already recorded.'
-    moment = changed.replace(tzinfo=None)
-    sizes = _sizes(facade, moment - timedelta(days=30))
-    earlier = [size for stamp, size in sizes if stamp < moment]
-    later = [size for stamp, size in sizes if stamp >= moment]
-    near = lambda sizes, window: sum(by_window(size, window) for size in sizes)  # noqa: E731
-    if near(earlier, before) < 3 or near(earlier, after) >= near(earlier, before):
-        return None, 'Your sessions do not show compactions at the old window before the change.'
-    if near(later, before) >= max(1, near(later, after)):
-        return None, 'Your sessions do not show that the new window took over after the change.'
-    receipt_id = 'afterwards-' + apply_safe.targets.digest(raw)[:20]
-    item = {'id': 'autocompact_window', 'kind': 'autocompact_window', 'ok': True, 'before': before, 'after': after,
-            'previous_window': before, 'main_model': None, 'applied_at': changed.isoformat(),
-            'setting': {'place': place, 'model': None, 'before': before, 'before_exists': True, 'after': after}}
-    return {'receipt_id': receipt_id, 'status': 'complete', 'ts': datetime.now().isoformat(), 'items': [item],
-            'selected_ids': ['autocompact_window'], 'recorded_afterwards': True,
-            'note': "Recorded afterwards. Changed on Token Optimizer's advice, not with its button.",
-            'proof': {'backup': str(path), 'backup_sha256': apply_safe.targets.digest(raw),
-                      'compactions_at_old_window': near(earlier, before), 'median_before': int(statistics.median(earlier)),
-                      'compactions_at_new_window': near(later, after), 'median_after': int(statistics.median(later))}}, None
+    change = find_change(_sizes(facade), window)
+    if change is None:
+        return None, 'Your sessions do not show a clear change from a larger window to this one.'
+    before = old_window(change['old_size'])
+    proof = {'compactions_at_old_size': change['before'], 'median_before': change['old_size'],
+             'compactions_at_new_size': change['after'], 'median_after': change['new_size']}
+    if backup_path is not None:
+        try:
+            raw = facade.Path(backup_path).expanduser().read_bytes()
+            saved = json.loads(raw.decode('utf-8'))
+            entries = dict((entry[:2], entry[2]) for entry in _in_force(facade, saved, use_process=False))
+        except (OSError, ValueError, AttributeError):
+            return None, 'That settings backup cannot be read.'
+        exact = entries.get(now[0][:2])
+        if type(exact) is not int or abs(fires_at(exact) - change['old_size']) > change['old_size'] * .03:
+            return None, 'That settings backup does not show the window your sessions had before.'
+        before = exact
+        proof.update(backup=str(backup_path), backup_sha256=apply_safe.targets.digest(raw))
+    if fires_at(window) >= fires_at(before):
+        return None, 'Claude Code compacts at that size by itself today, so there is nothing to count.'
+    at = change['at'].replace(tzinfo=timezone.utc).isoformat()
+    items = [{'id': 'autocompact_window', 'kind': 'autocompact_window', 'ok': True, 'before': before, 'after': value,
+              'previous_window': before, 'main_model': model, 'applied_at': at,
+              'setting': {'place': place, 'model': model, 'after': value}} for place, model, value in now if value == window]
+    return {'receipt_id': 'afterwards-' + uuid.uuid4().hex, 'status': 'complete', 'ts': datetime.now().isoformat(), 'items': items,
+            'selected_ids': ['autocompact_window'], 'recorded_afterwards': True, 'proof': proof,
+            'note': "Recorded afterwards. Changed on Token Optimizer's advice, not with its button."}, None
 
 
-def record(facade, backup_path, *, confirmed=False):
+def record(facade, backup_path=None, *, confirmed=False):
     """Preview the receipt, or write it once after a yes. Settings are never touched."""
-    from . import apply_safe
+    from . import apply_safe, autocompact_advice
     if facade._is_foreign_runtime():
         return {'ok': False, 'error': 'This works in Claude Code only.'}
     with apply_safe.targets.receipt_lock(facade) as held:
@@ -210,28 +251,34 @@ def record(facade, backup_path, *, confirmed=False):
         if receipt is None:
             return {'ok': False, 'error': why}
         if not confirmed:
-            return {'ok': True, 'written': False, 'receipt': receipt}
-        apply_safe._append_receipt(facade, receipt)
+            return {'ok': True, 'written': False, 'receipt': receipt, 'estimate_usd': autocompact_advice.preview_usd(facade, receipt)}
+        apply_safe._append_receipt(facade, dict(receipt, confirmed_by_user=True))
         written = any(row.get('receipt_id') == receipt['receipt_id'] for row in apply_safe._receipts(facade))
         return {'ok': written, 'written': written, 'receipt': receipt}
 
 
 def record_command(facade, args):
-    """measure.py autocompact-advice --record-earlier <settings backup> [--yes] [--json]"""
+    """measure.py autocompact-advice --record-earlier [settings backup] [--yes] [--json]"""
     rest = [arg for arg in args if arg not in ('--record-earlier', '--yes', '--json')]
-    if len(rest) != 1:
-        print('Usage: measure.py autocompact-advice --record-earlier <settings backup> [--yes] [--json]')
+    if len(rest) > 1 or any(arg.startswith('-') for arg in rest):
+        print('Usage: measure.py autocompact-advice --record-earlier [settings backup] [--yes] [--json]')
         return 2
-    result = record(facade, rest[0], confirmed='--yes' in args)
+    if '--json' not in args:
+        print('Reading your sessions. With a long history this takes a few minutes.', flush=True)
+    result = record(facade, rest[0] if rest else None, confirmed='--yes' in args)
     if '--json' in args:
         print(json.dumps(result, sort_keys=True))
     elif not result['ok']:
         print('Not recorded. ' + (result.get('error') or 'The receipt could not be read back.'))
     else:
         item, proof = result['receipt']['items'][0], result['receipt']['proof']
-        print('Compact window {:,} -> {:,}, changed {}.'.format(item['before'], item['after'], item['applied_at'][:16].replace('T', ' ') + ' UTC'))
-        print('Proof: {:,} compactions at the old window before (median {:,} tokens), {:,} at the new one after (median {:,}).'.format(
-            proof['compactions_at_old_window'], proof['median_before'], proof['compactions_at_new_window'], proof['median_after']))
-        print(result['receipt']['note'])
-        print('Recorded.' if result['written'] else 'Nothing written yet. Add --yes to record it.')
+        print('Your compact window went from {:,} to {:,} around {} UTC.'.format(item['before'], item['after'], item['applied_at'][:16].replace('T', ' ')))
+        print('{:,} compactions at about {:,} tokens before, {:,} at about {:,} after.'.format(
+            proof['compactions_at_old_size'], proof['median_before'], proof['compactions_at_new_size'], proof['median_after']))
+        if result['written']:
+            print('Recorded. Your next report counts it.')
+        else:
+            usd = result['estimate_usd']
+            print('Careful estimate since then: ' + ('${:,.2f} saved.'.format(usd) if usd > 0 else 'no saving, ${:,.2f} extra cost.'.format(-usd)))
+            print("Nothing is recorded yet. Add --yes only if you made this change on Token Optimizer's advice.")
     return 0 if result['ok'] else 1

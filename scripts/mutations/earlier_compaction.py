@@ -30,7 +30,7 @@ MUTATIONS = [
 
     ("earlier compaction: a copied session is booked again",
      [T + "test_a_copied_session_is_not_booked_again"],
-     ADVICE, [("or owners.get(event['boundary_id'], (session_uuid,))[0] != session_uuid:", "or False:")]),
+     ADVICE, [("if owners.get(event['boundary_id'], session_uuid) != session_uuid:", "if False:")]),
 
     ("earlier compaction: a smaller model's own limit is credited",
      [T + "test_a_compaction_the_new_window_did_not_start_is_not_booked"],
@@ -38,7 +38,23 @@ MUTATIONS = [
 
     ("earlier compaction: an old window without proof is accepted",
      [T + "test_a_change_without_proof_is_refused"],
-     REPLAY, [("if near(earlier, before) < 3 or near(earlier, after) >= near(earlier, before):", "if False:")]),
+     REPLAY, [("if type(exact) is not int or abs(fires_at(exact)", "if False and abs(fires_at(exact)")]),
+
+    ("earlier compaction: a handful of compactions is proof enough",
+     [T + "test_an_unclear_history_is_no_proof"],
+     REPLAY, [("AT_LEAST = 10", "AT_LEAST = 1")]),
+
+    ("earlier compaction: Claude Code's own change counts as ours",
+     [T + "test_claude_codes_own_defaults_count_as_todays"],
+     REPLAY, [("        return DEFAULT_FIRING_SIZES[0]\n", "        return 1000000\n")]),
+
+    ("earlier compaction: sessions a script started are left out",
+     [T + "test_sessions_a_script_started_count_with_their_loss"],
+     ADVICE, [("(cutoff.date().isoformat(), wanted is not None)", "(cutoff.date().isoformat(), False)")]),
+
+    ("earlier compaction: only the savings command books",
+     ["tests/test_autocompact_advice.py::test_a_page_build_books_before_it_shows_the_total"],
+     ADVICE, [("if not explicit and report_work.building() != 'generate_standalone_dashboard':", "if not explicit:")]),
 
     ("earlier compaction: the preview already writes",
      [T + "test_a_preview_writes_nothing_and_a_yes_writes_once"],

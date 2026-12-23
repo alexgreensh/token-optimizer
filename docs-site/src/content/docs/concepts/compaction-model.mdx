@@ -21,17 +21,17 @@ Each compaction also re-sends your structural overhead again: the system prompt,
 
 ## Why runtime compression alone does not save you
 
-Suppose a command-output compressor saved you 500 tokens on a `git status`. If the next auto-compact wipes out the decision that made you run `git status`, you saved 500 tokens and lost the thing that made them worth spending. Compression and continuity are not separate features that happen to ship together. Compression only pays off if the session survives long enough to use what it saved.
+Suppose a command-output compressor saved you 500 tokens on a `git status`. If the next auto-compact wipes out the decision that made you run `git status`, you saved 500 tokens and lost the thing that made them worth spending. Compression and continuity are not separate features that happen to ship together. Compression pays off when the session keeps what it needs to use what it saved.
 
 ## What survives a compaction, and how
 
 Smart Compaction closes the loop by acting on both sides of the compaction boundary, where the prompt cache is safe to touch because nothing already in your context is being edited.
 
 - **Before compaction:** it captures a checkpoint of session state, the active task, key decisions, recent errors, agent state, and open work. Progressive checkpoints fire at multiple fill thresholds rather than waiting for an emergency, so the checkpoint is rich, not last-second.
-- **At compaction:** it injects mode-aware PRESERVE and DROP guidance so the summary keeps what matters for what you are actually doing. Debug sessions keep error signals and stack traces; code sessions keep edited files and their tests.
-- **After compaction:** it restores the checkpoint and reminds the model which large tool outputs it already processed, so it does not re-read them from scratch.
+- **At compaction:** it adds mode-aware PRESERVE and DROP guidance that asks the summary to keep what matters for what you are actually doing. Debug sessions ask for error signals and stack traces; code sessions ask for edited files and their tests. The guidance is a request, not a guarantee.
+- **After compaction:** in Claude Code, a short note brings back rules, open work, unconfirmed fixes and commands that neither the summary nor the kept messages mention. Everything else stays in the checkpoint file. Other platforms restore more of the checkpoint.
 
-The result is that a session picks up where it left off, even after a compaction, a crash, or a `/clear`.
+After a crash or a `/clear`, ask to continue the earlier work and the matching checkpoint comes back.
 
 <Aside type="note">
 Checkpoints are additive. They never edit or remove anything already in your context, so they do not break the prompt cache. The checkpoint path makes no LLM calls, so capture makes no paid model request; restored text still occupies context and can add input tokens.

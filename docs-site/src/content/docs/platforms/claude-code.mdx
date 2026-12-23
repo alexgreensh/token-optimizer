@@ -24,9 +24,9 @@ Plugin install wires every hook automatically through `hooks/hooks.json`. No man
 | Hook event | What it does |
 |---|---|
 | `PreToolUse: Read` | Returns a delta diff or structure-map skeleton instead of re-reading a full file |
-| `PreCompact` | Injects PRESERVE and DROP guidance into the compact prompt, then saves a checkpoint |
-| `SessionStart` | Restores the matching checkpoint and installs the status line when the slot is empty |
-| `UserPromptSubmit` | Updates the quality cache that feeds the status bar |
+| `PreCompact` | Adds PRESERVE and DROP guidance to the compact prompt, then saves a checkpoint |
+| `SessionStart` | After a compaction, prepares a short note of what the summary may have left out. On a fresh session, shows you the path of a relevant checkpoint. Installs the status line when the slot is empty |
+| `UserPromptSubmit` | Updates the quality cache that feeds the status bar, and brings back an earlier session when you ask to continue it |
 | `Stop` and `SessionEnd` | Collect session data, refresh the dashboard, and write a continuity checkpoint |
 
 <Aside type="note">

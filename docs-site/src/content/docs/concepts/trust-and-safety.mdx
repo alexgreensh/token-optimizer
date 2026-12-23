@@ -5,11 +5,11 @@ description: Hook failure handling, intentional read denials, local measurement,
 
 import { Aside } from '@astrojs/starlight/components';
 
-Token Optimizer touches your live work, so it is built to fail safe. Hook errors are designed to fail open, but successful read-cache and refetch guards can intentionally deny redundant calls. Local measurement and cache-safe injection are design properties, not a guarantee against every failure. This page is the honest account of where the risk is and where it is not.
+Token Optimizer touches your live work, so it is built to fail safe. Hook errors are designed to fail open, but a successful read-cache guard can intentionally deny a redundant read. Local measurement and cache-safe injection are design properties, not a guarantee against every failure. This page is the honest account of where the risk is and where it is not.
 
 ## Fail-open errors versus intentional denials
 
-Hooks have execution budgets and error paths intended to let the original call continue. That is different from a successful guard: the default Read soft-block can deny an eligible redundant read, strict block can deny without a usable map, and refetch guards can deny a duplicate archived-result call. Ranged reads, edits, live-state exclusions, and other escape hatches bound those behaviors; they do not make every hook observational.
+Hooks have execution budgets and error paths intended to let the original call continue. That is different from a successful guard: the default Read soft-block can deny an eligible redundant read, strict block can deny without a usable map, and on Hermes a repeated call of a tool you declared unchanging is answered from the archive. Ranged reads, edits, live-state exclusions, and other escape hatches bound those behaviors; they do not make every hook observational.
 
 - **Compression is toggleable.** Every active-compression feature can be turned off with a single command or environment variable. See [Active compression overview](/features/active-compression/).
 - **Checkpoints are additive.** They add session state to disk. Capture writes local state; restore can add that state to model context.

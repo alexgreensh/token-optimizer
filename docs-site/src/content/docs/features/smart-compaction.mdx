@@ -1,25 +1,30 @@
 ---
 title: Smart compaction
-description: "Checkpoint capture and restore keep work recoverable across compaction. Dynamic compact instructions adapt PRESERVE and DROP priorities to what you are doing right now."
+description: "A checkpoint before every compaction keeps your work on disk. In Claude Code only what the summary left out comes back. Dynamic compact instructions adapt PRESERVE and DROP priorities to what you are doing right now."
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
-Smart compaction protects the two moments where context collapses: the compaction event itself, and the cold start that follows it. At compaction it saves a structured checkpoint and rewrites the compact prompt to keep what matters. At the next start it restores that checkpoint so the model resumes instead of relearning.
+Smart compaction covers the moment your conversation is replaced by a summary. Before a compaction it saves a structured checkpoint and adds guidance on what the summary should keep. After it, the checkpoint fills gaps: in Claude Code with a short note of what the summary left out, on other platforms with a longer restore.
 
 ## What it does
 
-Compaction throws away the middle of your conversation to free room. The model keeps a summary, but the summary is generic. Decisions you made, errors you already diagnosed, and the agent state you built up tend to vanish, and the next turns waste tokens rediscovering them.
+Compaction throws away the middle of your conversation to free room. The model keeps a summary, and a summary can miss things: a rule you stated, an error whose fix was never confirmed, a command that already ran.
 
-Smart compaction adds two interventions. Before compaction runs, the PreCompact hook captures a checkpoint of session state (decisions, errors, open TODOs, agent state) and injects activity-aware PRESERVE and DROP guidance into the compact prompt. After compaction, the SessionStart hook restores that checkpoint into context so the model knows exactly where the prior pass left off.
+Smart compaction adds two interventions. Before compaction runs, the PreCompact hook captures a checkpoint of session state (decisions, errors, open TODOs, agent state) and adds activity-aware PRESERVE and DROP guidance to the compact prompt. The guidance asks the summary to keep these things. It can't guarantee that it does.
 
-The result is a compaction that drops noise on purpose and keeps signal on purpose, instead of summarizing everything at the same shallow depth.
+After compaction, what comes back depends on the platform:
+
+- **Claude Code** writes its own summary and keeps your last messages word for word. So only a short note comes back, with the first tool call or prompt after the compaction. It can hold rules you stated, open requirements, the tracked next step, errors whose fix was never confirmed, and the commands that ran. A line is left out when the summary or a kept message already says it. When nothing is missing, there is no note. The note also names the checkpoint file, where everything else stays.
+- **Other platforms** with a restore hook get the longer restore from the checkpoint. See [Platform availability](#platform-availability).
+
+Measured on 1,313 real compactions of one person in Claude Code, the short note averaged 474 tokens. The longer one it replaced averaged 1,263. How it was measured, and what was not, is in the [methodology](https://github.com/alexgreensh/token-optimizer/blob/main/docs/METHODOLOGY.md).
 
 ## How checkpoints work
 
 A checkpoint is a small structured record written to disk when the session reaches a moment worth remembering. Three triggers write one automatically: PreCompact (before context is summarized), Stop (when the session pauses), and StopFailure (when a run ends in error). A fourth trigger fires at milestones, covered below.
 
-On the next start, restore runs in one of two variants. After a compaction, the compact-triggered restore injects the full checkpoint so the model recovers the prior state in detail. On a fresh session that is not a compaction, the new-session-only restore injects a keyword-matched hint instead, so an unrelated new task is not flooded with stale context.
+Reading one back works in two ways. After a compaction, the restore described above runs. On a fresh Claude Code session nothing is added to the context: when an earlier checkpoint looks relevant, you see a line with its path, and the model does not. Ask to continue earlier work and the matching checkpoint comes back. See [Session continuity](/features/session-continuity/).
 
 ### Progressive checkpoints
 
@@ -42,7 +47,7 @@ python3 measure.py checkpoint-trigger --milestone before-refactor
 
 Compact instructions tell the compactor what to keep and what to discard. Token Optimizer offers two kinds, and they answer different needs.
 
-**Dynamic** instructions are generated at compaction time and injected by the PreCompact hook. They read the current activity mode (code, debug, review, infra, or general) from the recent tool calls and select PRESERVE and DROP priorities that fit. A debugging session keeps the error trail; a review session keeps the diff and the decisions. Nothing is configured ahead of time, and the guidance changes as your work changes.
+**Dynamic** instructions are generated at compaction time and injected by the PreCompact hook. They read the current activity mode (code, debug, review, infra, or general) from the recent tool calls and select PRESERVE and DROP priorities that fit. A debugging session asks for the error trail; a review session asks for the diff and the decisions. Nothing is configured ahead of time, and the guidance changes as your work changes.
 
 **Static** instructions are generated once from your repository structure and written into `settings.json`. They apply on every compaction without re-evaluating the session. Static is the right choice when you want a fixed, inspectable rule set under version control rather than per-session adaptation.
 
@@ -67,8 +72,9 @@ python3 measure.py compact-instructions --install
 | Session pause | Stop hook | Checkpoint capture (`--trigger stop`) |
 | Run ends in error | StopFailure hook | Checkpoint capture (`--trigger stop-failure`) |
 | Before sub-agent fan-out | PreToolUse `Agent`/`Task` | Milestone checkpoint (`pre-fanout`) |
-| After compaction | SessionStart (compact) | Full checkpoint restore |
-| Fresh session start | SessionStart | Keyword-matched checkpoint restore |
+| After compaction, Claude Code | SessionStart (compact), then the first tool call or prompt | Short note of what the summary left out |
+| After compaction, other platforms | Their own restore hook | Longer checkpoint restore |
+| Fresh session start, Claude Code | SessionStart | A line for you with the path of a relevant checkpoint, nothing for the model |
 
 Manual capture and restore are available for any moment:
 
@@ -123,7 +129,8 @@ The verdict lives in the shared daily record that `recommendations`, `quick`, `d
 |---|---|---|
 | Auto-capture triggers | PreCompact, Stop, StopFailure | Plus milestone on `Agent`/`Task` fan-out |
 | Milestone name (fan-out) | `pre-fanout` | Duplicate-guarded per milestone |
-| Restore variants | full (after compaction), keyword-matched (fresh) | Chosen automatically by SessionStart |
+| Note after a compaction (Claude Code) | Only what the summary left out | `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN=off` brings back the longer restore |
+| Fresh session (Claude Code) | A line for you, nothing for the model | Ask to continue earlier work to load it |
 | Progressive checkpoints (Python core) | 20/35/50/65/80% fill | Highest uncaptured band; checkpoint cooldown applies |
 | Activity modes | code, debug, review, infra, general | Detected from the last 10 tool calls |
 | Dynamic compact instructions | On (via hook) | Static is opt-in |
@@ -135,6 +142,7 @@ None. Capture and restore add metadata and context, they do not delete or rewrit
 ## Related environment variables
 
 - `TOKEN_OPTIMIZER_PROGRESSIVE_CHECKPOINTS` (progressive save behavior)
+- `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN` (`off` brings back the longer restore after a compaction)
 - `TOKEN_OPTIMIZER_SMART_COMPACTION` (OpenCode enable flag)
 
 Defined with defaults in the [configuration reference](/reference/configuration/#checkpoints-and-continuity).

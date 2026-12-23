@@ -1,17 +1,17 @@
 ---
 title: Session continuity and cold resume
-description: "Reopen a paused or forgotten session without paying to relearn it. Cold-Resume-Lean rebuilds a lean context block at zero LLM cost, and a topic-matched nudge checks every prompt and appears once per session."
+description: "Reopen a paused or forgotten session without paying to relearn it. Cold-Resume-Lean rebuilds a lean context block at zero LLM cost, and an earlier session comes back when you ask to continue it."
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
-Reopening a session that has sat idle for hours or days normally forces a full prefix re-write, and the model still has to relearn where you were. Session continuity gives you that context back cheaply: a token-free reconstruction you can paste into a new session, an automatic hint when a new prompt matches an old session, and a browsable history of every checkpoint.
+Reopening a session that has sat idle for hours or days normally forces a full prefix re-write, and the model still has to relearn where you were. Session continuity gives you that context back cheaply: a token-free reconstruction you can paste into a new session, an earlier session brought back when you ask for it, and a browsable history of every checkpoint.
 
 ## What it does
 
 Smart compaction saves checkpoints. Session continuity is how you spend them.
 
-When you start a fresh session about a topic you worked on before, the work you already did lives in checkpoints on disk. Continuity surfaces it three ways. Cold-Resume-Lean reconstructs a compact context block from those checkpoints and the session log without calling the model at all. The prompt-continuity hook brings an earlier session back when you ask to continue it, and can offer short hints on matching topics if you turn them on. The fresh-session nudge tells you, on a low-quality fresh start, that a richer resume is available.
+When you start a fresh session about a topic you worked on before, the work you already did lives in checkpoints on disk. Continuity surfaces it three ways. Cold-Resume-Lean reconstructs a compact context block from those checkpoints and the session log without calling the model at all. The prompt-continuity hook brings an earlier session back when you ask to continue it, and can offer short hints on matching topics if you turn them on. The fresh-session nudge tells you when a long session has become so full and so weak that a fresh one is the better place to go on.
 
 The shared idea is breadcrumb continuity: leave a trail of cheap, structured markers as you work, then follow the trail back instead of re-deriving the path.
 
@@ -41,7 +41,7 @@ Cold-Resume-Lean works across Claude Code, Codex, OpenClaw, and OpenCode, so the
 Reconstruction is pure file work: read the checkpoints, read the session log, join them, format the block. There is no model call, so reconstruction has no model-call cost. The lean block still has an input-token cost when used; it avoids reloading the entire old prefix, not every cache write.
 </Aside>
 
-## Prompt continuity (the automatic hint)
+## Prompt continuity
 
 The prompt-continuity hook runs on every user prompt. When you ask to continue earlier work, it brings back a lean version of that session. With `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1` it also checks whether any other prompt matches the topic of a prior session and, if it does, injects a lean context hint through the hook's `additionalContext` channel. The match is keyword-based and the hook runs under an 8-second wall-clock budget, so work is bounded, but a hook can still use time within that budget.
 
@@ -54,7 +54,7 @@ python3 measure.py prompt-continuity   # the command the hook runs; rarely run b
 
 ## The fresh-session nudge
 
-When you start a fresh session whose context fill is meaningful but whose quality is low, continuity surfaces a nudge: a richer resume is available from a prior checkpoint. Two thresholds gate it so it stays quiet on genuinely new work.
+When a running session holds at least 300K tokens, is well filled and its quality is low, you see one line: how full it is, how much a fresh session would free, and that "continue this" takes the work along. It is shown to you, not to the model, at most once per session. Besides the 300K tokens, two thresholds gate it.
 
 | Condition | Variable | Default |
 |---|---|---|
@@ -94,7 +94,7 @@ TOKEN_OPTIMIZER_CHECKPOINT_TELEMETRY=1 python3 measure.py checkpoint-stats --day
 
 ## Default state
 
-The automatic hint is off; asking to continue earlier work always works. With `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`, prompt-continuity checks every prompt through the UserPromptSubmit hook for plugin users, and adds a given prior session's hint (teaser or full) only once per session, so a session that stays on one topic does not stack copies. Compaction or /clear re-arms it, since the context no longer holds the earlier copy. The fresh-session nudge fires on eligible fresh starts.
+The automatic hint is off; asking to continue earlier work always works. With `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`, prompt-continuity checks every prompt through the UserPromptSubmit hook for plugin users, and adds a given prior session's hint (teaser or full) only once per session, so a session that stays on one topic does not stack copies. Compaction or /clear re-arms it, since the context no longer holds the earlier copy. The fresh-session nudge is on and fires at most once per session.
 
 The manual reopener is on demand: `resume-lean`, `continue-last`, and `list-checkpoints` run only when you call them.
 
@@ -131,7 +131,7 @@ Uninstalling the hooks leaves existing checkpoints on disk. For Python-managed c
 
 ## Risk rating
 
-None. Every continuity feature is additive and read-only with respect to your conversation. Cold-Resume-Lean reads files and prints a block. The prompt-continuity hint is injected only on a topic match and is bounded by an 8-second budget that fails open on a miss. Nothing here can corrupt or delete a session.
+None. Every continuity feature is additive and read-only with respect to your conversation. Cold-Resume-Lean reads files and prints a block. Prompt continuity adds context only when you ask for earlier work, or on a topic match if you turned hints on, and is bounded by an 8-second budget that fails open on a miss. Nothing here can corrupt or delete a session.
 
 ## Related environment variables
 
@@ -144,7 +144,7 @@ Defined with defaults in the [configuration reference](/reference/configuration/
 
 ## Platform availability
 
-Cold-Resume-Lean spans Claude Code, Codex, OpenClaw, and OpenCode. The automatic prompt-continuity hint runs on Claude Code (CLI and VS Code). `continue-last` is the Codex path. See the [capability matrix](/reference/capability-matrix/).
+Cold-Resume-Lean spans Claude Code, Codex, OpenClaw, and OpenCode. Prompt continuity runs on Claude Code (CLI and VS Code). `continue-last` is the Codex path. See the [capability matrix](/reference/capability-matrix/).
 
 ## Related
 

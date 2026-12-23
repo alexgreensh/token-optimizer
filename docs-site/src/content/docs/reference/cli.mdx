@@ -103,7 +103,7 @@ Checkpoint capture and restore, plus the cold-resume path for reopening a forgot
 | Command | Description | Key flags |
 |---|---|---|
 | `compact-capture` | Save a checkpoint of session state (decisions, errors, agent state, open TODOs) | `--trigger auto\|stop\|stop-failure`, `--quiet`, `--budget-seconds N` (time limit, default 14, max 60) |
-| `compact-restore` | Inject the most recent checkpoint as context on a new session | `--compact`, `--new-session-only` |
+| `compact-restore` | Bring back what a checkpoint holds after a compaction, or show the path of a relevant one on a fresh session | `--compact`, `--new-session-only` |
 | `checkpoint-trigger` | Save a milestone checkpoint (for example before sub-agent dispatch) | `--milestone NAME`, `--quiet` |
 | `list-checkpoints` | List saved checkpoints with age and filename, newest first | n/a |
 | `checkpoint-stats` | Checkpoint telemetry summary over a day window. Requires `TOKEN_OPTIMIZER_CHECKPOINT_TELEMETRY=1`. | `--days N`, `--json` |
@@ -112,7 +112,7 @@ Checkpoint capture and restore, plus the cold-resume path for reopening a forgot
 | `continue-last` | Render a topic-matched prior-session hint for a Codex continuation prompt | `--topic TEXT` |
 | `codex-continue-last` | Codex alias for `continue-last` | `--topic TEXT` |
 | `compact-instructions` | Generate project-specific static compact instructions; optionally install into `settings.json` | `--json`, `--install`, `--dry-run` |
-| `dynamic-compact-instructions` | Generate and inject mode-aware PRESERVE/DROP instructions at compaction time. Runs automatically via hook. | `--quiet` |
+| `dynamic-compact-instructions` | Generate mode-aware PRESERVE/DROP guidance for the compaction summary. Runs automatically via hook. | `--quiet` |
 
 ## Active compression
 

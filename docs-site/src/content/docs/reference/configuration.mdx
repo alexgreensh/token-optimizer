@@ -115,6 +115,8 @@ These tune `checkpoint_relevance_score`, the IDF-weighted content-overlap scorer
 | `TOKEN_OPTIMIZER_EDIT_BATCH_WRITE_THRESHOLD` | 4 | Write-count delta that triggers an edit-batch checkpoint |
 | `TOKEN_OPTIMIZER_EDIT_BATCH_FILE_THRESHOLD` | 3 | Changed-file delta that triggers an edit-batch checkpoint |
 | `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS` | disabled | Set to `1` to let a prompt bring a hint about a matching earlier session without being asked |
+| `TOKEN_OPTIMIZER_POSTCOMPACT_LEAN` | enabled | After a compaction, Claude Code gets only what its summary left out, and other Python adapters get a trimmed restore. Set to `off` for the longer restore |
+| `TOKEN_OPTIMIZER_RESTORE_DIGEST` | disabled | Set to `1` to add short summaries of large tool outputs after a compaction |
 | `TOKEN_OPTIMIZER_CONTINUITY_MAX_SESSIONS` | 5 | Maximum prior sessions represented in a continuity hint |
 | `TOKEN_OPTIMIZER_CONTINUITY_PER_SESSION_SCAN` | 3 | Maximum checkpoint candidates scanned per prior session |
 | `TOKEN_OPTIMIZER_RESUME_TOPIC_BAR` | 0.22 | Residual-topic score above which a resume request is treated as naming a topic rather than asking for the most recent same-project checkpoint |

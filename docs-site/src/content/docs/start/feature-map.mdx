@@ -55,14 +55,14 @@ Keep your work alive across auto-compact, crashes, and fresh sessions.
 
 | Feature | What it does | Default | Learn more |
 |---|---|---|---|
-| Checkpoint capture and restore | Saves session state before compaction, restores it after (`compact-capture`, `compact-restore`) | On | [Smart compaction](/features/smart-compaction/) |
+| Checkpoint capture and restore | Saves session state before compaction. Afterwards Claude Code gets what its summary left out, other platforms a longer restore (`compact-capture`, `compact-restore`) | On | [Smart compaction](/features/smart-compaction/) |
 | Progressive checkpoints | Python captures at 20/35/50/65/80% fill bands; other adapters have their own policy | On | [Smart compaction](/features/smart-compaction/) |
 | Milestone checkpoints | Snapshots before agent fan-out (`checkpoint-trigger`) | On | [Smart compaction](/features/smart-compaction/) |
-| Compact instructions | Mode-aware PRESERVE/DROP guidance injected at compaction time | On (dynamic) | [Smart compaction](/features/smart-compaction/) |
-| Activity Mode | Classifies the session into one of five modes from recent tool calls so compaction keeps what that phase needs | On | [Quality signals](/features/quality-signals/) |
-| Decision Extraction | Preserves up to ten key decisions per session across compactions | On | [Quality signals](/features/quality-signals/) |
+| Compact instructions | Mode-aware PRESERVE/DROP guidance for the compaction summary | On (dynamic) | [Smart compaction](/features/smart-compaction/) |
+| Activity Mode | Classifies the session into one of five modes from recent tool calls so the guidance asks for what that phase needs | On | [Quality signals](/features/quality-signals/) |
+| Decision Extraction | Asks the compaction summary to keep up to ten key decisions per session | On | [Quality signals](/features/quality-signals/) |
 | Cold-resume-lean | Reconstruct a lean checkpoint block without a model call; using it still costs input tokens (`resume-lean`) | On demand | [Session continuity](/features/session-continuity/) |
-| Fresh-session nudge | On a qualifying fresh start, offers a richer resume from prior checkpoints | On | [Session continuity](/features/session-continuity/) |
+| Fresh-session nudge | Tells you once when a long, weak session is better continued in a fresh one | On | [Session continuity](/features/session-continuity/) |
 | Prompt continuity | Brings back an earlier session when you ask to continue it. Topic-matched hints nobody asked for are opt-in | On request | [Session continuity](/features/session-continuity/) |
 | Checkpoint browser and stats | List checkpoints and view telemetry (`list-checkpoints`, `checkpoint-stats`) | On demand | [Session continuity](/features/session-continuity/) |
 

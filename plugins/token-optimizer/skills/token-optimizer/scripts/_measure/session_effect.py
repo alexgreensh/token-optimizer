@@ -26,6 +26,9 @@ Net of TO's own injections: context TO adds through hook additionalContext
 (nudges, warnings, pointers, prior-session hints) is read once and then re-read
 on every later call until the next compaction. Both are subtracted for the
 "net" figures. Only cold-resume lean already pays for its own payload.
+The three questions above look at parent sessions and their main transcript. The
+cost of the injections (``overhead``) covers every place a saving can come from:
+delegated sessions (is_sidechain) and all subagent files too.
 """
 from __future__ import annotations
 
@@ -47,7 +50,7 @@ _ASSISTANT_RE = re.compile(rb'"type"\s*:\s*"assistant"')
 DEFAULT_SCAN_BUDGET_S = 20.0  # the status line, hook workers and other readers
 # A page or report build reads up to this much instead, for all of its windows
 # together. Time says little there: such a build rests more than it works.
-BUILD_BYTES = 8 * 1024 * 1024 * 1024
+BUILD_BYTES = 12 * 1024 * 1024 * 1024
 _left_30_days = None
 _PARALLEL_EVIDENCE_MIN = 256
 
@@ -188,6 +191,47 @@ def _ensure_cache(conn):
         return False
 
 
+def _transcripts(path):
+    """A session's main transcript and every subagent file beside it. A fork repeats
+    its parent's last request, but before any note of its own, so nothing is billed
+    twice (scan_transcript bills only requests that carry a note)."""
+    folder = os.path.join(os.path.splitext(path)[0], 'subagents')
+    return [path, *sorted(os.path.join(place, name) for place, _, names in os.walk(folder)
+                          for name in names if name.endswith('.jsonl'))]
+
+
+def _stored_subagents(conn):
+    """{main transcript: its subagent files with a stored scan}, for folders that are gone."""
+    out, inside = {}, os.sep + 'subagents' + os.sep
+    try:
+        for (path,) in conn.execute('SELECT jsonl_path FROM to_session_evidence'):
+            main, found, _ = path.partition(inside)
+            if found:
+                out.setdefault(main + '.jsonl', []).append(path)
+    except Exception:
+        pass
+    return out
+
+
+def _stored(row, deleted=False):
+    """A stored scan, or None. One in an older format has tokens but no models, so it
+    only stands in for a deleted transcript: a row without a model costs the average rates."""
+    try:
+        days = json.loads(row[6])
+        if row[2] == SCANNER_VERSION:
+            days, billed = days
+        elif deleted:
+            billed = {}
+            for day, counts in days.items():
+                first, again, fetch, fetch_again = (*map(_int, counts), 0, 0, 0, 0)[:4]
+                billed[day] = {'': [first, 0, 0, again, fetch, 0, 0, fetch_again]}
+        else:
+            return None
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5], 'days': days, 'billed': billed}
+
+
 def _report_build():
     """The page or report build this runs in, with what it has read so far, or None."""
     from . import archive_proof, report_work
@@ -205,6 +249,8 @@ def _evidence(conn, paths, budget_s, left=None):
     for all its windows. The last one started is always finished, or one larger
     than the whole budget would never be read. After that a changed one keeps its last scan; a new one is left out
     (the caller reports it as unknown, never as not_ran) and lands in ``left``.
+    A deleted transcript keeps its stored scan: what it was billed stays billed.
+    One that cannot be read just now keeps it too, but stays in ``left``.
     A transcript that grows while it is scanned counts as done."""
     left = set() if left is None else left
     cached = {}
@@ -219,18 +265,19 @@ def _evidence(conn, paths, budget_s, left=None):
     out, pending, last = {}, [], {}
     deadline = time.monotonic() + budget_s if budget_s is not None else None
     for path in paths:
+        row = cached.get(path)
         try:
             st = os.stat(path)
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError) as error:
+            scan = _stored(row, deleted=True)
+            if scan:
+                out[path] = scan
+            if isinstance(error, OSError) and not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                left.add(path)
             continue
-        row = cached.get(path)
-        if row and row[2] == SCANNER_VERSION:
-            try:
-                days, billed = json.loads(row[6])
-                last[path] = {'markers': row[3], 'injections': row[4], 'restore_tokens': row[5],
-                              'days': days, 'billed': billed}
-            except (TypeError, ValueError):
-                pass
+        scan = _stored(row)
+        if scan:
+            last[path] = scan
         if path in last and row[0] == st.st_size and row[1] == st.st_mtime and not transcript_stream.needs_resume(path):
             out[path] = last[path]
             continue
@@ -252,6 +299,9 @@ def _evidence(conn, paths, budget_s, left=None):
             build.notes_read += st.st_size
         scan = scan_transcript(path)
         if scan is None:
+            left.add(path)
+            if path in last:
+                out[path] = last[path]
             continue
         out[path] = scan
         if transcript_stream.needs_resume(path):
@@ -365,23 +415,32 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             'SELECT session_uuid, jsonl_path, input_tokens, {}, {}, {} FROM session_log'.format(parent, daily, side)):
         if not su:
             continue
-        cur = sessions.setdefault(su, {'path': None, 'input': 0, 'traffic': 0, 'usd': 0.0, 'side': True})
+        cur = sessions.setdefault(su, {'path': None, 'input': 0, 'traffic': 0, 'usd': 0.0, 'side': True,
+                                       'files': [], 'dated': False})
         cur['input'] = max(cur['input'], _int(inp))
-        if is_side:
-            continue
         try:
             usage = json.loads(own if own is not None else merged or 'null')
         except (TypeError, ValueError):
             usage = None
-        tokens, usd = _day_traffic(usage, start_day, end_day, price)
+        tokens, usd = _day_traffic(usage, start_day, end_day, None if is_side else price)
+        cur['dated'] = cur['dated'] or tokens > 0
+        if path:
+            cur['files'].append(path)
+        if is_side:
+            continue
         cur['traffic'] += tokens
         cur['usd'] += usd
         cur['side'] = False
         cur['path'] = cur['path'] or path
     window = {su: v for su, v in sessions.items()
               if not v['side'] and (v['traffic'] > 0 or su in saved)}
+    # Our own notes are charged wherever a saving can be counted, delegated or not.
+    kept = _stored_subagents(conn)
+    charged = {su: list(dict.fromkeys(f for path in v['files'] for f in _transcripts(path) + kept.get(path, [])))
+               for su, v in sessions.items() if v['dated'] or su in saved or su in logged}
     left = set()  # their cost is not in the totals yet, whatever class the session has
-    evidence = _evidence(conn, [v['path'] for v in window.values() if v['path']], scan_budget_s, left)
+    evidence = _evidence(conn, list(dict.fromkeys(f for files in charged.values() for f in files)),
+                         scan_budget_s, left)
 
     def overhead(path):
         ev = evidence.get(path) or {}
@@ -396,9 +455,9 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
         return inj, rr, exp, exp_rr
 
     tier = facade.PRICING_TIERS.get(facade._load_pricing_tier(), facade.PRICING_TIERS['anthropic']) if facade else None
-    paid = {}
+    paid, fleet_paid = {}, {}
 
-    def pay(path):
+    def pay(path, paid):
         billed = (evidence.get(path) or {}).get('billed') or {}
         note = own_note_price.cost(
             billed, start_day, end_day,
@@ -429,11 +488,7 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             cls = 'not_ran'
         cov[cls]['sessions'] += 1
         cov[cls]['traffic_tokens'] += v['traffic']
-        inj, rr, exp, exp_rr = overhead(v['path']) if ev is not None else (0, 0, 0, 0)
-        if ev is not None:
-            oh['sessions_scanned'] += 1
-            oh['injections'] += _int(ev.get('injections'))
-            oh['restore_tokens'] += _int(ev.get('restore_tokens'))
+        inj, rr = overhead(v['path'])[:2]
         if cls in ('ledger', 'logged_no_ledger', 'ran_unlogged'):
             s = saved.get(su, [0, 0, 0.0])
             fleet['sessions'] += 1
@@ -441,14 +496,20 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             fleet['actual_usd'] += v['usd']
             fleet['saved_tokens'] += s[0] + s[1]
             fleet['saved_usd'] += s[2]
-            pay(v['path'])
+            pay(v['path'], fleet_paid)
             fleet['overhead_tokens'] += inj
             fleet['overhead_reread_tokens'] += rr
-            oh['injected_tokens'] += inj
-            oh['reread_tokens'] += rr
-            oh['expand_tokens'] += exp
-            oh['expand_reread_tokens'] += exp_rr
         session_overhead[su] = inj + rr
+    for files in charged.values():
+        scans = [(path, evidence[path]) for path in files if evidence.get(path)]
+        oh['sessions_scanned'] += bool(scans)
+        for path, ev in scans:
+            oh['injections'] += _int(ev.get('injections'))
+            oh['restore_tokens'] += _int(ev.get('restore_tokens'))
+            for name, count in zip(('injected_tokens', 'reread_tokens', 'expand_tokens', 'expand_reread_tokens'),
+                                   overhead(path)):
+                oh[name] += count
+            pay(path, paid)
     # A session can pay for an intervention without earning any credit.
     weighted = [0, 0]
     place = {'local': ([], []), 'cloud': ([], [])}
@@ -503,7 +564,8 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
             one_rate = one_rate or sum(r['input_rate_per_m'] for r in known) / len(known) / 1e6
             rr_rate = rr_rate or sum(r['cache_read_rate_per_m'] for r in known) / len(known) / 1e6
     # Exact where the request names a priced model; the average is only for the rest.
-    oh_usd = fleet_oh_usd = paid.get('usd', 0) + paid.get('first', 0) * one_rate + paid.get('reread', 0) * rr_rate
+    oh_usd, fleet_oh_usd = (p.get('usd', 0) + p.get('first', 0) * one_rate + p.get('reread', 0) * rr_rate
+                            for p in (paid, fleet_paid))
     fleet_oh = fleet['overhead_tokens'] + fleet['overhead_reread_tokens']
     total_traffic = sum(c['traffic_tokens'] for c in cov.values())
     total_sessions = sum(c['sessions'] for c in cov.values())
@@ -562,7 +624,7 @@ def compute(conn, start_ts, end_ts, scan_budget_s=DEFAULT_SCAN_BUDGET_S, price=N
                                 + paid.get('expand_reread', 0) * rr_rate, 6),
             'restore_tokens_not_netted': oh['restore_tokens'],
             'sessions_scanned': oh['sessions_scanned'], 'tier': 'estimated',
-            'pending_sessions': sum(1 for v in window.values() if v['path'] in left),
+            'pending_sessions': sum(1 for files in charged.values() if not left.isdisjoint(files)),
             'basis': 'hook additionalContext starting with "[Token Optimizer", priced request by request on the '
                      "model's own card like removed context; the ledger's average rates only without a card",
         },

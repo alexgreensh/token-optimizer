@@ -24,7 +24,8 @@ def test_continuity_stop_owns_external_read(m, tmp_path, monkeypatch, capture):
     runner = _load_runner(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "measure", m)
     monkeypatch.setattr(m, "_capture_git_state", lambda cwd: (None, None))
-    path = m.CLAUDE_DIR / "projects" / "-work-A" / f"{PRIOR_SID}.jsonl"
+    # Claude Code names this folder after the project: -work-A, on Windows C--work-A.
+    path = m.CLAUDE_DIR / "projects" / m._encode_project_dir_name(WORK / "A") / f"{PRIOR_SID}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(record) for record in [
         {"type": "user", "message": {"role": "user", "content": "Private task in A"}},

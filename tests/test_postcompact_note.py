@@ -200,6 +200,70 @@ def test_side_by_side_hooks_deliver_once_where_two_renames_both_succeed(tmp_path
     assert len(got) == 6 and sum(bool(t) for t in got) == 1
 
 
+def _refuse(*_args, **_kwargs):
+    raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+
+def test_a_refused_rename_does_not_lose_the_note(tmp_path, monkeypatch):
+    """Windows refuses to rename a file that a losing hook or a scanner still has open."""
+    for _ in range(5):
+        _pending(tmp_path, "")
+        got, gate = [], threading.Barrier(6)
+
+        def hook():
+            gate.wait()
+            got.append(note.take(tmp_path, "s-1"))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", _refuse)
+            threads = [threading.Thread(target=hook) for _ in range(6)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+        told = [(text, claim) for text, claim in got if text]
+        assert len(got) == 6 and len(told) == 1 and MISSING in told[0][0]
+        note.settle(told[0][1])
+        assert os.listdir(tmp_path / note.STATE_DIR) == []
+
+
+def test_a_note_that_cannot_be_put_away_is_told_twice_rather_than_never(tmp_path, monkeypatch):
+    _pending(tmp_path, "")
+    real, path = os.unlink, note.pending_path(tmp_path, "s-1")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", _refuse)
+        patch.setattr(os, "unlink", lambda p, **kw: _refuse() if str(p) == path else real(p, **kw))
+        text, claim = note.take(tmp_path, "s-1")
+        note.settle(claim)
+    assert MISSING in text and MISSING in note.take(tmp_path, "s-1")[0]
+
+
+def test_a_note_that_cannot_be_read_waits_for_a_later_prompt(tmp_path, monkeypatch):
+    base = note.pending_path(tmp_path, "s-1")[:-len(note.PENDING)]
+    refusals = []
+
+    def busy(limit):
+        def fake(file, *args, **kwargs):
+            if str(file).startswith(base) and len(refusals) < limit:
+                refusals.append(file)
+                _refuse()
+            return open(file, *args, **kwargs)
+        return fake
+
+    _pending(tmp_path, "")
+    with monkeypatch.context() as patch:
+        patch.setattr(note, "open", busy(2), raising=False)
+        assert MISSING in note.take(tmp_path, "s-1")[0], "a short refusal costs a moment, not the note"
+
+    _pending(tmp_path, "")
+    old = time.time() - 60
+    for left in (note.CLAIMED, note.AGAIN):
+        refusals.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(note, "open", busy(99), raising=False)
+            assert note.take(tmp_path, "s-1", recover=True) == ("", None)
+        os.utime(base + left, (old, old))
+    assert MISSING in note.take(tmp_path, "s-1", recover=True)[0]
+
+
 def test_a_crash_after_the_claim_is_made_good_by_the_next_prompt(tmp_path):
     log = _pending(tmp_path, "")
     _, claim = note.take(tmp_path, "s-1")

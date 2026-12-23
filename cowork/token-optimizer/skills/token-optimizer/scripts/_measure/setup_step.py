@@ -186,10 +186,10 @@ def observe_step(rows, estimate):
                                      and r["attachment"].get("type") == "agent_listing_delta")}
 
 
-def _write_evidence(conn, observed, card_fn):
+def _write_evidence(conn, observed, card_fn, data_dir=None, since=None):
     """Add wrote to each session in observed (path -> session), and return {owner hash: observation}
     for every name its billed requests can be stored under."""
-    from . import setup_writes
+    from . import _compat, setup_subagents, setup_writes
     from .structural_dedupe import _hash63
     try:
         names = conn.execute("SELECT session_uuid, jsonl_path FROM session_log WHERE jsonl_path IS NOT NULL "
@@ -205,6 +205,11 @@ def _write_evidence(conn, observed, card_fn):
             session = observed[name]
             session["wrote"] = setup_writes.of_session(session, [r for k in ks for r in requests.get(k, ())],
                                                        int(session["api_calls"] or 0), sum(billed.get(k, 0) for k in ks), card_at)
+        if since is not None:
+            try:
+                setup_subagents.session_writes(conn, data_dir, observed, keys, since, card_at, _compat.facade())
+            except (sqlite3.Error, OSError):
+                pass  # the bills alone: the least each session can have written
     return owners
 
 
@@ -271,9 +276,10 @@ def collect(db_path, data_dir, claude_dir=None, card_fn=None, keep_carried=False
         cache.save()
         setup_writes.never_sent(sessions)
         dated = [t["ts_epoch"] for t in trims if t.get("component") == "agents" and t.get("ts_epoch") is not None]
-        setup_writes.built_in_only(sessions, min(dated, default=None))
+        since = min(dated, default=None)
+        setup_writes.built_in_only(sessions, since)
         with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0) as conn:
-            owners = _write_evidence(conn, observed, card_fn)
+            owners = _write_evidence(conn, observed, card_fn, data_dir, since)
         rate_fn = None
         if card_fn is not None:
             def rate_fn(model):

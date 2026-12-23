@@ -188,6 +188,37 @@ def test_who_trimmed_the_last_own_agent_keeps_the_saving(tmp_path, m):
     assert step["calls_since"] == 25 * 4
 
 
+SMALL = {"type": "system", "subtype": "compact_boundary"}
+# 1 writes the list, 2 reads it; after the compaction 3 writes it behind a longer front, 4 reads it, 5 rebuilds it
+LIFE = [(45_000, 50), SMALL, _list("mine"), (20_000, 12_000), (32_000, 50), (20_000, 14_000)]
+
+
+def _dollars(reads, writes):
+    return pytest.approx(15_000 * 25 * (reads * 0.2 + writes * 8.0) / 1e6, abs=1e-3)
+
+
+def test_each_stretch_between_compactions_has_its_own_position(tmp_path, m):
+    step = _history(tmp_path, m, lambda i: _list("mine"), LIFE)
+    assert step["calls_since"] == 25 * 5 and step["usd"] == _dollars(2, 3)
+
+
+def test_requests_of_subagents_take_no_write_away_and_add_none(tmp_path, m):
+    step = _history(tmp_path, m, lambda i: _list("mine"), LIFE, foreign=[(0, 20_000)] * 4)
+    assert step["calls_since"] == 25 * 5 and step["usd"] == _dollars(2, 3)
+
+
+def test_after_a_compaction_without_a_new_list_everything_stays_at_the_read_price(tmp_path, m):
+    step = _history(tmp_path, m, lambda i: _list("mine"), [SMALL, (20_000, 12_000), (0, 40_000)])
+    assert step["usd"] == _dollars(2, 1)
+
+
+def test_without_the_transcript_reading_the_bills_give_the_least(tmp_path, m, monkeypatch):
+    from _measure import setup_subagents
+    monkeypatch.setattr(setup_subagents.Sessions, "observe", lambda self, path: None)
+    step = _history(tmp_path, m, lambda i: _list("mine"), LIFE, foreign=[(0, 20_000)] * 4)
+    assert step["usd"] == _dollars(4, 1)     # five requests fit, four are not its own
+
+
 # ---- the listing counted from the transcript ----------------------------------
 
 def _listing(ts, text):

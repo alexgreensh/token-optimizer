@@ -30,6 +30,7 @@ section 1 are enforced by tests; a rule without a test is a wish.
 | R14 | **History is never deleted.** Ledger rows stay; views decide what counts. `collect --rebuild` re-derives sessions, keeps recorded savings, and for transcript runtimes does nothing when no transcript is found. | `test_counted_pricing_integrity.py`, `test_counted_cumulative.py`, `test_rebuild_keeps_savings.py` |
 | R15 | **This document lists every part.** Every headline part and estimate key in the code is named below. | `test_savings_invariants.py` |
 | R16 | **The counted total never falls without a named correction.** | `test_counted_closes.py` |
+| R17 | **A saving is never shown below zero.** Gains and costs are added up first, and only the shown amount stops at 0. The stored amounts keep their sign. So 0 can also mean that a feature cost more than it saved. Three features switch themselves off then: the fetch brake, keep-warm, and the 1-hour subagent cache if Token Optimizer set it. | `test_never_below_zero.py` |
 
 ---
 
@@ -166,7 +167,8 @@ carried — is an estimate, and lives in section 3.4, never here.
   charge follows the rules for removed context, request by request on that session's own
   model: the first read at the cache-write price, a rebuilt cache at the write price
   again, any other repeat at the cache-read price. Only a request whose model has no
-  price card uses the ledger's average rates.
+  price card uses the ledger's average rates. Not charged yet: the guidance given to
+  Claude Code before a compaction, at most 2,500 characters each time.
 - Verbosity is folded per API request, never per transcript line.
 
 ### 3.2 Model routing (estimated)

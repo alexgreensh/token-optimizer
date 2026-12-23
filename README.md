@@ -379,11 +379,11 @@ Disable: `TOKEN_OPTIMIZER_READ_CACHE_MODE=shadow`
 
 ### First-Read Skeleton
 
-As of v5.12, the target file is always served in full on the first read; savings come from periphery skeletons (one-hop relationships, PageRank-ordered) injected alongside the target, not from withholding the target itself. This eliminates the re-read flip-flop that demoted cohorts under the old tripwire.
+As of v5.12, the target file is always served in full on the first read; optional periphery skeletons (one-hop relationships, PageRank-ordered) can come alongside the target, which is never withheld. This eliminates the re-read flip-flop that demoted cohorts under the old tripwire.
 
 This applies to **code only**. Markdown and other prose are **not** skeletoned on first read (as of v5.11.27): a headings-only outline drops load-bearing prose, so docs always come back complete. A runtime tripwire auto-demotes a code cohort back to measure-only if its live edit-rate climbs.
 
-Disable serving (keep measurement): `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0`. Disable entirely: `TOKEN_OPTIMIZER_FIRST_READ_SHADOW=0`. Both are also visible and toggleable via `measure.py v5 status` and the dashboard Manage tab.
+The maps are off by default: they add context to every such read, and no saving from them has been measured. Turn them on with `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=1`. Disable entirely: `TOKEN_OPTIMIZER_FIRST_READ_SHADOW=0`. Both are also visible and toggleable via `measure.py v5 status` and the dashboard Manage tab.
 
 ### Bash Output Compression
 
@@ -526,11 +526,11 @@ Default is empty — nothing is exempt unless you opt a tool in.
 
 Compression matters, but the most important thing Token Optimizer does is keep your work alive across sessions and compactions, automatically.
 
-When you end a session, Token Optimizer checkpoints your state to SQLite: active task, key decisions, modified files, git branch, recent reads. When you start a new session, it scores all recent checkpoints against your prompt and surfaces the most relevant one as a hint. You resume with context, not from zero.
+When you end a session, Token Optimizer checkpoints your state to SQLite: active task, key decisions, modified files, git branch, recent reads. When you ask to continue earlier work, it finds the matching checkpoint and brings back a short version of it. You resume with context, not from zero.
 
 **What happens automatically:**
 
-- **Cross-session hints**: relevance-scored checkpoints surface when you start a new session. The hint includes the prior session's task, decisions, files, and branch. All fenced as RECOVERED DATA, never instructions.
+- **Cross-session hints (opt-in)**: with `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`, a prompt that matches an earlier session brings a hint without being asked. Off by default, because in a month of real sessions such hints were rarely used and cost context on every request. The hint includes the prior session's task, decisions, files, and branch. All fenced as RECOVERED DATA, never instructions.
 - **Cold-resume-lean**: reopen a stale session without paying the full transcript cost. Token Optimizer reconstructs a lean context from its checkpoint. No LLM call, no full-transcript cold-resume. Token-free reconstruction from SQLite.
 - **Hint-follow estimate**: when a continuity hint surfaces file paths and the model subsequently reads one, Token Optimizer estimates an avoided exploratory search. The hint->read pair is observed; the avoided-search size is a fixed estimate, reported in the estimated tier, not the measured total.
 
@@ -687,7 +687,7 @@ Every insight is grounded in your actual numbers. "Your short sessions score 68 
 
 | Detector | What it catches |
 |---|---|
-| PDF/binary ingestion (separate check) | Large files consuming context |
+| PDF/binary ingestion (separate check) | Large files consuming context (recorded only, no note to the model) |
 | Web search overhead (separate check) | Too many web results dumped into context |
 | Retry churn | Same tool retried 3+ times with errors |
 | Tool cascade | 3+ consecutive tool errors |

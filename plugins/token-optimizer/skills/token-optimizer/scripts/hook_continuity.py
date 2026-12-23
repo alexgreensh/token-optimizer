@@ -402,6 +402,15 @@ def _claim_hint(ctx: hook_context.HookContext, sid_safe: str, prior_id: str, tea
     return True
 
 
+def _unasked_hints_enabled() -> bool:
+    """Same switch as context_delivery.unasked_hints_enabled (default off)."""
+    try:
+        from plugin_env import is_v5_flag_enabled
+        return is_v5_flag_enabled("v5_prior_session_hints", "TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS", default=False)
+    except Exception:
+        return False
+
+
 def continuity_prompt_hint(
     ctx: hook_context.HookContext,
     *,
@@ -419,7 +428,7 @@ def continuity_prompt_hint(
         return ""
     sid_safe = hook_context.sanitize_session_id(session_id) if session_id else "unknown"
     resume = _has_resume_intent(text)
-    if not resume and sid_safe == "unknown":
+    if not resume and (sid_safe == "unknown" or not _unasked_hints_enabled()):
         return ""
     checkpoints = list_checkpoints(ctx, max_age_minutes=max_age_minutes)
     if not checkpoints:

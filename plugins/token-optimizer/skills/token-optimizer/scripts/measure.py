@@ -6642,15 +6642,15 @@ V5_FEATURES = {**__import__('_measure.keepwarm_economics', fromlist=['feature_se
     "first_read_active": {
         "env_var": "TOKEN_OPTIMIZER_FIRST_READ_ACTIVE",
         "config_key": "v5_first_read_active",
-        "default": True,
-        "label": "First-Read Skeleton (serve, not just measure)",
-        "what": "When on, validated CODE cohorts are served a structural skeleton (signatures/imports) on first read instead of the full file. When off, those cohorts are measured only and served full.",
-        "value": "A large first-read code file (e.g. a 180KB module) comes back as a compact API skeleton, with the full content one `expand` away. As of v5.11.27 markdown/prose is NOT skeletoned -- only code.",
-        "impact_pct": 15,
-        "how": "Requires the master switch (above) on. The full original is archived first and recoverable via `expand <key>`, a ranged Read, or a direct Edit. A runtime tripwire auto-demotes a cohort back to measure-only if its live edit-rate exceeds the safety gate.",
-        "risk": "Low. Code skeletons preserve structure; the full file is always recoverable. Set TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0 (or toggle here) to serve full content while keeping measurement.",
+        "default": False,
+        "label": "Maps of related files on a first read",
+        "what": "When on, the first full read of a large Python or TypeScript file also brings short maps of the files it imports or calls. The file itself always comes in full. When off, nothing is added.",
+        "value": "Can spare a later read of a related file. Off by default: the maps cost context on every such read, and no saving from them has been measured.",
+        "impact_pct": 0,  # adds context; no measured saving
+        "how": "Requires the master switch (above) on. Applies to validated code cohorts of 16KB-256KB. Outlines for a cohort you promoted yourself (`measure.py cohorts promote`) do not need this switch; only TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0 stops them.",
+        "risk": "Costs context. Up to about 1,200 characters stay in the conversation until the next compaction.",
         "risk_level": "low",
-        "recommended": True,
+        "recommended": False,
     },
 }
 

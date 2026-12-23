@@ -63,7 +63,7 @@ Keep your work alive across auto-compact, crashes, and fresh sessions.
 | Decision Extraction | Preserves up to ten key decisions per session across compactions | On | [Quality signals](/features/quality-signals/) |
 | Cold-resume-lean | Reconstruct a lean checkpoint block without a model call; using it still costs input tokens (`resume-lean`) | On demand | [Session continuity](/features/session-continuity/) |
 | Fresh-session nudge | On a qualifying fresh start, offers a richer resume from prior checkpoints | On | [Session continuity](/features/session-continuity/) |
-| Prompt continuity | Injects a topic-matched hint from a prior session on a new prompt | On | [Session continuity](/features/session-continuity/) |
+| Prompt continuity | Brings back an earlier session when you ask to continue it. Topic-matched hints nobody asked for are opt-in | On request | [Session continuity](/features/session-continuity/) |
 | Checkpoint browser and stats | List checkpoints and view telemetry (`list-checkpoints`, `checkpoint-stats`) | On demand | [Session continuity](/features/session-continuity/) |
 
 ## Quality scoring

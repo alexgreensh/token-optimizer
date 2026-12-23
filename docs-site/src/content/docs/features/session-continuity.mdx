@@ -11,7 +11,7 @@ Reopening a session that has sat idle for hours or days normally forces a full p
 
 Smart compaction saves checkpoints. Session continuity is how you spend them.
 
-When you start a fresh session about a topic you worked on before, the work you already did lives in checkpoints on disk. Continuity surfaces it three ways. Cold-Resume-Lean reconstructs a compact context block from those checkpoints and the session log without calling the model at all. The prompt-continuity hook watches each new prompt and injects a short hint when it matches a prior session's topic. The fresh-session nudge tells you, on a low-quality fresh start, that a richer resume is available.
+When you start a fresh session about a topic you worked on before, the work you already did lives in checkpoints on disk. Continuity surfaces it three ways. Cold-Resume-Lean reconstructs a compact context block from those checkpoints and the session log without calling the model at all. The prompt-continuity hook brings an earlier session back when you ask to continue it, and can offer short hints on matching topics if you turn them on. The fresh-session nudge tells you, on a low-quality fresh start, that a richer resume is available.
 
 The shared idea is breadcrumb continuity: leave a trail of cheap, structured markers as you work, then follow the trail back instead of re-deriving the path.
 
@@ -43,9 +43,9 @@ Reconstruction is pure file work: read the checkpoints, read the session log, jo
 
 ## Prompt continuity (the automatic hint)
 
-The prompt-continuity hook runs on every user prompt. It checks whether your prompt matches the topic of a prior session and, if it does, injects a lean context hint through the hook's `additionalContext` channel. The match is keyword-based and the hook runs under an 8-second wall-clock budget, so work is bounded, but a hook can still use time within that budget.
+The prompt-continuity hook runs on every user prompt. When you ask to continue earlier work, it brings back a lean version of that session. With `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1` it also checks whether any other prompt matches the topic of a prior session and, if it does, injects a lean context hint through the hook's `additionalContext` channel. The match is keyword-based and the hook runs under an 8-second wall-clock budget, so work is bounded, but a hook can still use time within that budget.
 
-This is the hands-off path: you start typing about yesterday's work, and the relevant breadcrumb appears without you running a command. It fires automatically through the UserPromptSubmit hook when the plugin is installed.
+The unasked hint is off by default: over a month of real sessions about 4 in 100 gave the model a file name it would not have had, while every hint costs context on each later request.
 
 ```bash
 cd ~/.claude/skills/token-optimizer/scripts
@@ -94,7 +94,7 @@ TOKEN_OPTIMIZER_CHECKPOINT_TELEMETRY=1 python3 measure.py checkpoint-stats --day
 
 ## Default state
 
-The automatic hint is on. Prompt-continuity checks every prompt through the UserPromptSubmit hook for plugin users, and adds a given prior session's hint (teaser or full) only once per session, so a session that stays on one topic does not stack copies. Compaction or /clear re-arms it, since the context no longer holds the earlier copy. The fresh-session nudge fires on eligible fresh starts.
+The automatic hint is off; asking to continue earlier work always works. With `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`, prompt-continuity checks every prompt through the UserPromptSubmit hook for plugin users, and adds a given prior session's hint (teaser or full) only once per session, so a session that stays on one topic does not stack copies. Compaction or /clear re-arms it, since the context no longer holds the earlier copy. The fresh-session nudge fires on eligible fresh starts.
 
 The manual reopener is on demand: `resume-lean`, `continue-last`, and `list-checkpoints` run only when you call them.
 
@@ -104,7 +104,7 @@ Checkpoint telemetry (`checkpoint-stats`) is off until you set `TOKEN_OPTIMIZER_
 
 Cold-Resume-Lean, `continue-last`, and `list-checkpoints` are read-only commands you invoke by hand. There is nothing to disable; just do not run them.
 
-The automatic prompt-continuity hint comes from the prompt-continuity hook. To stop it, remove its UserPromptSubmit wiring from the same install source that provides it. `setup-smart-compact --uninstall` removes capture/restore hooks, not the prompt-continuity hook:
+The automatic prompt-continuity hint is turned on with `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1` and off again with `0`. To stop resuming on request as well, remove its UserPromptSubmit wiring from the same install source that provides it. `setup-smart-compact --uninstall` removes capture/restore hooks, not the prompt-continuity hook:
 
 ```bash
 cd ~/.claude/skills/token-optimizer/scripts

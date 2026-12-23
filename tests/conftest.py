@@ -373,6 +373,12 @@ def _scrub_user_session_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture
+def unasked_hints(monkeypatch):
+    """Turn on the hints about earlier sessions that nobody asked for (off by default)."""
+    monkeypatch.setenv("TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS", "1")
+
+
 def _clear_runtime_cache():
     """detect_runtime() is cached for the life of the process. Restoring the env
     vars is not enough: a test that forced "codex" leaves the cached answer

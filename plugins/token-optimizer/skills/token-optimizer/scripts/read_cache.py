@@ -151,18 +151,18 @@ def _is_first_read_shadow_enabled():
     )
 
 
-def _is_first_read_active_enabled():
-    """Whether validated cohorts serve a SKELETON instead of the full file.
+def _is_first_read_active_enabled(default=False):
+    """Whether validated cohorts get maps of related files beside the full file.
 
-    Default ON. Off (TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=0) drops every cohort back
-    to shadow (measure-only) without disabling measurement. The full file is
-    always served (retarget: the target is never skeletonized; periphery
-    skeletons are injected as additionalContext, see _serve_first_read_retarget).
+    Default OFF (measure only): the file is served in full anyway, the maps come
+    on top, and no benefit of them was ever measured. Turned on with
+    TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=1. An outline for a cohort the user promoted
+    is that user's own choice: it asks with default=True, so only 0 stops it.
     """
     return is_v5_flag_enabled(
         "v5_first_read_active",
         "TOKEN_OPTIMIZER_FIRST_READ_ACTIVE",
-        default=True,
+        default=default,
     )
 
 
@@ -361,7 +361,7 @@ STRICT_CONTEXT_CAPS = {
 MAX_ADDITIONAL_CONTEXT_CHARS = 2600
 STRICT_ADDITIONAL_CONTEXT_CHARS = 1000
 
-# All binary extensions (early-return path). Token-cost warnings use the
+# All binary extensions (early-return path). Token-cost records use the
 # narrower EXPENSIVE_BINARY subset in detectors/pdf_ingestion.py.
 BINARY_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".svg",
@@ -1047,7 +1047,7 @@ def _first_read_compress(
         cohort = (language, _first_read_size_band(size))
         if (
             mode not in {"warn", "shadow"}
-            and _is_first_read_active_enabled()
+            and _is_first_read_active_enabled(default=True)
             and cohort in FIRST_READ_ACTIVE_COHORTS
             and cohort not in _demoted_cohorts()
             and result.replacement_text
@@ -1057,9 +1057,8 @@ def _first_read_compress(
                 if first_read_revive.serve(file_path, stat, language, cohort[1], session_id, content,
                                            result, orig_tokens, estimate_tokens, _emit_pretool_response, SNAPSHOT_DIR, tool_use_id, _additional_context_within_cap, save_hook_context_enabled, parent_session_id):
                     return True
-            return _serve_first_read_retarget(
-                file_path, size, language, session_id, store, content, quiet, tool_use_id,
-            )
+            if _is_first_read_active_enabled():
+                return _serve_first_read_retarget(file_path, size, language, session_id, store, content, quiet, tool_use_id)
 
         # SHADOW (cohort not yet promoted): serve full, measure the opportunity.
         # Write the ledger marker FIRST, then the skeleton event. If the second
@@ -1412,7 +1411,8 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
 
     if ext in BINARY_EXTENSIONS:
         funnel.row["exit_reason"] = "binary"
-        # Warn about expensive binary ingestion (PDF, images, Office docs)
+        # Record expensive binary reads (PDF, images, Office docs). No note to the model:
+        # the file is read anyway, and no change in reading was measured after one.
         try:
             binary_stat = os.stat(file_path)
             binary_size = binary_stat.st_size
@@ -1427,12 +1427,6 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             pass
 
         if finding:
-            size_mb = binary_size / (1024 * 1024)
-            context_msg = (
-                f"[Token Optimizer] {safe_path(Path(file_path).name)} is a {ext} file "
-                f"({size_mb:.1f}MB, ~{finding['savings_tokens']:,} estimated tokens). "
-                f"{finding['suggestion']}"
-            )
             _log_decision(
                 "allow",
                 file_path,
@@ -1455,11 +1449,10 @@ def _handle_read_impl(hook_input: dict[str, Any], mode: str, quiet: bool, funnel
             )
             if not quiet:
                 print(
-                    f"[Read Cache] Binary ingestion warning: {safe_path(file_path)} "
+                    f"[Read Cache] Large binary read: {safe_path(file_path)} "
                     f"(~{finding['savings_tokens']:,} tokens)",
                     file=sys.stderr,
                 )
-            _emit_pretool_response(None, None, context_msg)
         return
 
     _codemap("note_read", file_path)

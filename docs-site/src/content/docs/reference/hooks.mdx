@@ -30,7 +30,7 @@ The plugin registers eleven hook events. Several events use a consolidated runne
 | `StopFailure` | `compact-capture --trigger stop-failure` | Saves a checkpoint on a stop failure (crash or timeout) |
 | `UserPromptSubmit` | run-once SessionStart fallback | Carries ensure-health, forced quality-cache warm, and fresh-session restore for Cowork; no-ops after native SessionStart has marked them done |
 | `UserPromptSubmit` | `quality-cache --warn` | Updates the quality score and warns if it dropped |
-| `UserPromptSubmit` | `prompt-continuity` | Injects a topic-matched hint from a prior session |
+| `UserPromptSubmit` | `prompt-continuity` | Brings back an earlier session on request; topic-matched hints are opt-in |
 | `UserPromptSubmit` | `verbosity-steer` | Injects a lean-output steer when the context is already deep |
 | `PostToolUse: Bash\|PowerShell\|Read\|Glob\|Grep\|Agent\|mcp__.*` | `archive_result.py` | Archives large tool results to disk so they survive compaction |
 | `PostToolUse: Bash\|PowerShell\|Read\|Grep\|Glob\|Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__.*` | `context_intel.py` | Summarizes large outputs into the Session Knowledge Store (shadow only) |

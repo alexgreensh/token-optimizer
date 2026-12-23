@@ -35,6 +35,8 @@ if str(SCRIPTS) not in sys.path:
 
 from test_fresh_nudge_once import m  # noqa: E402, F401
 
+pytestmark = pytest.mark.usefixtures("unasked_hints")  # these hints are opt-in
+
 TO_SID = "aaaaaaaa-1111-4222-8333-aaaaaaaaaaaa"
 TR_SID = "bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb"
 CUR_SID = "cccccccc-1111-4222-8333-cccccccccccc"

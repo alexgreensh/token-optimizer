@@ -31,7 +31,7 @@ Status key: **Yes** works, **Part** partly works (reason given), **No** not avai
 |---|---|---|---|---|---|
 | Delta reads (re-read after an edit returns only the diff) | Yes | No (no `updatedInput` on Read) | No | `pre_tool_call` (block with the diff) | Yes |
 | Structure map for an unchanged re-read | Yes | No | No | `pre_tool_call` | Yes. Hermes also has its own "unchanged" stub; Token Optimizer answers first, with the same engine as Claude Code. |
-| First-read periphery skeletons | Promoted cohorts | No | No | `pre_tool_call` + `transform_tool_result` | Yes. Extra context from the read engine is attached to that read's result. |
+| First-read periphery skeletons (opt-in) | Promoted cohorts | No | No | `pre_tool_call` + `transform_tool_result` | Yes. Extra context from the read engine is attached to that read's result. |
 | `.contextignore` and binary-ingestion warnings | Yes | No | No | `pre_tool_call` | Yes |
 | Read cache refreshed after edits | Yes | n/a | No | `transform_tool_result` (`write_file`, `patch`) | Yes |
 | Read cache cleared after compaction | Yes | n/a | No | `post_compaction` | Yes |

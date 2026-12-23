@@ -18,7 +18,7 @@ def test_repromotion_records_actual_replacement_and_compounds(m, tmp_path, monke
     db = _db(m, tmp_path, monkeypatch)
     monkeypatch.setattr(m, "SNAPSHOT_DIR", tmp_path)
     monkeypatch.setattr(read_cache, "SNAPSHOT_DIR", tmp_path)
-    monkeypatch.setattr(read_cache, "_is_first_read_active_enabled", lambda: True)
+    monkeypatch.setattr(read_cache, "_is_first_read_active_enabled", lambda default=False: default)  # nobody set the switch
     monkeypatch.setattr(read_cache, "_is_first_read_shadow_enabled", lambda: True)
     monkeypatch.setattr(compression_log, "TRENDS_DB", db)
     monkeypatch.setattr(read_cache, "_demoted_cohorts", lambda: frozenset())

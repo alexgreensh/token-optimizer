@@ -11,6 +11,8 @@ from test_fresh_nudge_once import m
 from test_hermes_parity import SCRIPTS, _clean_env, _make_state_db, home, plugin
 from test_prompt_continuity_topic_dedup import CUR_SID, FULL_PROMPT, PRIOR_SID, TOPIC, _checkpoint
 
+pytestmark = pytest.mark.usefixtures("unasked_hints")  # these hints are opt-in
+
 
 @pytest.mark.parametrize("capture", ["stop", "deferred", "end", "by_id"])
 def test_continuity_stop_owns_external_read(m, tmp_path, monkeypatch, capture):

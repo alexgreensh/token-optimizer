@@ -406,6 +406,20 @@ def _transcript_user_turns_since_compact(m, confined_path):
     return turns
 
 
+def unasked_hints_enabled():
+    """Whether a prompt may bring notes about an earlier session nobody asked for.
+
+    Default OFF: over 30 real days about 4 in 100 such notes gave the model a file name
+    it would not have had, and all of them were paid for on every later request. Asking
+    for earlier work ("continue the last session") does not need this switch.
+    """
+    try:
+        from plugin_env import is_v5_flag_enabled
+        return is_v5_flag_enabled("v5_prior_session_hints", "TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS", default=False)
+    except Exception:
+        return False
+
+
 def consume_hint_window(m, session_id, *, resume=False, transcript_path=None):
     """Advance and check the per-session opening window for unsolicited hints.
 

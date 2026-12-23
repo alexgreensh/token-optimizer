@@ -287,6 +287,8 @@ token estimate; older checkpoints merge in via `_merge_earlier_checkpoint_contex
 * I7.2b "Finished" and "fixed" come from recorded results, never from wording: an agent without a
   result is `[no result yet]`, an error whose fix was not proved is `tried, not confirmed`.
 * I7.2c Another session's save is offered to a session with work of its own only when it is asked for.
+* I7.2d A prompt that does not ask for earlier work brings no note about it, on both hook routes, unless
+  `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS=1`. Asking for it never needs that switch.
 * I7.3 `_trusted_transcript` (internal callers only) is the only bypass of hook-path
   confinement.
 
@@ -363,6 +365,8 @@ Modes (`READ_CACHE_MODES`): `shadow -> warn -> soft_block (default) -> block`, f
 | same `tool_use_id` again (double-fired hook) | allow (F1b idempotency: double registration must not deny the user's first actual read) |
 | entry present, unchanged, eligible code file | soft_block: deny + inject structure map |
 | `record_file_edit` / PostToolUse invalidate | the stored copy moves on only when the edit alone explains the file on disk; otherwise it is dropped and the next read is whole |
+| first full read of a large code file | the file comes whole and alone; maps of related files only with `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE=1`. An outline for a cohort the user promoted stays on unless that is `0` |
+| picture, PDF or office file | allow, recorded, no note to the model |
 | the turn that held the read was removed by /rewind | same reset as a compaction; the read is allowed |
 | compaction scan positive | machine #8 reset |
 

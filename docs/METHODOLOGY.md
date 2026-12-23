@@ -612,6 +612,11 @@ Recovery evidence remains provisional and its public panel remains observational
   disclosed in the report.
 - Rows with no known price stay unpriced, so totals are priced subtotals.
 - The headline is an API-rate equivalent, not a bill reconciliation.
+- **Notes to the model.** A note stays in the conversation and is paid for again on every
+  later request, so a kind of note without a measured benefit is not sent on its own. One
+  exception is **not measured**: the note after a command has printed the same output several
+  times. There is no fair comparison group for it; it stays because it is there to stop loops.
+  What notes cost is subtracted in the totals either way.
 
 ## 11. POC savings features
 ### 11.1 Counted total since install (lane A)

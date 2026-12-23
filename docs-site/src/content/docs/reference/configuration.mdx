@@ -51,7 +51,7 @@ Each active compression feature has a `config.json` key and an environment overr
 | `TOKEN_OPTIMIZER_QUALITY_NUDGES` | enabled | Set to `0` to disable the quality-drop alerter |
 | `TOKEN_OPTIMIZER_LOOP_DETECTION` | enabled | Set to `0` to disable the retry-loop detector |
 | `TOKEN_OPTIMIZER_FIRST_READ_SHADOW` | enabled | Set to `0` to disable both first-read skeleton measurement and active first-read skeleton serving |
-| `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE` | enabled | Set to `0` to disable active first-read skeleton serving for promoted cohorts |
+| `TOKEN_OPTIMIZER_FIRST_READ_ACTIVE` | disabled | Set to `1` to add short maps of related files to the first full read of a large code file. `0` also stops outlines for cohorts you promoted yourself |
 | `TOKEN_OPTIMIZER_VERBOSITY_MIN_FILL` | `25` | Gentle lean-output nudge fill floor; below 75% fill it also requires session efficiency below 75. At 75-89% the strong tier uses fill alone; at 90%+ no context is added |
 
 The matching `config.json` keys are: `v5_bash_compress`, `read_cache_enabled`, `v5_delta_mode`, `v5_structure_map_beta`, `v5_quality_nudges`, `v5_loop_detection`, `v5_first_read_shadow`, and `v5_first_read_active` (the `v5_` prefix is a legacy naming convention; the features are current). Manage the `v5_` gates with `measure.py v5 enable|disable <feature>`. The read-cache master gate has its separate environment override.
@@ -114,6 +114,7 @@ These tune `checkpoint_relevance_score`, the IDF-weighted content-overlap scorer
 |---|---|---|
 | `TOKEN_OPTIMIZER_EDIT_BATCH_WRITE_THRESHOLD` | 4 | Write-count delta that triggers an edit-batch checkpoint |
 | `TOKEN_OPTIMIZER_EDIT_BATCH_FILE_THRESHOLD` | 3 | Changed-file delta that triggers an edit-batch checkpoint |
+| `TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS` | disabled | Set to `1` to let a prompt bring a hint about a matching earlier session without being asked |
 | `TOKEN_OPTIMIZER_CONTINUITY_MAX_SESSIONS` | 5 | Maximum prior sessions represented in a continuity hint |
 | `TOKEN_OPTIMIZER_CONTINUITY_PER_SESSION_SCAN` | 3 | Maximum checkpoint candidates scanned per prior session |
 | `TOKEN_OPTIMIZER_RESUME_TOPIC_BAR` | 0.22 | Residual-topic score above which a resume request is treated as naming a topic rather than asking for the most recent same-project checkpoint |

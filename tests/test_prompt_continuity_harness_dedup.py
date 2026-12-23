@@ -47,6 +47,7 @@ def _env(tmp):
         "TOKEN_OPTIMIZER_SNAPSHOT_DIR": str(tmp / "snap"),
         "XDG_DATA_HOME": str(tmp / "xdg"),
         "TOKEN_OPTIMIZER_RUNTIME": "claude",
+        "TOKEN_OPTIMIZER_PRIOR_SESSION_HINTS": "1",  # unasked hints are opt-in
     })
     return env
 

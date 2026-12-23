@@ -2837,6 +2837,8 @@ def _continuity_prompt_hint(prompt_text=None, session_id=None, cwd=None, max_age
     resume = cue and not own  # "continue with the next one" in a working session means that session.
     if not resume and (not sid_safe or sid_safe == "unknown"):
         return ""  # No durable key for unsolicited hints.
+    if not resume and not context_delivery.unasked_hints_enabled():
+        return ""
     if not context_delivery.consume_hint_window(_measure_facade, session_id, resume=resume) or own:
         return ""  # own: resume wording would lift another session's topic score.
     checkpoints = _measure_facade.list_checkpoints(max_age_minutes=max_age_minutes)

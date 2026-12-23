@@ -15,6 +15,8 @@ from test_prompt_continuity_topic_dedup import (
     _checkpoint, _checkpoint_dir, _env, _full, _hook,
 )
 
+pytestmark = pytest.mark.usefixtures("unasked_hints")  # these hints are opt-in
+
 
 def test_continuity_resume_keeps_approved_save(tmp_path):
     env = _env(tmp_path)

@@ -8,7 +8,7 @@ from test_counted_closes import add, closes, ledger, measure  # noqa: F401
 from _measure import structural_dedupe
 
 NOW = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
-DAY, LATER = "2026-03-24", "2026-04-02"
+DAY, LATER = "2026-05-06", "2026-05-20"    # the ledger counts its own rows from May 2026 on
 REASON = "Some results from early versions were counted without proof that they were shortened."
 OWN = closes.selected_rows
 

@@ -81,7 +81,7 @@ export interface CostlyPrompt {
     cacheRead: number;
     /** Cache-write tokens created by this turn. */
     cacheWrite: number;
-    /** Fresh (non-cached) input tokens: tokensIn minus cacheRead. */
+    /** Fresh (non-cached) input tokens, excluding cache reads and writes. */
     freshInput: number;
     /** Estimated USD cost for this turn. */
     costUsd: number;

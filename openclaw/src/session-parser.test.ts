@@ -174,3 +174,42 @@ test("streamed chunks that carry only a message id count as one request", () => 
   expect(run!.tokens.input).toBe(1000);
   expect(run!.tokens.output).toBe(400);
 });
+
+test.each([
+  ['native fields and informational totals',
+    { input: 73, output: 19, cacheRead: 121, cacheWrite: 7, contextUsage: { promptTokens: 201, totalTokens: 220 }, totalTokens: 220 },
+    { input: 73, output: 19, cacheRead: 121, cacheWrite: 7 }, 73],
+  ['legacy names win when both schemas appear',
+    { inputTokens: 0, input: 71, output_tokens: 4, output: 72, cache_read_input_tokens: 5, cacheRead: 73, cacheCreationInputTokens: 6, cacheWrite: 74 },
+    { input: 0, output: 4, cacheRead: 5, cacheWrite: 6 }, 0],
+  ['legacy inclusive prompt and TTL cache fields',
+    { input_tokens: 100, output_tokens: 18, prompt_tokens_details: { cached_tokens: 40 }, cache_creation: { ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 2 } },
+    { input: 60, output: 18, cacheRead: 40, cacheWrite: 9 }, 100],
+  ['native zero read wins over inclusive prompt details',
+    { input: '23', output: -1, cacheRead: 0, cacheWrite: 'bad', prompt_tokens_details: { cached_tokens: 9 } },
+    { input: 23, output: 0, cacheRead: 0, cacheWrite: 0 }, 23],
+] as const)('usage works in JSONL session and turn views: %s', (_name, usage, tokens, promptTokens) => {
+  const assistant = OPENCLAW_LINES[2] as { message: Record<string, unknown> };
+  const p = writeSession('usage.jsonl', [...OPENCLAW_LINES.slice(0, 2), { ...assistant, message: { ...assistant.message, usage } }]);
+  const run = parseSession(p, 'main', dir)!;
+  const [turn] = parseSessionTurns(p, dir);
+  expect(run.tokens).toEqual(tokens);
+  expect([turn.inputTokens, turn.outputTokens, turn.cacheRead, turn.cacheCreation]).toEqual([promptTokens, tokens.output, tokens.cacheRead, tokens.cacheWrite]);
+  expect(run.costUsd).toBeGreaterThan(0);
+  expect(turn.costUsd).toBeCloseTo(run.costUsd, 10);
+  expect(Object.hasOwn(turn, "freshInput")).toBe(false);
+  const [prompt] = extractCostlyPrompts(p, 1, dir);
+  expect(prompt.freshInput).toBe(tokens.input);
+  expect(prompt.tokensIn).toBe(tokens.input + tokens.cacheRead + tokens.cacheWrite);
+});
+
+test('the one-hour part of a native cache write is priced at its own rate', () => {
+  const assistant = OPENCLAW_LINES[2] as { message: Record<string, unknown> };
+  const cost = (usage: Record<string, unknown>) => parseSession(writeSession('ttl.jsonl', [...OPENCLAW_LINES.slice(0, 2),
+    { ...assistant, message: { ...assistant.message, model: 'claude-opus-5-5', usage } }]), 'main', dir)!.costUsd;
+  const base = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000 };
+  // $5 for five minutes, $8 for an hour, per million tokens.
+  expect(cost(base)).toBeCloseTo(0.005, 8);
+  expect(cost({ ...base, cacheWrite1h: 1000 })).toBeCloseTo(0.008, 8);
+  expect(cost({ ...base, cacheWrite1h: 400, cacheWrite5m: 600 })).toBeCloseTo(0.0062, 8);
+});

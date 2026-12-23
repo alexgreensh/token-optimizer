@@ -3,6 +3,7 @@
 Synthetic fixtures only: a tiny trends.db plus hand-written transcripts.
 """
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -400,3 +401,50 @@ def test_expand_overhead_is_separately_priced_in_session_summary(tmp_path):
     assert overhead['expand_tokens'] == se._tokens(command)
     assert overhead['expand_reread_tokens'] == se._tokens(command)
     assert 0 < overhead['expand_usd'] <= overhead['usd']
+
+
+def _plain(text, event, kind='hook_success'):
+    return _line({'type': 'attachment', 'timestamp': '2026-10-05T10:00:00Z',
+                  'attachment': {'type': kind, 'hookEvent': event, 'content': text, 'stdout': text}})
+
+
+@pytest.mark.parametrize('event,charged', [('SessionStart', True), ('UserPromptSubmit', True), ('Stop', False), ('PostToolUse', False)])
+def test_a_note_printed_as_plain_text_costs_where_the_model_reads_it(tmp_path, event, charged):
+    note = '[Token Optimizer] ' + 'n' * 400
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [_plain(note, event), _assistant('a'), _assistant('b')])))
+    t = se._tokens(note) if charged else 0
+    assert scan['days'].get('2026-10-05', [0, 0, 0, 0]) == [t, t, 0, 0]
+    assert scan['injections'] == scan['markers'] == int(charged)
+
+
+def test_a_hook_answer_in_json_is_charged_once(tmp_path):
+    note = '[Token Optimizer] ' + 'n' * 400
+    answer = _line({'type': 'attachment', 'timestamp': '2026-10-05T10:00:00Z', 'attachment': {
+        'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': '',
+        'stdout': json.dumps({'hookSpecificOutput': {'additionalContext': note}})}})
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [answer, _inject(note), _assistant('a')])))
+    assert scan['injections'] == 1 and scan['days']['2026-10-05'][0] == se._tokens(note)
+
+
+def test_plain_text_of_somebody_else_that_quotes_our_mark_is_not_ours(tmp_path):
+    scan = se.scan_transcript(str(_write(tmp_path / 't.jsonl', [_plain('see [Token Optimizer] ' + 'n' * 400, 'SessionStart'), _assistant('a')])))
+    assert scan['injections'] == 0
+
+
+def test_a_transcript_scanned_before_plain_notes_counted_is_read_again(tmp_path):
+    note = '[Token Optimizer] ' + 'n' * 400
+    path = str(_write(tmp_path / 't.jsonl', [_plain(note, 'SessionStart'), _assistant('a')]))
+    db = _db(tmp_path)
+    se._ensure_cache(db)
+    st = os.stat(path)
+    db.execute('INSERT INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)', (path, st.st_size, st.st_mtime, 6, 0, 0, 0, '[{}, {}]', 'x'))
+    assert se._evidence(db, [path], None)[path]['injections'] == 1
+
+
+def test_a_scan_of_the_last_format_stands_in_for_a_deleted_transcript(tmp_path):
+    db = _db(tmp_path)
+    se._ensure_cache(db)
+    gone = str(tmp_path / 'gone.jsonl')
+    days = {'2026-10-05': [7, 7, 0, 0]}
+    db.execute('INSERT INTO to_session_evidence VALUES (?,?,?,?,?,?,?,?,?)', (gone, 1, 1.0, 6, 1, 1, 0, json.dumps([days, {}]), 'x'))
+    assert se._evidence(db, [gone], None)[gone]['days'] == days

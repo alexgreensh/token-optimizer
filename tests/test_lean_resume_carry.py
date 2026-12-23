@@ -348,3 +348,68 @@ def test_each_request_after_a_resume_is_priced_once_at_what_it_really_did(m, tmp
     assert result['turns'] == 3 and result['carry_tokens'] == 200000
     assert result['oneshot_usd'] == pytest.approx(0.1 * card[first_key])
     assert result['carry_cost_usd'] == pytest.approx(0.1 * (card['cache_read'] + card[third_key]))
+
+
+def _older_resume(mod, tmp_path, monkeypatch, last='2026-01-01T09:50:00Z', size=90000, note='Cold-resume-lean reconstruction'):
+    receiver = 'efab5678-1111-2222-3333-444455556666'
+    text = '[Token Optimizer] ' + note + ' (session abcd1234, 2026-01-01): ' + 'context ' * 50
+    old = _transcript(mod, tmp_path, monkeypatch, [_turn(last, 'old1', size)])
+    recv = old.parent / (receiver + '.jsonl')
+    recv.write_text('\n'.join([
+        json.dumps({'type': 'attachment', 'timestamp': '2026-01-01T10:00:00Z', 'attachment': {'type': 'hook_additional_context', 'content': [text]}}),
+        _turn('2026-01-01T10:00:05Z', 'new1', 40000), _turn('2026-01-01T10:00:10Z', 'new2', 41000)]))
+    # The stored size is every cache write the old session ever made, not what a resume would have loaded.
+    row = {'id': 1, 'timestamp': '2026-01-01T10:00:00', 'session_id': SID, 'session_uuid': SID, 'tokens_saved': 7000000,
+           'cost_saved_usd': 9, 'model': 'opus', 'detail': 'lean resume vs --resume cold rewrite receiver=' + receiver}
+    return row, 90000 - mod._RESUME_LEAN_SHARED_PREFIX_TOKENS - mod._estimate_tokens(text), old
+
+
+@pytest.mark.parametrize('last,key', [('2026-01-01T09:50:00Z', 'cache_read'), ('2026-01-01T08:50:00Z', 'cache_write_1h')])
+def test_an_older_resume_is_worth_the_last_context_of_the_old_session(m, tmp_path, monkeypatch, last, key):
+    mod, carry = m
+    row, avoided, _ = _older_resume(mod, tmp_path, monkeypatch, last)
+    tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
+    result = carry._score_verified_event(row, mod, tier)
+    assert result['eligible'] and result['turns'] == 2 and result['carry_tokens'] == avoided > 0
+    assert result['oneshot_usd'] == pytest.approx(avoided * mod._counted_exact_card('claude-opus-5', tier)[key] / 1e6, abs=1e-6)
+    monkeypatch.setattr(carry, '_events', lambda **kw: [row])
+    out = carry.verified_summary(days=30)
+    assert out['events'] == 1 and out['tokens_saved'] == 2 * avoided
+
+
+def test_an_older_resume_without_proof_or_size_counts_nothing(m, tmp_path, monkeypatch):
+    mod, carry = m
+    tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
+    row, _, old = _older_resume(mod, tmp_path, monkeypatch)
+    assert carry._score_verified_event(row, mod, tier)['eligible']
+    before = old.read_text()
+    old.write_text(before + _turn('2026-01-01T10:00:20Z', 'old2', 90100) + '\n')
+    assert not carry._score_verified_event(row, mod, tier)['eligible']  # the old session went on
+    row, _, _ = _older_resume(mod, tmp_path, monkeypatch, size=30100)
+    assert not carry._score_verified_event(row, mod, tier)['eligible']  # nothing above what every session loads
+    row, _, _ = _older_resume(mod, tmp_path, monkeypatch, note='Another note')
+    assert not carry._score_verified_event(row, mod, tier)['eligible']  # no note in the new session
+
+
+@pytest.mark.parametrize('note', ['Cold-resume-lean reconstruction', 'Cold-resume lean'])
+@pytest.mark.parametrize('printed', [False, True])
+def test_an_older_row_counts_with_every_note_that_went_with_it(m, tmp_path, monkeypatch, note, printed):
+    mod, carry = m
+    row, _, old = _older_resume(mod, tmp_path, monkeypatch, note=note)
+    if printed:  # as plain text, not as an answer in JSON
+        recv = next(p for p in old.parent.iterdir() if p != old)
+        first, rest = recv.read_text().split('\n', 1)
+        line = json.loads(first)
+        line['attachment'] = {'type': 'hook_success', 'hookEvent': 'UserPromptSubmit', 'content': line['attachment']['content'][0]}
+        recv.write_text(json.dumps(line) + '\n' + rest)
+    assert carry._score_verified_event(row, mod, mod.PRICING_TIERS[mod._load_pricing_tier()])['eligible']
+
+
+def test_a_note_about_another_session_proves_nothing(m, tmp_path, monkeypatch):
+    mod, carry = m
+    row, _, old = _older_resume(mod, tmp_path, monkeypatch)
+    recv = next(p for p in old.parent.iterdir() if p != old)
+    tier = mod.PRICING_TIERS[mod._load_pricing_tier()]
+    assert carry._score_verified_event(row, mod, tier)['eligible']
+    recv.write_text(recv.read_text().replace('(session abcd1234,', '(session dcba4321,'))
+    assert not carry._score_verified_event(row, mod, tier)['eligible']

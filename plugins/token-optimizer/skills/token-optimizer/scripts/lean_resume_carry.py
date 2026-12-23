@@ -20,7 +20,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from _measure import lean_resume_threshold, run_memo
+from _measure import lean_resume_receivers, lean_resume_threshold, run_memo, session_effect
 
 _EVENT_TYPE = "resume_lean"
 _TURN_CAP = 20000
@@ -410,6 +410,15 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
+def _older_size(last, delivered, ev, m):
+    """(tokens avoided, rate key) of a resume logged by 5.11.4 to 5.13.0. Those rows hold every
+    cache write the old session ever made; reopening it would have loaded its last context.
+    Same rule as rows logged today: that context less what every session loads, less the note."""
+    warm = (ev - last[0]).total_seconds() < m._RESUME_LEAN_WARM_WINDOW_SECONDS
+    note = m._estimate_tokens(session_effect._injection_text(delivered) or '')
+    return last[2] - m._RESUME_LEAN_SHARED_PREFIX_TOKENS - note, 'cache_read' if warm else 'cache_write_1h'
+
+
 def _score_verified_event(row, m, tier_data, compactions=None):
     """Score a delivered lean block only if the old session stayed stopped.
 
@@ -448,23 +457,28 @@ def _score_verified_event(row, m, tier_data, compactions=None):
                 if old_latest is None or stamp > old_latest[0]:
                     msg = obj['message']
                     old_latest = (stamp, msg.get('model'), _prompt_tokens(m, msg['usage']))
-        marker = 'Cold-resume lean (session ' + target[:8]
+        older = lean_resume_receivers.is_older(row.get('detail'))
+        prefix = target[:8].lower()
         with new_path.open(encoding='utf-8', errors='replace') as f:
             for line in f:
-                if marker not in line:
+                if not any(note in line for note in lean_resume_receivers.NOTES):
                     continue
                 try: obj = json.loads(line)
                 except ValueError: continue
                 stamp = _parse_ts(obj.get('timestamp'))
                 attachment = obj.get('attachment') or {}
-                if obj.get('type') == 'attachment' and attachment.get('type') == 'hook_additional_context' and stamp and abs((stamp - ev).total_seconds()) <= 180 and re.search(re.escape(marker) + r'(?=[, )])', json.dumps(attachment)):
-                    delivered = True
+                if obj.get('type') == 'attachment' and session_effect.reaches_model(attachment) and stamp and abs((stamp - ev).total_seconds()) <= 180 and any(
+                        found.group(1).lower() == prefix for found in lean_resume_receivers._MARK.finditer(json.dumps(attachment))):
+                    delivered = attachment
                     break
     except OSError:
         return dict(result, unread=True)
     if not old_seen or not delivered:
         return result
-    avoided = int(row.get('tokens_saved') or 0)
+    from _measure import counted_pricing_v5
+    avoided, key = int(row.get('tokens_saved') or 0), counted_pricing_v5.resume_rate_key(row.get('detail'))
+    if older:
+        avoided, key = _older_size(old_latest, delivered, ev, m)
     if avoided <= 0:
         return result
     from _measure import compaction_survival
@@ -491,8 +505,6 @@ def _score_verified_event(row, m, tier_data, compactions=None):
         return dict(result, unread=True)
     if not turns and (stopped != 'counterfactual_compaction' or not (_walk(new_path, ev.replace(microsecond=0), 0, m, 2**63)[0] or [])):
         return result
-    from _measure import counted_pricing_v5
-    key = counted_pricing_v5.resume_rate_key(row.get('detail'))
     old_card = m._counted_exact_card(old_latest[1], tier_data, old_latest[2], ev) if old_latest and old_latest[1] else None
     if not key or not old_card or not isinstance(old_card.get(key), (int, float)):
         return result
@@ -507,7 +519,7 @@ def _score_verified_event(row, m, tier_data, compactions=None):
     # The first request is the avoided reload, already in oneshot_usd; carry starts with the second.
     weights = [survival.weight(turn[2]) if survival.usable else 1.0 for turn in turns[1:]]
     rates = [_carry_rate(m, card, turn, turns[0]) for card, turn in zip(cards[1:], turns[1:])]
-    result.update(eligible=True, receiver=receiver, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
+    result.update(eligible=True, receiver=receiver, avoided_tokens=avoided, oneshot_usd=round(avoided * old_card[key] / 1e6, 6), turns=len(turns),
                   carry_tokens=int(round(sum(avoided * w for w in weights))),
                   carry_cost_usd=round(sum(avoided * w * rate / 1e6 for w, rate in zip(weights, rates)), 6),
                   weighted_turns=round(sum(weights), 4), compactions_above=survival.above,
@@ -567,7 +579,6 @@ def verified_summary(days=30, since=None, db_path=None):
     tier_data = m.PRICING_TIERS.get(m._load_pricing_tier(), m.PRICING_TIERS['anthropic'])
     out = {'events': 0, 'tokens_saved': 0, 'cost_saved_usd': 0.0, 'evidence': 'estimated'}
     try:
-        from _measure import lean_resume_receivers
         conn = _connect(db_path, m)
         try: links = run_memo.for_a_minute('lean_links', str(db_path), lambda: lean_resume_receivers.resolved(conn))
         finally: conn.close()
@@ -588,7 +599,7 @@ def verified_summary(days=30, since=None, db_path=None):
         if not score['eligible']:
             continue
         out['events'] += 1
-        out['tokens_saved'] += max(0, int(row.get('tokens_saved') or 0)) + score['carry_tokens']
+        out['tokens_saved'] += max(0, int(score.get('avoided_tokens', row.get('tokens_saved')) or 0)) + score['carry_tokens']
         out['cost_saved_usd'] += score['oneshot_usd'] + score['carry_cost_usd']
     out['cost_saved_usd'] = round(out['cost_saved_usd'], 6)
     return out

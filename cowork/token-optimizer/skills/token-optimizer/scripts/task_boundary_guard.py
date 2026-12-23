@@ -269,6 +269,8 @@ def _atomic_write_json(path: Path, state: dict[str, Any]) -> None:
 def _read_marker(path: Path) -> Optional[dict[str, Any]]:
     """Fail-closed marker read (rejects symlinks and malformed or unknown-state payloads)."""
     try:
+        if path.is_symlink():  # Windows has no O_NOFOLLOW
+            return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(path), flags)
     except FileNotFoundError:

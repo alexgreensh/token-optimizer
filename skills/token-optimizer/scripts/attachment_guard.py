@@ -284,6 +284,8 @@ def _atomic_write_json(path: Path, state: dict[str, Any]) -> None:
 
 def _read_json_safe(path: Path) -> Optional[dict[str, Any]]:
     try:
+        if path.is_symlink():  # Windows has no O_NOFOLLOW
+            return None
         fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
         return None

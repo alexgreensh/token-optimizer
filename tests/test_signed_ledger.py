@@ -26,7 +26,8 @@ def test_pending_rows_do_not_starve_recent_or_missing_results(tmp_path):
     archive_verify.verify(db, "sid")
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT verdict FROM archive_verifications WHERE event_id=51").fetchone() == ("full",)
-        assert conn.execute("SELECT count(*) FROM archive_verifications WHERE verdict='unknown'").fetchone() == (50,)
+        # One look at the end of a file never proves a result missing, however old the row.
+        assert conn.execute("SELECT count(*) FROM archive_verifications WHERE verdict IS NULL").fetchone() == (50,)
         assert archive_verify.health(conn)["verified"] == 1
 
 

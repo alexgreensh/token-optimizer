@@ -1,0 +1,283 @@
+"""An archived result is judged after its whole session was read, not after a day.
+
+The end of one transcript misses a subagent's own file, a result a long session has
+pushed out of the last 16 MB, and every row older than the proof table.
+"""
+import json
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/token-optimizer/scripts"))
+import archive_verify
+from test_savings_evidence_labels import m, SID  # noqa: F401
+
+TOOL = "mcp__demo__dump"
+SHORT = "p" * 300
+FULL = "x" * 8000
+
+
+def _when(days):
+    return datetime.now() - timedelta(days=days)
+
+
+def _row(m, ident, transcript, days=3, session=SID, verdict=None):
+    """One booked archive saving with an open proof."""
+    stamp = _when(days).isoformat()
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        db.execute(archive_verify._SCHEMA)
+        event = db.execute(
+            "INSERT INTO savings_events(timestamp,event_type,session_id,session_uuid,tokens_saved,cost_saved_usd,detail) "
+            "VALUES (?,'tool_archive',?,?,2000,0.01,?)",
+            (stamp, session, session, f"replaced {TOOL} (8,000 chars -> 300 chars)")).lastrowid
+        if ident:
+            db.execute("INSERT INTO archive_verifications VALUES (?,?,?,?,8000,300,?,?,?,NULL)",
+                       (ident, session, event, TOOL, str(transcript), stamp, verdict))
+    return event
+
+
+def _lines(ident, content, days=3, seconds=1):
+    stamp = (_when(days) + timedelta(seconds=seconds)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return "".join(json.dumps(row) + "\n" for row in (
+        {"type": "assistant", "timestamp": stamp, "message": {"content": [
+            {"type": "tool_use", "id": ident, "name": TOOL, "input": {}}]}},
+        {"type": "user", "timestamp": stamp, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": ident, "content": [{"type": "text", "text": content}]}]}}))
+
+
+def _log(m, path, session=SID):
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        db.execute("INSERT INTO session_log(jsonl_path,date,session_uuid) VALUES (?,?,?)",
+                   (str(path), _when(3).date().isoformat(), session))
+
+
+def _search(m, **kw):
+    from _measure import archive_proof
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        archive_proof.search(db, **kw)
+        return dict(db.execute("SELECT tool_use_id, verdict FROM archive_verifications"))
+
+
+def _counted(m):
+    return m._get_savings_summary(days=30)["by_category"].get("tool_archive", {}).get("tokens_saved", 0)
+
+
+def test_a_result_in_a_subagents_own_file_counts(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text("{}\n")
+    agent = tmp_path / "s" / "subagents" / "workflows" / "agent-a1.jsonl"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(_lines("toolu_a", SHORT))
+    _row(m, "toolu_a", main)
+    assert _counted(m) == 2000
+    assert _search(m) == {"toolu_a": "pointer"}
+
+
+def test_the_hook_notes_the_file_a_subagent_writes_to(tmp_path):
+    import os
+    import subprocess
+    main = tmp_path / "s.jsonl"
+    env = dict(os.environ, HOME=str(tmp_path / "home"), CLAUDE_CONFIG_DIR=str(tmp_path / "home/.claude"),
+               TOKEN_OPTIMIZER_SNAPSHOT_DIR=str(tmp_path / "snap"), TOKEN_OPTIMIZER_RUNTIME="claude")
+    payload = {"tool_name": TOOL, "session_id": SID, "tool_use_id": "toolu_a", "tool_input": {}, "agent_id": "a1",
+               "tool_response": "payload\n" * 1024, "transcript_path": str(main)}
+    script = Path(archive_verify.__file__).with_name("archive_result.py")
+    subprocess.run([sys.executable, str(script)], input=json.dumps(payload), text=True, env=env, timeout=60, check=True)
+    with sqlite3.connect(tmp_path / "snap" / "trends.db") as db:
+        assert db.execute("SELECT transcript_path FROM archive_verifications").fetchone() == (
+            str(tmp_path / "s" / "subagents" / "agent-a1.jsonl"),)
+
+
+def test_a_result_before_the_last_16_megabytes_counts(m, tmp_path, monkeypatch):
+    monkeypatch.setattr(archive_verify, "TAIL_BYTES", 4096)
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT) + json.dumps({"pad": "y" * 9000}) + "\n{}\n")
+    _row(m, "toolu_a", main)
+    archive_verify.verify(m.TRENDS_DB, SID, worker=True)
+    with sqlite3.connect(m.TRENDS_DB) as db:  # the tail does not hold it, and that decides nothing
+        assert db.execute("SELECT verdict FROM archive_verifications").fetchone() == (None,)
+    assert _counted(m) == 2000
+
+
+def test_every_session_gets_its_turn(m, tmp_path):
+    for i in range(12):
+        path = tmp_path / f"s{i}.jsonl"
+        path.write_text(_lines(f"toolu_{i}", SHORT))
+        _row(m, f"toolu_{i}", path, session=f"{SID[:-2]}{i:02d}")
+    assert set(_search(m).values()) == {"pointer"}
+
+
+def test_a_result_that_arrived_in_full_never_counts(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", FULL))
+    _row(m, "toolu_a", main)
+    _row(m, None, main)
+    _log(m, main)
+    assert _counted(m) == 0
+    assert set(_search(m).values()) == {"full", "absent"}
+
+
+def test_a_missing_transcript_stays_out_and_is_settled(m, tmp_path):
+    _row(m, "toolu_a", tmp_path / "gone.jsonl")
+    _row(m, None, None)
+    summary = m._get_savings_summary(days=30)
+    assert "tool_archive" not in summary["by_category"] and summary["archive_open_sessions"] == 0
+    assert set(_search(m).values()) == {"gone"}
+
+
+def test_a_row_the_old_day_limit_gave_up_on_is_looked_at_once_more(m, tmp_path):
+    from _measure import archive_proof
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT))
+    _row(m, "toolu_a", main, verdict="unknown")
+    _row(m, "toolu_b", main, verdict="unknown")
+    assert _search(m) == {"toolu_a": "pointer", "toolu_b": "absent"}
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_proof._open(db) == {}
+
+
+def test_a_young_row_waits_for_its_running_session(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text("{}\n")
+    _row(m, "toolu_a", main, days=.5)
+    assert _search(m) == {"toolu_a": None}
+    assert m._get_savings_summary(days=30)["archive_open_sessions"] == 0
+
+
+def test_rows_older_than_the_proof_table_need_the_same_proof(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    # Two bookings of one size, one short result: it proves one of them.
+    main.write_text(_lines("toolu_a", SHORT, days=60) + _lines("toolu_other", "z" * 299, days=60))
+    _log(m, main)
+    first, second = _row(m, None, None, days=60), _row(m, None, None, days=60)
+    assert _search(m) == {"toolu_a": "pointer", f"event:{second}": "absent"}
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        m._ensure_counted_views(db)
+        assert db.execute("SELECT id FROM counted_savings_events").fetchall() == [(first,)]
+    assert _search(m) == {"toolu_a": "pointer", f"event:{second}": "absent"}
+
+
+@pytest.mark.parametrize("seconds", [1, 120])
+def test_an_older_row_needs_its_result_at_the_same_time(m, tmp_path, seconds):
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT, days=60, seconds=seconds))
+    _log(m, main)
+    _row(m, None, None, days=60)
+    assert ("pointer" in _search(m).values()) is (seconds == 1)
+
+
+def test_an_older_row_cannot_use_a_result_that_has_its_own_row(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT, days=60))
+    _log(m, main)
+    _row(m, "toolu_a", main, days=60, verdict="pointer")
+    event = _row(m, None, None, days=60)
+    assert _search(m) == {"toolu_a": "pointer", f"event:{event}": "absent"}
+
+
+def test_one_read_per_file_and_one_build_never_reads_everything(m, tmp_path, monkeypatch):
+    from _measure import archive_proof, savings_story, transcript_stream
+    for i in range(3):
+        path = tmp_path / f"s{i}.jsonl"
+        path.write_text(_lines(f"toolu_{i}", SHORT, days=3 + i) + _lines(f"toolu_{i}b", SHORT, days=3 + i))
+        for ident in (f"toolu_{i}", f"toolu_{i}b"):
+            _row(m, ident, path, days=3 + i, session=f"{SID[:-1]}{i}")
+    read, real = [], transcript_stream._raw_binary_lines
+    monkeypatch.setattr(transcript_stream, "_raw_binary_lines", lambda f: read.append(Path(f.name).name) or real(f))
+    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    assert _search(m) == {"toolu_0": "pointer", "toolu_0b": "pointer", "toolu_1": None, "toolu_1b": None,
+                          "toolu_2": None, "toolu_2b": None}
+    assert read == ["s0.jsonl"]
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_proof.open_sessions(db) == 2
+        assert archive_proof.open_sessions(db, _when(4.5).isoformat()) == 1
+    action = m._action_savings_components({"session_effect": {"available": True}, "archive_open_sessions": 2}, {})
+    assert action["costs_pending"] and not action["costs_counted"]
+    assert savings_story.so_far(action) == (
+        ", so far\n  i  Still checking older sessions (2 sessions left). This total can change.")
+    monkeypatch.setattr(archive_proof, "PASS_BYTES", 1)
+    assert set(_search(m, everything=True).values()) == {"pointer"}
+    assert sorted(read) == ["s0.jsonl", "s1.jsonl", "s2.jsonl"]
+
+
+def test_open_rows_reach_the_page(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    from test_savings_story_fold_basis import base, story
+    _row(m, "toolu_a", tmp_path / "s.jsonl")
+    monkeypatch.setattr(archive_proof, "search", lambda *a, **k: None)
+    assert m._get_merged_savings(days=30)["archive_open_sessions"] == 1
+    s = base()
+    s["overall_headline"] = {"usd": 74.55, "since": "2025-11-01"}
+    s["action_savings"].update(costs_pending=True, costs_pending_sessions=1, proofs_pending=True)
+    html = story({"runtime": "claude", "savings": s})
+    assert "Still checking older sessions (1 session left). These totals can still change." in html
+
+
+def test_never_in_a_hook_and_an_unreadable_file_stays_open(m, tmp_path, monkeypatch):
+    from _measure import archive_proof
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT))
+    _row(m, "toolu_a", main)
+    with monkeypatch.context() as hook:
+        hook.setenv("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", "1")
+        assert _search(m) == {"toolu_a": None}
+    with monkeypatch.context() as broken:
+        def fail(*_args):
+            raise PermissionError
+        broken.setattr(archive_proof, "_search", fail)
+        assert _search(m) == {"toolu_a": None}
+    assert _search(m) == {"toolu_a": "pointer"}
+
+
+def test_an_old_check_does_not_hide_a_host_that_stopped_replacing(m, tmp_path):
+    main = tmp_path / "s.jsonl"
+    main.write_text(_lines("toolu_a", SHORT))
+    _row(m, "toolu_a", main)
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        now = datetime.now().isoformat()
+        db.executemany("INSERT INTO archive_verifications VALUES (?,?,NULL,?,8000,300,NULL,?,'full',?)",
+                       [(f"new{i}", SID, TOOL, now, now) for i in range(3)])
+    assert _search(m)["toolu_a"] == "pointer"
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        assert archive_verify.health(db)["status"] == "warning"
+
+
+def test_codex_rows_are_judged_by_their_rollout(m, tmp_path, monkeypatch):
+    from _measure import archive_void_codex
+    event = _row(m, None, None)
+    late = _row(m, None, None, days=2)
+    rollout = tmp_path / "rollout.jsonl"
+    monkeypatch.setattr(archive_void_codex, "rollout_index", lambda: {SID: [rollout]})
+    monkeypatch.setattr(archive_void_codex, "void_ids", lambda paths, rows: {late})
+    assert _search(m) == {f"event:{event}": "pointer", f"event:{late}": "absent"}
+
+
+FETCH = {"type": "tool_use", "id": "f", "name": "Bash", "input": {"command": "python3 measure.py expand toolu_a"}}
+READ = {"type": "tool_use", "id": "r", "name": "Read", "input": {"file_path": "a.py"}}
+
+
+@pytest.mark.parametrize("calls,feature,charged", [
+    ([FETCH], "tool_archive", 50000), ([FETCH, READ], "tool_archive", 0),
+    ([FETCH, dict(FETCH, id="g")], "tool_archive", 50000),
+    ([READ], "refetch_denial", 50000), ([READ, dict(READ, id="s")], "refetch_denial", 0)])
+def test_only_a_request_made_for_the_fetch_is_an_extra_one(m, tmp_path, calls, feature, charged):
+    path, now = tmp_path / "s.jsonl", datetime.now()
+    with sqlite3.connect(m.TRENDS_DB) as db:
+        db.execute("INSERT INTO savings_events(timestamp,event_type,session_id,session_uuid,tokens_saved,detail) "
+                   "VALUES (?,'expand_round_trip',?,?,0,?)",
+                   (now.isoformat(), SID, SID, f"toolu_a ({feature}) round_trip_unknown"))
+    _log(m, path)
+
+    def request(seconds, ident, content):  # one line per call, as Claude Code writes them
+        return "".join(json.dumps({
+            "timestamp": (now + timedelta(seconds=seconds + i / 10)).isoformat(), "requestId": ident,
+            "type": "assistant", "message": {"model": "claude-sonnet-4-6", "content": [block],
+                                             "usage": {"cache_read_input_tokens": 50000}}}) + "\n"
+            for i, block in enumerate(content))
+    path.write_text(request(-5, "asks", calls) + request(5, "next", [{"type": "text", "text": "ok"}]))
+    for _ in range(2):
+        summary = m._get_savings_summary(days=1)
+        assert (summary["expand_round_trip_tokens"], summary["round_trip_unknown"]) == (charged, 0)

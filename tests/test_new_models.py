@@ -29,12 +29,8 @@ GROUPS = {
 
 def copy_repo(target):
     """Every file of this checkout except the website, as a repo of its own that cannot reach the real one."""
-    listed = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=REPO, check=True,
-                            capture_output=True).stdout.decode().split("\0")
-    for rel in listed:
-        if rel and not rel.startswith("docs-site/") and (REPO / rel).is_file():
-            (target / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO / rel, target / rel)
+    shutil.copytree(REPO, target, ignore=shutil.ignore_patterns(
+        ".git", "node_modules", "docs-site", ".venv", ".pytest_cache", "__pycache__", "*.pyc"))
     for step in (["init", "-q"], ["add", "-A"]):  # some tests ask git which files are tracked
         subprocess.run(["git", *step], cwd=target, check=True, capture_output=True)
     return target

@@ -474,7 +474,7 @@ export async function gather(
   const home = await readHome(io)
   const autoCompactWindow = io.envAutoCompactWindow ? await attempt(() => io.envAutoCompactWindow!(), undefined) : undefined
   const rawUsage = await attempt(() => io.usage(), null)
-  const reported = parseUsage(rawUsage, autoCompactWindow, base?.compactWindow)
+  const reported = parseUsage(rawUsage, autoCompactWindow, base?.compactWindow, base?.tunedWindow)
   // A limit does not vanish mid-session: a refresh that comes back without one (right
   // after a compact, say) keeps the last known value; once that window has renewed, 0%.
   const keep = (fresh: Limit | null, last: Limit | null | undefined): Limit | null => {
@@ -519,6 +519,7 @@ export async function gather(
     ...(base?.cacheModel ? { cacheModel: base.cacheModel } : {}),
     ...(base?.keepwarmNote ? { keepwarmNote: base.keepwarmNote } : {}),
     compactWindow: base?.compactWindow ?? null,
+    tunedWindow: base?.tunedWindow ?? null,
     checkpointEpoch: base?.checkpointEpoch ?? null,
     earlierCheckpoint: base?.earlierCheckpoint ?? null,
     compactions: base?.compactions ?? null,
@@ -548,6 +549,7 @@ export async function gather(
           keepwarmNote: status.keepwarmNote,
           // An answer with no window means the user has none now: a kept one must not linger.
           compactWindow: status.compactWindow,
+          tunedWindow: status.tunedWindow,
           checkpointEpoch: status.checkpointEpoch,
           earlierCheckpoint: status.earlierCheckpoint,
           compactions: status.compactions ?? kept.compactions,
@@ -571,7 +573,8 @@ export async function gather(
   // resolver (the status command); when its answer differs from what the first parse assumed, the
   // context figures are read again against it.
   const windowNow = smallerCompactWindow(autoCompactWindow, facts.compactWindow)
-  const context = windowNow === smallerCompactWindow(autoCompactWindow, base?.compactWindow) ? usage : { ...usage, ...contextOf(parseUsage(rawUsage, autoCompactWindow, facts.compactWindow)) }
+  const sameWindow = windowNow === smallerCompactWindow(autoCompactWindow, base?.compactWindow) && facts.tunedWindow === (base?.tunedWindow ?? null)
+  const context = sameWindow ? usage : { ...usage, ...contextOf(parseUsage(rawUsage, autoCompactWindow, facts.compactWindow, facts.tunedWindow)) }
 
   return {
     sessionId: sid,

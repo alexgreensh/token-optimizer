@@ -2131,10 +2131,10 @@ def _resolve_compact_window(model, env=None, settings=None):
         except Exception:
             model_window = 1_000_000
 
-    # Before Claude Code 2.1.334 the default was 967K. An unknown version counts as current.
-    host = _measure_facade.re.search(r"claude-code[_-](\d+)[.-](\d+)[.-](\d+)", str(env.get("AI_AGENT") or ""))
-    old_host = bool(host) and tuple(map(int, host.groups())) < (2, 1, 334)
-    default_tokens = ((967_000 if old_host else _measure_facade._COMPACT_WINDOW_1M_DEFAULT)
+    # An unknown Claude Code version counts as current.
+    from . import lean_resume_threshold as limits
+    pct = limits.percent(_measure_facade, env)
+    default_tokens = (limits.default_window(_measure_facade, model, env, pct)
                       if model_window >= 1_000_000 else model_window)
     default_source = (
         f"default (~{default_tokens // 1000}K for 1M-native models)" if model_window >= 1_000_000
@@ -2147,12 +2147,12 @@ def _resolve_compact_window(model, env=None, settings=None):
 
     # 1. env var wins over every settings source.
     raw_env = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-    parsed = _measure_facade._parse_compact_window_value(raw_env)
+    parsed = limits.env_window(_measure_facade, raw_env, env)
     if parsed is not None:
         tokens = _measure_facade._clamp_compact_window(parsed)
         source = f"env CLAUDE_CODE_AUTO_COMPACT_WINDOW={raw_env}"
         if str(raw_env).strip() != str(tokens):
-            # The host's own reading ("500k" is 500, floored) is not the number
+            # The host's own reading ("500" is 500, floored) is not the number
             # the user typed: say so instead of presenting it as their override.
             if tokens == parsed:
                 source += f" (read as {parsed})"
@@ -2202,16 +2202,7 @@ def _resolve_compact_window(model, env=None, settings=None):
     # to: it is the USED percentage at which compaction runs, so a lower value
     # compacts earlier. Values outside 1..100 cannot raise the threshold and
     # are ignored.
-    pct = None
-    raw_pct = env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
-    if raw_pct is not None:
-        # The host reads it with parseFloat: a float prefix, "50.5" and "50%" count.
-        m_pct = _measure_facade._HOST_FLOAT_PREFIX_RE.match(str(raw_pct).strip())
-        try:
-            pct = float(m_pct.group(0)) if m_pct else None
-        except ValueError:
-            pct = None
-    if pct is not None and _measure_facade.math.isfinite(pct) and 1 <= pct < 100:
+    if pct is not None:
         tokens = int(tokens * pct / 100)
         source += f" x CLAUDE_AUTOCOMPACT_PCT_OVERRIDE={pct:g}%"
         user_override = True

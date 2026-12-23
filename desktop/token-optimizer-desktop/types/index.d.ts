@@ -79,6 +79,7 @@ export type TokenOptimizerDesktopSession = {
   keepwarmNote?: string
   /** The user's compact window from settings or /autocompact, as the status command resolved it. */
   compactWindow?: number | null
+  tunedWindow?: number | null
   /** When Token Optimizer last saved a checkpoint, epoch seconds. */
   checkpointEpoch: number | null
   /** The earlier session's checkpoint flagged as resumable for this one (epoch seconds). */

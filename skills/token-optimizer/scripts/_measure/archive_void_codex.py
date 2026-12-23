@@ -8,13 +8,15 @@ that rollout. When the rollout covers the event and no such pointer is there
 (the full output stayed, or nothing was replaced), the row is void evidence.
 Rollouts that end before the event are still being written: no verdict yet.
 """
+import io
 import json
 import re
 import shutil
 import subprocess
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from . import transcript_stream
+from . import report_work, transcript_stream
 
 _ROW = re.compile(r'^replaced (\S+) \(([\d,]+) chars -> ([\d,]+) chars\)')
 _UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
@@ -22,6 +24,7 @@ _UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 _ID = re.compile(r'^rollout-.*?-(' + _UUID + r')(?:_' + _UUID + r')*\.jsonl(?:\.zst)?$')
 _OUTPUT_TYPES = ('function_call_output', 'custom_tool_call_output', 'mcp_tool_call_output')
 WINDOW_SECONDS = 20
+REST_BYTES = 4 * 1024 * 1024
 
 
 def _roots():
@@ -52,37 +55,84 @@ def rollout_index(roots=None):
 
 
 def _lines(path):
-    """Raw lines of a rollout, decompressing .zst; None when it cannot be read."""
+    """Raw lines of a rollout, one at a time, unpacking .zst; None when it cannot be read."""
     path = Path(path)
     if path.suffix != '.zst':
         try:
             return transcript_stream.binary_lines(path)
         except OSError:
             return None
+    handle = _unpacked(path)
+    return None if handle is None else _bounded(handle)
+
+
+def _unpacked(path):
+    """An open stream of the unpacked log, never the whole of it; None without a way to unpack."""
     try:
         from compression import zstd  # Python 3.14+
-        with zstd.open(path, 'rb') as stream:
-            return stream.read().splitlines()
+        return zstd.open(path, 'rb')
     except ImportError:
         pass
-    except (OSError, ValueError, EOFError):
+    except OSError:
         return None
     try:
         import zstandard
-        with path.open('rb') as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
-            return stream.read().splitlines()
+        return _Package(zstandard.ZstdDecompressor().stream_reader(path.open('rb')))
     except ImportError:
         pass
-    except (OSError, ValueError, EOFError):
+    except OSError:
         return None
     tool = shutil.which('zstd')
     if not tool:
         return None
     try:
-        done = subprocess.run([tool, '-dc', '--', str(path)], capture_output=True, timeout=120, check=False)
+        return _Tool([tool, '-dc', '--', str(path)])
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout.splitlines() if done.returncode == 0 else None
+
+
+class _Package(io.BufferedReader):
+    """The zstandard package ends quietly where a cut-off file ends. A log ends with a line break, so a last
+    line without one is an OSError."""
+
+    def readline(self, size):
+        line = super().readline(size)
+        if line and len(line) < size and not line.endswith(b'\n'):
+            raise OSError('the log is cut off')
+        return line
+
+
+class _Tool:
+    """The output of the zstd program. A failure or two minutes without an end is an OSError."""
+
+    def __init__(self, command):
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.timer = threading.Timer(120, self.process.kill)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def __enter__(self):
+        return self
+
+    def readline(self, size):
+        line = self.process.stdout.readline(size)
+        if not line and self.process.wait():
+            raise OSError('zstd stopped early')
+        return line
+
+    def __exit__(self, *_error):
+        self.timer.cancel()
+        self.process.stdout.close()
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+
+def _bounded(handle):
+    try:
+        yield from transcript_stream._raw_binary_lines(handle)
+    except Exception as exc:  # each library has an error of its own for a broken file
+        raise OSError('the log cannot be unpacked') from exc
 
 
 def _local(stamp):
@@ -94,33 +144,40 @@ def outputs(path):
     lines = _lines(path)
     if lines is None:
         return None
-    out, last = [], None
-    for line in lines:
-        if b'"timestamp"' not in line:
-            continue
-        try:
-            record = json.loads(line)
-            stamp = _local(record.get('timestamp'))
-        except (ValueError, TypeError, AttributeError, OverflowError):
-            continue
-        last = stamp if last is None or stamp > last else last
-        if b'call_output' not in line:
-            continue
-        payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
-        if payload.get('type') not in _OUTPUT_TYPES:
-            continue
-        compact = payload.get('_optimizer_archive_chars')
-        if isinstance(compact, list) and len(compact) == 2:
-            out.append((stamp, *compact))
-            continue
-        value = payload.get('output')
-        if isinstance(value, str):
-            text = full = len(value)
-        else:
-            items = value if isinstance(value, list) else []
-            text = sum(len(item.get('text') or '') for item in items if isinstance(item, dict))
-            full = len(json.dumps(value))
-        out.append((stamp, text, full))
+    out, last, read = [], None, 0
+    try:
+        for line in lines:
+            read += len(line)
+            if read >= REST_BYTES:
+                report_work.checkpoint()
+                read = 0
+            if b'"timestamp"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+                stamp = _local(record.get('timestamp'))
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                continue
+            last = stamp if last is None or stamp > last else last
+            if b'call_output' not in line:
+                continue
+            payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
+            if payload.get('type') not in _OUTPUT_TYPES:
+                continue
+            compact = payload.get('_optimizer_archive_chars')
+            if isinstance(compact, list) and len(compact) == 2:
+                out.append((stamp, *compact))
+                continue
+            value = payload.get('output')
+            if isinstance(value, str):
+                text = full = len(value)
+            else:
+                items = value if isinstance(value, list) else []
+                text = sum(len(item.get('text') or '') for item in items if isinstance(item, dict))
+                full = len(json.dumps(value))
+            out.append((stamp, text, full))
+    except OSError:
+        return None
     return None if Path(path).suffix != '.zst' and transcript_stream.needs_resume(path) else (out, last)
 
 

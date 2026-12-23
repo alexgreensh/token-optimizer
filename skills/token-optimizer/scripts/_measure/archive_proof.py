@@ -11,7 +11,8 @@ What it stores in archive_verifications:
   pointer  the short version is in the transcript: the saving counts
   full     the whole result is there: nothing was saved
   absent   every file was read to its end and the result is in none of them
-           (a single line over 16 MB is skipped, as everywhere)
+           (a single line over 16 MB is skipped, as everywhere), or a Codex log
+           does not show it
   gone     there is no transcript left to look at
   unreadable  a file could not be read on three different days
 ``unknown`` comes from versions that gave up after a day without this search, so

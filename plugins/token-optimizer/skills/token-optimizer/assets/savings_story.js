@@ -677,6 +677,12 @@ function savingsLimitWindows(rw, ratio, versus) {
   return html;
 }
 
+// Tokens without a known price can stay for ever: they are left out and named, and never hide the card.
+function savingsUnpricedNote(sv) {
+  var missing = [sv.since_install, sv.action_savings].some(function(t) { return t && t.pricing_complete === false; });
+  return missing ? '<p class="st-sub">Some tokens have no known price and are left out.</p>' : '';
+}
+
 // The weekly limit card: how much further your limit goes with Token Optimizer.
 // The headline is the cost ratio minus one ("more work fits"), never the
 // share-of-cost-avoided figure, which belongs to the transformation card.
@@ -688,7 +694,7 @@ function savingsLimitsHtml(data) {
   var sv = (data && data.savings) || {}, ba = sv.before_after || {};
   var action = sv.action_savings || {}, si = sv.since_install || {};
   if (num(si.total_usd) < 0 || num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 ||
-      ba.transformation_state === 'net_negative' || si.pricing_complete === false || action.pricing_complete === false) return warmCard;
+      ba.transformation_state === 'net_negative') return warmCard;
   var weekly = typeof weeklyLimitCardHtml === 'function' ? weeklyLimitCardHtml(data, warm) : '';
   if (weekly) return weekly;
   if (!rw || typeof rw !== 'object') return warmCard;
@@ -700,7 +706,7 @@ function savingsLimitsHtml(data) {
     return '<div class="card st-card st-limits-card"><div class="st-limits__head"><h2 class="st-h">Your limits go further</h2>' +
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + Math.round(Number(gainFb.pct)) + '%</span></p>' +
       '<p class="st-lead">more work from the same budget, counted from what Token Optimizer itemized in the last ' + savingsN(Number(gainFb.window_days) || 30, 'day') + '</p></div>' +
-      '<div class="st-limits__body">' + savingsLimitsLifetime(data) + warm +
+      '<div class="st-limits__body">' + savingsLimitsLifetime(data) + warm + savingsUnpricedNote(sv) +
       '</div></div>';
   }
   if (!(ratio > 1)) return warmCard;
@@ -759,7 +765,7 @@ function savingsLimitsHtml(data) {
     '</div>' +
     '<div class="st-limits__body">' +
       bars + warm +
-      '<p class="st-sub">' + esc(basis) + '</p>' + savingsLimitsLifetime(data) +
+      '<p class="st-sub">' + esc(basis) + '</p>' + savingsLimitsLifetime(data) + savingsUnpricedNote(sv) +
       (win && !live.length ? '<p class="st-sub">Last reading from your meter history.</p>' : '') +
       f.fold('How this is calculated', method) +
     '</div></div>';

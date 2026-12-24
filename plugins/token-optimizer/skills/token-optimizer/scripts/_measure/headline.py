@@ -75,9 +75,16 @@ def input_traffic(conn, start, end):
             'missing_rows': missing, 'combined_rows': combined}
 
 
+def _builds_page():
+    """A page build has its own limits. It inherits the hook's variable from whoever
+    started it, but the page it writes stays until the next build."""
+    from . import archive_proof, report_work
+    return report_work.building() in archive_proof.REPORTS | {archive_proof.WORKER}
+
+
 def effect(days, since=None):
     import os
-    if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL"):
+    if os.environ.get("TOKEN_OPTIMIZER_HOOK_STARTED_WALL") and not _builds_page():
         return {'available': False, 'reason': 'deferred'}
     try:
         from . import session_effect

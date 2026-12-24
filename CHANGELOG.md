@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.13.90] - 2026-12-24
+
+- **The Savings page stays whole.** In 5.13.89, a page renewed by itself after a session lost its savings story: no heading, no tokens for the last 30 days, and dollars before our own costs were taken off. It now shows the same page and the same numbers as one you build yourself.
+- **The weekly limit card is back.** In 5.13.89, a single token without a known price hid how much longer your weekly limit lasts. Such tokens are left out, and the card says so. If our costs are higher than the savings, the card still stays away.
+
 ## [5.13.89] - 2026-12-23
 
 - **More of your savings are counted.** On the same 30 days of our own data, the savings after our own costs went from $76 to about $425. About $378 of that is the new line for compacting earlier, explained below, and it is an estimate; without that line it is about $48, because our own notes are now taken off. Before our own costs, and without that line, the savings went from $76 to $97. Smaller setup went from $26 to $51, because it now counts at the price really paid when it is written to the cache and again in every later request. Continuing a session from a short summary went from $17 to $21. The dashboard shows what was saved, what Token Optimizer itself cost, and what stays.

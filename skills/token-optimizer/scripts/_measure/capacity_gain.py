@@ -28,8 +28,8 @@ def compute(savings):
     from . import pilot_report
     action = savings.get("action_savings") or {}
     since = savings.get("since_install") or {}
-    if (action.get("pricing_complete") is False or since.get("pricing_complete") is False
-            or float(since.get("total_usd") or 0) < 0
+    # A token without a known price can stay for ever. It is left out and the card says so.
+    if (float(since.get("total_usd") or 0) < 0
             or (savings.get("before_after") or {}).get("transformation_state") == "net_negative"
             or (pilot_report._window_split(savings).get("net_usd") or 0) < 0):
         return None

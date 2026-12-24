@@ -308,7 +308,7 @@ function savingsStoryHtml(data, extras) {
     var tipTotalLines = [{ html: 'Measured and estimated savings ' + part(totalUsd, 0) }];
     if (num(as.reread_usd) > 0) tipTotalLines.push({ html: 'Of which re-reads avoided ' + usd(as.reread_usd) });
     if (routing30 !== 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });
-    tipTotalLines.push({ html: 'At API prices. Costs are already taken off the total. Subscription limits use a separate meter.', note: true });
+    tipTotalLines.push({ html: 'At API prices. Costs are already taken off the total. It moves as days roll off.' + (incomplete ? ' Some tokens have no known price and are left out.' : ''), note: true });
     if (num(mr.potential_cost_usd) > 0) {
       var tipTarget = /sonnet/i.test(String(mr.target_model || '')) ? 'Sonnet' : /haiku/i.test(String(mr.target_model || '')) ? 'Haiku' : 'a lighter model';
       tipTotalLines.push({ html: 'Want more: route routine work to ' + tipTarget + ', about ' + usd(mr.potential_cost_usd) + ' more per ' + savingsN(days, 'day') + '.' });
@@ -326,9 +326,9 @@ function savingsStoryHtml(data, extras) {
     var oldSince = !hasDailyClose && SIh && SIh.all > 0
       ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-since">' + usd(SIh.all) + '</button>' +
         tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) + '<span class="st-mega__unit">saved since you installed' + soFar(soFarAll) + '</span></div>' : '';
-    var shown30 = usd(bigTotal), span30 = savingsN(days, 'day') + (hasDailyClose ? ' (moves as days roll off)' : '') + soFar(soFar30);
+    var shown30 = usd(bigTotal), span30 = savingsN(days, 'day') + soFar(soFar30);
     var tip30 = '<button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + shown30 + '</button>' + tipCard('st-tip-total', 'What makes up ' + shown30, tipTotalLines);
-    var rolling = '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + span30 + '</span>' + (bandCents.cost ? savingsGuess(bigTotal, bandCents.routing / 100) : '') + '</div>';
+    var rolling = '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">saved in the last ' + span30 + '</span>' + (bandCents.cost ? savingsGuess(bigTotal, bandCents.routing / 100) : '') + '</div>';
     var tokenLabel = (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ';
     var capacity = !incomplete && bigTotal >= 0 && !(SIh && SIh.all < 0) && s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
@@ -341,14 +341,15 @@ function savingsStoryHtml(data, extras) {
         capacity +
       '</div>' +
       (capacity ? savingsCapacityNote(s.capacity_gain) : '') +
-      (soFar30 || soFarAll ? '<p class="st-lead st-progress">' + (upgrading ? 'Updating your history after an upgrade' : as.proofs_pending === true ? 'Still checking older sessions' : 'Still counting what Token Optimizer itself added to your sessions') + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. ' + (upgrading ? 'These totals are in progress and will change when it finishes.' : 'These totals can still go up or down.') + '</p>' : '') +
+      (soFar30 || soFarAll ? '<p class="st-sub st-progress">' + (upgrading ? 'Updating your history after an upgrade' : as.proofs_pending === true ? 'Still checking older sessions' : 'Still counting older sessions') + (left > 0 ? ' (' + count(left) + ' session' + (left === 1 ? '' : 's') + ' left)' : '') + '. ' + (upgrading ? 'These totals are in progress and will change when it finishes.' : 'These totals can still go up or down.') + '</p>' : '') +
       f.fold('How this is calculated', method + (SIh && SIh.all > 0 ? savingsSinceInstallBody(data, SIh) : '') + savingsCountedSplit(s)) +
       '</div>';
   }
 
   // ---- 1b. Transformation and limits: both big, both with their method in a fold ----
-  out += savingsTransformationHtml(data);
-  out += savingsLimitsHtml(data);
+  // An undecided before-and-after is a side note: it sits beside the re-read card, below the numbers.
+  var undecided = savingsUnitsDisagree(s);
+  out += (undecided ? '' : savingsTransformationHtml(data)) + savingsLimitsHtml(data);
 
   // ---- 1c. Still on the table: opportunity, never part of a savings total ----
   out += savingsOnTableHtml(data, extras);
@@ -363,12 +364,13 @@ function savingsStoryHtml(data, extras) {
     var removedLabel = !(allRemoved > 0) || tok(allRemoved) === tok(removedOnce) ? '' :
       allRemoved > removedOnce ? ' (the part of the ' + tok(allRemoved) + ' removed whose later turns could be counted)' : ' (removals whose later turns could be counted)';
     cards.push('<div class="card st-card st-reread">' +
-      '<h2 class="st-h">' + (as.reread_available !== false && has(as.reread_usd) && num(as.reread_usd) > 0 && bigTotal > 0 ? usd(as.reread_usd) + ' of your ' + usd(bigTotal + bandCents.cost) + (bandCents.cost ? ' saved' : '') + ' came from re-reads avoided' : 'Removed once, saved on every later turn') + '</h2>' +
+      '<h2 class="st-h">' + (as.reread_available !== false && has(as.reread_usd) && num(as.reread_usd) > 0 && bigTotal >= num(as.reread_usd) ? usd(as.reread_usd) + ' of your ' + usd(bigTotal) + ' came from re-reads avoided' : 'Removed once, saved on every later turn') + '</h2>' +
       '<div class="st-reread__body"><p class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--tok st-mega--card">' + Math.round(carryN) + '&times;</span><span class="st-mega__unit">each token removed was not re-read ' + savingsN(carryN, 'time') + '</span></p>' +
       '<p class="st-lead">Removing <strong>' + savingsTok(removedOnce) + '</strong> once' + removedLabel + ' kept <strong>' + savingsTok(rereads) + '</strong> from being re-sent on later turns' +
         (num(cp.reread_usd) > 0 ? '. Worth ' + usd(cp.reread_usd) + ' at API prices.' : '.') + '</p></div>' +
       '</div>');
   }
+  if (undecided) cards.push(savingsDisagreeHtml(data));
   if (cards.length) out += '<div class="st-grid">' + cards.join('') + '</div>';
   out += (typeof leverSavingsHtml === 'function' ? leverSavingsHtml(data) : '');
   out += savingsCostTrendHtml(s.cost_per_message_trend);
@@ -419,7 +421,10 @@ function savingsGuess(saved, routing) {
 }
 // The latest correction of the headline, with its reason: in the fold, never beside the number.
 function savingsCorrectionNote(change) {
-  return !change ? '' : '<p>' + esc(savingsReason(change).replace(/\.$/, '') + ' (' + savingsStoryFmt().day(change.date) + (OWN_COST_REASON.test(change.reason) ? '' : ', ' + savingsCents(Math.abs(change.delta_usd)) + (change.delta_usd < 0 ? ' lower' : ' higher')) + ').') + '</p>';
+  if (!change) return '';
+  // A correction for what Token Optimizer costs says when, never how much.
+  var amount = OWN_COST_REASON.test(change.reason) || /recorded costs/i.test(change.reason) ? '' : ', ' + savingsCents(Math.abs(change.delta_usd)) + (change.delta_usd < 0 ? ' lower' : ' higher');
+  return '<p>' + esc(savingsReason(change).replace(/\.$/, '').replace(/^New recorded costs reduced since-install savings/, 'The since-install total was updated') + ' (' + savingsStoryFmt().day(change.date) + amount + ').') + '</p>';
 }
 function savingsCountedSplit(savings) {
   var counted = savings.counted_headline, note = savingsCorrectionNote((savings.overall_headline || {}).last_correction);
@@ -433,11 +438,13 @@ function savingsOverallFallback(data) {
   var s = data.savings || {}, overall = s.overall_headline, f = savingsStoryFmt();
   if (!overall) return '';
   var si = savingsSinceInstall(data), action = s.action_savings || {};
-  return '<div class="card st-hero">' + savingsOverallAmount(overall, '', data) +
-    '<div class="st-mega__item st-mega__item--card"><span class="st-mega st-mega--usd">' +
-    f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))) + '</span><span class="st-mega__unit">Last ' +
-    savingsN(Number(s.period_days) || 30, 'day') + ' (moves as days roll off)</span></div>' +
-    f.fold('How this is calculated', (si ? savingsSinceInstallBody(data, si) : '') + savingsCountedSplit(s)) + '</div>';
+  var span = savingsN(Number(s.period_days) || 30, 'day'), tokens = f.num((s.token_headline || {}).total_tokens);
+  function item(kind, value, label) { return '<div class="st-mega__item"><span class="st-mega st-mega--' + kind + '">' + value + '</span><span class="st-mega__unit">' + label + '</span></div>'; }
+  return '<section class="st" aria-label="What Token Optimizer saved"><div class="card st-hero"><h2 class="st-h">What Token Optimizer saved</h2><div class="st-mega__row st-mega__row--hero">' +
+    savingsOverallAmount(overall, '', data) + item('usd', f.usd(f.num(action.total_usd) + Math.max(0, f.num(action.routing_usd))), 'saved in the last ' + span) +
+    (tokens > 0 ? item('tok', f.tok(tokens), (tokens == 1 ? 'token' : 'tokens') + ' kept out of context in ' + span) : '') + '</div>' +
+    f.fold('How this is calculated', (si ? savingsSinceInstallBody(data, si) : '') + savingsCountedSplit(s)) + '</div>' +
+    (typeof weeklyLimitCardHtml === 'function' ? weeklyLimitCardHtml(data, '') : '') + '</section>';
 }
 
 function savingsLimitsLifetime(data) {
@@ -577,7 +584,7 @@ function savingsDisagreeHtml(data) {
     : 'Your two ways of counting work do not agree.';
   line = line ? line.charAt(0).toUpperCase() + line.slice(1) + '.' : fallback;
   return '<div class="card st-card st-transform"><h2 class="st-h">What the same work used to cost</h2>' +
-    '<p class="st-unsure">Can&rsquo;t tell yet whether your budget goes further.</p>' +
+    '<p class="st-lead st-unsure">Can&rsquo;t tell yet whether your budget goes further.</p>' +
     '<p class="st-lead">' + esc(line) + ' This is a difference between two periods, not attributed to Token Optimizer.</p>' +
     savingsOtherUnits(rest) +
     '</div>';
@@ -790,7 +797,8 @@ function savingsOnTableHtml(data, extras) {
       '. Trimming it back is worth the ' + tok(lb.growth_tokens) + '-token difference &times; ' + savingsN(lb.calls, 'call') + ' on this computer in the last ' + savingsN(lb.period_days || days, 'day') + ' &times; each call&rsquo;s cache-read price.</li>');
   }
   if (!rows.length) return '';
-  var total = rows.reduce(function(a, r) { return a + r.usd; }, 0);
+  // Whole dollars on screen: the total is the sum of the rows as shown.
+  var total = rows.reduce(function(a, r) { return a + (r.usd < 1 ? r.usd : Math.round(r.usd)); }, 0);
   function fixBtn(r) {
     var fx = r.fix;
     if (!fx || !fx.view) return '';
@@ -805,7 +813,7 @@ function savingsOnTableHtml(data, extras) {
     '<div class="st-table__rows"><ul class="st-rows st-rows--card">' + rows.map(function(r) {
       return '<li><span>' + esc(r.label) + '<span class="st-sub">' + esc(r.action) + '</span></span>' +
         '<span class="st-fixcell"><span class="st-v">' + usd(r.usd) + '</span>' + fixBtn(r) + '</span></li>';
-    }).join('') + '</ul>' +
+    }).join('') + '</ul></div></div><div class="st-table__folds">' +
     f.fold('How each one is sized', '<ul>' + how.join('') + '</ul><p>Valued at API rates, per ' + savingsN(days, 'day') + '. None of this is in any savings total.</p>') +
     (Array.isArray(extras.parts) && extras.parts.length
       ? f.fold('More changes you could make',
@@ -813,7 +821,7 @@ function savingsOnTableHtml(data, extras) {
         extras.parts.map(function(p) { return '<p>' + esc(p) + '</p>'; }).join('') +
         (extras.optimizerHint ? '<p>Run <strong>/token-optimizer</strong> and follow its suggestions to claim it.</p>' : ''))
       : '') +
-    '</div></div></div>';
+    '</div></div>';
 }
 
 // Cost per message: shown only when it fell at least 10% from the first month.

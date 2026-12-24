@@ -65,9 +65,10 @@ function savingsRowLabel(key, label, v) {
   var output = /^(bash_|cmd_)/.test(key) || /^(build_output_compress|crossturn_dedup|pipe_compress|large_output_policy|codex_command_compress)$/.test(key);
   return label + (output && key !== 'bash_archive_reexpand' && Number((v || {}).tokens_saved) > 0 ? ', command output removed, before repeat-reads' : '');
 }
+var OWN_COST_REASON = /Token Optimizer's own cost is now counted in every session\./;
 // Reasons stored without their day never say "this day".
 function savingsReason(change) {
-  return String(change.reason).replace(/ for this day(?=\.?$)/, '');
+  return String(change.reason).replace(/ for this day(?=\.?$)/, '').replace(OWN_COST_REASON, 'Every session was counted again, more strictly.');
 }
 
 // The hero rows: measured and estimated, each {key,label,usd,tok,why}. Shared
@@ -150,7 +151,7 @@ function savingsStoryBands(data) {
   var totalUsd = mUsd + eUsd - ownCost, totalTok = sum(knownRows, 'tok') + sum(estimated, 'tok');
   var unpriced = knownRows.filter(function(r) { return measured.indexOf(r) < 0; });
   return { measured: measured, estimated: estimated, measuringNames: measuringNames, trimLedger: trimLedger, trims: trims,
-           mUsd: mUsd, eUsd: eUsd, ownCost: ownCost, earlyCost: earlyCost, netted: otherEstUsd < -0.005, totalUsd: totalUsd, totalTok: totalTok, unpricedTok: sum(unpriced, 'tok'),
+           mUsd: mUsd, eUsd: eUsd, ownCost: ownCost, totalUsd: totalUsd, totalTok: totalTok, unpricedTok: sum(unpriced, 'tok'),
            modeledTok: sum(knownRows.filter(function(r) { return r.modeled; }), 'tok') };
 }
 
@@ -194,7 +195,6 @@ function savingsStoryHtml(data, extras) {
           (r.why ? '. ' + esc(r.why) : '') + '</li>';
       }).join('') + '</ul>';
     }
-    var overhead = se.overhead || {};
     var carry = s.lean_resume_carry || {};
     var incomplete = cp.pricing_complete === false || as.reread_pricing_complete === false || as.pricing_complete === false;
     var archive = (s.by_category || {}).tool_archive;
@@ -256,8 +256,8 @@ function savingsStoryHtml(data, extras) {
       }
     }
     var logged = measured.filter(function(r) { return !r.modeled; }), modeled = measured.filter(function(r) { return r.modeled; });
-    var method = (mr.routing_enabled === false ? '<p>Routing off</p>' : '') + '<p><strong>Last ' + savingsN(days, 'day') + ', ' + (bandCents.cost ? 'saved ' : '') + savingsCents(allCents / 100 + bandCents.cost) + '</strong>: measured ' + savingsCents(cents(logged) / 100) +
-        (modeled.length ? ', modeled ' + savingsCents(cents(modeled) / 100) : '') + ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(bandCents.routing / 100) : '') + '.</p>' + savingsStays(allCents / 100 + bandCents.cost, bandCents.cost, allCents / 100, B.netted, B.earlyCost) +
+    var method = (mr.routing_enabled === false ? '<p>Routing off</p>' : '') + '<p><strong>Last ' + savingsN(days, 'day') + ', ' + savingsCents(allCents / 100) + '</strong>: measured ' + savingsCents(cents(logged) / 100) +
+        (modeled.length ? ', modeled ' + savingsCents(cents(modeled) / 100) : '') + ', estimated ' + savingsCents(cents(estimated) / 100) + (routing30 > 0 ? ', routing ' + savingsCents(bandCents.routing / 100) : '') + '.</p>' + savingsNetNote(bandCents.cost) +
       table('Measured, counted event by event', logged) +
       table('Modeled, repeat reads after logged removals', modeled) +
       catBreakdown +
@@ -274,13 +274,12 @@ function savingsStoryHtml(data, extras) {
       (builtinGlob && num(builtinGlob.tokens_saved) > 0 ? '<p>' + esc(builtinGlob.label || 'Built-in Glob compression') + ': ' + savingsTok(builtinGlob.tokens_saved) + ' (' + usd(builtinGlob.cost_saved_usd) + ') across ' + savingsN(builtinGlob.events, 'call') + ', before repeat-reads.</p>' : '') +
       (bigRead && num(bigRead.events) > 0 ? '<p>' + esc(bigReadLabel) + ': ' + count(bigRead.events) + ' preview' + (num(bigRead.events) === 1 ? '' : 's') + ', ' + savingsTok(bigRead.tokens_saved) + ' (' + usd(bigRead.cost_saved_usd) + ' once, before repeat-reads).</p>' : '') +
       (bashExpand ? '<p>Bash compression, net of re-expands: ' + usd(bashNet) + ' once, before repeat-reads.</p>' : '') +
-      (num((as.estimates_usd || {}).expand_overhead) ? '<p>Estimated expand-command overhead: ' + usd(Math.abs(as.estimates_usd.expand_overhead)) + '.</p>' : '') +
       (num((as.estimates_usd || {}).handover_rerun) > 0 ? '<p>Continuity handovers, ' + usd(as.estimates_usd.handover_rerun) + ' (estimated): sessions resumed from a saved checkpoint re-read fewer stale files than sessions that started cold, and that gap is counted here.</p>' : '') +
       (totalTok > 0 ? '<p>The ' + tok(totalTok) + (totalTok == 1 ? ' token' : ' tokens') + ' kept out of context are measured and estimated' + (num(th.reload_avoided_tokens) > 0 ? ': ' + tok(th.reload_avoided_tokens) + ' of them are estimated reloads avoided' : '') +
         (B.modeledTok > 0 ? '; ' + tok(B.modeledTok) + ' are modeled re-reads' : '') + (B.unpricedTok > 0 ? '; ' + tok(B.unpricedTok) + ' have no price yet' : '') + '.</p>' : '') +
       '<p>Measured rows come from the ledger: each removal and the cache rate the next call would have paid. Modeled rows price every later turn that would have re-read it, up to the session&rsquo;s next compaction.</p>' +
       (s.token_type_breakdown && Object.keys(s.token_type_breakdown).length ? '<p>Token types cover only ledger events with recorded turn classes. Repeat reads are modeled as cache reads except for detected cache rebuilds; write totals include detected rebuilds and initial removals recorded at a write rate. Unclassified tokens are excluded.</p>' : '') +
-      savingsPerSessionHtml(ps, overhead) +
+      savingsPerSessionHtml(ps) +
       (incomplete ? '<p>Priced subtotal only. Some costs or credits are unknown.</p>' : '') +
       coverage +
       (carry.available && num(carry.carry_cost_usd) > 0 ? '<p>Diagnostic, not counted' + ': the older target-session proxy suggested ' +
@@ -306,7 +305,7 @@ function savingsStoryHtml(data, extras) {
     }
     var whole = savingsAllocate([totalUsd, routing30], 1);
     function part(v, i) { return usd(Math.abs(bigTotal) < 1 ? v : whole[i] || v); }
-    var ownCost = bandCents.cost, tipTotalLines = [{ html: ownCost ? 'Saved ' + savingsCents(bandCents.total / 100 + ownCost) + ', own costs ' + savingsCents(ownCost) + ', what stays ' + savingsCents(bandCents.total / 100) : 'Measured and estimated savings ' + part(totalUsd, 0) }];
+    var tipTotalLines = [{ html: 'Measured and estimated savings ' + part(totalUsd, 0) }];
     if (num(as.reread_usd) > 0) tipTotalLines.push({ html: 'Of which re-reads avoided ' + usd(as.reread_usd) });
     if (routing30 !== 0) tipTotalLines.push({ html: 'Model routing (estimate) ' + part(routing30, 1) });
     tipTotalLines.push({ html: 'At API prices. Costs are already taken off the total. Subscription limits use a separate meter.', note: true });
@@ -327,10 +326,9 @@ function savingsStoryHtml(data, extras) {
     var oldSince = !hasDailyClose && SIh && SIh.all > 0
       ? '<div class="st-mega__item"><button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-since">' + usd(SIh.all) + '</button>' +
         tipCard('st-tip-since', 'Since ' + esc(SIh.date || 'install'), tipSinceLines) + '<span class="st-mega__unit">saved since you installed' + soFar(soFarAll) + '</span></div>' : '';
-    var shown30 = ownCost ? savingsCents(bandCents.total / 100) : usd(bigTotal), span30 = savingsN(days, 'day') + (hasDailyClose || ownCost ? ' (moves as days roll off)' : '') + soFar(soFar30);
+    var shown30 = usd(bigTotal), span30 = savingsN(days, 'day') + (hasDailyClose ? ' (moves as days roll off)' : '') + soFar(soFar30);
     var tip30 = '<button type="button" class="st-mega st-mega--usd st-tip" aria-describedby="st-tip-total">' + shown30 + '</button>' + tipCard('st-tip-total', 'What makes up ' + shown30, tipTotalLines);
-    var rolling = ownCost ? savingsThree((incomplete ? 'Priced subtotal, last ' : 'Last ') + span30, bandCents.total / 100 + ownCost, ownCost, bandCents.routing / 100, tip30, B.earlyCost) :
-      '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + span30 + '</span></div>';
+    var rolling = '<div class="st-mega__item">' + tip30 + '<span class="st-mega__unit">' + (incomplete ? 'Priced subtotal, last ' : hasDailyClose ? 'Last ' : 'saved in the last ') + span30 + '</span>' + (bandCents.cost ? savingsGuess(bigTotal, bandCents.routing / 100) : '') + '</div>';
     var tokenLabel = (totalTok == 1 ? 'token' : 'tokens') + ' kept out of context in ';
     var capacity = !incomplete && bigTotal >= 0 && !(SIh && SIh.all < 0) && s.capacity_gain && !savingsUnitsDisagree(s) && !(typeof weeklyLimitShown === 'function' && weeklyLimitShown(data)) ? savingsCapacityMega(s.capacity_gain) : '';
     out += '<div class="card st-hero">' +
@@ -421,7 +419,7 @@ function savingsGuess(saved, routing) {
 }
 // The latest correction of the headline, with its reason: in the fold, never beside the number.
 function savingsCorrectionNote(change) {
-  return !change ? '' : '<p>' + esc(savingsReason(change).replace(/\.$/, '') + ' (' + savingsStoryFmt().day(change.date) + ', ' + savingsCents(Math.abs(change.delta_usd)) + (change.delta_usd < 0 ? ' lower' : ' higher') + ').') + '</p>';
+  return !change ? '' : '<p>' + esc(savingsReason(change).replace(/\.$/, '') + ' (' + savingsStoryFmt().day(change.date) + (OWN_COST_REASON.test(change.reason) ? '' : ', ' + savingsCents(Math.abs(change.delta_usd)) + (change.delta_usd < 0 ? ' lower' : ' higher')) + ').') + '</p>';
 }
 function savingsCountedSplit(savings) {
   var counted = savings.counted_headline, note = savingsCorrectionNote((savings.overall_headline || {}).last_correction);
@@ -462,19 +460,12 @@ function savingsCents(v) {
   return '$' + Math.max(0, v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function savingsThree(title, saved, cost, routing, tip, early) {
-  function fig(html, label, sub) { return '<div class="st-mega__item">' + html + '<span class="st-mega__unit">' + label + '</span>' + (sub || '') + '</div>'; }
-  return '<div class="st-three"><p class="st-mega__unit">' + title + '</p><div class="st-three__row">' + fig('<span class="st-mega st-mega--usd">' + savingsCents(saved) + '</span>', 'saved', savingsGuess(saved, routing)) +
-    fig('<span class="st-mega">' + savingsCents(cost) + '</span>', 'own costs', '<span class="st-sub">' + (!early ? 'Such as notes and fetching back shortened results.' : cost - early < 0.005 ? 'Earlier auto-compact.' : 'Such as notes, fetching back shortened results and earlier auto-compact.') + '</span>') + fig(tip, 'stays') + '</div></div>';
-}
-function savingsStays(saved, cost, stays, netted, early) {
-  function line(label, v, tag) { return '<li><span><' + tag + '>' + label + '</' + tag + '></span><span class="st-v"><' + tag + '>' + savingsCents(v) + '</' + tag + '></span></li>'; }
-  return !(cost >= 0.005) ? '' : '<ul class="st-rows st-stays">' + line('Saved', saved, 'strong') + (early && cost - early < 0.005 ? '' : line('Own costs, such as notes and fetching back shortened results' + (netted ? ', beyond the estimated savings' : ''), cost - (early || 0), 'span')) + (early ? line('Own costs: earlier auto-compact', early, 'span') : '') + line('What stays', stays, 'strong') + '</ul>';
-}
+// What Token Optimizer itself costs stays in the math and never on the page: no amount, no row.
+function savingsNetNote(cost) { return cost >= 0.005 ? '<p>Costs are already taken off the total, so the lines can add up to more.</p>' : ''; }
 // The since-install lines, then why the headline is above them. It has only part of the costs taken off: never add them back to it.
 function savingsEarlierCounts(s, SI) {
   var o = s.overall_headline, ai = (s.since_install || {}).all_in || {}, gap = o ? savingsStoryFmt().num(o.usd) - SI.all : 0;
-  return SI.all < 0 ? '' : savingsStays(SI.all + SI.cost, SI.cost, SI.all, !ai.estimates_usd, SI.earlyCost) + (gap > 1 ? '<p>' + savingsCents(gap) + ' more comes from earlier' +
+  return SI.all < 0 ? '' : savingsNetNote(SI.cost) + (gap > 1 ? '<p>' + savingsCents(gap) + ' more comes from earlier' +
     (o.rechecking || ai.remeasuring || ai.routing_pending ? ' counts. They are being checked again.' : ', less strict counts that the lines above no longer include.') + '</p>' : '');
 }
 // Since-install fold: the measured / estimated / routing split and its baseline.
@@ -846,7 +837,7 @@ function savingsCostTrendHtml(raw) {
     '<polyline fill="none" stroke="currentColor" stroke-width="3" points="' + points + '"></polyline>' + ticks + '</svg></div>';
 }
 
-function savingsPerSessionHtml(ps, overhead) {
+function savingsPerSessionHtml(ps) {
   var f = savingsStoryFmt(), num = f.num, has = f.has;
   ps = ps || {};
   var bp = ps.by_place || {};
@@ -855,14 +846,11 @@ function savingsPerSessionHtml(ps, overhead) {
   });
   if (!rows.length && num(ps.sessions) > 0 && has(ps.net_median)) rows = [['All sessions', ps]];
   if (!rows.length) return '';
-  overhead = overhead || {};
   return '<p><strong>Per session, share of that session&rsquo;s own context that never got sent</strong></p><ul>' + rows.map(function(r) {
       var v = r[1];
       return '<li>' + r[0] + ': typical ' + f.pct(v.net_median) + (has(v.net_p75) ? ', top quarter ' + f.pct(v.net_p75) + ' or more' : '') +
         ' (' + savingsN(v.sessions, 'session') + ')</li>';
-    }).join('') + '</ul><p>Medians of sessions with ledger entries, after subtracting the notes Token Optimizer itself adds' +
-    (num(overhead.usd) > 0 ? ' (' + savingsTok(overhead.reread_tokens) + ' re-read, about ' + f.usd(overhead.usd) + ')' : '') +
-    '. Cloud means the session&rsquo;s events were rebuilt from its transcript because its hooks ran on another machine.</p>' +
+    }).join('') + '</ul><p>Medians of sessions with ledger entries, after subtracting the notes Token Optimizer itself adds. Cloud means the session&rsquo;s events were rebuilt from its transcript because its hooks ran on another machine.</p>' +
     (bp.local && bp.local.best && bp.local.best.filtered ? '<p>Best local session is selected among sessions with at least 20 turns because the unfiltered best was small.</p>' : '');
 }
 
@@ -948,13 +936,13 @@ function savingsLedgerHtml(data) {
     B.measured.map(function(r) { return row(r.label + (r.modeled ? ' (modeled)' : ' (measured)'), r.cents / 100, r.tok); }).join('') +
     B.estimated.map(function(r) { return row(r.label + ' (estimated)', r.cents / 100, r.tok); }).join('') +
     (routing30 > 0 ? row('Model routing (estimated)', bandCents.routing / 100, 0) : '') +
-    (bandCents.cost ? '' : '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(bandCents.total / 100) + '</strong></span></li>') + '</ul>' + savingsStays(bandCents.total / 100 + bandCents.cost, bandCents.cost, bandCents.total / 100, B.netted, B.earlyCost);
+    '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(bandCents.total / 100) + '</strong></span></li></ul>' + savingsNetNote(bandCents.cost);
   var SI = savingsSinceInstall(data);
   if (SI) {
     out += '<h3 class="ts-section-label st-gap">Since you installed' + (SI.date ? ' on ' + esc(SI.date) : '') + ' (' + savingsN(SI.days, 'day') + ')</h3><ul class="st-rows">' +
       SI.parts.map(function(p) { return row(p[0], p[1], 0); }).join('') +
       (SI.routing ? row(savingsRoutingBasis(data).ledger, SI.routing, 0) : '') +
-      (SI.cost >= 0.005 || (s.overall_headline && Math.abs(s.overall_headline.usd - SI.all) >= 0.005) ? '' :
+      ((s.overall_headline && Math.abs(s.overall_headline.usd - SI.all) >= 0.005) ? '' :
         '<li><span><strong>Total</strong></span><span class="st-v"><strong>' + savingsCents(SI.all) + '</strong></span></li>') + '</ul>' + savingsEarlierCounts(s, SI);
   }
   var cp = s.counted_period || {};

@@ -278,6 +278,6 @@ def record_command(facade, args):
             print('Recorded. Your next report counts it.')
         else:
             usd = result['estimate_usd']
-            print('Careful estimate since then: ' + ('${:,.2f} saved.'.format(usd) if usd > 0 else 'no saving, own costs were ${:,.2f} higher than what it saved.'.format(-usd)))
+            print('Careful estimate since then: ' + ('${:,.2f} saved.'.format(usd) if usd > 0 else 'no saving.'))
             print("Nothing is recorded yet. Add --yes only if you made this change on Token Optimizer's advice.")
     return 0 if result['ok'] else 1

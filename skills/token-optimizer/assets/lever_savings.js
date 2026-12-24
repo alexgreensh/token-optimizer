@@ -148,7 +148,7 @@ function leverSavingsHtml(data) {
     return { html: r, usd: Number(((/<span class="st-v">\$([\d,.]+)/.exec(r) || [])[1] || '0').replace(/,/g, '')) };
   }).sort(function(a, b) { return b.usd - a.usd; }).map(function(r) { return r.html; });
   return '<div class="card st-card st-levers" data-card="lever-savings">' +
-    '<h2 class="st-h">Savings by feature, last ' + (days === 1 ? '1 day' : days + ' days') + '</h2>' +
+    '<h2 class="st-h">Savings by feature, last ' + days + (days === 1 ? ' day' : ' days') + '</h2>' +
     (counted.length ? '<ul class="st-rows">' + counted.join('') + '</ul>' : '') +
     (waiting.length ? fold(waiting.length + (counted.length ? ' more' : '') + ', not measured yet', '<ul class="st-rows">' + waiting.join('') + '</ul>') : '') +
     fold('How this is counted', '<p>Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Tools you hardly use stay listed by name and load when needed; TOKEN_OPTIMIZER_TOOL_LOADING=0 keeps them all in front. MCP servers you hardly use are announced by their first sentence and explained in full on first use; TOKEN_OPTIMIZER_LISTING_TRIM=0 announces them all in full. Observed and estimated tiers are kept separate.</p>') +

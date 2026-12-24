@@ -1227,8 +1227,7 @@ def main():
         for _measure_facade.label in ("probe-only", "predictor-sustain", "oracle-sustain"):
             _measure_facade.m = _measure_facade.modes[_measure_facade.label]
             print(f"  {_measure_facade.label:<18} net {_measure_facade._recs_usd(_measure_facade.m['net_usd']):>10}  "
-                  f"(saving ${_measure_facade.m['saving_usd']:.2f} - ping ${_measure_facade.m['ping_cost_usd']:.2f}; "
-                  f"{_measure_facade.m['pings']} pings, {_measure_facade.m['avoided_writes']} writes avoided)")
+                  f"({_measure_facade.m['pings']} pings, {_measure_facade.m['avoided_writes']} writes avoided)")
         print(f"  reconcile: probe_net={_measure_facade._recs_usd(_measure_facade.rec['probe_net'])} "
               f"(in-band={_measure_facade.rec['probe_in_band']}), "
               f"oracle_net={_measure_facade._recs_usd(_measure_facade.rec['oracle_net'])} "
@@ -1272,13 +1271,12 @@ def main():
             print(f"  {_measure_facade.label}: {_measure_facade.w['pings']} pings "
                   f"({_measure_facade.w.get('ok_count', 0)} ok, {_measure_facade.w.get('error_count', 0)} error, "
                   f"{_measure_facade.w.get('timeout_count', 0)} timeout), "
-                  f"spend ${_measure_facade.w['spend_usd']:.2f}, realized ${_measure_facade.w['realized_usd']:.2f}, "
                   f"NET {_measure_facade._recs_usd(_measure_facade.w['net_usd'])} "
                   f"({_measure_facade.w['realized_count']} realized / {_measure_facade.w['loss_count']} loss)")
             _measure_facade.orphans = _measure_facade.w.get("orphan_firing_count", 0)
             if _measure_facade.orphans:
                 print(f"      WARN: {_measure_facade.orphans} orphaned firing rows "
-                      f"(${_measure_facade.w.get('orphan_firing_usd', 0.0):.2f} spent, never resolved "
+                      f"(never resolved "
                       f"-- outcome booking may be broken)")
             _measure_facade.errs = _measure_facade.w.get("error_count", 0) + _measure_facade.w.get("timeout_count", 0)
             if _measure_facade.w["pings"] > 0 and _measure_facade.errs > _measure_facade.w["pings"] * 0.5:
@@ -1298,7 +1296,7 @@ def main():
             print("  top sessions by realized:")
             for _measure_facade.t in _measure_facade.tops:
                 print(f"    {_measure_facade.t['session_id'][:24]:<24}  realized ${_measure_facade.t['realized_usd']:.2f}  "
-                      f"spend ${_measure_facade.t['spend_usd']:.2f}  ({_measure_facade.t['pings']} pings)")
+                      f"({_measure_facade.t['pings']} pings)")
         _measure_facade.qv = _measure_facade.rep.get("quota_value")
         if _measure_facade.qv and _measure_facade.rep.get("billing") != "api":
             _measure_facade.m = _measure_facade.qv.get("meters") or {}
@@ -1402,15 +1400,13 @@ def main():
               f"(last {_measure_facade.fc['period_days']}d, {_measure_facade.fc['sessions']} sessions):")
         print(f"  ~{_measure_facade.toks} cache-write tokens spared  "
               f"({_measure_facade.fc['avoided_writes']} cold re-writes avoided)")
-        print(f"  API-equivalent: ${_measure_facade.fc['saving_usd']:.2f} saved  -  "
-              f"${_measure_facade.fc['ping_cost_usd']:.2f} keep-warm cost  =  "
-              f"{_measure_facade._recs_usd(_measure_facade.fc['net_usd'], plus=True)}/month net")
+        print(f"  API-equivalent: {_measure_facade._recs_usd(_measure_facade.fc['net_usd'], plus=True)}/month net, "
+              f"after the cost of keeping it warm")
         if _measure_facade.fc["positive"]:
             print(f"  Verdict: WORTH IT -- nets you ~${_measure_facade.fc['net_usd']:.0f}/mo in "
                   f"avoided token cost.")
         else:
-            print(f"  Verdict: not worth it on your history "
-                  f"(net {_measure_facade._recs_usd(_measure_facade.fc['net_usd'])}/mo).")
+            print("  Verdict: not worth it on your history: no net saving.")
         print("  Note: on a subscription you pay keep-warm's cost in rate-limit "
               "quota, not cash; the $ is the API-equivalent size of the win.")
         _measure_facade.sys.exit(0)

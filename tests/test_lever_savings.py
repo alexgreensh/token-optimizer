@@ -887,7 +887,7 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
     )["keepwarm"]
     assert tiny["is_loss"] is True and tiny["cost_saved_usd"] == -0.003 and tiny["display_value"] == "$0.00 [estimated]"
     pl = lever_savings.format_pilot_line(next(x for x in lever_savings.pilot_levers({"lever_savings": summary}) if x["key"] == "keepwarm"))
-    assert pl == "Keep-warm: $0.00 (avoided $0.40, pings $1.20) [estimated]"
+    assert pl == "Keep-warm: $0.00 (after its cost) [estimated]"
 
     esc = "const esc = x => String(x == null ? '' : x).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
     js = (
@@ -911,8 +911,9 @@ def test_keepwarm_negative_net_displays_as_loss_everywhere_never_hidden_or_clipp
         },
     }
     rendered = json.loads(_node_eval(js, payload))
-    assert "avoided $0.40, pings $1.20" in rendered["levers"]
-    assert "Estimated net value: $0.00 at API rates (avoided $0.40, pings $1.20)." in rendered["health"]
+    assert "after the cost of keeping it warm" in rendered["levers"]
+    assert not any("1.20" in rendered[part] for part in ("levers", "health", "net7"))  # its cost is never an amount
+    assert "Estimated net value: $0.00 at API rates (after the cost of keeping it warm)." in rendered["health"]
     assert "Keep-warm net over 7 days: $0.00 estimated at API rates" in rendered["net7"]
     assert not any("0.80" in rendered[part] or "loss" in rendered[part] for part in ("levers", "health", "net7"))
     assert ["keepwarm_estimated", "Keep-warm net", -0.8] in rendered["estimatedKeys"]  # signed until it is printed
@@ -974,7 +975,7 @@ def test_pilot_report_worst_case_never_clips_any_lever_line(mode):
         "Shorter MCP guides: $0.12 [measured]",
         "Unused-setup trims: $0.65 [estimated]",
         "Cache-write & breaks: $0.35 [estimated]",
-        "Keep-warm: $0.00 (avoided $0.40, pings $1.20) [estimated]",
+        "Keep-warm: $0.00 (after its cost) [estimated]",
         "Shared session listings: not measured yet",
         "Unused prompt guesses: not measured yet",
         "Skill-listing policy: not measured yet",

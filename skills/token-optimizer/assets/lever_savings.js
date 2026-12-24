@@ -109,7 +109,7 @@ function leverSavingsHtml(data) {
     if (tokText) subParts.push(tokText);
     if (item.avoided_rewrite_usd != null && item.ping_cost_usd != null &&
         isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
-      subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ', pings ' + fmtUsd(item.ping_cost_usd));
+      subParts.push('after the cost of keeping it warm');
     }
     if (key !== 'skill_listing_policy' && tier === 'measured' && item.estimated_events > 0 && item.estimated_usd != null && isFinite(Number(item.estimated_usd))) {
       subParts.push('plus ' + fmtUsd(item.estimated_usd) + ' [estimated] separate');

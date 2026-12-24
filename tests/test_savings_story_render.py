@@ -33,7 +33,8 @@ def _node(script, payload):
     node = shutil.which('node')
     if not node:
         pytest.skip('Node required to execute the dashboard renderer')
-    r = subprocess.run([node, '-', json.dumps(payload)], input=script,
+    # The data goes in with the script: a whole page is too long for a Windows command line.
+    r = subprocess.run([node, '-'], input='process.argv[2] = ' + json.dumps(json.dumps(payload)) + ';\n' + script,
                        capture_output=True, text=True, encoding="utf-8", check=True)
     return r.stdout
 

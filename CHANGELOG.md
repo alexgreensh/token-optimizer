@@ -4,6 +4,7 @@
 
 - **The Savings page stays whole.** In 5.13.89, a page renewed by itself after a session lost its savings story: no heading, no tokens for the last 30 days, and dollars before our own costs were taken off. It now shows the same page and the same numbers as one you build yourself.
 - **The weekly limit card is back.** In 5.13.89, a single token without a known price hid how much longer your weekly limit lasts. Such tokens are left out, and the card says so. If our costs are higher than the savings, the card still stays away.
+- **One number for what you saved.** The Savings page shows what you saved since you installed, in the last 30 days, and the tokens kept out of context. What Token Optimizer itself costs is still taken off, and no longer listed as an amount of its own.
 
 ## [5.13.89] - 2026-12-23
 

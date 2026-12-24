@@ -629,7 +629,7 @@ def test_subdollar_amounts_read_naturally():
     s['action_savings']['estimates_usd']['expand_overhead'] = -0.6
     out = story({'savings': s})
     assert 'at the recent rate: under $1.' in out and 'about under' not in out
-    assert 'overhead: under $1.' in out and '-under' not in out
+    assert 'overhead' not in out and '-under' not in out
 
 
 def test_compounding_card_names_its_priced_removal_basis():

@@ -66,7 +66,7 @@ def test_ten_saved_and_four_spent_is_six_everywhere(measure, monkeypatch, capsys
     assert "= ALL IN: ~$6.00/mo" in out and "Costs are already taken off the total." in out
     assert "Keep-warm net, last 30 days: $0 " in out and not MINUS.search(out)
     html = page(measure, 10.0, 4.0)
-    assert re.search(r'st-tip-total">\$6\.00<', html) and "$10.00" in html and not MINUS.search(html)
+    assert re.search(r'st-tip-total">\$6<', html) and "$10.00" in html and not MINUS.search(html)
     assert "Costs are already taken off the total." in html
     old = render(s)  # the page of an older payload
     assert '"savings-amount">$6.00<' in old and not MINUS.search(old)
@@ -88,7 +88,7 @@ def test_a_total_below_zero_shows_zero_and_is_stored_as_it_is(measure, monkeypat
     out = terminal(measure, monkeypatch, capsys, 4.0, 10.0)
     assert "= ALL IN: ~$0.00/mo" in out and not MINUS.search(out)
     html = page(measure, 4.0, 10.0)
-    assert re.search(r'st-tip-total">\$0\.00<', html) and not MINUS.search(html)
+    assert re.search(r'st-tip-total">\$0<', html) and not MINUS.search(html)
     old = render(s)
     assert '"savings-amount">$0.00<' in old and not MINUS.search(old)
     report = pilot(monkeypatch, 4.0, 10.0)
@@ -190,10 +190,10 @@ def test_no_surface_formats_a_minus_of_its_own():
     assert not found, "\n".join(found)
 
 
-def test_the_terminal_names_a_compaction_loss_as_own_costs(capsys):
+def test_the_terminal_names_a_compaction_loss_without_an_amount(capsys):
     from _measure import autocompact_advice
     pool = {'autocompact_window_estimated': {'events': 3}}
     autocompact_advice.print_savings_line(pool, {'autocompact_window_estimated': -412}, '/month', lambda cents: '%.2f' % (cents / 100))
     line = capsys.readouterr().out
-    assert 'own costs' in line and '4.12' in line
+    assert 'no saving in this period' in line and '4.12' not in line and 'own cost' not in line
     assert 'extra cost' not in line and '-4.12' not in line and '-$' not in line

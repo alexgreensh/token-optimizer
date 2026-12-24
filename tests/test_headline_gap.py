@@ -12,8 +12,7 @@ from test_savings_story_render import base, call, story
 
 EARLIER = ' more comes from earlier, less strict counts that the lines above no longer include.'
 AGAIN = 'They are being checked again.'
-COST = 'Own costs, such as notes and fetching back shortened results '
-NET_COST = 'Own costs, such as notes and fetching back shortened results, beyond the estimated savings '
+NET = 'Costs are already taken off the total, so the lines can add up to more.'  # never with an amount
 
 
 def payload(headline=800.18, estimated=40.0, rechecking=False, **all_in):
@@ -34,7 +33,7 @@ def both(data):
 def test_the_gap_is_named_with_its_amount_at_both_breakdowns():
     for text in both(payload()):
         assert text.count('$450.18' + EARLIER) == 1
-        assert 'Own costs' not in text
+        assert NET not in text
 
 
 @pytest.mark.parametrize('headline', [None, 350.0, 350.99, 351.0, 300.0])
@@ -50,12 +49,11 @@ def test_a_figure_still_being_checked_does_not_blame_missing_files(state):
         assert EARLIER not in text
 
 
-def test_a_cost_the_lines_cannot_show_is_named_so_the_lines_add_up():
+def test_a_cost_is_said_to_be_off_the_total_and_never_as_an_amount():
     # Lines show $310.00 and $0.00. 310.00 - 88.04 + 578.22 = 800.18
     for text in both(payload(estimated=-88.04)):
         assert '$578.22' + EARLIER in text
-        assert NET_COST + '$88.04' in text
-        assert '-$' not in text
+        assert text.count(NET) == 1 and '88.04' not in text and '-$' not in text
 
 
 def test_the_sentence_changes_no_number():
@@ -74,31 +72,25 @@ def amounts(block):
     return [float(x.replace(',', '')) for x in re.findall(r'\$([\d,]+\.\d\d)', block)]
 
 
-def test_the_last_30_days_show_the_saving_and_the_cost_each_in_full():
+def test_the_last_30_days_end_in_the_net_total_without_the_cost():
     data = last_days({'hint_followed': 5.0, 'expand_overhead': -1.0, 'injected_context': -24.0})
     ledger = both(data)[1].split('Since you installed')[0]
-    *shown, saved, cost, stays = amounts(ledger)
-    assert cost == 25.0 and 5.0 in shown and round(sum(shown), 2) == saved
-    assert round(saved - cost, 2) == stays > 0
+    *shown, total = amounts(ledger)
+    assert 5.0 in shown and round(sum(shown) - total, 2) == 25.0 and total > 0
     for text in both(data):
-        assert text.count(COST + '$25.00 What stays') == 1 and '-$' not in text
+        assert text.count(NET) == 1 and '-$' not in text
+        assert not re.search(r'\$(25|24|1)\.00', text)
 
 
-def test_since_install_shows_the_saving_and_the_cost_each_in_full():
+def test_since_install_keeps_the_cost_in_the_math_only():
     # Lines 310.00 + 128.00, costs 216.04: 221.96. The headline adds 578.22.
     data = payload(estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
     ledger = both(data)[1].split('Since you installed')[1]
-    *shown, saved, cost, stays, gap = amounts(ledger)
-    assert (shown[-1], cost, stays, gap) == (128.0, 216.04, 221.96, 578.22)
-    assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays and round(stays + gap, 2) == 800.18
+    *shown, gap = amounts(ledger)
+    assert shown[-1] == 128.0 and gap == 578.22 and round(sum(shown) - 216.04 + gap, 2) == 800.18
     for text in both(data):
-        assert 'Saved $438.00 ' + COST + '$216.04 What stays $221.96 $578.22' + EARLIER in text and '$128.00' in text and '-$' not in text
-
-
-def test_a_page_from_before_the_update_keeps_the_net_wording():
-    # Only the net is known: it must not be called the whole cost.
-    for text in both(payload(estimated=-88.04)):
-        assert NET_COST + '$88.04 What stays $221.96' in text and COST + '$' not in text
+        assert NET + ' $578.22' + EARLIER in text and '$128.00' in text and '-$' not in text
+        assert '216.04' not in text and '438.00' not in text
 
 
 def test_the_page_data_carries_the_since_install_entries():
@@ -110,15 +102,15 @@ def test_the_page_data_carries_the_since_install_entries():
     assert 'estimates_usd' in [getattr(k, 'value', None) for k in all_in.keys]
 
 
-def test_since_install_names_the_cost_without_a_headline_too():
+def test_since_install_ends_in_the_net_total_without_a_headline_too():
     data = payload(None, estimated=-88.04, estimates_usd={'resume_lean_verified': 128.0, 'injected_context': -216.04})
-    *shown, saved, cost, stays = amounts(both(data)[1].split('Since you installed')[1])
-    assert cost == 216.04 and round(sum(shown), 2) == saved and round(saved - cost, 2) == stays == 221.96
+    *shown, total = amounts(both(data)[1].split('Since you installed')[1])
+    assert total == 221.96 and round(sum(shown) - total, 2) == 216.04
 
 
 def test_without_a_cost_the_last_30_days_say_nothing_about_one():
     for text in both(last_days({'hint_followed': 5.0})):
-        assert 'Own costs' not in text and 'What stays' not in text
+        assert NET not in text
 
 
 def test_a_share_is_never_below_zero():
@@ -132,20 +124,11 @@ def test_a_share_is_never_below_zero():
     assert not re.search(r'-\d[\d.]*%', text)
 
 
-def figures(html):
-    """The three figures of every headline block, in page order, with their labels."""
-    head = html.split('<details')[0]
-    return [re.findall(r'class="(st-mega(?: [^"]*)?)"[^>]*>(\$[\d,.]+)<.*?class="st-mega__unit">([^<]*)<', block, re.S)
-            for block in head.split('class="st-three"')[1:]]
-
-
-def test_the_30_day_block_shows_saved_costs_and_what_stays_at_one_size():
-    (block,) = figures(story(last_days({'hint_followed': 5.0, 'injected_context': -25.0})))
-    assert [label for _, _, label in block[:3]] == ['saved', 'own costs', 'stays']
-    saved, cost, stays = [float(v[1:].replace(',', '')) for _, v, _ in block[:3]]
-    assert cost == 25.0 and round(saved - cost, 2) == stays > 0
-    assert all('--card' not in cls for cls, _, _ in block[:3])
-    assert figures(story(last_days({'hint_followed': 5.0}))) == []      # no cost: one number, as before
+def test_the_hero_has_one_30_day_figure_with_and_without_a_cost():
+    for estimates in ({'hint_followed': 5.0, 'injected_context': -25.0}, {'hint_followed': 5.0}):
+        head = story(last_days(estimates)).split('<details')[0]
+        assert head.count('aria-describedby="st-tip-total"') == 1 and 'st-three' not in head
+        assert '25.00' not in head and '$25<' not in head
 
 
 def test_the_correction_is_in_the_fold_and_not_beside_the_headline():
@@ -198,39 +181,34 @@ def test_earlier_auto_compact_has_its_own_row_since_install():
     fold, ledger = both(payload(None, estimated=15.0, estimates_usd=entries))
     assert fold.count('Earlier auto-compact, estimated: $30.00.') == 1
     since = ledger.split('Since you installed')[1]
-    *shown, saved, cost, stays = amounts(since)
+    *shown, total = amounts(since)
     assert since.count('Earlier auto-compact (estimated) $30.00') == 1 and shown[-2:] == [30.0, 10.0]
-    assert round(sum(shown), 2) == saved and round(saved - cost, 2) == stays == 325.0
+    assert total == 325.0 and round(sum(shown) - total, 2) == 25.0
     assert 'Earlier auto-compact' not in ' '.join(both(payload(None)))
 
 
-LOSS = 'Own costs: earlier auto-compact '
-
-
-def test_a_loss_from_earlier_auto_compact_comes_off_under_its_own_name():
+def test_a_loss_from_earlier_auto_compact_comes_off_without_an_amount():
     # Made-up amounts: 30.00 lost to earlier compaction, 25.00 for notes, 10.00 saved by hints.
     entries = {'hint_followed': 10.0, 'autocompact_window_estimated': -30.0, 'injected_context': -25.0}
     s = last_days(entries)
-    since = payload(None, estimated=-45.0, estimates_usd=entries)
-    s['savings']['since_install'] = since['savings']['since_install']
+    s['savings']['since_install'] = payload(None, estimated=-45.0, estimates_usd=entries)['savings']['since_install']
     fold, ledger = both(s)
     for text in (fold, ledger):
-        assert text.count(COST + '$25.00 ' + LOSS + '$30.00 What stays') == 2 and '-$' not in text
-        assert '$55.00 ' + LOSS not in text
+        assert text.count(NET) == 2 and '-$' not in text
+        assert not re.search(r'\$(25|30|55)\.00', text)
     for block in ledger.split('Since you installed'):
-        *shown, saved, notes, loss, stays = amounts(block)
+        *shown, total = amounts(block)
         assert block.count('Earlier auto-compact (estimated) $0.00') == 1
-        assert (notes, loss) == (25.0, 30.0)
-        assert round(sum(shown), 2) == saved and round(saved - notes - loss, 2) == stays
-    assert 'Such as notes, fetching back shortened results and earlier auto-compact.' in fold
+        assert round(sum(shown) - total, 2) == 55.0
     assert 'modeled $30.40, estimated $10.00, routing $50.00' in fold
 
 
-def test_a_loss_without_other_costs_names_no_notes():
+def test_a_loss_without_other_costs_is_off_the_total_too():
     entries = {'hint_followed': 10.0, 'autocompact_window_estimated': -3.0}
-    for text in both(payload(None, estimated=7.0, estimates_usd=entries)):
-        assert LOSS + '$3.00 What stays $317.00' in text
-        assert COST + '$0.00' not in text
+    fold, ledger = both(payload(None, estimated=7.0, estimates_usd=entries))
+    assert '$317.00' in ledger
+    for text in (fold, ledger):
+        assert NET in text and '$3.00' not in text
 
 
 def test_earlier_auto_compact_as_the_only_estimate_leaves_no_empty_row():
@@ -244,10 +222,10 @@ def test_earlier_auto_compact_as_the_only_estimate_leaves_no_empty_row():
 
 
 def test_older_page_data_with_a_net_estimate_below_zero_gets_no_empty_row():
-    # No split in the data: -88.04 is only known as a net amount, and the cost line names it.
+    # No split in the data: -88.04 is only known as a net amount.
     fold, ledger = both(payload(None, estimated=-88.04))
     assert 'Estimates $0.00' not in ledger and 'Estimated: $0.00' not in fold
-    assert NET_COST + '$88.04' in ledger
+    assert NET in ledger and '88.04' not in ledger
 
 
 def test_how_earlier_auto_compact_is_counted_is_said_in_plain_words():

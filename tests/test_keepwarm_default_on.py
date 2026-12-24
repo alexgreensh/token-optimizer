@@ -784,7 +784,7 @@ def test_the_forecast_obeys_the_daily_limit(fresh, monkeypatch):
 def test_status_says_the_state_and_the_money(fresh, capsys):
     assert auto.main(fresh.f, ['status']) == 0
     before = capsys.readouterr().out
-    assert 'Nothing pings before that' in before and 'Daily limit $3.00, $0.00 of pings' in before
+    assert 'Nothing pings before that' in before and 'Daily limit $3.00, 0% used in the last 24 hours' in before
     told(fresh.f)
     auto.main(fresh.f, ['status'])
     after = capsys.readouterr().out

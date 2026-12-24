@@ -127,7 +127,7 @@ def test_each_saving_line(capsys):
     lines = [lever_savings.format_pilot_line(dict(row, avoided_rewrite_usd=1.0, ping_cost_usd=4.5)),
              postcompact_savings.format_pilot_line(row), postcompact_reread_savings.format_pilot_line(row),
              lever_savings._format_display_value(-3.5, "estimated")]
-    assert lines[0] == "X: $0.00 (avoided $1.00, pings $4.50) [estimated]"  # what the pings cost stays in sight
+    assert lines[0] == "X: $0.00 (after its cost) [estimated]"  # what the pings cost is never an amount
     postcompact_savings.print_savings_line({postcompact_savings.SUMMARY_KEY: row}, {postcompact_savings.SUMMARY_KEY: -350}, "/mo", money)
     postcompact_reread_savings.print_savings_line({postcompact_reread_savings.SUMMARY_KEY: row}, {}, "/mo", money)
     cold_guard.print_estimate({cold_guard.ESTIMATE_KEY: row}, {cold_guard.ESTIMATE_KEY: -350}, money, "/mo")

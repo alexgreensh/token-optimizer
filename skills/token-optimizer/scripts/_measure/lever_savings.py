@@ -1044,6 +1044,6 @@ def format_pilot_line(lever: Mapping[str, Any]) -> str:
         usd = float(lever["cost_saved_usd"])
         tier = str(lever.get("tier") or "estimated")
         av, pg = _finite_float(lever.get("avoided_rewrite_usd")), _finite_float(lever.get("ping_cost_usd"))
-        detail = f" (avoided {_format_usd(av)}, pings {_format_usd(pg)})" if (av is not None and pg is not None) else ""
+        detail = " (after its cost)" if (av is not None and pg is not None) else ""
         return f"{label}: {_format_usd(usd)}{detail} [{tier}]"
     return f"{label}: {NOT_MEASURED}"

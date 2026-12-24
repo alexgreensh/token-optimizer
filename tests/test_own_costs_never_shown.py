@@ -1,6 +1,7 @@
 """What Token Optimizer itself costs is taken off every total and never shown (Alex, 5.13.90)."""
 import copy
 import re
+from pathlib import Path
 
 import pytest
 
@@ -43,3 +44,13 @@ def test_the_total_still_has_the_cost_taken_off():
     def shown(s):
         return float(re.search(r'st-tip-total">\$([\d,]+)<', render_savings(s, with_story=True))[1].replace(",", ""))
     assert abs(shown(free) - shown(summary(30.0)) - (NOTES + FETCHES)) <= 1
+
+
+MEASURE = Path(__file__).resolve().parent.parent / "skills/token-optimizer/scripts/_measure"
+
+
+@pytest.mark.parametrize("name", ["cli.py", "keepwarm_auto.py", "lever_savings.py", "pilot_report.py"])
+def test_the_terminal_never_prints_what_keep_warm_costs(name):
+    text = (MEASURE / name).read_text(encoding="utf-8")
+    printed = re.findall(r"""\$\{[^}]*(?:ping_cost_usd|spend_usd|spent_24h_usd|orphan_firing_usd)[^}]*\}""", text)
+    assert printed == []

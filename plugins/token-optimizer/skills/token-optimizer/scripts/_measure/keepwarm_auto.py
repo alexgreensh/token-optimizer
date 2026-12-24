@@ -859,7 +859,8 @@ def main(facade, args):
                 print('It starts after its one-line notice has been shown at a session start. Nothing pings before that. '
                       'Now: measure.py keepwarm-decide set on (an environment variable is not a yes)')
             if 'spent_24h_usd' in result:
-                print(f"Daily limit ${result['daily_limit_usd']:.2f}, ${result['spent_24h_usd']:.2f} of pings in 24 hours at API prices. "
+                used = 100 * result['spent_24h_usd'] / result['daily_limit_usd'] if result['daily_limit_usd'] > 0 else 0
+                print(f"Daily limit ${result['daily_limit_usd']:.2f}, {used:.0f}% used in the last 24 hours. "
                       'Change it: measure.py keepwarm-decide set budget DOLLARS (0 is off)')
             if result.get('headless_reason') == 'headless-proof':
                 print(HEADLESS_STOP)

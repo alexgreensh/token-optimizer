@@ -53,12 +53,12 @@ function weeklyLimitCardHtml(data, warm) {
     '<li>What the same period cost, at today’s ' + esc(String(si.spend_basis || 'reference card')) + ' prices: ' + savingsCents(spend) + '.</li>' +
     '<li>Extra work that fits in the same limit: ' + savingsCents(saved) + ' ÷ ' + savingsCents(spend) + ' = ' + pct + '%. Over a 7-day week that is ' + plural(wholeHours, 'more hour') + ' of work.</li>' +
     '<li>Weekly limits are metered by the provider in its own units. Dollars at one fixed price card stand in for that meter, so this is an estimate.</li>' +
-    '</ul>';
-  return '<div class="card st-card st-limits-card st-limits-card--stack">' +
+    '</ul>' + savingsUnpricedNote(sv);
+  return '<div class="card st-card st-limits-card st-limits-card--week">' +
     '<div class="st-limits__head">' +
-      '<h2 class="st-h">Your weekly limit lasts longer in the API-price model</h2>' +
+      '<h2 class="st-h">Your weekly limit lasts longer</h2>' +
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + esc(big) + '</span></p>' +
-      '<p class="st-lead">of equivalent work per week, about +' + pct + '% more work at the same API budget since ' + esc(since) + ' (estimated). Actual subscription limits are metered separately.</p>' +
+      '<p class="st-lead">of work in every weekly limit, about +' + pct + '% more work, from everything saved since ' + esc(since) + ' (estimated)</p>' +
     '</div>' +
-    '<div class="st-limits__body">' + bars + (warm || '') + savingsUnpricedNote(sv) + f.fold('How this is calculated', method) + '</div></div>';
+    '<div class="st-limits__body">' + bars + (warm || '') + f.fold('How this is calculated', method) + '</div></div>';
 }

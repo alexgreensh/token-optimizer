@@ -462,7 +462,7 @@ def test_stored_lifetime_total_leads_and_its_correction_is_in_the_fold():
     h = hero(html)
     vis = _visible(h)
     assert vis.index('$3,812') < vis.index('$145')
-    assert 'Last 30 days (moves as days roll off)' in vis
+    assert 'saved in the last 30 days' in vis and 'It moves as days roll off.' in html
     note = 'A recount adjusted the earlier savings total (Nov 19, $22.00 lower).'
     assert note not in vis and h.split('<details')[1].count(note) == 1
     assert '$3,834' not in html and 'Counted since' not in vis and '$310.00' not in vis

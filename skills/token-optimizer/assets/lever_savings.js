@@ -109,7 +109,7 @@ function leverSavingsHtml(data) {
     if (tokText) subParts.push(tokText);
     if (item.avoided_rewrite_usd != null && item.ping_cost_usd != null &&
         isFinite(Number(item.avoided_rewrite_usd)) && isFinite(Number(item.ping_cost_usd))) {
-      subParts.push('avoided ' + fmtUsd(item.avoided_rewrite_usd) + ', pings ' + fmtUsd(item.ping_cost_usd));
+      subParts.push('after the cost of keeping it warm');
     }
     if (key !== 'skill_listing_policy' && tier === 'measured' && item.estimated_events > 0 && item.estimated_usd != null && isFinite(Number(item.estimated_usd))) {
       subParts.push('plus ' + fmtUsd(item.estimated_usd) + ' [estimated] separate');
@@ -141,9 +141,16 @@ function leverSavingsHtml(data) {
   }
   attachmentRow('attachment_waste_observed', 'Attachment repeats deduped', 'observed');
   attachmentRow('attachment_waste_estimated', 'Attachment hygiene avoided', 'estimated');
+  // Counted rows first, biggest on top; the rest wait in a fold.
+  function fold(title, body) { return '<details class="fold"><summary>' + title + '</summary><div class="fold__body">' + body + '</div></details>'; }
+  var days = Number(s.period_days) || 30, waiting = rows.filter(function(r) { return r.indexOf('not measured yet</span></li>') >= 0; });
+  var counted = rows.filter(function(r) { return waiting.indexOf(r) < 0; }).map(function(r) {
+    return { html: r, usd: Number(((/<span class="st-v">\$([\d,.]+)/.exec(r) || [])[1] || '0').replace(/,/g, '')) };
+  }).sort(function(a, b) { return b.usd - a.usd; }).map(function(r) { return r.html; });
   return '<div class="card st-card st-levers" data-card="lever-savings">' +
-    '<h2 class="st-h">Savings by lever</h2>' +
-    '<ul class="st-rows">' + rows.join('') + '</ul>' +
-    '<p class="st-sub">Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Tools you hardly use stay listed by name and load when needed; TOKEN_OPTIMIZER_TOOL_LOADING=0 keeps them all in front. MCP servers you hardly use are announced by their first sentence and explained in full on first use; TOKEN_OPTIMIZER_LISTING_TRIM=0 announces them all in full. Observed and estimated tiers are kept separate.</p>' +
+    '<h2 class="st-h">Savings by feature, last ' + (days === 1 ? '1 day' : days + ' days') + '</h2>' +
+    (counted.length ? '<ul class="st-rows">' + counted.join('') + '</ul>' : '') +
+    (waiting.length ? fold(waiting.length + (counted.length ? ' more' : '') + ', not measured yet', '<ul class="st-rows">' + waiting.join('') + '</ul>') : '') +
+    fold('How this is counted', '<p>Counted only after each action runs in your sessions, priced at each session&rsquo;s model and cache state. Unused-setup trims count only after you apply them. Tools you hardly use stay listed by name and load when needed; TOKEN_OPTIMIZER_TOOL_LOADING=0 keeps them all in front. MCP servers you hardly use are announced by their first sentence and explained in full on first use; TOKEN_OPTIMIZER_LISTING_TRIM=0 announces them all in full. Observed and estimated tiers are kept separate.</p>') +
     '</div>';
 }

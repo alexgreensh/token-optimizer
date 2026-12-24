@@ -529,14 +529,15 @@ def test_still_on_the_table_sums_routing_and_skill_listing_in_warm_accent():
     assert out.index('class="card st-hero"') < out.index('class="card st-table"') < out.index('class="st-grid"')
     t = table(out)
     # Section 6: the total is ink/info, not warm type; the card keeps its amber edge.
-    assert 'st-mega st-mega--route st-mega--card">$170</span>' in t and 'st-mega--usd' not in t
+    # The total is the sum of the whole dollars shown in the rows: 61 + 108.
+    assert 'st-mega st-mega--route st-mega--card">$169</span>' in t and 'st-mega--usd' not in t
     assert 'st-fixcell' in t
     assert re.findall(r'<li><span>([^<]+)<span class="st-sub">([^<]+)</span></span><span class="st-fixcell"><span class="st-v">([^<]+)</span>', t) == [
         ('Model routing', 'Send routine work to Sonnet', '$61'), ('Skill listing', 'Trim the skill list budget', '$108')]
     assert 'your skill list grew from 6,000 to 30,000 characters per message since Apr 2026' in t and '12,000 calls' in t
     assert 'waste' not in t.lower()
     # Opportunity never joins a savings figure.
-    assert '$170' not in hero(out) and 'savings total' in t
+    assert '$169' not in hero(out) and 'savings total' in t
 
 
 def test_unsized_skill_listing_is_hidden_and_stays_out_of_the_sum():

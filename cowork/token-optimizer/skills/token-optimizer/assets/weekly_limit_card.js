@@ -17,8 +17,7 @@ function weeklyLimitCardHtml(data, warm) {
   // The hero's stored since-install balance when there is one, so both cards agree.
   var head = sv.overall_headline || {};
   var action = sv.action_savings || {};
-  if (num(si.total_usd) < 0 || si.pricing_complete === false || action.pricing_complete === false ||
-      num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 || (sv.before_after || {}).transformation_state === 'net_negative') return '';
+  if (num(si.total_usd) < 0 || num(action.total_usd) + Math.max(0, num(action.routing_usd)) < 0 || (sv.before_after || {}).transformation_state === 'net_negative') return '';
   var saved = f.has(head.usd) ? num(head.usd) : num(si.total_usd), spend = num(si.spend_usd);
   if (!(saved > 0 && spend > 0)) return '';
   var more = saved / spend;
@@ -61,5 +60,5 @@ function weeklyLimitCardHtml(data, warm) {
       '<p class="st-limits__mega"><span class="st-mega st-mega--usd st-mega--card">+' + esc(big) + '</span></p>' +
       '<p class="st-lead">of equivalent work per week, about +' + pct + '% more work at the same API budget since ' + esc(since) + ' (estimated). Actual subscription limits are metered separately.</p>' +
     '</div>' +
-    '<div class="st-limits__body">' + bars + (warm || '') + f.fold('How this is calculated', method) + '</div></div>';
+    '<div class="st-limits__body">' + bars + (warm || '') + savingsUnpricedNote(sv) + f.fold('How this is calculated', method) + '</div></div>';
 }

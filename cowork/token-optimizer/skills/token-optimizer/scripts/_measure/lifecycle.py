@@ -641,6 +641,8 @@ def _spawn_detached_dashboard_selfheal(days=None, force=None, *, hook_timeout=No
         env["TOKEN_OPTIMIZER_INTERACTIVE"] = "1"
         env["TOKEN_OPTIMIZER_DASHBOARD_SELFHEAL"] = "1"
         env.pop("TOKEN_OPTIMIZER_HOOK", None)
+        # Not a hook any more: with this set the build skips our own costs and the open proofs.
+        env.pop("TOKEN_OPTIMIZER_HOOK_STARTED_WALL", None)
         # Detach so the child outlives the killed hook: POSIX new session, or
         # (on Windows) DETACHED_PROCESS. start_new_session is POSIX-only.
         popen_kw = {} if _measure_facade.os.name == "nt" else {"start_new_session": True}

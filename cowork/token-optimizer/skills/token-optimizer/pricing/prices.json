@@ -420,10 +420,10 @@
    "cache_read": 30.0
   },
   "gpt-5.6": {
-   "input": 4.0,
-   "output": 20.0,
-   "cache_read": 0.4,
-   "cache_write": 5.0
+   "input": 5.0,
+   "output": 30.0,
+   "cache_read": 0.5,
+   "cache_write": 6.25
   },
   "gpt-5.6-cyber": {
    "input": 12.5,
@@ -438,10 +438,10 @@
    "cache_write": 0.25
   },
   "gpt-5.6-sol": {
-   "input": 4.0,
-   "output": 20.0,
-   "cache_read": 0.4,
-   "cache_write": 5.0
+   "input": 5.0,
+   "output": 30.0,
+   "cache_read": 0.5,
+   "cache_write": 6.25
   },
   "gpt-5.6-terra": {
    "input": 2.0,
@@ -477,6 +477,12 @@
    "cache_read": 0.01,
    "cache_write": 0.125
   },
+  "gpt-6-luna-healthcare": {
+   "input": 0.1,
+   "output": 0.5,
+   "cache_read": 0.01,
+   "cache_write": 0.125
+  },
   "gpt-6-rosalind": {
    "input": 10.0,
    "output": 50.0,
@@ -506,6 +512,12 @@
    "cache_read": 0.05,
    "cache_write": 1.25
   },
+  "gpt-6.1-terra-healthcare": {
+   "input": 1.0,
+   "output": 5.0,
+   "cache_read": 0.05,
+   "cache_write": 1.25
+  },
   "gpt-6.2-astra": {
    "input": 8.0,
    "output": 40.0,
@@ -523,6 +535,12 @@
    "output": 40.0,
    "cache_read": 0.4,
    "cache_write": 10.0
+  },
+  "gpt-6.2-cyber": {
+   "input": 40.0,
+   "output": 200.0,
+   "cache_read": 2.0,
+   "cache_write": 50.0
   },
   "gpt-6.2-sol": {
    "input": 2.0,
@@ -607,10 +625,10 @@
    "cache_read": 60.0
   },
   "gpt-5.6": {
-   "input": 8.0,
-   "output": 30.0,
-   "cache_read": 0.8,
-   "cache_write": 10.0
+   "input": 10.0,
+   "output": 45.0,
+   "cache_read": 1.0,
+   "cache_write": 12.5
   },
   "gpt-5.6-cyber": {
    "input": 25.0,
@@ -625,10 +643,10 @@
    "cache_write": 0.5
   },
   "gpt-5.6-sol": {
-   "input": 8.0,
-   "output": 30.0,
-   "cache_read": 0.8,
-   "cache_write": 10.0
+   "input": 10.0,
+   "output": 45.0,
+   "cache_read": 1.0,
+   "cache_write": 12.5
   },
   "gpt-5.6-terra": {
    "input": 4.0,
@@ -655,9 +673,16 @@
   "gpt-6-cyber": {
    "input": 40.0,
    "output": 150.0,
-   "cache_read": 4.0
+   "cache_read": 4.0,
+   "cache_write": 50.0
   },
   "gpt-6-luna": {
+   "input": 0.2,
+   "output": 0.75,
+   "cache_read": 0.02,
+   "cache_write": 0.25
+  },
+  "gpt-6-luna-healthcare": {
    "input": 0.2,
    "output": 0.75,
    "cache_read": 0.02,
@@ -692,6 +717,12 @@
    "cache_read": 0.1,
    "cache_write": 2.5
   },
+  "gpt-6.1-terra-healthcare": {
+   "input": 2.0,
+   "output": 7.5,
+   "cache_read": 0.1,
+   "cache_write": 2.5
+  },
   "gpt-6.2-astra": {
    "input": 16.0,
    "output": 60.0,
@@ -709,6 +740,12 @@
    "output": 60.0,
    "cache_read": 0.8,
    "cache_write": 20.0
+  },
+  "gpt-6.2-cyber": {
+   "input": 80.0,
+   "output": 300.0,
+   "cache_read": 4.0,
+   "cache_write": 100.0
   },
   "gpt-6.2-sol": {
    "input": 4.0,
@@ -847,6 +884,11 @@
    "output": 1.05,
    "cache_read": 0.035
   },
+  "gemini-helium": {
+   "input": 1.5,
+   "output": 7.5,
+   "cache_read": 0.075
+  },
   "gemini-omni-1.1-flash": {
    "input": 1.5,
    "output": 9.0,
@@ -895,7 +937,6 @@
    "cache_read": 0.4
   }
  },
- "generated_at": "2026-12-01T09:53:04Z",
  "dated": {
   "gemini-4-argon": [
    {
@@ -917,5 +958,6 @@
     }
    }
   ]
- }
+ },
+ "generated_at": "2026-12-26T06:33:46Z"
 }

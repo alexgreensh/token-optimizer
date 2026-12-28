@@ -287,6 +287,7 @@ test('usage: fill, window and both limits', () => {
     contextPercent: 62,
     contextTokens: 620_000,
     contextWindow: 1_000_000,
+    contextBasis: 'model',
     fiveHour: { percentUsed: 80, resetsAt: '2026-10-03T05:00:00Z' },
     week: { percentUsed: 12, resetsAt: null },
     startedAtMs: null, // startedAt 0 is no start time
@@ -306,6 +307,7 @@ test('usage: nothing known reads as all nulls', () => {
     contextPercent: null,
     contextTokens: null,
     contextWindow: null,
+    contextBasis: 'unknown',
     fiveHour: null,
     week: null,
     startedAtMs: null,
@@ -367,6 +369,40 @@ test('usage: auto-compaction ceiling replaces both the model window and host per
   assert.deepEqual(usage.context, { tokens: 191_100, window: 1_000_000, percent: 18 })
 })
 
+test('usage: live 400K, raised, and deliberate full windows use the measured reply, not the trigger', () => {
+  const plain = { context: { tokens: 320_000, window: 1_000_000, percent: 32 } }
+  const summary = (n: number, source: string, enabled = true, sample = plain.context) => ({ context: {
+    ...sample, breakdown: { rawMaxTokens: n, maxTokens: n, isAutoCompactEnabled: enabled,
+      autocompactSource: source, autoCompactThreshold: n - 33_000, totalTokens: 320_400 },
+  } })
+  for (const [window, source] of [[400_000, 'experiment'], [671_954, 'experiment'], [1_000_000, 'settings']] as const) {
+    const got = parseUsage(plain, '250000', 300_000, summary(window, source))
+    assert.equal(got.contextBasis, 'auto-reported')
+    assert.equal(got.contextPercent, 320_000 / window * 100)
+    assert.equal(got.contextWindow, window)
+  }
+  const off = parseUsage(plain, '250000', 300_000, summary(1_000_000, 'model-default', false))
+  assert.equal(off.contextBasis, 'model-auto-off')
+  assert.equal(off.contextPercent, 32)
+})
+
+test('usage: ambiguous, malformed, or mismatched summaries cannot claim an auto window', () => {
+  const plain = { context: { tokens: 320_000, window: 1_000_000, percent: 32 } }
+  const summary = (n: number, source: string, tokens: number | undefined = 320_000, max = n) => ({ context: {
+    ...plain.context, tokens, breakdown: { rawMaxTokens: n, maxTokens: max, isAutoCompactEnabled: true, autocompactSource: source },
+  } })
+  for (const fallback of [summary(1_000_000, 'model-default'), summary(400_000, 'auto'), summary(NaN, 'experiment'),
+    summary(1_050_000, 'experiment'), summary(400_000, 'experiment', 310_000), summary(400_000, 'experiment', 320_000, 500_000)]) {
+    assert.equal(parseUsage(plain, undefined, undefined, fallback).contextBasis, 'model')
+    assert.equal(parseUsage(plain, undefined, undefined, fallback).contextPercent, 32)
+    assert.equal(parseUsage(plain, undefined, 400_000, fallback).contextBasis, 'auto-configured')
+  }
+  const noReply = parseUsage({ context: { window: 1_000_000 } }, undefined, undefined, summary(1_000_000, 'model-default'))
+  assert.equal(noReply.contextBasis, 'unknown')
+  assert.equal(noReply.contextPercent, null)
+  assert.equal(parseUsage({ context: { percent: 32 } }).contextBasis, 'unknown')
+})
+
 test('usage: absent, malformed auto-compaction ceilings preserve host usage', () => {
   const usage = { context: { tokens: 191_100, window: 1_000_000, percent: 18 } }
   for (const ceiling of [undefined, null, '', ' ', 'Infinity', 'NaN', 'junk', '１２３', '\u200b480000', '\0', 480_000, true, {}, []]) {
@@ -426,7 +462,7 @@ test('usage: ceiling leaves start time and rate limits untouched', () => {
 
 test('usage: env normalization follows the host: decimal prefix, 100K-1M bounds, invalid ignored', () => {
   const usage = { context: { window: 2_000_000, tokens: 50_000, percent: 2.5 } }
-  for (const [raw, expected] of [['50000', 100_000], ['500k', 500_000], ['480k', 480_000],
+  for (const [raw, expected] of [['50000', 100_000], ['500k', 100_000], ['480k', 100_000],
     ['+480000', 480_000], ['480000.5', 480_000],
     ['480000junk', 480_000], ['1e5', 100_000], ['2000000', 1_000_000],
     ['9007199254740993', 1_000_000], ['9'.repeat(400), 1_000_000]] as const) {
@@ -457,26 +493,16 @@ test('usage: env window parses like the host (shared vectors with Python and sta
   }
 })
 
-test("usage: with nothing set, Claude Code's own window counts, but not past it (#396)", () => {
-  const at = (tokens: number) => ({ context: { window: 1_000_000, tokens, percent: tokens / 10_000 } })
-  const near = parseUsage(at(320_000), undefined, null, 400_000)
-  assert.equal(near.contextPercent, 80)
-  assert.equal(near.contextWindow, 400_000)
-  assert.equal(parseUsage(at(400_001), undefined, null, 400_000).contextWindow, 1_000_000)
-  assert.equal(parseUsage(at(320_000), undefined, null, null).contextPercent, 32)
-  // What the user set wins over it.
-  assert.equal(parseUsage(at(320_000), '1M', null, 400_000).contextPercent, 32)
-  assert.equal(parseUsage(at(320_000), undefined, 800_000, 400_000).contextPercent, 40)
-})
-
-test('usage: absent ceiling preserves negative-window baseline fallback literally', () => {
+test('usage: an invalid model window cannot provide a measured denominator', () => {
   const result = parseUsage({ context: { tokens: 50_000, window: -200_000 } })
   assert.equal(result.contextWindow, null)
-  assert.equal(result.contextPercent, -25)
+  assert.equal(result.contextBasis, 'unknown')
+  assert.equal(result.contextPercent, null)
 })
 
-test('usage: extreme finite tokens stay finite under the host-clamped minimum', () => {
+test('usage: an unsafe token counter cannot provide a measured numerator', () => {
   const result = parseUsage({ context: { tokens: Number.MAX_VALUE, window: 1_000_000 } }, '1')
   assert.equal(result.contextWindow, 100_000)
-  assert.ok(Number.isFinite(result.contextPercent))
+  assert.equal(result.contextBasis, 'unknown')
+  assert.equal(result.contextPercent, null)
 })

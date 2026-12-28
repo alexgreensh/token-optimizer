@@ -513,7 +513,10 @@ def session_token_totals(session_id: str) -> dict[str, Any]:
 
 # Message columns the checkpoint builder reads. Content-bearing columns are
 # capped per row so one huge tool result cannot balloon a checkpoint read.
-_MESSAGE_COLUMNS = ("id", "role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp")
+# Origin metadata (`display_kind`, `platform_message_id`) rides along when the schema
+# has it: without it every role=user row looks like something the person typed.
+_MESSAGE_COLUMNS = ("id", "role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp",
+                    "display_kind", "platform_message_id")
 _MESSAGE_TEXT_CAP = 20_000
 _MAX_MESSAGE_ROWS = 2_000
 

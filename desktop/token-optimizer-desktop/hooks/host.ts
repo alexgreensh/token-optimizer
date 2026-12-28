@@ -2,8 +2,11 @@
 import type { EngineInterface } from 'claude-code'
 import type { DataIo } from './data.ts'
 import { runsTrial } from '../src/switches.ts'
+import { usageSummarySampler } from './context.ts'
 
 const CAS_TRIES = 3
+/** One sampler per host: it holds the cooldown and the in-flight read. */
+const sampleUsage = usageSummarySampler()
 /** The store key for the usage limits last seen: they are the account's, so they outlive the session. */
 export const LIMITS_KEY = 'rate-limits'
 
@@ -52,7 +55,8 @@ export function dataIo($: EngineInterface): DataIo {
     envUserProfile: () => $.env.get('USERPROFILE'),
     envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
     envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
-    usage: () => $.session.usage(),
+    usage: () => $.session.usage(), sessionModel: () => $.session.model(),
+    usageSummary: (now, identity) => sampleUsage(now, identity, () => $.session.usage({ breakdown: 'summary' }), (ms, expire) => $.clock.after(ms, expire)),
     savedLimits: () => $.store.get(LIMITS_KEY),
     saveLimits: limits => $.store.set(LIMITS_KEY, limits),
     list: path => $.fs.list(path),

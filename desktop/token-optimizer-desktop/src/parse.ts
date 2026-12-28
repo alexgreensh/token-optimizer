@@ -1,7 +1,7 @@
 // Token Optimizer's files and the engine's usage, read into the band's shapes.
 // Pure and forgiving: a half-written or foreign file reads as nothing
 // rather than throwing, so one bad read never blanks the band.
-import type { Limit, Quality, Savings, SavingsHeadline } from './contracts.ts'
+import type { ContextBasis, Limit, Quality, Savings, SavingsHeadline } from './contracts.ts'
 
 /** How fresh `measure.py status-bar`'s savings are. */
 export type SavingsState = 'fresh' | 'stale' | 'loading' | 'unavailable'
@@ -26,8 +26,6 @@ export type StatusBar = {
   keepwarmNote?: string
   /** The user's own compact window (settings, /autocompact, env) as Token Optimizer resolved it; null when there is none. */
   compactWindow: number | null
-  /** Claude Code's own 400K window, when nothing is set and the status command is sure it applies. */
-  tunedWindow: number | null
   checkpointEpoch: number | null
   /** The earlier session's checkpoint Token Optimizer flagged as resumable for this one. */
   earlierCheckpoint: EarlierCheckpoint
@@ -42,6 +40,7 @@ export type UsageView = {
   contextPercent: number | null
   contextTokens: number | null
   contextWindow: number | null
+  contextBasis: ContextBasis
   contextWindowReduced?: boolean
   /** The model's own window, kept when a smaller auto-compact ceiling replaced it. */
   contextModelWindow?: number | null
@@ -267,7 +266,6 @@ export function parseStatusBar(json: unknown): StatusBar | null {
       const n = num(toRecord(out.compactWindow)?.tokens)
       return n !== null && n > 0 ? Math.floor(n) : null
     })(),
-    tunedWindow: resolvedWindow(num(toRecord(out.compactWindow)?.tuned)),
     checkpointEpoch: checkpoint !== null && checkpoint > 0 ? checkpoint : null,
     earlierCheckpoint: parseEarlier(out.earlier_checkpoint),
     compactions: (() => {
@@ -316,9 +314,7 @@ function hostParseInt(raw: string): number {
  */
 function compactWindow(value: unknown): number | null {
   if (typeof value !== 'string' || value.trim() === '') return null
-  // "400k" and "1M" count since Claude Code 2.1.304; on an older one the status command's smaller reading wins.
-  const suffixed = /^\+?(\d+(?:\.\d+)?)([km])$/i.exec(value.trim())
-  const window = suffixed ? Math.floor(Number(suffixed[1]) * (suffixed[2]!.toLowerCase() === 'k' ? 1_000 : 1_000_000)) : hostParseInt(value)
+  const window = hostParseInt(value)
   return Number.isNaN(window) || window <= 0 ? null : Math.max(100_000, Math.min(1_000_000, window))
 }
 
@@ -333,30 +329,49 @@ export function smallerCompactWindow(env: unknown, resolved?: number | null): nu
   return all.length > 0 ? Math.min(...all) : null
 }
 
-/**
- * `$.session.usage()`'s `{ context, rateLimits }`; anything missing reads as null.
- * A smaller auto-compaction ceiling (the raw env value, or the window Token Optimizer resolved
- * from settings) changes both the window and its fill. With neither, Claude Code's own window
- * (`tuned`) counts, but never for a session already past it: that one does not compact there.
- */
-export function parseUsage(usage: unknown, autoCompactWindow?: unknown, resolved?: number | null, tuned?: number | null): UsageView {
-  const all = toRecord(usage)
-  const context = toRecord(all?.context)
+const REPORTED_COMPACT_SOURCES = new Set(['env', 'settings', 'clientdata', 'experiment'])
+
+/** Check that the optional summary describes the same measured request as the cheap sample. */
+function measuredContext(usage: unknown) {
+  const context = toRecord(toRecord(usage)?.context)
   const tokens = num(context?.tokens)
-  const reportedWindow = num(context?.window)
-  const window = reportedWindow !== null && reportedWindow > 0 ? reportedWindow : null
-  const ceiling = smallerCompactWindow(autoCompactWindow, resolved) ?? (tuned != null && tokens !== null && tokens <= tuned ? tuned : null)
+  const window = num(context?.window)
+  return { context, tokens: tokens !== null && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : null,
+    window: window !== null && Number.isSafeInteger(window) && window > 0 ? window : null }
+}
+
+export function contextMeasurementKey(usage: unknown): readonly [number, number] | null {
+  const { tokens, window } = measuredContext(usage)
+  return tokens !== null && window !== null ? [tokens, window] : null
+}
+
+/** The host's model default can be 1M even when tuned auto applies 400K. Use only positive evidence. */
+export function parseUsage(usage: unknown, autoCompactWindow?: unknown, resolved?: number | null, summary?: unknown): UsageView {
+  const all = toRecord(usage)
+  const { context, tokens, window } = measuredContext(usage)
+  const sample = measuredContext(summary)
+  const breakdown = tokens !== null && window !== null && sample.tokens === tokens && sample.window === window
+    ? toRecord(sample.context?.breakdown) : null
+  const off = breakdown?.isAutoCompactEnabled === false
+  const reported = num(breakdown?.rawMaxTokens)
+  const source = breakdown?.autocompactSource
+  const live = !off && breakdown?.isAutoCompactEnabled === true && typeof source === 'string'
+    && REPORTED_COMPACT_SOURCES.has(source) && window !== null && reported !== null
+    && Number.isSafeInteger(reported) && reported > 0 && reported <= window && breakdown.maxTokens === reported ? reported : null
+  const configured = smallerCompactWindow(autoCompactWindow, resolved)
+  const ceiling = off ? window : live ?? configured
   const reduced = window !== null && ceiling !== null && ceiling < window
   const effectiveWindow = reduced ? ceiling : window
-  const calculated = reduced && ceiling !== null && tokens !== null && tokens >= 0 ? (tokens / ceiling) * 100 : null
-  const percent = reduced
-    ? num(calculated)
-    : num(context?.percent) ?? (tokens !== null && reportedWindow ? (tokens / reportedWindow) * 100 : null)
+  const percent = effectiveWindow !== null && tokens !== null ? (tokens / effectiveWindow) * 100
+    : reduced ? null : num(context?.percent)
+  const contextBasis: ContextBasis = tokens === null || effectiveWindow === null ? 'unknown'
+    : off ? 'model-auto-off' : live !== null ? 'auto-reported' : reduced ? 'auto-configured' : 'model'
 
   return {
     contextPercent: percent,
     contextTokens: tokens,
     contextWindow: effectiveWindow,
+    contextBasis,
     ...(reduced ? { contextWindowReduced: true, contextModelWindow: window } : {}),
     fiveHour: limit(all?.rateLimits, 'five_hour'),
     week: limit(all?.rateLimits, 'seven_day'),

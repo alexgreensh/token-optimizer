@@ -46,7 +46,7 @@ import {
   type HandoffPort,
   type UiState,
 } from '../src/actions.ts'
-import { dataIo, LIMITS_KEY, toast, unlessTrial } from './host.ts'
+import { LIMITS_KEY, toast, unlessTrial } from './host.ts'
 import { primeSharedPrefix, registerSharedPrefix } from './prefix.ts'
 import { isSent, meetThread, registerSentRows } from './sent-rows.ts'
 import { registerSkills } from './skills.ts'
@@ -63,12 +63,14 @@ import { switchedOff, timeOptions } from '../src/switches.ts'
 import { RECEIPT_DIR, listTools, receipt } from '../src/tool-loading.ts'
 import { startListingTrim } from './listing-trim.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
+import { contextControls, contextReadOrder, contextSettingsKey, controlsScope, usageSummarySampler } from './context.ts'
 import {
   QUALITY_REFRESH_MS, STATUS_AFTER_TURN_MS, STATUS_TIMEOUT_MS, TICK_IDLE_MS, TICK_WARNING_MS, attempt,
   bookModAction, cleanId, findTokenOptimizerRoot, gather, logForkFailure, mergeStored, readHome, runMeasure,
-  sameShown, toolPolicy, transcripts, type GatherOptions,
+  sameShown, toolPolicy, transcripts,
+  clearContext, mergeRefresh, snapshotContext, stillRunning,
+  type DataIo, type GatherOptions,
 } from './data.ts'
-
 const sessionAtom = atom({ plugin: 'token-optimizer', key: 'session' } as const, null)
 const handoffAtom = atom({ plugin: 'token-optimizer', key: 'handoff' } as const, null)
 const clockAtom = atom({ plugin: 'token-optimizer', key: 'clock' } as const, null)
@@ -87,7 +89,7 @@ let active = false
 /** Whether the TOKEN_OPTIMIZER_STATUS_BAR switches have been read in this environment. */
 let switchesRead = false
 let timers: { cancel: () => void }[] = []
-let statusTimer: { cancel: () => void } | null = null
+let statusTimer: { cancel: () => void } | null = null, controlsTimer: { cancel: () => void } | null = null
 let poseLive: PoseState | null = null
 let poseSig = ''
 let settleQueued = false
@@ -101,11 +103,9 @@ const autoStopped = new Set<string>()
 let compactedAt = 0
 let autoCompacting = false
 let autoTurnRunning = false
-/**
- * Which session the band is serving: bumped when one starts, is cleared or is
- * swapped in. Work begun under one generation drops its result in the next.
- */
-let sessionGen = 0
+// Operations stop at any compaction attempt; context changes only when a real compaction lands.
+let sessionGen = 0, contextSession = 0, contextRevision = 0, lastControlSettings: string | null = null
+const contextOrder = contextReadOrder(), sampleUsage = usageSummarySampler(), controls = contextControls()
 /**
  * A press is being claimed: a second press meanwhile is ignored (no double
  * compaction). A claim older than the busy timeout is stale: a stuck press
@@ -131,19 +131,45 @@ let timeOpts = timeOptions(undefined)
 
 // ---- data ----
 
-/** Gather and store the session's figures, then let the cache clock learn from them. */
+/** The gatherer's port over `$` (data.ts never sees `$`). */
+function dataIo($: EngineInterface): DataIo {
+  return {
+    now: () => $.clock.now(),
+    sessionId: () => $.session.id(),
+    cwd: () => $.session.cwd(),
+    envHome: () => $.env.get('HOME'),
+    envUserProfile: () => $.env.get('USERPROFILE'),
+    envConfigDir: () => $.env.get('CLAUDE_CONFIG_DIR'),
+    envAutoCompactWindow: () => $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
+    usage: () => $.session.usage(), sessionModel: () => $.session.model(),
+    usageSummary: (now, identity) => sampleUsage(now, identity, () => $.session.usage({ breakdown: 'summary' }), (ms, expire) => $.clock.after(ms, expire)),
+    savedLimits: () => $.store.get(LIMITS_KEY),
+    saveLimits: limits => $.store.set(LIMITS_KEY, limits),
+    list: path => $.fs.list(path),
+    stat: path => $.fs.stat(path),
+    read: async path => {
+      const text = await $.fs.read(path)
+      return typeof text === 'string' ? text : ''
+    },
+    run: (argv, init) => $.process.run(argv, init),
+    pluginRoot: () => $.plugin.root,
+    log: async text => {
+      await $.ui.log(text, { to: 'debug' })
+    },
+  }
+}
+
 async function refresh($: EngineInterface, options: GatherOptions = {}): Promise<void> {
-  let gen = sessionGen
+  const order = contextOrder.begin(), revision = contextRevision, controlRevision = controls.revision; let gen = sessionGen
   const current = await attempt(() => read($, sessionAtom), null)
   const liveSid = cleanId(options.sessionId ?? (await attempt(() => $.session.id(), '')))
-  const path = options.transcript ?? transcriptFor(liveSid)
-  const fresh = await gather(dataIo($), current, path ? { ...options, transcript: path } : options)
-  // Begun before a clear or a session change: its figures belong to the old session.
-  if (gen !== sessionGen) return
+  const path = options.transcript ?? transcriptFor(liveSid), sampleContext = (options.sampleContext ?? options.savings === true) && !controls.changing
+  const configuredWindow = controls.cached(controlsScope(contextSession, controlRevision, liveSid))
+  const { compactWindowRead, ...fresh } = await gather(dataIo($), current, { ...options, ...(path ? { transcript: path } : {}), ...(liveSid ? { sessionId: liveSid } : {}), sampleContext, configuredWindow, contextScope: `${contextSession}:${revision}:${controlRevision}` })
+  const stillBound = gen === sessionGen && (!sampleContext || liveSid === cleanId(await attempt(() => $.session.id(), '')))
+  if (!stillBound || gen !== sessionGen) return
   if (!options.reset && current !== null && fresh.sessionId !== '' && current.sessionId !== fresh.sessionId) {
-    // Another session (a new one, or a resume): nothing of the last one carries over.
-    sessionGen += 1
-    gen = sessionGen
+    sessionGen += 1; contextSession += 1; gen = sessionGen
     toolsPending = 0
     await feedClock($, { type: 'clear' })
     await setUi($, () => initialUi())
@@ -152,14 +178,24 @@ async function refresh($: EngineInterface, options: GatherOptions = {}): Promise
   }
   const latest = await attempt(() => read($, sessionAtom), null)
   if (gen !== sessionGen) return
-  const merged = mergeStored(latest, fresh, options.reset, options.savings === true)
-  // Nothing shown changed (gatheredAt always does): no write, so no redraw.
-  if (latest !== null && sameShown(latest, merged)) return void (await syncClock($, fresh, gen))
-  await update($, sessionAtom, cur => gen === sessionGen ? mergeStored(cur, fresh, options.reset, options.savings === true) : cur)
+  const scope = controlsScope(contextSession, controlRevision, liveSid)
+  const merge = (cur: TokenOptimizerDesktopSession | null, commit = false) => mergeRefresh({ controls, contextOrder, scope, liveScope: controlsScope(contextSession, controls.revision, liveSid), currentControls: controlRevision === controls.revision && !controls.changing, currentReply: revision === contextRevision, liveSid, order, configuredWindow, compactWindowRead, options, fresh }, cur, commit)
+  let merged = merge(latest)
+  if (latest !== null && sameShown(latest, merged) && controls.visible(scope)) { merge(latest, true); return void (await syncClock($, merged, gen)) }
+  await update($, sessionAtom, cur => { if (gen !== sessionGen) return cur; merged = merge(cur, true); return merged })
   if (gen !== sessionGen) return
-  await syncClock($, fresh, gen)
+  await syncClock($, merged, gen)
 }
-
+function controlsChanged($: EngineInterface, pending = 0): void {
+  controls.revision++; controls.changing += pending
+  if (!active) return
+  const session = contextSession, revision = controls.revision
+  try {
+    $.clock.after(0, () => void attempt(() => update($, sessionAtom, cur => session !== contextSession || revision !== controls.revision || !cur || controls.visible(controlsScope(session, revision, cur.sessionId)) ? cur : clearContext(cur)), undefined))
+    controlsTimer?.cancel()
+    if (!controls.changing) controlsTimer = $.clock.after(2_100, () => { if (session === contextSession && revision === controls.revision) void attempt(() => refresh($, { savings: true }), undefined) })
+  } catch { /* Do not interfere with the host's command. */ }
+}
 /**
  * Runs work off the current event (the status command can take seconds). Where no
  * clock can schedule it, it runs now rather than not at all.
@@ -304,7 +340,7 @@ function startCadence($: EngineInterface): void {
   timers = []
   try {
     timers.push($.clock.every(TICK_WARNING_MS, () => void tick($)))
-    timers.push($.clock.every(QUALITY_REFRESH_MS, () => void attempt(() => refresh($), undefined)))
+    timers.push($.clock.every(QUALITY_REFRESH_MS, () => void attempt(() => refresh($, { sampleContext: true }), undefined)))
   } catch {
     // No timers: the band still redraws on events.
   }
@@ -312,7 +348,7 @@ function startCadence($: EngineInterface): void {
 
 /** Everything a desktop session needs once: a pending hand-off from disk, figures, the cadence. */
 async function start($: EngineInterface): Promise<void> {
-  sessionGen += 1
+  sessionGen += 1; contextSession += 1
   // A warm-up marked running with no fork in flight here was cut off by a reload.
   const clock = await attempt(() => read($, clockAtom), null)
   if (clock?.warming && !warmInFlight) await feedClock($, { type: 'warm-failed' })
@@ -539,7 +575,7 @@ async function runCompact($: EngineInterface, since: number, kind: 'clean' | 'cl
         tokensAfter,
         said: answer?.text ?? '',
       })
-      if (!outcome.ok) skip = outcome.line; else { const evidence = modCompactEvidence as { usage?: unknown; before?: number; after?: number } | null; const finished = await $.clock.now(); const receipt = { action: kind, action_id: `${compactSid}-${since}-compact`, session_id: compactSid, started_at: since / 1000, timestamp: finished / 1000, transcript_path: compactPath, before_tokens: evidence?.before ?? tokensBefore, after_tokens: evidence?.after ?? tokensAfter, usage: evidence?.usage, observed_manual: evidence !== null, observed_action: true, cost_usd: beforeUsage?.cost?.usd != null && afterUsage?.cost?.usd != null ? afterUsage.cost.usd - beforeUsage.cost.usd : null, ttl_kind: compactTtl }; void attempt(() => bookModAction(dataIo($), receipt), false); $.clock.after(STATUS_AFTER_TURN_MS, () => void attempt(async () => { if (!await bookModAction(dataIo($), receipt)) toast($, 'Clean-up savings could not be recorded in Token Optimizer.') }, undefined)) }
+      if (!outcome.ok) skip = outcome.line; else { if (compactionsLanded === landedBefore) { contextRevision++; controls.show('') } const evidence = modCompactEvidence as { usage?: unknown; before?: number; after?: number } | null; const finished = await $.clock.now(); const receipt = { action: kind, action_id: `${compactSid}-${since}-compact`, session_id: compactSid, started_at: since / 1000, timestamp: finished / 1000, transcript_path: compactPath, before_tokens: evidence?.before ?? tokensBefore, after_tokens: evidence?.after ?? tokensAfter, usage: evidence?.usage, observed_manual: evidence !== null, observed_action: true, cost_usd: beforeUsage?.cost?.usd != null && afterUsage?.cost?.usd != null ? afterUsage.cost.usd - beforeUsage.cost.usd : null, ttl_kind: compactTtl }; void attempt(() => bookModAction(dataIo($), receipt), false); $.clock.after(STATUS_AFTER_TURN_MS, () => void attempt(async () => { if (!await bookModAction(dataIo($), receipt)) toast($, 'Clean-up savings could not be recorded in Token Optimizer.') }, undefined)) }
     } catch (error) {
       skip = skipped(error instanceof Error && error.message ? error.message.split('\n')[0] ?? 'it failed' : 'it failed')
     } finally {
@@ -557,7 +593,8 @@ async function runCompact($: EngineInterface, since: number, kind: 'clean' | 'cl
   } else {
     await setUi($, u => withNote(withBusy(u, null, now), 'Cleaned up.', now))
   }
-  $.clock.after(0, () => void attempt(() => refresh($), undefined))
+  // An unchanged reply may share the bounded read; never pin the window past its cooldown.
+  $.clock.after(0, () => void attempt(() => refresh($, { sampleContext: true }), undefined))
 }
 
 /** Manual Keep warm uses the same fork and booking path as the timer. */
@@ -968,14 +1005,14 @@ async function endTurn($: EngineInterface, reason: Extract<PoseEvent, { type: 't
       await feedPose($, { type: 'turn-complete', reason, agentId })
       return
     }
-    await closeAsks($)
+    contextRevision++; await closeAsks($)
     await flushTools($)
     await feedClock($, { type: 'working-changed', working: false })
     autoTurnRunning = false
     await feedPose($, { type: 'turn-complete', reason })
     await feedPose($, { type: 'working-changed', working: false })
     // Quality after each turn now; savings and the clock facts a little later.
-    $.clock.after(0, () => void attempt(() => refresh($), undefined))
+    $.clock.after(0, () => void attempt(() => refresh($, { sampleContext: true }), undefined))
     statusTimer?.cancel()
     statusTimer = $.clock.after(STATUS_AFTER_TURN_MS, () => void attempt(() => refresh($, { savings: true }), undefined))
   } catch {
@@ -1002,10 +1039,8 @@ async function applySwitches($: EngineInterface): Promise<void> {
   await readSwitches($)
   if (enabled) return
   active = false
-  for (const t of timers) t.cancel()
-  timers = []
-  statusTimer?.cancel()
-  statusTimer = null
+  for (const timer of [...timers, statusTimer, controlsTimer]) timer?.cancel()
+  timers = []; statusTimer = controlsTimer = null
 }
 
 let loading: Awaited<ReturnType<typeof toolPolicy>> = null // this process's policy (src/tool-loading.ts)
@@ -1081,7 +1116,7 @@ export const register: Register = on => {
     saveReceipt($) // a clear or a resume carries a new id under the same tools
     if (!active || e.source !== 'clear') return result
     // Work begun in the old session drops its result from here on.
-    sessionGen += 1
+    sessionGen += 1; contextSession += 1
     autoTurnRunning = false
     toolsPending = 0
     const sid = cleanId(e.session_id)
@@ -1137,10 +1172,20 @@ export const register: Register = on => {
     }
   })
 
+  on('settings.read', async ($, e, next) => {
+    const result = await next(e)
+    if (e.source === undefined && next.origin.plugin === 'engine') {
+      const key = contextSettingsKey(result)
+      if (key !== lastControlSettings) { lastControlSettings = key; controlsChanged($) }
+    }
+    return result
+  })
+  on('config.set', { key: /^(autoCompact|model)$/ }, async ($, e, next) => { controlsChanged($, 1); try { return await next(e) } finally { controlsChanged($, -1) } })
+  on('command.run', { command: /^(autocompact|model)$/ }, async ($, e, next) => { controlsChanged($, 1); try { return await next(e) } finally { controlsChanged($, -1) } })
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) dropTerminalWarm()
     if (active) {
-      autoTurnRunning = true
+      if (!('agentId' in e) || e.agentId === undefined) contextRevision++; autoTurnRunning = true
       await feedClock($, { type: 'working-changed', working: true })
       await feedPose($, { type: 'turn-start' })
       await feedPose($, { type: 'working-changed', working: true })
@@ -1164,7 +1209,7 @@ export const register: Register = on => {
         } else if (chunk.kind === 'tool') {
           last = 'tool'
         } else if (chunk.kind === 'stop' && chunk.usage) {
-          const at = await $.clock.now()
+          contextRevision++; const at = await $.clock.now()
           await feedClock($, { type: 'request-done', at, lifetime: lifetimeFromUsage(chunk.usage), contextTokens: requestContextTokens(chunk.usage) })
         }
       } catch {
@@ -1211,7 +1256,7 @@ export const register: Register = on => {
     if (e.trigger !== 'precompute' && e.agentId === undefined) dropTerminalWarm(await $.clock.now())
     if (!active || e.trigger === 'precompute' || e.agentId !== undefined) return next(e)
     autoCompacting = true
-    sessionGen += 1
+    sessionGen += 1; const session = contextSession
     try {
       compactedAt = await $.clock.now()
       await feedClock($, { type: 'warm-failed' })
@@ -1223,8 +1268,8 @@ export const register: Register = on => {
       const result = await next(e)
       // The band watched this one land: count it now, before Claude Code writes its
       // marker to the transcript (it does so late) and before Token Optimizer re-reads.
-      if (!('skip' in result && result.skip)) {
-        compactionsLanded += 1; if (engineCall === 'compact' && e.trigger === 'manual' && result.messages !== undefined) { const evidence = result as { usage?: unknown; tokensBefore?: number; tokensAfter?: number }; modCompactEvidence = { usage: evidence.usage, before: evidence.tokensBefore, after: evidence.tokensAfter } }
+      if (!('skip' in result && result.skip) && session === contextSession) {
+        contextRevision++; controls.show(''); compactionsLanded += 1; if (engineCall === 'compact' && e.trigger === 'manual' && result.messages !== undefined) { const evidence = result as { usage?: unknown; tokensBefore?: number; tokensAfter?: number }; modCompactEvidence = { usage: evidence.usage, before: evidence.tokensBefore, after: evidence.tokensAfter } }
         await attempt(
           () =>
             update($, sessionAtom, cur =>
@@ -1243,8 +1288,7 @@ export const register: Register = on => {
     } finally {
       await feedPose($, { type: 'compact-end' })
       autoCompacting = false
-      // Any compaction (button, typed /compact, automatic): Token Optimizer saved a checkpoint
-      // before it, so re-read everything now and again once its after-compact hooks have written.
+      // A veto may leave the sample unchanged. It still may have saved a checkpoint.
       $.clock.after(0, () => void attempt(() => refresh($, { savings: true }), undefined))
       $.clock.after(STATUS_AFTER_TURN_MS, () => void attempt(() => refresh($, { savings: true }), undefined))
     }
@@ -1296,15 +1340,13 @@ export const register: Register = on => {
     // The rule the first prompt applies; dropping an expired one is left to that prompt.
     const ready = handoff !== null && handoffFate(handoff, { sessionId: liveSid, cwd: await attempt(() => $.session.cwd(), ''), startedAt: await sessionStartedAt($), now }) === 'attach'
     const shownClock = otherSession ? initialClock() : clock
+    const context = controls.visible(controlsScope(contextSession, controls.revision, liveSid)) ? s : null
 
     const snap: Snapshot = {
       now,
       working,
       quality: s?.quality ?? null,
-      contextPercent: s?.contextPercent ?? (s?.contextWindowReduced ? null : s?.quality?.fillPct ?? null),
-      contextTokens: s?.contextTokens ?? null,
-      contextWindow: s?.contextWindow ?? null,
-      contextModelWindow: s?.contextWindowReduced ? s?.contextModelWindow ?? null : null,
+      ...snapshotContext(context),
       fiveHour: s?.fiveHour ?? null,
       week: s?.week ?? null,
       cache: view({ ...shownClock, working }, now, planDefault(s)),

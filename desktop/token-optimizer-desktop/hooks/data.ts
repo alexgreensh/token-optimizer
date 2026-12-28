@@ -12,9 +12,7 @@
 // events and the cadence below.
 import type { TokenOptimizerDesktopSession } from '../types/index.d.ts'
 import type { Limit, Quality } from '../src/contracts.ts'
-import type { SummarySample, contextControls, contextReadOrder } from './context.ts'
 import {
-  contextMeasurementKey,
   parseQualityCache,
   parseStatusBar,
   parseUsage,
@@ -23,6 +21,9 @@ import {
   type StatusBar,
   type TokenOptimizerRoot,
 } from '../src/parse.ts'
+import { switchedOff } from '../src/switches.ts'
+import { TRIM_POLICY_FILE, parseTrimPolicy, type TrimPolicy } from '../src/listing-trim.ts'
+import { newestPolicy, readPolicy, type ToolPolicy } from '../src/tool-loading.ts'
 
 /** Redraw once a second, but only inside the cache warning window. */
 export const TICK_WARNING_MS = 1_000
@@ -127,12 +128,8 @@ export type DataIo = {
   envAutoCompactWindow?: () => Promise<string | undefined>
   /** `$.env.get('USERPROFILE')`, the Windows home */
   envUserProfile: () => Promise<string | undefined>
-  /** Cheap `$.session.usage()`; kept on the startup and clear paths. */
+  /** `$.session.usage()` */
   usage: () => Promise<unknown>
-  /** The model identity is separate from its window; only deferred sampling needs it. */
-  sessionModel?: () => Promise<string>
-  /** Optional local summary for deferred gathers only. */
-  usageSummary?: (now: number, identity: string | null) => Promise<SummarySample>
   /** The limits an earlier run of the app last saw, and where new ones are kept. */
   savedLimits?: () => Promise<unknown>
   saveLimits?: (limits: { fiveHour: Limit | null; week: Limit | null }) => Promise<unknown>
@@ -172,7 +169,7 @@ export function transcriptClock(raw: string): { lastRequestEpoch: number | null;
   return { lastRequestEpoch, cacheLifetime }
 }
 
-async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
+export async function attempt<T>(work: () => Promise<T>, fallback: T): Promise<T> {
   try {
     return await work()
   } catch {
@@ -193,17 +190,28 @@ export function shouldReset(stored: TokenOptimizerDesktopSession | null, liveSes
 }
 
 /** The user's home, as the engine's process sees it. */
-export async function readHome(io: DataIo): Promise<string> {
+export async function readHome(io: Pick<DataIo, 'envHome' | 'envUserProfile'>): Promise<string> {
   return (await attempt(() => io.envHome(), undefined)) || (await attempt(() => io.envUserProfile(), undefined)) || ''
 }
 
 /** The Claude folder: CLAUDE_CONFIG_DIR when set (as Token Optimizer's claude_home()), else ~/.claude. */
-export async function claudeDir(io: DataIo, home: string): Promise<string> {
+export async function claudeDir(io: Pick<DataIo, 'envConfigDir'>, home: string): Promise<string> {
   const set = io.envConfigDir ? await attempt(() => io.envConfigDir!(), undefined) : undefined
   const dir = set ? set.trim().replace(/[\\/]+$/, '') : ''
   // Absolute only, as Token Optimizer requires: a relative one would point the band elsewhere.
   const absolute = dir.startsWith('/') || /^[A-Za-z]:[\\/]/.test(dir)
   return absolute ? dir : home ? `${home}/.claude` : ''
+}
+
+/** Token Optimizer's data folders: each plugin install's, then the legacy `~/.claude/token-optimizer`. */
+export async function dataDirs(io: Pick<DataIo, 'list'>, claude: string): Promise<string[]> {
+  const dataRoot = `${claude}/plugins/data`
+  const entries = await attempt(() => io.list(dataRoot), [])
+  const dirs = entries
+    .filter(entry => entry.name.includes('token-optimizer'))
+    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
+  dirs.push(`${claude}/token-optimizer`)
+  return dirs
 }
 
 /**
@@ -216,13 +224,7 @@ export async function readQuality(io: DataIo, home: string, sid: string): Promis
     return null
   }
 
-  const claude = await claudeDir(io, home)
-  const dataRoot = `${claude}/plugins/data`
-  const entries = await attempt(() => io.list(dataRoot), [])
-  const dirs = entries
-    .filter(entry => entry.name.includes('token-optimizer'))
-    .map(entry => `${dataRoot}/${entry.name}/token-optimizer`)
-  dirs.push(`${claude}/token-optimizer`)
+  const dirs = await dataDirs(io, await claudeDir(io, home))
 
   let freshest: { path: string; mtimeMs: number } | null = null
 
@@ -405,11 +407,12 @@ export async function readStatusBar(
   root: TokenOptimizerRoot,
   sid: string,
   transcript?: string,
+  timeoutMs = STATUS_TIMEOUT_MS,
 ): Promise<StatusBar | 'outdated' | 'nopython' | null> {
   const args = statusBarArgs(sid, transcript)
   let result: { exitCode: number; stdout: string; stderr?: string } | 'nopython' | null = null
   try {
-    result = await runMeasure(io, root, args, { timeoutMs: STATUS_TIMEOUT_MS })
+    result = await runMeasure(io, root, args, { timeoutMs })
   } catch (error) {
     result = noLauncher(error) ? 'nopython' : null
   }
@@ -444,12 +447,6 @@ export type GatherOptions = {
   reset?: boolean
   /** Run the status command (start, 5 s after a turn, row opened). */
   savings?: boolean
-  /** Also sample the effective context window; set only from deferred refreshes. */
-  sampleContext?: boolean
-  /** A live session/turn/config revision. It must still match when publishing context. */
-  contextScope?: string
-  /** The last explicitly configured window verified under the current controls; null means none verified. */
-  configuredWindow?: number | null
   /** The session's transcript, so the status command need not look it up. */
   transcript?: string
 }
@@ -461,16 +458,15 @@ export type GatherOptions = {
  * asked, fails or times out, the last known values stay.
  */
 /** Only the context figures of a parsed usage, with the reduced flag always present so a stale one is cleared. */
-function contextOf(u: Pick<TokenOptimizerDesktopSession, 'contextPercent' | 'contextTokens' | 'contextWindow' | 'contextBasis' | 'contextWindowReduced' | 'contextModelWindow'>) {
-  return { contextPercent: u.contextPercent, contextTokens: u.contextTokens, contextWindow: u.contextWindow,
-    contextBasis: u.contextBasis ?? 'unknown', contextWindowReduced: u.contextWindowReduced === true, contextModelWindow: u.contextModelWindow ?? null }
+function contextOf(u: ReturnType<typeof parseUsage>) {
+  return { contextPercent: u.contextPercent, contextTokens: u.contextTokens, contextWindow: u.contextWindow, contextWindowReduced: u.contextWindowReduced === true, contextModelWindow: u.contextModelWindow ?? null }
 }
 
 export async function gather(
   io: DataIo,
   previous: TokenOptimizerDesktopSession | null,
   options: GatherOptions = {},
-): Promise<TokenOptimizerDesktopSession & { compactWindowRead: boolean }> {
+): Promise<TokenOptimizerDesktopSession> {
   const now = await attempt(() => io.now(), Date.now())
   const sid = cleanId(options.sessionId ?? (await attempt(() => io.sessionId(), '')))
   const base = options.reset || shouldReset(previous, sid) ? null : previous
@@ -478,14 +474,7 @@ export async function gather(
   const home = await readHome(io)
   const autoCompactWindow = io.envAutoCompactWindow ? await attempt(() => io.envAutoCompactWindow!(), undefined) : undefined
   const rawUsage = await attempt(() => io.usage(), null)
-  const measured = options.sampleContext ? contextMeasurementKey(rawUsage) : null
-  const model = measured && sid && io.sessionModel ? await attempt(() => io.sessionModel!(), '') : ''
-  const cachedWindow = options.configuredWindow === undefined ? base?.compactWindow ?? null : options.configuredWindow
-  const configured = smallerCompactWindow(autoCompactWindow, cachedWindow)
-  const identity = measured && model && options.contextScope ? JSON.stringify([sid, options.contextScope, model, ...measured, autoCompactWindow, configured]) : null
-  const sample = measured && io.usageSummary && model ? await attempt(async () => io.usageSummary!(await io.now(), identity), null) : null
-  const summary = sample?.kind === 'measured' && model === await attempt(() => io.sessionModel!(), '') ? sample.value : null
-  const reported = parseUsage(rawUsage, autoCompactWindow, cachedWindow, summary)
+  const reported = parseUsage(rawUsage, autoCompactWindow, base?.compactWindow, base?.tunedWindow)
   // A limit does not vanish mid-session: a refresh that comes back without one (right
   // after a compact, say) keeps the last known value; once that window has renewed, 0%.
   const keep = (fresh: Limit | null, last: Limit | null | undefined): Limit | null => {
@@ -529,7 +518,8 @@ export async function gather(
     cacheLifetime: transcriptState?.cacheLifetime ?? base?.cacheLifetime ?? null,
     ...(base?.cacheModel ? { cacheModel: base.cacheModel } : {}),
     ...(base?.keepwarmNote ? { keepwarmNote: base.keepwarmNote } : {}),
-    compactWindow: cachedWindow,
+    compactWindow: base?.compactWindow ?? null,
+    tunedWindow: base?.tunedWindow ?? null,
     checkpointEpoch: base?.checkpointEpoch ?? null,
     earlierCheckpoint: base?.earlierCheckpoint ?? null,
     compactions: base?.compactions ?? null,
@@ -559,6 +549,7 @@ export async function gather(
           keepwarmNote: status.keepwarmNote,
           // An answer with no window means the user has none now: a kept one must not linger.
           compactWindow: status.compactWindow,
+          tunedWindow: status.tunedWindow,
           checkpointEpoch: status.checkpointEpoch,
           earlierCheckpoint: status.earlierCheckpoint,
           compactions: status.compactions ?? kept.compactions,
@@ -582,14 +573,13 @@ export async function gather(
   // resolver (the status command); when its answer differs from what the first parse assumed, the
   // context figures are read again against it.
   const windowNow = smallerCompactWindow(autoCompactWindow, facts.compactWindow)
-  const context = contextOf(windowNow === configured ? usage : parseUsage(rawUsage, autoCompactWindow, facts.compactWindow))
+  const sameWindow = windowNow === smallerCompactWindow(autoCompactWindow, base?.compactWindow) && facts.tunedWindow === (base?.tunedWindow ?? null)
+  const context = sameWindow ? usage : { ...usage, ...contextOf(parseUsage(rawUsage, autoCompactWindow, facts.compactWindow, facts.tunedWindow)) }
 
   return {
     sessionId: sid,
-    compactWindowRead: answered,
     gatheredAt: now,
     quality: merged,
-    ...usage,
     ...context,
     branch,
     ...facts,
@@ -608,19 +598,11 @@ export async function gather(
  * `update`): keeps a row toggle made while gathering, never across sessions
  * or a forced reset.
  */
-const noContext = { contextPercent: null, contextTokens: null, contextWindow: null, contextBasis: 'unknown' as const, contextWindowReduced: false, contextModelWindow: null }
-
-export function clearContext(session: TokenOptimizerDesktopSession): TokenOptimizerDesktopSession {
-  return { ...session, ...noContext, compactWindow: null }
-}
-
 export function mergeStored(
   current: TokenOptimizerDesktopSession | null,
   fresh: TokenOptimizerDesktopSession,
   reset = false,
   savingsRead = true,
-  keepNewerContext = false,
-  invalidatedContext = false,
 ): TokenOptimizerDesktopSession {
   const sameSession = !reset && current !== null && current.sessionId === fresh.sessionId
 
@@ -659,65 +641,16 @@ export function mergeStored(
         }
       : {}
 
-  const context = keepNewerContext && current?.sessionId === fresh.sessionId ? contextOf(current)
-    : invalidatedContext ? noContext : {}
-  // A late savings response, taken under superseded controls, cannot seed the next context read.
-  const compactWindow = sameSession && (!savingsRead || invalidatedContext) ? current.compactWindow ?? null : invalidatedContext ? null : fresh.compactWindow
-  return { ...fresh, ...statusFacts, ...seen, ...context, compactWindow, quality, sheetOpen: sameSession ? current.sheetOpen : fresh.sheetOpen, openMark: sameSession ? current.openMark : fresh.openMark }
-}
-
-/** Build a preview or commit from the same scope and order checks. Only a commit updates confirmation. */
-export function mergeRefresh(state: {
-  controls: ReturnType<typeof contextControls>; contextOrder: ReturnType<typeof contextReadOrder>
-  scope: string; liveScope: string; currentControls: boolean; currentReply: boolean; liveSid: string
-  order: number; configuredWindow: number | null; compactWindowRead: boolean; options: GatherOptions
-  fresh: TokenOptimizerDesktopSession
-}, cur: TokenOptimizerDesktopSession | null, commit: boolean): TokenOptimizerDesktopSession {
-  const { controls, contextOrder, scope, liveScope, currentControls, currentReply, liveSid, order, configuredWindow, compactWindowRead, options, fresh } = state
-  const confirm = currentControls && compactWindowRead && Boolean(liveSid) && controls.canConfirm(scope, order)
-  const cached = controls.cached(liveScope)
-  const changed = !confirm && configuredWindow !== cached
-  const keep = controls.visible(liveScope) && (!currentControls || contextOrder.older(order) || changed)
-  const merged = mergeStored(cur, fresh, options.reset, options.savings === true, keep, !currentControls || !currentReply || changed)
-  const compactWindow = confirm ? fresh.compactWindow ?? null : cached
-  if (commit) {
-    if (confirm) controls.confirm(scope, order, compactWindow)
-    if (currentControls) { controls.show(scope); contextOrder.publish(order) }
-  }
-  return { ...merged, compactWindow }
-}
-
-export function snapshotContext(s: TokenOptimizerDesktopSession | null) {
-  return {
-    contextPercent: s?.contextPercent ?? (s?.contextWindowReduced ? null : s?.quality?.fillPct ?? null),
-    contextTokens: s?.contextTokens ?? null,
-    contextWindow: s?.contextWindow ?? null, contextBasis: s?.contextPercent == null ? 'unknown' as const : s.contextBasis,
-    contextModelWindow: s?.contextWindowReduced ? s.contextModelWindow ?? null : null,
-  }
-}
-
-export function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
-  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
-}
-
-export function planDefault(s: TokenOptimizerDesktopSession | null): 3600 | 300 {
-  // Rate limits mean a Claude plan: an hour of cache; the API keeps five minutes.
-  // A limit seen once this session keeps it a plan, even if usage briefly stops reporting one.
-  return s && (s.fiveHour || s.week || s.sawLimits) ? 3600 : 300
-}
-
-/** The refusal for a press while our compaction or clear still runs. */
-export function stillRunning(kind: 'compact' | 'clear'): string {
-  return kind === 'compact' ? 'Still finishing the last clean-up.' : 'Still clearing.'
+  return { ...fresh, ...statusFacts, ...seen, quality, sheetOpen: sameSession ? current.sheetOpen : fresh.sheetOpen, openMark: sameSession ? current.openMark : fresh.openMark }
 }
 
 /** Persist one mod action through the installed Token Optimizer CLI. */
-export async function bookModAction(io: DataIo, event: Record<string, unknown>): Promise<boolean> {
+export async function bookModAction(io: DataIo, event: Record<string, unknown>, timeoutMs = STATUS_TIMEOUT_MS): Promise<boolean> {
   let root: TokenOptimizerRoot | null = null
   try {
     root = await findTokenOptimizerRoot(io, await readHome(io))
     if (!root) return false
-    const result = await runMeasure(io, root, ['mod-action'], { timeoutMs: STATUS_TIMEOUT_MS, stdin: JSON.stringify(event) })
+    const result = await runMeasure(io, root, ['mod-action'], { timeoutMs, stdin: JSON.stringify(event) })
     if (result.exitCode === 0 && JSON.parse(result.stdout).ok === true) return true
     await diagnostic(io, root, `booking ${String(event.action)} exited ${result.exitCode}`)
     return false
@@ -748,4 +681,37 @@ export function savedLimitsShape(raw: unknown): { fiveHour: Limit | null; week: 
   }
   const r = raw as Record<string, unknown>
   return { fiveHour: limit(r.fiveHour), week: limit(r.week) }
+}
+
+/** Whether two readings draw the same band (gatheredAt always differs). */
+export function sameShown(a: TokenOptimizerDesktopSession, b: TokenOptimizerDesktopSession): boolean {
+  return JSON.stringify({ ...a, gatheredAt: 0 }) === JSON.stringify({ ...b, gatheredAt: 0 })
+}
+
+/** The transcript Claude Code named for one session: never handed to another session's read. */
+export function transcripts(): { note: (sessionId: unknown, path: unknown) => void; of: (sid: string) => string | undefined } {
+  let named: { sessionId: string; path: string } | null = null
+  return {
+    note: (sessionId, path) => {
+      if (typeof path === 'string' && path && typeof sessionId === 'string' && sessionId) named = { sessionId: cleanId(sessionId), path }
+    },
+    of: sid => (named !== null && sid !== '' && named.sessionId === sid ? named.path : undefined),
+  }
+}
+
+/** The frozen tool policy this process runs under, or null: switched off, or nothing fresh and valid to read. */
+export function toolPolicy(io: DataIo, setting: Promise<string | undefined>): Promise<{ policy: ToolPolicy; dir: string } | null> {
+  // Every session waits for this once, so nothing here waits for something it does not need.
+  return attempt(async () => {
+    const [value, home, set] = await Promise.all([setting, readHome(io), claudeDir(io, '')])
+    return switchedOff(value) ? null : readPolicy(io, await dataDirs(io, set || `${home}/.claude`))
+  }, null)
+}
+
+/** Where listing trims are kept, and the frozen policy, null when switched off or with nothing fresh and valid to read. */
+export async function trimHome(io: Pick<DataIo, 'now' | 'envHome' | 'envUserProfile' | 'envConfigDir' | 'list' | 'stat' | 'read'>, setting: Promise<string | undefined>): Promise<{ policy: TrimPolicy | null; dir: string; dirs: string[] }> {
+  const [value, home, set] = await Promise.all([setting, readHome(io), claudeDir(io, '')])
+  const dirs = await dataDirs(io, set || `${home}/.claude`)
+  const found = switchedOff(value) ? null : await newestPolicy(io, dirs, TRIM_POLICY_FILE, parseTrimPolicy)
+  return { policy: found?.policy ?? null, dir: found?.dir ?? dirs[0]!, dirs }
 }
